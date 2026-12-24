@@ -1,0 +1,39 @@
+name: Windows build (.exe)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cài Rust stable (MSVC)
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Chạy test
+        run: cargo test --workspace --release
+
+      - name: Build release
+        run: cargo build --workspace --release
+
+      - name: Gom file .exe
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist_win | Out-Null
+          Copy-Item target/release/MayTram.exe dist_win/
+          Copy-Item target/release/CaiDat_QuanLiPhongMay_vNext.exe dist_win/
+          Copy-Item target/release/QuanLiPhongMay_Server.exe dist_win/
+          Copy-Item -Recurse teacher-ui/dist dist_win/teacher-ui
+          Copy-Item BUILD_WINDOWS.md dist_win/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: QLPM-AI-vNext-windows-x64
+          path: dist_win/
