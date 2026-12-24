@@ -1,0 +1,11 @@
+[package]
+name = "qlpm-teacher"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "QuanLiPhongMay_Server"
+path = "src/main.rs"
+
+[dependencies]
+qlpm-common = { path = "../common" }

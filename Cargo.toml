@@ -1,0 +1,12 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/common",
+    "crates/agent",
+    "crates/installer",
+    "crates/teacher-core",
+]
+
+[workspace.package]
+version = "17.0.0-alpha.1"
+edition = "2021"

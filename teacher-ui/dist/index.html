@@ -1,0 +1,1475 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>QLPM AI vNext — Giám sát Phòng máy Tối ưu &amp; Tự sắp xếp Sơ đồ</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    body {
+      background-color: #f3f7f9;
+      color: #1e293b;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    }
+    .card-shadow {
+      box-shadow: 0 2px 8px rgba(32, 159, 189, 0.08), 0 1px 2px rgba(15, 23, 42, 0.05);
+    }
+    .ribbon-btn {
+      transition: transform 120ms ease, filter 120ms ease;
+    }
+    .ribbon-btn:hover {
+      transform: translateY(-1px);
+      filter: brightness(0.97);
+    }
+    .pc-card {
+      transition: border-color 120ms ease, box-shadow 120ms ease, transform 120ms ease;
+    }
+    .pc-card:hover {
+      box-shadow: 0 5px 16px rgba(32, 159, 189, 0.14);
+    }
+    .pc-selected {
+      border-color: #209fbd !important;
+      box-shadow: 0 0 0 2.5px rgba(32, 159, 189, 0.28) !important;
+    }
+    .pc-dragging {
+      opacity: 0.45;
+      border-style: dashed !important;
+      border-color: #209fbd !important;
+    }
+    .pc-drag-over {
+      box-shadow: 0 0 0 3px rgba(255, 212, 103, 0.95) !important;
+      border-color: #fdb666 !important;
+      transform: scale(1.015);
+    }
+  </style>
+</head>
+<body class="min-h-screen antialiased m-0 p-0">
+  <div class="max-w-[1600px] mx-auto p-2.5 sm:p-3 space-y-2.5">
+
+    <!-- 1. COMPACT SIGNATURE TEAL HEADER + INLINE 5 KPI PILLS (Saves ~130px vertical space for monitoring!) -->
+    <header class="bg-[#209fbd] rounded-xl px-3.5 py-2.5 card-shadow flex flex-wrap items-center justify-between gap-2.5">
+      <div class="flex items-center gap-2.5 min-w-0">
+        <div class="w-8 h-8 rounded-lg bg-[#ffffff] text-[#209fbd] flex items-center justify-center font-extrabold text-xs shrink-0">
+          QL
+        </div>
+        <div class="min-w-0">
+          <div class="flex items-center gap-2">
+            <h1 class="text-sm font-bold text-[#ffffff] truncate">QUẢN LÍ PHÒNG MÁY AI</h1>
+            <span id="exam-pill" class="text-xs font-semibold px-2 py-0.5 rounded-full bg-[#ffffff]/20 text-[#ffffff] whitespace-nowrap">
+              Giảng dạy thường
+            </span>
+          </div>
+          <div class="text-xs text-[#ffffff]/85 truncate">Phòng Tin 01 · Lớp 7A · LAN 192.168.1.100</div>
+        </div>
+      </div>
+
+      <!-- 5 Crisp White Compact KPI Chips (Direct reference to Dashboard 5-color palette) -->
+      <div class="flex flex-wrap items-center gap-1.5 text-xs">
+        <div class="bg-[#ffffff] rounded-lg px-2.5 py-1 flex items-center gap-1.5 card-shadow">
+          <span class="w-2 h-2 rounded-full bg-[#209fbd]"></span>
+          <span class="text-[#64748b]">Online</span>
+          <strong id="kpi-online" class="text-[#1e293b]">11/12</strong>
+        </div>
+        <button onclick="quickFilter('hand')" class="bg-[#ffffff] hover:bg-[#ffd467]/30 rounded-lg px-2.5 py-1 flex items-center gap-1.5 card-shadow cursor-pointer">
+          <span class="w-2 h-2 rounded-full bg-[#ffd467]"></span>
+          <span class="text-[#64748b]">Giơ tay</span>
+          <strong id="kpi-hand" class="px-1.5 rounded bg-[#ffd467] text-[#1e293b]">2</strong>
+        </button>
+        <button onclick="quickFilter('alert')" class="bg-[#ffffff] hover:bg-[#fdb666]/30 rounded-lg px-2.5 py-1 flex items-center gap-1.5 card-shadow cursor-pointer">
+          <span class="w-2 h-2 rounded-full bg-[#fdb666]"></span>
+          <span class="text-[#64748b]">Cảnh báo</span>
+          <strong id="kpi-alert" class="px-1.5 rounded bg-[#fdb666] text-[#1e293b]">1</strong>
+        </button>
+        <div class="bg-[#ffffff] rounded-lg px-2.5 py-1 flex items-center gap-1.5 card-shadow">
+          <span class="text-[#64748b]">Khóa</span>
+          <strong id="kpi-locked" class="text-[#1e293b]">1</strong>
+          <span id="kpi-usb-badge" class="px-1.5 rounded bg-[#a6d9e5] text-[#0f4c5c] font-semibold">USB Mở</span>
+        </div>
+        <div class="bg-[#ffffff] rounded-lg px-2.5 py-1 flex items-center gap-1.5 card-shadow">
+          <span class="text-[#64748b]">Bài nộp</span>
+          <strong id="kpi-submitted" class="text-[#209fbd]">8/11</strong>
+        </div>
+      </div>
+
+      <!-- Layout Focus Controls -->
+      <div class="flex items-center gap-1.5 text-xs">
+        <button id="btn-focus" onclick="toggleFocusMode()" class="px-2.5 py-1.5 rounded-lg bg-[#ffffff] text-[#136c82] font-bold cursor-pointer whitespace-nowrap" title="Thu gọn thanh bên để mở rộng tối đa lưới giám sát">
+          👁️ Tập trung giám sát
+        </button>
+        <button id="btn-toggle-left" onclick="toggleLeftSidebar()" class="px-2 py-1.5 rounded-lg bg-[#ffffff]/20 hover:bg-[#ffffff]/30 text-[#ffffff] font-semibold cursor-pointer" title="Ẩn/Hiện menu trái">
+          ☰
+        </button>
+        <button id="btn-toggle-right" onclick="toggleRightDrawer()" class="px-2.5 py-1.5 rounded-lg bg-[#ffffff]/20 hover:bg-[#ffffff]/30 text-[#ffffff] font-semibold cursor-pointer whitespace-nowrap" title="Mở/Đóng bảng chi tiết &amp; nhật ký">
+          ◨ Chi tiết
+        </button>
+      </div>
+    </header>
+
+    <!-- 2. STICKY NETSUPPORT SCHOOL ACTION RIBBON (Always reachable when scrolling 30–40 PCs) -->
+    <div class="sticky top-2 z-30 bg-[#ffffff] rounded-xl border border-[#d9ebf0] card-shadow px-3 py-2 flex flex-wrap items-center gap-1.5">
+      <button onclick="applyAction('lock')" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#fdb666] text-[#1e293b] font-semibold text-xs cursor-pointer">
+        🔒 Khóa
+      </button>
+      <button onclick="applyAction('unlock')" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#a6d9e5]/60 text-[#0f4c5c] font-semibold text-xs cursor-pointer">
+        🔓 Mở khóa
+      </button>
+      <button onclick="applyAction('blank')" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#f3f7f9] border border-[#d9ebf0] text-[#1e293b] font-semibold text-xs cursor-pointer">
+        🖥️ Che màn
+      </button>
+      <div class="h-5 w-px bg-[#e2eef1] hidden sm:block"></div>
+      <button onclick="applyAction('broadcast_teacher')" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#209fbd] text-[#ffffff] font-semibold text-xs cursor-pointer">
+        📡 Chiếu GV
+      </button>
+      <button onclick="applyAction('exhibit_student')" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#a6d9e5] text-[#0f4c5c] font-semibold text-xs cursor-pointer">
+        ⭐ Chiếu bài bạn
+      </button>
+      <div class="h-5 w-px bg-[#e2eef1] hidden sm:block"></div>
+      <button id="btn-exam" onclick="toggleExamMode()" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#ffd467] text-[#1e293b] font-semibold text-xs cursor-pointer">
+        ⏱️ Chế độ Thi
+      </button>
+      <button id="btn-usb" onclick="toggleUsbLock()" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#f3f7f9] border border-[#d9ebf0] text-[#1e293b] font-semibold text-xs cursor-pointer">
+        🔌 USB: Mở
+      </button>
+      <button onclick="closeAllAppsFleet()" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#fdb666] text-[#1e293b] font-bold text-xs cursor-pointer" title="Tắt toàn bộ ứng dụng học sinh đang mở trên TẤT CẢ các máy (giữ nguyên Windows &amp; MayTram)">
+        ⛔ Tắt hết App (Cả phòng)
+      </button>
+      <button onclick="openLaunchFleetModal()" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#209fbd] text-[#ffffff] font-bold text-xs cursor-pointer" title="Mở đồng loạt 1 ứng dụng bất kỳ trên TẤT CẢ các máy học sinh">
+        🚀 Mở 1 App (Cả phòng)
+      </button>
+      <button onclick="applyAction('clear_desktop')" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#a6d9e5]/45 border border-[#a6d9e5] text-[#0f4c5c] font-semibold text-xs cursor-pointer">
+        🧹 Clear Desktop
+      </button>
+      <button onclick="applyAction('send_file')" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#f3f7f9] border border-[#d9ebf0] text-[#1e293b] font-semibold text-xs cursor-pointer">
+        📤 Gửi bài
+      </button>
+      <button onclick="applyAction('collect')" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#f3f7f9] border border-[#d9ebf0] text-[#1e293b] font-semibold text-xs cursor-pointer">
+        📥 Thu bài
+      </button>
+      <div class="h-5 w-px bg-[#e2eef1] hidden sm:block"></div>
+      <button onclick="applyAction('wol_on')" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#209fbd]/15 border border-[#209fbd]/45 text-[#136c82] font-bold text-xs cursor-pointer" title="Gửi gói Magic Packet bật các máy đang tắt">
+        ⚡ Bật máy (WOL)
+      </button>
+      <button onclick="applyAction('power_off')" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#fdb666]/85 text-[#1e293b] font-bold text-xs cursor-pointer" title="Tắt máy học sinh từ xa (cảnh báo 10s)">
+        ⏻ Tắt máy
+      </button>
+      <button onclick="applyAction('game3d')" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#209fbd]/15 border border-[#209fbd]/40 text-[#136c82] font-semibold text-xs cursor-pointer">
+        🎮 Game 3D
+      </button>
+
+      <div class="ml-auto flex flex-wrap items-center gap-1.5">
+        <button id="btn-edit-layout" onclick="toggleEditLayout()" class="ribbon-btn px-2.5 py-1.5 rounded-lg border border-[#209fbd] bg-[#ffffff] text-[#209fbd] font-bold text-xs cursor-pointer">
+          ✏️ Sắp xếp dãy &amp; số máy
+        </button>
+        <button onclick="toggleSelectAll()" id="btn-select-all" class="px-2.5 py-1.5 rounded-lg bg-[#f3f7f9] border border-[#cde3e9] text-[#1e293b] font-semibold text-xs cursor-pointer">
+          Chọn tất cả (0)
+        </button>
+      </div>
+    </div>
+
+    <!-- 3. MONITOR-FIRST FLEX WORKSPACE (Grid gets 82%–100% width by default!) -->
+    <div class="flex flex-col lg:flex-row gap-2.5 items-start">
+
+      <!-- LEFT COMPACT SIDEBAR (Collapsible) -->
+      <aside id="left-sidebar" class="w-full lg:w-52 shrink-0 bg-[#ffffff] rounded-xl border border-[#d9ebf0] card-shadow p-2.5 space-y-3">
+        <div>
+          <div class="text-xs font-bold uppercase tracking-wider text-[#64748b] px-2 mb-1.5">Chức năng</div>
+          <nav class="space-y-1">
+            <button data-tab="monitor" onclick="switchTab('monitor')" class="nav-item w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-[#209fbd] text-[#ffffff] cursor-pointer">
+              Giám sát phòng máy
+            </button>
+            <button data-tab="present" onclick="switchTab('present')" class="nav-item w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-medium text-[#334155] hover:bg-[#a6d9e5]/35 cursor-pointer">
+              Trình chiếu &amp; Camera
+            </button>
+            <button data-tab="policy" onclick="switchTab('policy')" class="nav-item w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-medium text-[#334155] hover:bg-[#a6d9e5]/35 cursor-pointer">
+              Web, Ứng dụng &amp; USB
+            </button>
+            <button data-tab="exam" onclick="switchTab('exam')" class="nav-item w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-medium text-[#334155] hover:bg-[#a6d9e5]/35 cursor-pointer">
+              Kiểm tra &amp; Thu bài
+            </button>
+            <button data-tab="ai_game" onclick="switchTab('ai_game')" class="nav-item w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-medium text-[#334155] hover:bg-[#a6d9e5]/35 cursor-pointer">
+              Trắc nghiệm AI &amp; Game 3D
+            </button>
+            <button data-tab="reports" onclick="switchTab('reports')" class="nav-item w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-medium text-[#334155] hover:bg-[#a6d9e5]/35 cursor-pointer">
+              Sổ điểm &amp; Báo cáo
+            </button>
+          </nav>
+        </div>
+
+        <hr class="border-[#e2eef1]" />
+
+        <!-- Dynamic Filter Panel (Auto-syncs with user's custom rows!) -->
+        <div class="space-y-2.5 text-xs">
+          <div class="font-bold text-[#1e293b]">Bộ lọc giám sát</div>
+          <div class="space-y-1">
+            <label class="flex items-center gap-2 cursor-pointer">
+              <input type="checkbox" class="status-filter accent-[#209fbd]" value="online" onchange="renderGrid()" />
+              <span>Bình thường</span>
+            </label>
+            <label class="flex items-center gap-2 cursor-pointer">
+              <input type="checkbox" class="status-filter accent-[#209fbd]" value="hand" onchange="renderGrid()" />
+              <span>Đang giơ tay</span>
+            </label>
+            <label class="flex items-center gap-2 cursor-pointer">
+              <input type="checkbox" class="status-filter accent-[#209fbd]" value="alert" onchange="renderGrid()" />
+              <span>Cảnh báo Web/App</span>
+            </label>
+            <label class="flex items-center gap-2 cursor-pointer">
+              <input type="checkbox" class="status-filter accent-[#209fbd]" value="locked" onchange="renderGrid()" />
+              <span>Đang khóa / Che</span>
+            </label>
+          </div>
+
+          <div class="space-y-1">
+            <label class="block font-semibold text-[#64748b]" for="row-select">Lọc theo dãy</label>
+            <select id="row-select" onchange="renderGrid()" class="w-full rounded-lg border border-[#cde3e9] bg-[#f8fbfc] px-2 py-1.5 text-xs text-[#1e293b]"></select>
+          </div>
+
+          <button onclick="clearFilters()" class="w-full py-1.5 rounded-lg bg-[#a6d9e5]/50 hover:bg-[#a6d9e5]/80 text-[#0f4c5c] font-semibold text-xs cursor-pointer">
+            Xóa bộ lọc
+          </button>
+        </div>
+      </aside>
+
+      <!-- MAIN MONITORING AREA (Expands to full remaining width!) -->
+      <main class="flex-1 min-w-0 space-y-2.5 w-full">
+
+        <!-- USER-CUSTOMIZABLE ROW & NUMBERING EDITOR (Appears when toggling "Sắp xếp dãy & số máy") -->
+        <section id="layout-editor" class="hidden bg-[#ffffff] rounded-xl border-2 border-[#209fbd] card-shadow p-3 space-y-3 text-xs">
+          <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#e8f2f5]">
+            <div class="flex items-center gap-2">
+              <span class="px-2 py-0.5 rounded bg-[#209fbd] text-[#ffffff] font-bold">Chế độ chỉnh sơ đồ</span>
+              <span class="text-[#334155] font-medium">Kéo-thả trực tiếp thẻ máy để đổi thứ tự, hoặc sửa tên/số máy &amp; dãy ngay trên từng thẻ.</span>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <button onclick="saveLayoutToStorage(true)" class="px-2.5 py-1 rounded-lg bg-[#209fbd] text-[#ffffff] font-bold cursor-pointer">💾 Lưu sơ đồ</button>
+              <button onclick="resetDefaultLayout()" class="px-2.5 py-1 rounded-lg bg-[#f3f7f9] border border-[#cde3e9] text-[#334155] font-semibold cursor-pointer">↺ Mặc định</button>
+              <button onclick="toggleEditLayout()" class="px-2.5 py-1 rounded-lg bg-[#ffd467] text-[#1e293b] font-bold cursor-pointer">✔ Xong</button>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <!-- Custom Rows Manager -->
+            <div class="p-2.5 rounded-lg bg-[#f8fbfc] border border-[#d9ebf0] space-y-2">
+              <div class="font-bold text-[#136c82]">1. Tự điều chỉnh Dãy máy (Thêm / Đổi tên / Xóa)</div>
+              <div id="rows-manager-list" class="flex flex-wrap gap-1.5"></div>
+              <div class="flex items-center gap-1.5 pt-1">
+                <input id="new-row-name" type="text" placeholder="VD: Dãy 3, Dãy Cửa sổ..." class="flex-1 rounded-lg border border-[#cde3e9] bg-[#ffffff] px-2.5 py-1 text-xs" />
+                <button onclick="addCustomRow()" class="px-2.5 py-1 rounded-lg bg-[#209fbd] text-[#ffffff] font-semibold cursor-pointer whitespace-nowrap">➕ Thêm dãy</button>
+              </div>
+            </div>
+
+            <!-- Auto-Renumber & Add Station -->
+            <div class="p-2.5 rounded-lg bg-[#f8fbfc] border border-[#d9ebf0] space-y-2">
+              <div class="font-bold text-[#136c82]">2. Tự đánh số thứ tự hàng loạt &amp; Thêm máy</div>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <label class="flex items-center gap-1">Tiền tố:
+                  <input id="renumber-prefix" type="text" value="MÁY " class="w-16 rounded border border-[#cde3e9] bg-[#ffffff] px-1.5 py-1 text-xs font-mono" />
+                </label>
+                <label class="flex items-center gap-1">Bắt đầu:
+                  <input id="renumber-start" type="number" value="1" min="1" class="w-14 rounded border border-[#cde3e9] bg-[#ffffff] px-1.5 py-1 text-xs font-mono" />
+                </label>
+                <button onclick="autoRenumberStations()" class="px-2.5 py-1 rounded-lg bg-[#a6d9e5] text-[#0f4c5c] font-bold cursor-pointer">🔢 Đánh số lại</button>
+                <button onclick="addNewStation()" class="px-2.5 py-1 rounded-lg bg-[#ffd467] text-[#1e293b] font-bold cursor-pointer">➕ Thêm máy</button>
+              </div>
+              <div class="text-[#64748b]">Mẹo: Dùng kéo-thả hoặc nút <strong>◀ ▶</strong> trên thẻ để xếp đúng vị trí ngồi thật, rồi bấm <strong>Đánh số lại</strong>.</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- MONITOR GRID PANEL -->
+        <section id="tab-monitor" class="bg-[#ffffff] rounded-xl border border-[#d9ebf0] card-shadow p-3 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#e8f2f5] text-xs">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="font-bold text-[#1e293b]">Lưới màn hình trực tiếp</span>
+              <span id="grid-count" class="px-2 py-0.5 rounded-full bg-[#a6d9e5]/45 text-[#136c82] font-semibold">12 máy</span>
+              <div class="inline-flex rounded-lg border border-[#cde3e9] overflow-hidden">
+                <button id="mode-grouped" onclick="setViewMode('grouped')" class="px-2.5 py-1 bg-[#209fbd] text-[#ffffff] font-semibold cursor-pointer">Theo từng dãy</button>
+                <button id="mode-flat" onclick="setViewMode('flat')" class="px-2.5 py-1 bg-[#ffffff] text-[#334155] font-medium cursor-pointer">Lưới liền mạch</button>
+              </div>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2.5 text-[#64748b]">
+              <label class="flex items-center gap-1.5">
+                <span>Số cột:</span>
+                <select id="col-count" onchange="renderGrid()" class="rounded-md border border-[#cde3e9] bg-[#f8fbfc] px-1.5 py-0.5 text-xs text-[#1e293b] font-semibold">
+                  <option value="3">3 cột (Rất rõ)</option>
+                  <option value="4" selected>4 cột (Tối ưu)</option>
+                  <option value="5">5 cột (Nhiều máy)</option>
+                  <option value="6">6 cột (30–40 máy)</option>
+                </select>
+              </label>
+              <span class="hidden sm:inline text-[#209fbd] font-medium">Nhấp đúp màn hình để phóng to HD</span>
+            </div>
+          </div>
+
+          <!-- Workstation Grid Container (Supports grouped-by-row OR flat grid) -->
+          <div id="pc-grid-root" class="space-y-3"></div>
+        </section>
+
+        <!-- SECONDARY TAB PANEL -->
+        <section id="tab-secondary" class="hidden bg-[#ffffff] rounded-xl border border-[#d9ebf0] card-shadow p-4 space-y-3"></section>
+      </main>
+
+      <!-- RIGHT CONTEXTUAL INSPECTOR DRAWER (Hidden by default to maximize monitoring space; 1 click to open!) -->
+      <aside id="right-drawer" class="hidden w-full lg:w-72 shrink-0 space-y-2.5">
+        <div class="bg-[#ffffff] rounded-xl border border-[#d9ebf0] card-shadow p-3 space-y-2.5">
+          <div class="flex items-center justify-between border-b border-[#e8f2f5] pb-2">
+            <h3 class="text-xs font-bold uppercase tracking-wider text-[#209fbd]">Chi tiết máy trạm</h3>
+            <div class="flex items-center gap-1.5">
+              <span id="insp-id" class="text-xs font-bold px-2 py-0.5 rounded bg-[#a6d9e5]/55 text-[#0f4c5c]">MÁY 03</span>
+              <button onclick="toggleRightDrawer()" class="text-xs text-[#64748b] hover:text-[#1e293b] px-1 cursor-pointer">✕</button>
+            </div>
+          </div>
+
+          <div id="insp-screen" class="rounded-lg border border-[#d9ebf0] p-2.5 bg-[#f8fbfc] space-y-2"></div>
+
+          <div class="grid grid-cols-2 gap-1.5 text-xs">
+            <button onclick="openRemoteModal(inspectedId)" class="col-span-2 py-1.5 px-2 rounded-lg bg-[#209fbd] text-[#ffffff] font-bold cursor-pointer">
+              🔍 Xem &amp; Điều khiển HD
+            </button>
+            <button onclick="inspectorAction('exhibit')" class="py-1.5 px-2 rounded-lg bg-[#a6d9e5] text-[#0f4c5c] font-semibold cursor-pointer">
+              Chiếu bài bạn
+            </button>
+            <button onclick="inspectorAction('lock_toggle')" class="py-1.5 px-2 rounded-lg bg-[#fdb666] text-[#1e293b] font-semibold cursor-pointer">
+              Khóa / Mở máy
+            </button>
+            <button onclick="inspectorAction('lower_hand')" class="py-1.5 px-2 rounded-lg bg-[#ffd467] text-[#1e293b] font-semibold cursor-pointer">
+              Đã hỗ trợ tay
+            </button>
+            <button onclick="inspectorAction('chat')" class="py-1.5 px-2 rounded-lg bg-[#f3f7f9] border border-[#cde3e9] text-[#1e293b] font-semibold cursor-pointer">
+              Gửi tin nhắn
+            </button>
+          </div>
+        </div>
+
+        <div class="bg-[#ffffff] rounded-xl border border-[#d9ebf0] card-shadow p-3 space-y-2">
+          <div class="flex items-center justify-between border-b border-[#e8f2f5] pb-1.5">
+            <h3 class="text-xs font-bold uppercase tracking-wider text-[#1e293b]">Nhật ký lớp học</h3>
+            <span class="text-xs px-2 py-0.5 rounded-full bg-[#209fbd]/15 text-[#209fbd] font-semibold">Live</span>
+          </div>
+          <ul id="event-log" class="space-y-1.5 text-xs max-h-56 overflow-y-auto pr-1"></ul>
+        </div>
+      </aside>
+    </div>
+
+    <!-- 4. COMPACT BOTTOM STATUS BAR + 5-COLOR PALETTE SWATCHES -->
+    <footer class="bg-[#ffffff] rounded-xl border border-[#d9ebf0] card-shadow px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-[#64748b]">
+      <div id="status-toast" class="font-semibold text-[#209fbd]">Sẵn sàng giám sát — Bấm "✏️ Sắp xếp dãy &amp; số máy" để tùy chỉnh sơ đồ phòng máy</div>
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="hidden sm:inline">Hệ màu Dashboard:</span>
+        <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full border border-slate-300 bg-[#ffffff]"></span>#ffffff</span>
+        <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-[#a6d9e5]"></span>#a6d9e5</span>
+        <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-[#209fbd]"></span>#209fbd</span>
+        <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-[#ffd467]"></span>#ffd467</span>
+        <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-[#fdb666]"></span>#fdb666</span>
+      </div>
+    </footer>
+  </div>
+
+  <!-- REMOTE LIVE VIEW & CONTROL MODAL (HD Stream) -->
+  <div id="remote-modal" class="hidden fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-3 sm:p-6">
+    <div class="bg-[#ffffff] rounded-2xl border border-[#cde3e9] card-shadow w-full max-w-4xl overflow-hidden">
+      <div class="bg-[#209fbd] text-[#ffffff] px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-2.5">
+          <span class="px-2 py-0.5 rounded bg-[#ffffff] text-[#209fbd] font-bold text-xs" id="rm-id">MÁY 03</span>
+          <div>
+            <div class="text-sm font-bold" id="rm-title">Lê Ngọc Diệp — Màn hình trực tiếp</div>
+            <div class="text-xs text-[#ffffff]/85" id="rm-sub">Đang mở...</div>
+          </div>
+        </div>
+        <div class="flex items-center gap-2 text-xs">
+          <button id="rm-ctrl-btn" onclick="toggleRemoteControl()" class="px-3 py-1.5 rounded-lg bg-[#ffd467] text-[#1e293b] font-bold cursor-pointer">
+            🖱️ Chỉ xem (Bấm để Điều khiển)
+          </button>
+          <button onclick="closeRemoteModal()" class="px-3 py-1.5 rounded-lg bg-[#ffffff]/20 hover:bg-[#ffffff]/30 text-[#ffffff] font-bold cursor-pointer">
+            ✕ Đóng
+          </button>
+        </div>
+      </div>
+      <div class="p-4 bg-[#f3f7f9] space-y-3">
+        <div id="rm-viewport" class="rounded-xl overflow-hidden border-2 border-[#209fbd]/35 bg-[#ffffff] card-shadow"></div>
+        <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div id="rm-apps" class="flex flex-wrap items-center gap-1.5"></div>
+          <div class="flex items-center gap-2">
+            <button onclick="inspectorAction('exhibit'); closeRemoteModal();" class="px-3 py-1.5 rounded-lg bg-[#209fbd] text-[#ffffff] font-semibold cursor-pointer">⭐ Chiếu bài bạn</button>
+            <button onclick="addLog('info', 'Đã chụp lưu ảnh màn hình ' + inspectedId); closeRemoteModal();" class="px-3 py-1.5 rounded-lg bg-[#a6d9e5] text-[#0f4c5c] font-semibold cursor-pointer">📸 Chụp ảnh</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- LAUNCH 1 APP ACROSS ALL STUDENT PCs MODAL -->
+  <div id="launch-fleet-modal" class="hidden fixed inset-0 z-50 bg-slate-900/55 flex items-center justify-center p-3">
+    <div class="bg-[#ffffff] rounded-2xl border border-[#cde3e9] card-shadow w-full max-w-lg overflow-hidden text-xs">
+      <div class="bg-[#209fbd] text-[#ffffff] px-4 py-3 flex items-center justify-between">
+        <div>
+          <div class="text-sm font-bold">🚀 Mở 1 Ứng dụng trên TẤT CẢ Máy Học Sinh</div>
+          <div class="text-xs text-[#ffffff]/85">Phát lệnh mở đồng loạt tới toàn bộ máy trạm đang trực tuyến</div>
+        </div>
+        <button onclick="closeLaunchFleetModal()" class="px-2.5 py-1 rounded-lg bg-[#ffffff]/20 hover:bg-[#ffffff]/30 font-bold cursor-pointer">✕</button>
+      </div>
+      <div class="p-4 space-y-3">
+        <div class="font-bold text-[#136c82]">Chọn nhanh phần mềm dạy học (1 chạm):</div>
+        <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
+          <button onclick="launchOneAppFleet('word', 'Microsoft Word', 'word', 'WINWORD.EXE')" class="p-2.5 rounded-xl border border-[#d9ebf0] hover:border-[#209fbd] bg-[#f8fbfc] font-bold text-[#1e293b] cursor-pointer text-left">📘 Word</button>
+          <button onclick="launchOneAppFleet('excel', 'Microsoft Excel', 'excel', 'EXCEL.EXE')" class="p-2.5 rounded-xl border border-[#d9ebf0] hover:border-[#209fbd] bg-[#f8fbfc] font-bold text-[#1e293b] cursor-pointer text-left">📗 Excel</button>
+          <button onclick="launchOneAppFleet('ppt', 'PowerPoint', 'ppt', 'POWERPNT.EXE')" class="p-2.5 rounded-xl border border-[#d9ebf0] hover:border-[#209fbd] bg-[#f8fbfc] font-bold text-[#1e293b] cursor-pointer text-left">📙 PowerPoint</button>
+          <button onclick="launchOneAppFleet('python', 'Python IDLE', 'python', 'pythonw.exe')" class="p-2.5 rounded-xl border border-[#d9ebf0] hover:border-[#209fbd] bg-[#f8fbfc] font-bold text-[#1e293b] cursor-pointer text-left">🐍 Python IDLE</button>
+          <button onclick="launchOneAppFleet('scratch', 'Scratch 3', 'scratch', 'Scratch 3.exe')" class="p-2.5 rounded-xl border border-[#d9ebf0] hover:border-[#209fbd] bg-[#f8fbfc] font-bold text-[#1e293b] cursor-pointer text-left">🐱 Scratch 3</button>
+          <button onclick="launchOneAppFleet('paint', 'Paint / Notepad', 'word', 'mspaint.exe')" class="p-2.5 rounded-xl border border-[#d9ebf0] hover:border-[#209fbd] bg-[#f8fbfc] font-bold text-[#1e293b] cursor-pointer text-left">🎨 Paint</button>
+        </div>
+
+        <hr class="border-[#e2eef1]" />
+
+        <div class="space-y-2">
+          <label class="block font-bold text-[#136c82]" for="custom-app-input">Hoặc nhập tên phần mềm / đường dẫn .EXE / địa chỉ bài học:</label>
+          <div class="flex gap-2">
+            <input id="custom-app-input" type="text" placeholder="VD: C:\Program Files\Pascal\fpc.exe hoặc https://olm.vn" class="flex-1 rounded-lg border border-[#cde3e9] bg-[#f8fbfc] px-3 py-2 text-xs text-[#1e293b]" />
+            <button onclick="launchCustomAppFleet()" class="px-3.5 py-2 rounded-lg bg-[#209fbd] text-[#ffffff] font-bold cursor-pointer whitespace-nowrap">Phát cả phòng</button>
+          </div>
+          <label class="inline-flex items-center gap-2 text-[#475569] cursor-pointer">
+            <input id="launch-maximize" type="checkbox" checked class="accent-[#209fbd]" />
+            <span>Mở phóng to toàn cửa sổ (Maximize)</span>
+          </label>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const STORAGE_KEY = "qlpm_vnext_custom_layout_v1";
+
+    const DEFAULT_ROWS = ["Dãy 1", "Dãy 2"];
+    const DEFAULT_STATIONS = [
+      { uid: "s1", id: "MÁY 01", row: "Dãy 1", student: "Nguyễn Minh Anh", appType: "python", appName: "Python IDLE", app: "Python IDLE — bai1.py", runningApps: ["pythonw.exe (bai1.py)", "explorer.exe"], cpu: 18, ram: 42, status: "online", hand: false, alert: false, locked: false, blank: false, submitted: true, mode: "normal", examSet: "Đề Lẻ" },
+      { uid: "s2", id: "MÁY 02", row: "Dãy 1", student: "Trần Quốc Bảo", appType: "word", appName: "Word", app: "Word — BaoCao.docx", runningApps: ["WINWORD.EXE (BaoCao.docx)", "UnikeyNT.exe"], cpu: 24, ram: 51, status: "online", hand: false, alert: false, locked: false, blank: false, submitted: true, mode: "normal", examSet: "Đề Chẵn" },
+      { uid: "s3", id: "MÁY 03", row: "Dãy 1", student: "Lê Ngọc Diệp", appType: "scratch", appName: "Scratch 3", app: "Scratch 3 — ThuatToan.sb3", runningApps: ["Scratch 3.exe (ThuatToan.sb3)", "notepad.exe"], cpu: 31, ram: 56, status: "hand", hand: true, alert: false, locked: false, blank: false, submitted: false, mode: "normal", examSet: "Đề Lẻ" },
+      { uid: "s4", id: "MÁY 04", row: "Dãy 1", student: "Phạm Gia Huy", appType: "excel", appName: "Excel", app: "Excel — BangDiem.xlsx", runningApps: ["EXCEL.EXE (BangDiem.xlsx)", "UnikeyNT.exe"], cpu: 15, ram: 39, status: "online", hand: false, alert: false, locked: false, blank: false, submitted: true, mode: "normal", examSet: "Đề Chẵn" },
+      { uid: "s5", id: "MÁY 05", row: "Dãy 1", student: "Võ Tuấn Kiệt", appType: "chrome_blocked", appName: "Chrome", app: "Chrome — [Chặn YouTube]", runningApps: ["chrome.exe (youtube.com — CHẶN)", "WINWORD.EXE"], cpu: 46, ram: 68, status: "alert", hand: false, alert: true, locked: false, blank: false, submitted: false, mode: "normal", examSet: "Đề Lẻ" },
+      { uid: "s6", id: "MÁY 06", row: "Dãy 1", student: "Đặng Thu Hà", appType: "ppt", appName: "PowerPoint", app: "PowerPoint — AnToanMang.pptx", runningApps: ["POWERPNT.EXE (AnToanMang.pptx)"], cpu: 22, ram: 48, status: "online", hand: false, alert: false, locked: false, blank: false, submitted: true, mode: "normal", examSet: "Đề Chẵn" },
+      { uid: "s7", id: "MÁY 07", row: "Dãy 2", student: "Bùi Đức Long", appType: "word", appName: "Đang khóa", app: "Đã khóa màn hình bởi GV", runningApps: ["MayTram.exe (Đang khóa)"], cpu: 9, ram: 33, status: "locked", hand: false, alert: false, locked: true, blank: false, submitted: true, mode: "normal", examSet: "Đề Lẻ" },
+      { uid: "s8", id: "MÁY 08", row: "Dãy 2", student: "Hoàng Thảo My", appType: "python", appName: "Python IDLE", app: "Python IDLE — vonglap.py", runningApps: ["pythonw.exe (vonglap.py)", "chrome.exe (SGK)"], cpu: 19, ram: 44, status: "online", hand: false, alert: false, locked: false, blank: false, submitted: true, mode: "normal", examSet: "Đề Chẵn" },
+      { uid: "s9", id: "MÁY 09", row: "Dãy 2", student: "Ngô Khánh Nam", appType: "word", appName: "Word", app: "Word — ThucHanh8.docx", runningApps: ["WINWORD.EXE (ThucHanh8.docx)"], cpu: 27, ram: 49, status: "hand", hand: true, alert: false, locked: false, blank: false, submitted: false, mode: "normal", examSet: "Đề Lẻ" },
+      { uid: "s10", id: "MÁY 10", row: "Dãy 2", student: "Đỗ Phương Nhi", appType: "excel", appName: "Excel", app: "Excel — HamIF.xlsx", runningApps: ["EXCEL.EXE (HamIF.xlsx)"], cpu: 14, ram: 37, status: "online", hand: false, alert: false, locked: false, blank: false, submitted: true, mode: "normal", examSet: "Đề Chẵn" },
+      { uid: "s11", id: "MÁY 11", row: "Dãy 2", student: "Phan Anh Quân", appType: "scratch", appName: "Scratch 3", app: "Scratch 3 — GameTin7.sb3", runningApps: ["Scratch 3.exe (GameTin7.sb3)"], cpu: 35, ram: 58, status: "online", hand: false, alert: false, locked: false, blank: false, submitted: true, mode: "normal", examSet: "Đề Lẻ" },
+      { uid: "s12", id: "MÁY 12", row: "Dãy 2", student: "(Chưa đăng nhập)", appType: "offline", appName: "Ngoại tuyến", app: "Ngoại tuyến", runningApps: [], cpu: 0, ram: 0, status: "offline", hand: false, alert: false, locked: false, blank: false, submitted: false, mode: "normal", examSet: "Đề Chẵn" }
+    ];
+
+    let rows = [...DEFAULT_ROWS];
+    let stations = JSON.parse(JSON.stringify(DEFAULT_STATIONS));
+
+    function loadLayoutFromStorage() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (!raw) return;
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed.rows) && parsed.rows.length) rows = parsed.rows;
+        if (Array.isArray(parsed.stations) && parsed.stations.length) stations = parsed.stations;
+      } catch (e) {}
+    }
+
+    function saveLayoutToStorage(notify = false) {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ rows, stations }));
+        if (notify) addLog("info", `Đã lưu sơ đồ phòng máy (${rows.length} dãy, ${stations.length} máy)`);
+      } catch (e) {}
+    }
+
+    function resetDefaultLayout() {
+      rows = [...DEFAULT_ROWS];
+      stations = JSON.parse(JSON.stringify(DEFAULT_STATIONS));
+      localStorage.removeItem(STORAGE_KEY);
+      syncRowControls();
+      renderGrid();
+      addLog("info", "Đã khôi phục sơ đồ phòng máy mặc định (2 dãy, 12 máy)");
+    }
+
+    loadLayoutFromStorage();
+
+    let selectedUids = new Set();
+    let inspectedUid = stations[2]?.uid || stations[0].uid;
+    let inspectedId = stations[2]?.id || stations[0].id;
+    let editLayoutMode = false;
+    let viewMode = "grouped"; // 'grouped' | 'flat'
+    let focusMode = false;
+    let examMode = false;
+    let examSeconds = 15 * 60;
+    let examInterval = null;
+    let usbLocked = false;
+    let broadcastMode = null;
+    let remoteControlActive = false;
+    let draggedUid = null;
+
+    const logs = [
+      { time: "08:32", type: "alert", text: "MÁY 05 tự đóng tab bị cấm (youtube.com)" },
+      { time: "08:31", type: "hand", text: "MÁY 09 (Ngô Khánh Nam) giơ tay cần hỗ trợ" },
+      { time: "08:29", type: "hand", text: "MÁY 03 (Lê Ngọc Diệp) giơ tay hỏi bài Scratch" },
+      { time: "08:25", type: "info", text: "Đã nhận 8/11 bài tập vào D:\\ThuBai\\Lop7A" }
+    ];
+
+    function addLog(type, text) {
+      const now = new Date();
+      const t = String(now.getHours()).padStart(2, "0") + ":" + String(now.getMinutes()).padStart(2, "0");
+      logs.unshift({ time: t, type, text });
+      document.getElementById("status-toast").textContent = text;
+      renderLogs();
+    }
+
+    function renderLogs() {
+      const el = document.getElementById("event-log");
+      if (!el) return;
+      el.innerHTML = logs.slice(0, 12).map(l => {
+        const dot = l.type === "alert" ? "bg-[#fdb666]" : l.type === "hand" ? "bg-[#ffd467]" : "bg-[#209fbd]";
+        return `<li class="flex items-start gap-2 p-1.5 rounded-lg bg-[#f8fbfc] border border-[#e8f2f5]">
+          <span class="w-2 h-2 rounded-full mt-1 shrink-0 ${dot}"></span>
+          <div class="min-w-0">
+            <span class="font-mono text-[#64748b] mr-1">${l.time}</span>
+            <span class="text-[#1e293b]">${l.text}</span>
+          </div>
+        </li>`;
+      }).join("");
+    }
+
+    // === LAYOUT FOCUS & DRAWERS ===
+    function toggleLeftSidebar() {
+      document.getElementById("left-sidebar").classList.toggle("hidden");
+    }
+
+    function toggleRightDrawer(forceOpen = null) {
+      const drawer = document.getElementById("right-drawer");
+      if (forceOpen === true) drawer.classList.remove("hidden");
+      else if (forceOpen === false) drawer.classList.add("hidden");
+      else drawer.classList.toggle("hidden");
+    }
+
+    function toggleFocusMode() {
+      focusMode = !focusMode;
+      const left = document.getElementById("left-sidebar");
+      const right = document.getElementById("right-drawer");
+      const btn = document.getElementById("btn-focus");
+      if (focusMode) {
+        left.classList.add("hidden");
+        right.classList.add("hidden");
+        btn.className = "px-2.5 py-1.5 rounded-lg bg-[#ffd467] text-[#1e293b] font-bold cursor-pointer whitespace-nowrap";
+        btn.textContent = "👁️ Thoát chế độ tập trung";
+        addLog("info", "Bật chế độ Tập trung giám sát — Mở rộng tối đa lưới màn hình học sinh");
+      } else {
+        left.classList.remove("hidden");
+        btn.className = "px-2.5 py-1.5 rounded-lg bg-[#ffffff] text-[#136c82] font-bold cursor-pointer whitespace-nowrap";
+        btn.textContent = "👁️ Tập trung giám sát";
+      }
+    }
+
+    function setViewMode(mode) {
+      viewMode = mode;
+      document.getElementById("mode-grouped").className = mode === "grouped"
+        ? "px-2.5 py-1 bg-[#209fbd] text-[#ffffff] font-semibold cursor-pointer"
+        : "px-2.5 py-1 bg-[#ffffff] text-[#334155] font-medium cursor-pointer";
+      document.getElementById("mode-flat").className = mode === "flat"
+        ? "px-2.5 py-1 bg-[#209fbd] text-[#ffffff] font-semibold cursor-pointer"
+        : "px-2.5 py-1 bg-[#ffffff] text-[#334155] font-medium cursor-pointer";
+      renderGrid();
+    }
+
+    // === CUSTOM ROWS & MACHINE NUMBERING ===
+    function toggleEditLayout() {
+      editLayoutMode = !editLayoutMode;
+      const ed = document.getElementById("layout-editor");
+      const btn = document.getElementById("btn-edit-layout");
+      if (editLayoutMode) {
+        ed.classList.remove("hidden");
+        btn.className = "ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#ffd467] text-[#1e293b] font-bold text-xs cursor-pointer";
+        btn.textContent = "✔ Đang chỉnh sơ đồ";
+      } else {
+        ed.classList.add("hidden");
+        btn.className = "ribbon-btn px-2.5 py-1.5 rounded-lg border border-[#209fbd] bg-[#ffffff] text-[#209fbd] font-bold text-xs cursor-pointer";
+        btn.textContent = "✏️ Sắp xếp dãy & số máy";
+        saveLayoutToStorage(false);
+      }
+      syncRowControls();
+      renderGrid();
+    }
+
+    function syncRowControls() {
+      // 1. Filter dropdown
+      const sel = document.getElementById("row-select");
+      const prev = sel.value || "all";
+      sel.innerHTML = `<option value="all">Tất cả (${rows.length} dãy)</option>` +
+        rows.map(r => `<option value="${r}">${r}</option>`).join("");
+      sel.value = rows.includes(prev) ? prev : "all";
+
+      // 2. Row manager chips
+      const list = document.getElementById("rows-manager-list");
+      list.innerHTML = rows.map((r, idx) => `
+        <div class="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#ffffff] border border-[#cde3e9]">
+          <input type="text" value="${r}" onchange="renameRow(${idx}, this.value)" class="w-20 text-xs font-semibold text-[#1e293b] bg-transparent focus:outline-none focus:border-b focus:border-[#209fbd]" />
+          ${rows.length > 1 ? `<button onclick="deleteRow(${idx})" title="Xóa dãy này" class="text-[#9a4a00] hover:text-red-600 font-bold cursor-pointer">✕</button>` : ``}
+        </div>
+      `).join("");
+    }
+
+    function addCustomRow() {
+      const inp = document.getElementById("new-row-name");
+      const name = inp.value.trim();
+      if (!name) return;
+      if (rows.includes(name)) {
+        addLog("alert", `Dãy "${name}" đã tồn tại`);
+        return;
+      }
+      rows.push(name);
+      inp.value = "";
+      syncRowControls();
+      saveLayoutToStorage(false);
+      renderGrid();
+      addLog("info", `Đã thêm dãy mới: ${name}`);
+    }
+
+    function renameRow(idx, newName) {
+      const clean = newName.trim();
+      const old = rows[idx];
+      if (!clean || clean === old || rows.includes(clean)) {
+        syncRowControls();
+        return;
+      }
+      rows[idx] = clean;
+      stations.forEach(s => { if (s.row === old) s.row = clean; });
+      syncRowControls();
+      saveLayoutToStorage(false);
+      renderGrid();
+      addLog("info", `Đã đổi tên "${old}" → "${clean}"`);
+    }
+
+    function deleteRow(idx) {
+      if (rows.length <= 1) return;
+      const removed = rows[idx];
+      rows.splice(idx, 1);
+      const fallback = rows[0];
+      stations.forEach(s => { if (s.row === removed) s.row = fallback; });
+      syncRowControls();
+      saveLayoutToStorage(false);
+      renderGrid();
+      addLog("info", `Đã xóa "${removed}" (chuyển các máy sang "${fallback}")`);
+    }
+
+    function updateStationLabel(uid, newId) {
+      const s = stations.find(x => x.uid === uid);
+      if (!s || !newId.trim()) return;
+      s.id = newId.trim();
+      if (inspectedUid === uid) inspectedId = s.id;
+      saveLayoutToStorage(false);
+      renderInspector();
+    }
+
+    function updateStationRow(uid, newRow) {
+      const s = stations.find(x => x.uid === uid);
+      if (!s) return;
+      s.row = newRow;
+      saveLayoutToStorage(false);
+      renderGrid();
+    }
+
+    function moveStation(uid, delta) {
+      const idx = stations.findIndex(x => x.uid === uid);
+      if (idx === -1) return;
+      const target = idx + delta;
+      if (target < 0 || target >= stations.length) return;
+      const [item] = stations.splice(idx, 1);
+      stations.splice(target, 0, item);
+      saveLayoutToStorage(false);
+      renderGrid();
+    }
+
+    function autoRenumberStations() {
+      const prefix = document.getElementById("renumber-prefix").value || "MÁY ";
+      let start = parseInt(document.getElementById("renumber-start").value, 10);
+      if (isNaN(start) || start < 1) start = 1;
+      // Order by row order when in grouped mode, or flat array order
+      const ordered = viewMode === "grouped"
+        ? rows.flatMap(r => stations.filter(s => s.row === r))
+        : stations;
+      ordered.forEach((s, i) => {
+        const num = start + i;
+        s.id = `${prefix}${String(num).padStart(2, "0")}`;
+        s.examSet = num % 2 === 1 ? "Đề Lẻ" : "Đề Chẵn";
+      });
+      saveLayoutToStorage(false);
+      renderGrid();
+      addLog("info", `Đã đánh số tự động lại ${ordered.length} máy (${prefix}${String(start).padStart(2, "0")}…)`);
+    }
+
+    function addNewStation() {
+      const num = stations.length + 1;
+      const targetRow = rows[rows.length - 1];
+      const newUid = "s_" + Date.now();
+      stations.push({
+        uid: newUid,
+        id: `MÁY ${String(num).padStart(2, "0")}`,
+        row: targetRow,
+        student: `Học sinh #${num}`,
+        appType: ["python", "word", "excel", "scratch", "ppt"][num % 5],
+        appName: ["Python IDLE", "Word", "Excel", "Scratch 3", "PowerPoint"][num % 5],
+        app: `Bài thực hành #${num}`,
+        runningApps: ["WINWORD.EXE"],
+        cpu: 16, ram: 41, status: "online",
+        hand: false, alert: false, locked: false, blank: false, submitted: false,
+        mode: "normal", examSet: num % 2 === 1 ? "Đề Lẻ" : "Đề Chẵn"
+      });
+      saveLayoutToStorage(false);
+      renderGrid();
+      addLog("info", `Đã thêm máy mới vào ${targetRow}`);
+    }
+
+    function removeStation(uid) {
+      if (stations.length <= 1) return;
+      const idx = stations.findIndex(x => x.uid === uid);
+      if (idx === -1) return;
+      const removed = stations[idx].id;
+      stations.splice(idx, 1);
+      selectedUids.delete(uid);
+      saveLayoutToStorage(false);
+      renderGrid();
+      addLog("info", `Đã xóa ${removed} khỏi sơ đồ`);
+    }
+
+    // === DRAG & DROP HANDLERS ===
+    function onDragStart(uid, ev) {
+      if (!editLayoutMode) { ev.preventDefault(); return; }
+      draggedUid = uid;
+      ev.dataTransfer.effectAllowed = "move";
+      ev.currentTarget.classList.add("pc-dragging");
+    }
+
+    function onDragEnd(ev) {
+      ev.currentTarget.classList.remove("pc-dragging");
+      document.querySelectorAll(".pc-drag-over").forEach(el => el.classList.remove("pc-drag-over"));
+      draggedUid = null;
+    }
+
+    function onDragOver(ev) {
+      if (!editLayoutMode || !draggedUid) return;
+      ev.preventDefault();
+      ev.currentTarget.classList.add("pc-drag-over");
+    }
+
+    function onDragLeave(ev) {
+      ev.currentTarget.classList.remove("pc-drag-over");
+    }
+
+    function onDropCard(targetUid, ev) {
+      if (!editLayoutMode || !draggedUid || draggedUid === targetUid) return;
+      ev.preventDefault();
+      const fromIdx = stations.findIndex(x => x.uid === draggedUid);
+      const toIdx = stations.findIndex(x => x.uid === targetUid);
+      if (fromIdx === -1 || toIdx === -1) return;
+      const targetRow = stations[toIdx].row;
+      const [moved] = stations.splice(fromIdx, 1);
+      moved.row = targetRow;
+      stations.splice(toIdx, 0, moved);
+      saveLayoutToStorage(false);
+      renderGrid();
+      addLog("info", `Đã di chuyển ${moved.id} tới vị trí mới (${targetRow})`);
+    }
+
+    function onDropRowContainer(targetRow, ev) {
+      if (!editLayoutMode || !draggedUid) return;
+      ev.preventDefault();
+      const moved = stations.find(x => x.uid === draggedUid);
+      if (!moved || moved.row === targetRow) return;
+      moved.row = targetRow;
+      saveLayoutToStorage(false);
+      renderGrid();
+      addLog("info", `Đã chuyển ${moved.id} sang ${targetRow}`);
+    }
+
+    // === LIVE DESKTOP THUMBNAIL RENDERER (Clean, zero clipped headers!) ===
+    function liveDesktopThumbnail(s, large = false) {
+      const hCls = large ? "h-80" : "h-28";
+      if (s.appType === "python") {
+        return `<div class="${hCls} rounded-lg overflow-hidden border border-[#cde3e9] bg-[#1e293b] flex flex-col">
+          <div class="bg-[#0f172a] px-2 py-1 flex items-center justify-between gap-1 text-xs text-slate-300">
+            <span class="truncate font-mono">🐍 ${s.app}</span>
+            <span class="shrink-0 w-2 h-2 rounded-full bg-[#209fbd]"></span>
+          </div>
+          <div class="p-2 font-mono text-xs leading-snug text-slate-200 flex-1 overflow-hidden">
+            <div class="truncate"><span class="text-[#a6d9e5]">for</span> i <span class="text-[#a6d9e5]">in</span> <span class="text-[#ffd467]">range</span>(1, 11):</div>
+            <div class="pl-2 truncate"><span class="text-[#ffd467]">print</span>(<span class="text-[#fdb666]">"Tong ="</span>, t + i)</div>
+            <div class="text-[#a6d9e5] mt-0.5 truncate">&gt;&gt;&gt; Tong = 55</div>
+          </div>
+        </div>`;
+      }
+      if (s.appType === "word") {
+        return `<div class="${hCls} rounded-lg overflow-hidden border border-[#cde3e9] bg-[#e9f2f6] flex flex-col">
+          <div class="bg-[#209fbd] px-2 py-1 flex items-center justify-between gap-1 text-xs text-white">
+            <span class="truncate font-semibold">W  ${s.app}</span>
+            <span class="shrink-0 w-2 h-2 rounded-full bg-white"></span>
+          </div>
+          <div class="p-1.5 flex-1 flex justify-center overflow-hidden">
+            <div class="bg-white w-11/12 h-full rounded-sm shadow-sm p-1.5 text-[#1e293b] text-xs overflow-hidden">
+              <div class="font-bold text-[#209fbd] truncate">BÀI THỰC HÀNH TIN 7</div>
+              <div class="text-[#475569] mt-0.5 line-clamp-2">Định dạng văn bản, chèn bảng biểu và căn lề...</div>
+            </div>
+          </div>
+        </div>`;
+      }
+      if (s.appType === "scratch") {
+        return `<div class="${hCls} rounded-lg overflow-hidden border border-[#cde3e9] bg-[#f8fbfc] flex flex-col">
+          <div class="bg-[#209fbd] px-2 py-1 flex items-center justify-between gap-1 text-xs text-white">
+            <span class="truncate font-semibold">🐱 ${s.app}</span>
+            <span class="shrink-0 w-2 h-2 rounded-full bg-white"></span>
+          </div>
+          <div class="grid grid-cols-12 gap-1 p-1.5 flex-1 overflow-hidden">
+            <div class="col-span-7 space-y-1 overflow-hidden">
+              <div class="px-1.5 py-0.5 rounded bg-[#ffd467] text-[#1e293b] font-semibold text-xs truncate">Khi bấm cờ</div>
+              <div class="px-1.5 py-0.5 rounded bg-[#fdb666] text-[#1e293b] font-semibold text-xs truncate">Lặp 10 lần</div>
+              <div class="px-1.5 py-0.5 rounded bg-[#209fbd] text-white font-semibold text-xs truncate">Đi 15 bước</div>
+            </div>
+            <div class="col-span-5 rounded bg-white border border-[#cde3e9] flex flex-col items-center justify-center">
+              <span class="text-base">🐱</span>
+              <span class="text-xs text-[#64748b]">x:42</span>
+            </div>
+          </div>
+        </div>`;
+      }
+      if (s.appType === "excel") {
+        return `<div class="${hCls} rounded-lg overflow-hidden border border-[#cde3e9] bg-white flex flex-col">
+          <div class="bg-[#16829b] px-2 py-1 flex items-center justify-between gap-1 text-xs text-white">
+            <span class="truncate font-semibold">X  ${s.app}</span>
+            <span class="shrink-0 w-2 h-2 rounded-full bg-white"></span>
+          </div>
+          <div class="px-2 py-0.5 bg-[#f3f7f9] border-b border-[#d9ebf0] font-mono text-xs text-[#0f4c5c] truncate">=IF(D2&gt;=8,"Giỏi","Khá")</div>
+          <div class="grid grid-cols-3 text-xs flex-1">
+            <div class="border-r border-b border-[#e2eef1] px-1.5 py-0.5 bg-[#a6d9e5]/30 font-semibold truncate">Tên</div>
+            <div class="border-r border-b border-[#e2eef1] px-1.5 py-0.5 bg-[#a6d9e5]/30 font-semibold">Điểm</div>
+            <div class="border-b border-[#e2eef1] px-1.5 py-0.5 bg-[#a6d9e5]/30 font-semibold">Loại</div>
+            <div class="border-r border-[#e2eef1] px-1.5 py-0.5 truncate">An</div>
+            <div class="border-r border-[#e2eef1] px-1.5 py-0.5">8.5</div>
+            <div class="px-1.5 py-0.5 font-semibold text-[#209fbd]">Giỏi</div>
+          </div>
+        </div>`;
+      }
+      if (s.appType === "ppt") {
+        return `<div class="${hCls} rounded-lg overflow-hidden border border-[#cde3e9] bg-[#f3f7f9] flex flex-col">
+          <div class="bg-[#fdb666] px-2 py-1 flex items-center justify-between gap-1 text-xs text-[#1e293b]">
+            <span class="truncate font-bold">P  ${s.app}</span>
+            <span class="shrink-0 w-2 h-2 rounded-full bg-[#1e293b]"></span>
+          </div>
+          <div class="p-1.5 flex-1 flex items-center justify-center">
+            <div class="w-11/12 h-full bg-white rounded border border-[#d9ebf0] p-1.5 flex flex-col justify-center">
+              <div class="text-xs font-bold text-[#209fbd] truncate">AN TOÀN INTERNET</div>
+              <div class="text-xs text-[#64748b] truncate mt-0.5">Slide 3/6 · Nhóm 2</div>
+            </div>
+          </div>
+        </div>`;
+      }
+      if (s.appType === "clean_desktop") {
+        return `<div class="${hCls} rounded-lg overflow-hidden border border-[#a6d9e5] bg-gradient-to-br from-[#e6f5f9] to-[#ffffff] flex flex-col justify-between p-2 text-xs">
+          <div class="flex items-center justify-between">
+            <span class="px-1.5 py-0.5 rounded bg-[#a6d9e5]/60 text-[#0f4c5c] font-semibold">Desktop sạch</span>
+            <span class="text-[#209fbd] font-bold">● MayTram</span>
+          </div>
+          <div class="text-center text-[#136c82] font-semibold">✔ Đã đóng toàn bộ ứng dụng HS</div>
+          <div class="text-[#64748b] truncate text-center">Sẵn sàng nhận lệnh mở ứng dụng mới</div>
+        </div>`;
+      }
+      return `<div class="${hCls} rounded-lg bg-[#f4f9fb] border border-[#d9ebf0] p-2 text-xs">${s.app}</div>`;
+    }
+
+    function screenPreviewHTML(s, large = false) {
+      const hCls = large ? "h-80" : "h-28";
+      if (s.status === "offline") {
+        return `<div class="${hCls} rounded-lg bg-slate-100 border border-dashed border-slate-300 flex items-center justify-center text-xs text-slate-500">Ngoại tuyến (Wake-on-LAN)</div>`;
+      }
+      if (s.blank) {
+        return `<div class="${hCls} rounded-lg bg-slate-800 text-[#ffffff] flex flex-col items-center justify-center text-xs p-2 text-center">
+          <span class="font-bold text-[#ffd467]">MÀN HÌNH ĐANG CHE</span>
+          <span class="text-slate-300 mt-0.5">Chú ý nghe giảng</span>
+        </div>`;
+      }
+      if (s.locked) {
+        return `<div class="${hCls} rounded-lg bg-[#fdb666]/25 border border-[#fdb666] flex flex-col items-center justify-center text-xs p-2 text-center">
+          <span class="font-bold text-[#9a4a00]">🔒 ĐANG KHÓA MÁY</span>
+          <span class="text-[#1e293b] mt-0.5">Khóa phím &amp; chuột</span>
+        </div>`;
+      }
+      if (broadcastMode) {
+        return `<div class="${hCls} rounded-lg bg-[#209fbd]/15 border border-[#209fbd] flex flex-col items-center justify-center text-xs p-2 text-center">
+          <span class="font-bold text-[#136c82]">📡 ${broadcastMode}</span>
+          <span class="text-[#334155] mt-0.5">Đồng bộ LAN</span>
+        </div>`;
+      }
+      if (s.mode === "game3d") {
+        return `<div class="${hCls} rounded-lg bg-gradient-to-b from-[#209fbd] to-[#a6d9e5] text-[#ffffff] flex flex-col items-center justify-center text-xs p-2 text-center">
+          <span class="font-bold">⛰️ FANSIPAN 3D · Chặng 3/5</span>
+          <span class="mt-1 px-2 py-0.5 rounded bg-[#ffd467] text-[#1e293b] font-bold">⭐ 140 XP</span>
+        </div>`;
+      }
+      if (examMode) {
+        const m = String(Math.floor(examSeconds / 60)).padStart(2, "0");
+        const sec = String(examSeconds % 60).padStart(2, "0");
+        return `<div class="relative">
+          ${liveDesktopThumbnail(s, large)}
+          <div class="absolute top-1 right-1 px-1.5 py-0.5 rounded bg-[#ffd467] text-[#1e293b] font-bold text-xs shadow">
+            ${s.examSet} · ${m}:${sec}
+          </div>
+        </div>`;
+      }
+      if (s.alert) {
+        return `<div class="${hCls} rounded-lg overflow-hidden border border-[#fdb666] bg-[#fff8ef] flex flex-col">
+          <div class="bg-[#fdb666] px-2 py-1 flex items-center justify-between gap-1 text-xs text-[#1e293b] font-bold">
+            <span class="truncate">🌐 youtube.com</span>
+            <span class="shrink-0">⚠ CHẶN</span>
+          </div>
+          <div class="p-2 flex-1 flex flex-col justify-center text-xs">
+            <div class="font-bold text-[#9a4a00] truncate">Đã tự đóng tab cấm</div>
+            <div class="text-[#475569] mt-0.5 truncate">Nền: WINWORD.EXE</div>
+          </div>
+        </div>`;
+      }
+      return liveDesktopThumbnail(s, large);
+    }
+
+    function cardHTML(s, globalIndex) {
+      const isSel = selectedUids.has(s.uid);
+      let badge = `<span class="w-2.5 h-2.5 rounded-full bg-[#209fbd] shrink-0" title="Trực tuyến"></span>`;
+      if (s.status === "offline") badge = `<span class="px-1.5 py-0.5 rounded bg-slate-200 text-slate-600 font-semibold shrink-0">Tắt</span>`;
+      else if (s.hand) badge = `<span class="px-1.5 py-0.5 rounded bg-[#ffd467] text-[#1e293b] font-bold shrink-0">✋ Giơ tay</span>`;
+      else if (s.alert) badge = `<span class="px-1.5 py-0.5 rounded bg-[#fdb666] text-[#1e293b] font-bold shrink-0">⚠ Web</span>`;
+      else if (s.locked) badge = `<span class="px-1.5 py-0.5 rounded bg-[#fdb666]/85 text-[#1e293b] font-bold shrink-0">🔒 Khóa</span>`;
+
+      const editBar = editLayoutMode ? `
+        <div onclick="event.stopPropagation()" class="pt-1.5 border-t border-dashed border-[#cde3e9] flex flex-wrap items-center justify-between gap-1 text-xs">
+          <div class="flex items-center gap-1">
+            <span class="cursor-grab text-[#209fbd] font-bold" title="Kéo để đổi vị trí">⋮⋮</span>
+            <input type="text" value="${s.id}" onchange="updateStationLabel('${s.uid}', this.value)" class="w-20 px-1.5 py-0.5 rounded border border-[#209fbd] bg-[#f8fbfc] font-bold text-[#1e293b] text-xs" />
+            <select onchange="updateStationRow('${s.uid}', this.value)" class="px-1 py-0.5 rounded border border-[#cde3e9] bg-[#ffffff] text-xs">
+              ${rows.map(r => `<option value="${r}" ${s.row === r ? "selected" : ""}>${r}</option>`).join("")}
+            </select>
+          </div>
+          <div class="flex items-center gap-0.5">
+            <button onclick="moveStation('${s.uid}', -1)" title="Đưa lên trước" class="px-1.5 py-0.5 rounded bg-[#a6d9e5]/55 text-[#0f4c5c] font-bold cursor-pointer">◀</button>
+            <button onclick="moveStation('${s.uid}', 1)" title="Đưa ra sau" class="px-1.5 py-0.5 rounded bg-[#a6d9e5]/55 text-[#0f4c5c] font-bold cursor-pointer">▶</button>
+            <button onclick="removeStation('${s.uid}')" title="Xóa máy" class="px-1.5 py-0.5 rounded bg-[#fdb666]/55 text-[#9a4a00] font-bold cursor-pointer">✕</button>
+          </div>
+        </div>
+      ` : "";
+
+      return `<div
+        draggable="${editLayoutMode}"
+        ondragstart="onDragStart('${s.uid}', event)"
+        ondragend="onDragEnd(event)"
+        ondragover="onDragOver(event)"
+        ondragleave="onDragLeave(event)"
+        ondrop="onDropCard('${s.uid}', event)"
+        onclick="selectStation('${s.uid}', event)"
+        ondblclick="openRemoteModal('${s.uid}')"
+        class="pc-card ${editLayoutMode ? "cursor-grab border-dashed border-[#209fbd]" : "cursor-pointer border-[#d9ebf0]"} rounded-xl border ${isSel ? "pc-selected" : ""} bg-[#ffffff] p-2 space-y-1.5">
+        <div class="flex items-center justify-between gap-1 text-xs">
+          <div class="flex items-center gap-1.5 min-w-0">
+            <input type="checkbox" ${isSel ? "checked" : ""} onclick="toggleCheck('${s.uid}', event)" class="accent-[#209fbd] cursor-pointer shrink-0" />
+            <span class="font-bold text-[#1e293b] truncate">${s.id}</span>
+            <span class="text-[#64748b] truncate hidden xl:inline">· ${s.student}</span>
+          </div>
+          ${badge}
+        </div>
+        ${screenPreviewHTML(s, false)}
+        <div class="flex items-center justify-between gap-1 text-xs">
+          <span class="font-medium text-[#334155] truncate">${s.student}</span>
+          <div class="flex items-center gap-1 shrink-0">
+            <span class="px-1.5 py-0.5 rounded bg-[#f3f7f9] border border-[#e2eef1] text-[#136c82] font-medium">${s.appName}</span>
+            ${s.status !== "offline" ? `<button onclick="event.stopPropagation(); openRemoteModal('${s.uid}')" title="Xem màn hình cỡ lớn" class="px-1.5 py-0.5 rounded bg-[#209fbd]/15 hover:bg-[#209fbd] hover:text-white text-[#136c82] font-bold cursor-pointer">🔍</button>` : ""}
+          </div>
+        </div>
+        ${editBar}
+      </div>`;
+    }
+
+    function gridClassForCols(cols) {
+      if (cols === 3) return "grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5";
+      if (cols === 5) return "grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-2";
+      if (cols === 6) return "grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6 gap-2";
+      return "grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-2.5";
+    }
+
+    function renderGrid() {
+      const checked = Array.from(document.querySelectorAll(".status-filter:checked")).map(i => i.value);
+      const rowVal = document.getElementById("row-select").value || "all";
+      const cols = Number(document.getElementById("col-count").value || 4);
+      const root = document.getElementById("pc-grid-root");
+
+      const filtered = stations.filter(s => {
+        if (rowVal !== "all" && s.row !== rowVal) return false;
+        if (checked.length === 0) return true;
+        return (
+          (checked.includes("online") && s.status === "online" && !s.locked && !s.blank && !s.hand && !s.alert) ||
+          (checked.includes("hand") && s.hand) ||
+          (checked.includes("alert") && s.alert) ||
+          (checked.includes("locked") && (s.locked || s.blank))
+        );
+      });
+
+      document.getElementById("grid-count").textContent = `${filtered.length}/${stations.length} máy`;
+
+      if (viewMode === "grouped") {
+        const visibleRows = rowVal === "all" ? rows : rows.filter(r => r === rowVal);
+        root.innerHTML = visibleRows.map(r => {
+          const rowStations = filtered.filter(s => s.row === r);
+          return `<div ondragover="onDragOver(event)" ondragleave="onDragLeave(event)" ondrop="onDropRowContainer('${r}', event)" class="rounded-xl border border-[#e2eef1] bg-[#f8fbfc]/80 p-2.5 space-y-2">
+            <div class="flex items-center justify-between text-xs">
+              <div class="flex items-center gap-2">
+                <span class="px-2 py-0.5 rounded-md bg-[#209fbd] text-[#ffffff] font-bold">${r}</span>
+                <span class="text-[#64748b]">${rowStations.length} máy</span>
+              </div>
+              ${editLayoutMode ? `<span class="text-[#209fbd] font-medium">Thả thẻ máy vào đây để chuyển sang ${r}</span>` : ""}
+            </div>
+            ${rowStations.length
+              ? `<div class="${gridClassForCols(cols)}">${rowStations.map((s, i) => cardHTML(s, i)).join("")}</div>`
+              : `<div class="py-4 text-center text-xs text-[#64748b] border border-dashed border-[#cde3e9] rounded-lg">Chưa có máy nào trong ${r}</div>`
+            }
+          </div>`;
+        }).join("");
+      } else {
+        root.innerHTML = `<div class="${gridClassForCols(cols)}">${filtered.map((s, i) => cardHTML(s, i)).join("")}</div>`;
+      }
+
+      updateKPIs();
+      renderInspector();
+    }
+
+    function updateKPIs() {
+      const online = stations.filter(s => s.status !== "offline");
+      const hands = online.filter(s => s.hand);
+      const alerts = online.filter(s => s.alert);
+      const locked = online.filter(s => s.locked || s.blank);
+      const submitted = online.filter(s => s.submitted);
+
+      document.getElementById("kpi-online").textContent = `${online.length}/${stations.length}`;
+      document.getElementById("kpi-hand").textContent = hands.length;
+      document.getElementById("kpi-alert").textContent = alerts.length;
+      document.getElementById("kpi-locked").textContent = locked.length;
+      document.getElementById("kpi-submitted").textContent = `${submitted.length}/${online.length}`;
+
+      const usbBadge = document.getElementById("kpi-usb-badge");
+      usbBadge.textContent = usbLocked ? "USB Khóa" : "USB Mở";
+      usbBadge.className = usbLocked
+        ? "px-1.5 rounded bg-[#fdb666] text-[#1e293b] font-semibold"
+        : "px-1.5 rounded bg-[#a6d9e5] text-[#0f4c5c] font-semibold";
+      document.getElementById("btn-usb").textContent = usbLocked ? "🔌 USB: KHÓA" : "🔌 USB: Mở";
+      document.getElementById("btn-select-all").textContent = selectedUids.size === online.length && online.length > 0
+        ? `Bỏ chọn (${selectedUids.size})`
+        : `Chọn tất cả (${selectedUids.size})`;
+    }
+
+    function quickFilter(statusKey) {
+      document.querySelectorAll(".status-filter").forEach(i => {
+        i.checked = i.value === statusKey ? !i.checked : false;
+      });
+      renderGrid();
+    }
+
+    function clearFilters() {
+      document.querySelectorAll(".status-filter").forEach(i => i.checked = false);
+      document.getElementById("row-select").value = "all";
+      renderGrid();
+    }
+
+    function selectStation(uid, ev) {
+      const s = stations.find(x => x.uid === uid);
+      if (!s) return;
+      inspectedUid = uid;
+      inspectedId = s.id;
+      if (ev && (ev.ctrlKey || ev.metaKey)) {
+        if (selectedUids.has(uid)) selectedUids.delete(uid);
+        else selectedUids.add(uid);
+      }
+      renderGrid();
+    }
+
+    function toggleCheck(uid, ev) {
+      ev.stopPropagation();
+      const s = stations.find(x => x.uid === uid);
+      if (s) { inspectedUid = uid; inspectedId = s.id; }
+      if (selectedUids.has(uid)) selectedUids.delete(uid);
+      else selectedUids.add(uid);
+      renderGrid();
+    }
+
+    function toggleSelectAll() {
+      const online = stations.filter(s => s.status !== "offline");
+      if (selectedUids.size === online.length) selectedUids.clear();
+      else online.forEach(s => selectedUids.add(s.uid));
+      renderGrid();
+    }
+
+    function getTargetStations() {
+      if (selectedUids.size > 0) return stations.filter(s => selectedUids.has(s.uid) && s.status !== "offline");
+      return stations.filter(s => s.status !== "offline");
+    }
+
+    function renderInspector() {
+      const s = stations.find(x => x.uid === inspectedUid) || stations[0];
+      if (!s) return;
+      inspectedUid = s.uid;
+      inspectedId = s.id;
+      document.getElementById("insp-id").textContent = s.id;
+      const appList = s.runningApps.length
+        ? s.runningApps.map(a => `<span class="px-1.5 py-0.5 rounded bg-[#ffffff] border border-[#d9ebf0] text-[#334155]">${a}</span>`).join("")
+        : `<span class="text-[#64748b]">Không có ứng dụng</span>`;
+      document.getElementById("insp-screen").innerHTML = `
+        <div class="flex items-center justify-between text-xs">
+          <span class="font-bold text-[#1e293b]">${s.student}</span>
+          <span class="text-[#209fbd] font-semibold">${s.row} · ${s.examSet}</span>
+        </div>
+        <div ondblclick="openRemoteModal('${s.uid}')" class="cursor-pointer">${screenPreviewHTML(s, false)}</div>
+        <div class="space-y-1 text-xs">
+          <div class="text-[#64748b] font-semibold">Ứng dụng đang mở:</div>
+          <div class="flex flex-wrap gap-1">${appList}</div>
+        </div>
+        <div class="grid grid-cols-3 gap-1.5 text-xs">
+          <div class="p-1 rounded bg-[#ffffff] border border-[#e2eef1] text-center"><div class="text-[#64748b]">CPU</div><div class="font-bold">${s.cpu}%</div></div>
+          <div class="p-1 rounded bg-[#ffffff] border border-[#e2eef1] text-center"><div class="text-[#64748b]">RAM</div><div class="font-bold">${s.ram}%</div></div>
+          <div class="p-1 rounded bg-[#ffffff] border border-[#e2eef1] text-center"><div class="text-[#64748b]">Bài</div><div class="font-bold ${s.submitted ? "text-[#209fbd]" : "text-[#b45309]"}">${s.submitted ? "Đã nộp" : "Chưa"}</div></div>
+        </div>
+      `;
+    }
+
+    function openRemoteModal(uidOrId) {
+      const s = stations.find(x => x.uid === uidOrId || x.id === uidOrId);
+      if (!s || s.status === "offline") return;
+      inspectedUid = s.uid;
+      inspectedId = s.id;
+      remoteControlActive = false;
+      document.getElementById("rm-id").textContent = s.id;
+      document.getElementById("rm-title").textContent = `${s.student} (${s.row}) — Màn hình trực tiếp`;
+      document.getElementById("rm-sub").textContent = `Đang mở: ${s.app} · CPU ${s.cpu}% · RAM ${s.ram}%`;
+      document.getElementById("rm-viewport").innerHTML = screenPreviewHTML(s, true);
+      document.getElementById("rm-apps").innerHTML = `<span class="font-semibold text-[#64748b]">Tiến trình đang mở:</span>` +
+        s.runningApps.map(a => `<span class="px-2 py-0.5 rounded-full bg-[#a6d9e5]/45 text-[#0f4c5c] font-medium">${a}</span>`).join("");
+      document.getElementById("rm-ctrl-btn").textContent = "🖱️ Chỉ xem (Bấm để Điều khiển)";
+      document.getElementById("rm-ctrl-btn").className = "px-3 py-1.5 rounded-lg bg-[#ffd467] text-[#1e293b] font-bold cursor-pointer";
+      document.getElementById("remote-modal").classList.remove("hidden");
+      addLog("info", `Đang mở luồng xem trực tiếp HD: ${s.id} (${s.student})`);
+    }
+
+    function toggleRemoteControl() {
+      remoteControlActive = !remoteControlActive;
+      const btn = document.getElementById("rm-ctrl-btn");
+      btn.textContent = remoteControlActive ? "⚡ ĐANG ĐIỀU KHIỂN CHUỘT & PHÍM" : "🖱️ Chỉ xem (Bấm để Điều khiển)";
+      btn.className = remoteControlActive
+        ? "px-3 py-1.5 rounded-lg bg-[#fdb666] text-[#1e293b] font-bold cursor-pointer"
+        : "px-3 py-1.5 rounded-lg bg-[#ffd467] text-[#1e293b] font-bold cursor-pointer";
+      addLog("info", remoteControlActive ? `Bật điều khiển từ xa trên ${inspectedId}` : `Chuyển ${inspectedId} về chế độ chỉ xem`);
+    }
+
+    function closeRemoteModal() {
+      document.getElementById("remote-modal").classList.add("hidden");
+    }
+
+    function applyAction(action) {
+      const targets = getTargetStations();
+      const scope = selectedUids.size > 0 ? `${targets.length} máy chọn` : `toàn phòng (${targets.length} máy)`;
+      if (action === "lock") {
+        targets.forEach(s => { s.locked = true; s.blank = false; });
+        addLog("alert", `Đã khóa chuột & phím trên ${scope}`);
+      } else if (action === "unlock") {
+        targets.forEach(s => { s.locked = false; s.blank = false; s.mode = "normal"; });
+        broadcastMode = null;
+        addLog("info", `Đã mở khóa toàn bộ ${scope}`);
+      } else if (action === "blank") {
+        targets.forEach(s => { s.blank = !s.blank; });
+        addLog("info", `Đã bật/tắt Che màn hình trên ${scope}`);
+      } else if (action === "broadcast_teacher") {
+        broadcastMode = broadcastMode === "Chiếu màn hình Giáo viên" ? null : "Chiếu màn hình Giáo viên";
+        addLog("info", broadcastMode ? `Đang chiếu màn hình GV tới ${scope}` : "Đã dừng trình chiếu GV");
+      } else if (action === "exhibit_student") {
+        const ref = stations.find(x => x.uid === inspectedUid) || stations[0];
+        broadcastMode = `Chiếu bài: ${ref.id} (${ref.student})`;
+        addLog("info", `Đang chiếu màn hình mẫu ${ref.id} cho cả lớp`);
+      } else if (action === "collect") {
+        targets.forEach(s => { s.submitted = true; });
+        addLog("info", `Đã thu bài tự động (giới hạn 500 MB) từ ${scope}`);
+      } else if (action === "send_file") {
+        addLog("info", `Đã gửi tệp bài tập (tự động chia Đề Chẵn/Lẻ) vào D:\\BaiTap trên ${scope}`);
+      } else if (action === "clear_desktop") {
+        addLog("info", `Đã Clear Desktop an toàn trên ${scope} (giữ nguyên shortcut dạy học, chuyển tệp rác vào lưu tạm có dấu thời gian)`);
+      } else if (action === "wol_on") {
+        const offStations = stations.filter(s => s.status === "offline");
+        if (offStations.length === 0) {
+          addLog("info", "Tất cả các máy trong phòng hiện đang bật (không có máy ngoại tuyến cần Wake-on-LAN)");
+        } else {
+          offStations.forEach(s => {
+            s.status = "online";
+            s.appType = "word";
+            s.appName = "Vừa bật (WOL)";
+            s.app = "Windows Desktop — Đã kết nối LAN tự động";
+            s.student = s.student === "(Chưa đăng nhập)" ? "Sẵn sàng đăng nhập" : s.student;
+            s.cpu = 11; s.ram = 32;
+          });
+          addLog("info", `⚡ Đã phát gói Wake-on-LAN (Magic Packet 102 byte) bật ${offStations.length} máy từ xa!`);
+        }
+      } else if (action === "power_off") {
+        if (selectedUids.size === 0) {
+          addLog("alert", "An toàn: Hãy tích chọn ít nhất 1 máy (hoặc bấm Chọn tất cả) trước khi gửi lệnh Tắt máy từ xa!");
+        } else {
+          targets.forEach(s => {
+            s.status = "offline";
+            s.locked = false; s.blank = false; s.hand = false; s.alert = false;
+            s.appName = "Ngoại tuyến";
+            s.cpu = 0; s.ram = 0;
+          });
+          selectedUids.clear();
+          addLog("alert", `⏻ Đã gửi lệnh Tắt máy từ xa (shutdown /s /t 10) tới ${scope}`);
+        }
+      } else if (action === "game3d") {
+        broadcastMode = null;
+        targets.forEach(s => { s.mode = s.mode === "game3d" ? "normal" : "game3d"; s.locked = false; s.blank = false; });
+        addLog("info", `Đã bật/tắt Trò chơi Fansipan 3D trên ${scope}`);
+      }
+      renderGrid();
+    }
+
+    function closeAllAppsFleet() {
+      const online = stations.filter(s => s.status !== "offline");
+      let closedTotal = 0;
+      online.forEach(s => {
+        closedTotal += s.runningApps.length;
+        s.runningApps = ["MayTram.exe (Bảo vệ)", "explorer.exe (Windows)"];
+        s.appType = "clean_desktop";
+        s.appName = "Desktop sạch";
+        s.app = "Đã tắt hết ứng dụng — Sẵn sàng học";
+        s.mode = "normal";
+        if (s.alert) { s.alert = false; s.status = "online"; }
+      });
+      broadcastMode = null;
+      addLog("alert", `⛔ Đã TẮT HẾT toàn bộ ứng dụng đang chạy (${closedTotal} tiến trình HS) trên TẤT CẢ ${online.length} máy trạm (giữ nguyên Windows & MayTram)`);
+      renderGrid();
+    }
+
+    function openLaunchFleetModal() {
+      document.getElementById("launch-fleet-modal").classList.remove("hidden");
+    }
+
+    function closeLaunchFleetModal() {
+      document.getElementById("launch-fleet-modal").classList.add("hidden");
+    }
+
+    function launchOneAppFleet(key, label, previewType, exeName) {
+      const online = stations.filter(s => s.status !== "offline");
+      const maxFlag = document.getElementById("launch-maximize")?.checked ? " (Maximize)" : "";
+      online.forEach(s => {
+        s.appType = previewType;
+        s.appName = label;
+        s.app = `${label} — Mở đồng loạt bởi GV`;
+        s.runningApps = [`${exeName} (Đang chạy)`, "MayTram.exe (Bảo vệ)"];
+        s.locked = false;
+        s.blank = false;
+        s.mode = "normal";
+        if (s.alert) { s.alert = false; s.status = "online"; }
+      });
+      broadcastMode = null;
+      closeLaunchFleetModal();
+      addLog("info", `🚀 Đã mở đồng loạt "${label}" (${exeName})${maxFlag} trên TẤT CẢ ${online.length} máy học sinh`);
+      renderGrid();
+    }
+
+    function launchCustomAppFleet() {
+      const val = (document.getElementById("custom-app-input")?.value || "").trim();
+      if (!val) return;
+      launchOneAppFleet("custom", val.slice(0, 22), "word", val);
+      document.getElementById("custom-app-input").value = "";
+    }
+
+    function toggleUsbLock() {
+      usbLocked = !usbLocked;
+      addLog(usbLocked ? "alert" : "info", usbLocked ? "Đã KHÓA cổng USB lưu trữ toàn phòng" : "Đã MỞ KHÓA cổng USB lưu trữ");
+      renderGrid();
+    }
+
+    function toggleExamMode() {
+      examMode = !examMode;
+      const pill = document.getElementById("exam-pill");
+      const btn = document.getElementById("btn-exam");
+      if (examMode) {
+        usbLocked = true;
+        examSeconds = 15 * 60;
+        broadcastMode = null;
+        pill.textContent = "⏱ THI: 15:00";
+        pill.className = "text-xs font-bold px-2.5 py-0.5 rounded-full bg-[#ffd467] text-[#1e293b] whitespace-nowrap";
+        btn.textContent = "⏹️ Dừng Thi & Thu bài";
+        addLog("hand", "Đã bật Chế độ Thi: Phát đề Chẵn/Lẻ, khóa Web & USB, đếm ngược 15 phút");
+        examInterval = setInterval(() => {
+          examSeconds = Math.max(0, examSeconds - 1);
+          const m = String(Math.floor(examSeconds / 60)).padStart(2, "0");
+          const sec = String(examSeconds % 60).padStart(2, "0");
+          pill.textContent = `⏱ THI: ${m}:${sec}`;
+          renderGrid();
+        }, 1000);
+      } else {
+        clearInterval(examInterval);
+        stations.filter(s => s.status !== "offline").forEach(s => { s.submitted = true; s.locked = true; });
+        pill.textContent = "Giảng dạy thường";
+        pill.className = "text-xs font-semibold px-2 py-0.5 rounded-full bg-[#ffffff]/20 text-[#ffffff] whitespace-nowrap";
+        btn.textContent = "⏱️ Chế độ Thi";
+        addLog("info", "Kết thúc giờ thi: Đã thu bài tự động & khóa phím chuột");
+      }
+      renderGrid();
+    }
+
+    function inspectorAction(act) {
+      const s = stations.find(x => x.uid === inspectedUid);
+      if (!s || s.status === "offline") return;
+      if (act === "exhibit") {
+        broadcastMode = `Chiếu bài: ${s.id} (${s.student})`;
+        addLog("info", `Chiếu bài mẫu của ${s.id} cho cả lớp`);
+      } else if (act === "lock_toggle") {
+        s.locked = !s.locked;
+        addLog(s.locked ? "alert" : "info", `${s.locked ? "Đã khóa" : "Đã mở khóa"} ${s.id}`);
+      } else if (act === "lower_hand") {
+        s.hand = false;
+        if (s.status === "hand") s.status = "online";
+        addLog("info", `Đã hỗ trợ xong cho ${s.id}`);
+      } else if (act === "chat") {
+        addLog("info", `Đã gửi tin nhắn tới ${s.id} (${s.student})`);
+      }
+      renderGrid();
+    }
+
+    const tabPanels = {
+      present: `<div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+        <div class="p-3.5 rounded-xl border border-[#d9ebf0] bg-[#f8fbfc] space-y-2">
+          <div class="font-bold text-[#209fbd]">📡 Trình chiếu màn hình &amp; Chiếu bài bạn</div>
+          <p class="text-[#475569]">Phát luồng màn hình mã hóa qua LAN tới tối đa 40 máy, tùy chọn khóa phím/chuột học sinh khi giảng mẫu.</p>
+          <button onclick="switchTab('monitor'); applyAction('broadcast_teacher')" class="px-3 py-1.5 rounded-lg bg-[#209fbd] text-[#ffffff] font-semibold cursor-pointer">Bật Trình chiếu GV</button>
+        </div>
+        <div class="p-3.5 rounded-xl border border-[#d9ebf0] bg-[#f8fbfc] space-y-2">
+          <div class="font-bold text-[#136c82]">📷 Giám sát Camera máy trạm (PiP)</div>
+          <p class="text-[#475569]">Xem camera góc nhỏ hoặc mở lớn (480p / 720p / 960p), hỗ trợ chụp lưu minh chứng.</p>
+        </div>
+      </div>`,
+      policy: `<div class="space-y-3 text-xs">
+        <div class="p-3 rounded-xl border-2 border-[#209fbd] bg-[#a6d9e5]/20 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div class="font-bold text-[#0f4c5c] text-sm">🛡️ Lá chắn Chạy nền Tự động (Always-On SafeGuard)</div>
+            <div class="text-[#334155] mt-0.5">Tự động kích hoạt ngay khi Máy trạm khởi động — Tự đóng app/tab, <strong>tự khóa máy</strong>, <strong>báo tức thời về máy GV</strong> và <strong>lưu nhật ký tự động</strong>.</div>
+          </div>
+          <div class="flex flex-wrap items-center gap-1.5">
+            <button onclick="simulateViolation('roblox')" class="px-2.5 py-1.5 rounded-lg bg-[#fdb666] text-[#1e293b] font-bold cursor-pointer">⚡ Thử HS mở Roblox</button>
+            <button onclick="simulateViolation('coccoc_tiktok')" class="px-2.5 py-1.5 rounded-lg bg-[#ffd467] text-[#1e293b] font-bold cursor-pointer">⚡ Thử Cốc Cốc chạy nền TikTok</button>
+            <button onclick="simulateViolation('adult')" class="px-2.5 py-1.5 rounded-lg bg-[#209fbd] text-[#ffffff] font-bold cursor-pointer">⚡ Thử từ khóa nhạy cảm</button>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div class="p-3 rounded-xl border border-[#fdb666] bg-[#fff8ef] space-y-1.5">
+            <div class="flex items-center justify-between">
+              <span class="font-bold text-[#9a4a00]">🔞 Từ khóa nhạy cảm, 18+ &amp; Bạo lực</span>
+              <span class="px-2 py-0.5 rounded bg-[#fdb666] text-[#1e293b] font-bold">Luôn bật</span>
+            </div>
+            <p class="text-[#334155]">Chặn theo bộ lọc DNS/URL + tiêu đề cửa sổ &amp; thanh địa chỉ (UI Automation): <code>sex, xxx, porn, 18+, hentai, bạo lực, gore...</code> + ép <strong>SafeSearch</strong> trên Google/Bing/YouTube.</p>
+          </div>
+
+          <div class="p-3 rounded-xl border border-[#ffd467] bg-[#ffd467]/15 space-y-1.5">
+            <div class="flex items-center justify-between">
+              <span class="font-bold text-[#1e293b]">🎮 Chặn Giả lập &amp; 4 Game phổ biến</span>
+              <span class="px-2 py-0.5 rounded bg-[#ffd467] text-[#1e293b] font-bold">Luôn bật</span>
+            </div>
+            <p class="text-[#334155]"><strong>Giả lập:</strong> BlueStacks, LDPlayer, Nox, MEmu, Gameloop, MuMu.<br/><strong>Game:</strong> Roblox (<code>RobloxPlayerBeta.exe</code>), Garena (<code>Garena.exe</code>), Mini World (<code>MiniWorld.exe</code>), Minecraft (<code>Minecraft/TLauncher/javaw+title</code>).</p>
+          </div>
+
+          <div class="p-3 rounded-xl border border-[#209fbd] bg-[#f8fbfc] space-y-1.5 md:col-span-2">
+            <div class="flex items-center justify-between flex-wrap gap-2">
+              <span class="font-bold text-[#136c82]">🔒 Khóa triệt để Cốc Cốc (Chống chạy nền &amp; lách TikTok/Sidebar/PiP)</span>
+              <button onclick="toggleInternetHardLock()" id="btn-hard-net" class="px-2.5 py-1 rounded-lg bg-[#209fbd] text-[#ffffff] font-bold cursor-pointer">🌐 Bật Khóa Internet Cứng (Diệt nền Cốc Cốc)</button>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-4 gap-2 pt-1 text-[#334155]">
+              <div class="p-2 rounded-lg bg-[#ffffff] border border-[#d9ebf0]"><strong>Lớp 1 · Firewall:</strong> Chặn cả TCP &amp; UDP 443 (QUIC) của <code>browser.exe</code>, giữ nguyên dải IP LAN máy GV.</div>
+              <div class="p-2 rounded-lg bg-[#ffffff] border border-[#d9ebf0]"><strong>Lớp 2 · Policy Registry:</strong> Đặt <code>BackgroundModeEnabled=0</code>, <code>DnsOverHttpsMode="off"</code>, <code>QuicAllowed=0</code>, <code>URLBlocklist</code>.</div>
+              <div class="p-2 rounded-lg bg-[#ffffff] border border-[#d9ebf0]"><strong>Lớp 3 · Diệt cây tiến trình:</strong> Khi Khóa Internet → kết thúc toàn bộ <code>browser.exe</code> (kể cả khay hệ thống &amp; Sidebar/PiP).</div>
+              <div class="p-2 rounded-lg bg-[#ffffff] border border-[#d9ebf0]"><strong>Lớp 4 · Hoàn nguyên sạch:</strong> Dùng prefix <code>QLPM_Block_*</code> để khôi phục sạch 100% khi mở khóa hoặc gỡ cài đặt.</div>
+            </div>
+          </div>
+        </div>
+      </div>`,
+      exam: `<div class="p-3.5 rounded-xl border border-[#ffd467] bg-[#ffd467]/15 space-y-2 text-xs">
+        <div class="flex items-center justify-between"><strong class="text-[#1e293b]">Thi thực hành Đề Chẵn / Lẻ tự động theo số máy</strong><button onclick="switchTab('monitor'); toggleExamMode()" class="px-3 py-1 rounded-lg bg-[#209fbd] text-[#ffffff] font-semibold cursor-pointer">Bật / Tắt Chế độ Thi</button></div>
+        <p class="text-[#334155]">Tự chia đề Chẵn/Lẻ theo thứ tự số máy giáo viên đã sắp xếp, đếm ngược trực tiếp, khóa Web/USB và tự động thu bài (giới hạn 500 MB).</p>
+      </div>`,
+      ai_game: `<div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+        <div class="p-3.5 rounded-xl border border-[#d9ebf0] bg-[#f8fbfc] space-y-1.5"><div class="font-bold text-[#209fbd]">✨ Tạo câu hỏi AI (Gemini Native Rust HTTP)</div><p>Dán đoạn trích SGK → xuất JSON chung cho Ngân hàng đề và 6 Game 3D.</p></div>
+        <div class="p-3.5 rounded-xl border border-[#d9ebf0] bg-[#f8fbfc] space-y-2"><div class="font-bold text-[#136c82]">🎮 6 Game 3D HTML5 mượt 60 FPS</div><p>Đua xe · Đại dương · Rừng xanh · Cưỡi rồng · Phi thuyền · Fansipan 3.143m + Rung chuông vàng · Lật mảnh ghép.</p><button onclick="switchTab('monitor'); applyAction('game3d')" class="px-3 py-1 rounded-lg bg-[#ffd467] text-[#1e293b] font-bold cursor-pointer">Thử phát Fansipan 3D</button></div>
+      </div>`,
+      reports: `<div class="p-3.5 rounded-xl border border-[#d9ebf0] bg-[#f8fbfc] space-y-2 text-xs">
+        <div class="font-bold text-[#1e293b]">Sổ điểm vnEdu / SMAS &amp; Báo cáo Hoạt động Ngày</div>
+        <p class="text-[#475569]">Nhập danh sách lớp từ Excel/CSV, quy đổi điểm trò chơi thang 10 và xuất Nhật ký (.CSV) / Báo cáo In (.HTML/PDF) theo bảng màu 5 màu.</p>
+      </div>`
+    };
+
+    let internetHardLocked = false;
+    function toggleInternetHardLock() {
+      internetHardLocked = !internetHardLocked;
+      const targets = stations.filter(s => s.status !== "offline");
+      if (internetHardLocked) {
+        targets.forEach(s => {
+          s.runningApps = s.runningApps.filter(a => !a.toLowerCase().includes("chrome") && !a.toLowerCase().includes("browser"));
+        });
+        addLog("alert", "ĐÃ BẬT KHÓA INTERNET CỨNG: Chặn Firewall TCP/UDP 443 + tắt BackgroundMode & diệt toàn bộ tiến trình nền Cốc Cốc (browser.exe)");
+      } else {
+        addLog("info", "Đã mở lại Internet và gỡ rule Firewall QLPM_Block_Browser (giữ nguyên SafeGuard chạy nền)");
+      }
+      const btn = document.getElementById("btn-hard-net");
+      if (btn) btn.textContent = internetHardLocked ? "🔓 Đang Khóa Cứng Cốc Cốc (Bấm để mở)" : "🌐 Bật Khóa Internet Cứng (Diệt nền Cốc Cốc)";
+      renderGrid();
+    }
+
+    function simulateViolation(kind) {
+      const s = stations.find(x => x.uid === "s4") || stations[0];
+      s.alert = true;
+      s.locked = true;
+      s.status = "alert";
+      let msg = "";
+      if (kind === "roblox") {
+        s.appName = "Chặn Roblox";
+        s.app = "Đã diệt RobloxPlayerBeta.exe & Khóa máy";
+        msg = `[TỰ KHÓA] ${s.id} (${s.student}) mở Roblox (RobloxPlayerBeta.exe) → Đã đóng tiến trình, khóa máy & lưu nhật ký`;
+      } else if (kind === "coccoc_tiktok") {
+        s.appName = "Chặn Cốc Cốc";
+        s.app = "Đã diệt tiến trình nền browser.exe (TikTok Sidebar)";
+        msg = `[TỰ KHÓA] ${s.id} (${s.student}) mở TikTok trên thẻ nền Cốc Cốc → Đã diệt cây browser.exe, khóa máy & lưu nhật ký`;
+      } else {
+        s.appName = "Chặn 18+/Nhạy cảm";
+        s.app = "Phát hiện từ khóa nhạy cảm (18+) → Tự khóa";
+        msg = `[TỰ KHÓA] ${s.id} (${s.student}) truy cập từ khóa nhạy cảm/18+ → Đã chặn, khóa máy & lưu nhật ký`;
+      }
+      inspectedUid = s.uid;
+      inspectedId = s.id;
+      addLog("alert", msg);
+      toggleRightDrawer(true);
+      switchTab("monitor");
+      renderGrid();
+    }
+
+    function switchTab(tab) {
+      document.querySelectorAll(".nav-item").forEach(btn => {
+        const active = btn.dataset.tab === tab;
+        btn.className = active
+          ? "nav-item w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-[#209fbd] text-[#ffffff] cursor-pointer"
+          : "nav-item w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-medium text-[#334155] hover:bg-[#a6d9e5]/35 cursor-pointer";
+      });
+      const mon = document.getElementById("tab-monitor");
+      const sec = document.getElementById("tab-secondary");
+      if (tab === "monitor") {
+        mon.classList.remove("hidden");
+        sec.classList.add("hidden");
+      } else {
+        mon.classList.add("hidden");
+        sec.classList.remove("hidden");
+        sec.innerHTML = tabPanels[tab];
+      }
+    }
+
+    syncRowControls();
+    renderLogs();
+    renderGrid();
+  </script>
+</body>
+</html>

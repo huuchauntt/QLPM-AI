@@ -1,0 +1,11 @@
+[package]
+name = "qlpm-installer"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "CaiDat_QuanLiPhongMay_vNext"
+path = "src/main.rs"
+
+[dependencies]
+qlpm-common = { path = "../common" }
