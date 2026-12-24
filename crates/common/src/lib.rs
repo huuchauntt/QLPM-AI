@@ -3,4 +3,5 @@
 pub mod discovery;
 pub mod password;
 pub mod protocol;
+pub mod wire;
 pub mod wol;
