@@ -1,0 +1,11 @@
+[package]
+name = "qlpm-agent"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "MayTram"
+path = "src/main.rs"
+
+[dependencies]
+qlpm-common = { path = "../common" }
