@@ -2,7 +2,7 @@
 
 pub const DEFAULT_TCP_PORT: u16 = 45450;
 pub const DEFAULT_UDP_DISCOVERY_PORT: u16 = 45451;
-pub const BEACON_PREFIX: &str = "QLPM-TEACHER-V17";
+pub const BEACON_PREFIX: &str = "QLPM-AI-TEACHER-V1";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TeacherBeacon {

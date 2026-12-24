@@ -98,7 +98,7 @@ pub fn to_hex(bytes: &[u8]) -> String {
 
 fn stretched_hash(password: &str, salt: &str, iterations: u32) -> [u8; 32] {
     let mut input = Vec::with_capacity(password.len() + salt.len() + 8);
-    input.extend_from_slice(b"QLPMv17:");
+    input.extend_from_slice(b"QLPM-AI-v1:");
     input.extend_from_slice(salt.as_bytes());
     input.push(b':');
     input.extend_from_slice(password.as_bytes());

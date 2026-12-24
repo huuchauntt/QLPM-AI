@@ -1,15 +1,15 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "QuanLiPhongMay_AI_vNext",
-  "version": "17.0.0",
-  "identifier": "vn.edu.qlpm.vnext",
+  "productName": "QLPM-AI",
+  "version": "1.0.0",
+  "identifier": "vn.edu.qlpm.ai",
   "build": {
     "frontendDist": "../dist"
   },
   "app": {
     "windows": [
       {
-        "title": "QUẢN LÍ PHÒNG MÁY AI — vNext (NetSupport School UI)",
+        "title": "QLPM-AI v1.0 — Giám sát Phòng máy",
         "width": 1366,
         "height": 820,
         "minWidth": 1024,

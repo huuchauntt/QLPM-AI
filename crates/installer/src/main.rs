@@ -1,4 +1,4 @@
-//! QLPM AI vNext — Student & Teacher All-in-One Installer CLI.
+//! QLPM-AI v1.0 — Student & Teacher All-in-One Installer CLI.
 //! Supports:
 //!   --install-student --room <room> --password <pass> [--server <ip|AUTO>] [--dir <path>]
 //!   --uninstall --password <pass> [--dir <path>]
@@ -19,7 +19,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let dir = arg_value(&args, "--dir")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData\QLPM_vNext"));
+        .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData\QLPM-AI"));
 
     if args.iter().any(|a| a == "--install-student") {
         let room = arg_value(&args, "--room").unwrap_or_else(|| "phongmay".to_string());
@@ -42,8 +42,8 @@ fn main() {
                     eprintln!("Lỗi ghi cấu hình: {e}");
                     std::process::exit(1);
                 }
-                println!("[QLPM Installer] Đã tạo cấu hình bảo vệ mật khẩu tại: {}", plan.config_path.display());
-                println!("[QLPM Installer] {} bước thiết lập tự khởi động, ACL & Wake-on-LAN sẵn sàng.", plan.windows_setup_commands.len());
+                println!("[QLPM-AI Installer] Đã tạo cấu hình bảo vệ mật khẩu tại: {}", plan.config_path.display());
+                println!("[QLPM-AI Installer] {} bước thiết lập tự khởi động, ACL & Wake-on-LAN sẵn sàng.", plan.windows_setup_commands.len());
             }
             Err(e) => {
                 eprintln!("Lỗi cài đặt: {e}");
@@ -58,7 +58,7 @@ fn main() {
         let cfg_path = dir.join("agent_config.conf");
         match verify_uninstall_request(&cfg_path, &password) {
             Ok(()) => {
-                println!("[QLPM Installer] Xác thực mật khẩu giáo viên thành công. Tiến hành gỡ cài đặt & hoàn nguyên sạch...");
+                println!("[QLPM-AI Installer] Xác thực mật khẩu giáo viên thành công. Tiến hành gỡ cài đặt & hoàn nguyên sạch...");
             }
             Err(e) => {
                 eprintln!("[TỪ CHỐI GỠ CÀI ĐẶT] {e}");
@@ -68,8 +68,8 @@ fn main() {
         return;
     }
 
-    println!("QLPM AI vNext Installer (v17.0.0-alpha.1)");
+    println!("QLPM-AI Installer (v1.0)");
     println!("Cách dùng:");
-    println!("  CaiDat_QuanLiPhongMay_vNext --install-student --room phongmay --password <MK> [--server AUTO]");
-    println!("  CaiDat_QuanLiPhongMay_vNext --uninstall --password <MK>");
+    println!("  CaiDat_QLPM_AI --install-student --room phongmay --password <MK> [--server AUTO]");
+    println!("  CaiDat_QLPM_AI --uninstall --password <MK>");
 }

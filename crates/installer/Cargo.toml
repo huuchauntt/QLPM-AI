@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [[bin]]
-name = "CaiDat_QuanLiPhongMay_vNext"
+name = "CaiDat_QLPM_AI"
 path = "src/main.rs"
 
 [dependencies]

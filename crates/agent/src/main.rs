@@ -1,4 +1,4 @@
-//! QLPM AI vNext — Student Workstation Agent (`MayTram`).
+//! QLPM-AI v1.0 — Student Workstation Agent (`MayTram`).
 //! Starts silently in background on Windows boot, enforces Always-On SafeGuard + Cốc Cốc 4-layer lock,
 //! auto-connects to the Teacher Server on LAN, and requires the teacher password to exit or uninstall.
 
@@ -33,7 +33,7 @@ fn main() {
         let plan = build_coccoc_lock_plan(&sg.blocked_domains, "192.168.1.0/24", true);
         let msg = apply_lock_plan(&plan).unwrap_or_else(|e| e);
         let thumb = capture::capture_screen_thumbnail(160, 90, "Desktop sạch", false);
-        println!("[MayTram vNext SelfTest OK]");
+        println!("[QLPM-AI v1.0 · MayTram SelfTest OK]");
         println!(
             "- Always-On SafeGuard: {} từ khóa nhạy cảm, {} giả lập, {} game",
             sg.sensitive_keywords.len(),
@@ -134,7 +134,7 @@ fn main() {
     });
 
     println!(
-        "[MayTram vNext] Khởi chạy ngầm · Phòng='{}' · Máy chủ='{}' · Watchdog={} · SafeGuard={}",
+        "[QLPM-AI v1.0 · MayTram] Khởi chạy ngầm · Phòng='{}' · Máy chủ='{}' · Watchdog={} · SafeGuard={}",
         cfg.room_key, cfg.server_ip, cfg.watchdog_enabled, cfg.always_on_safeguard
     );
 

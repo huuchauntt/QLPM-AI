@@ -1,4 +1,4 @@
-//! QLPM AI vNext — Teacher Server Core.
+//! QLPM-AI v1.0 — Teacher Server Core.
 //! Hosts LAN UDP discovery beacon, manages RoomLayout & Wake-on-LAN, handles file push/collect,
 //! and writes automatic daily SafetyViolation logs.
 
@@ -118,13 +118,34 @@ fn print_banner() {
         tcp_port: DEFAULT_TCP_PORT,
         teacher_label: "Phòng Tin học 01".to_string(),
     };
-    println!("[QLPM AI vNext — Teacher Core Server]");
+    println!("[QLPM-AI v1.0 — Teacher Core Server]");
     println!(
         "- LAN Discovery Beacon (UDP {DEFAULT_UDP_DISCOVERY_PORT}): {}",
         beacon.encode()
     );
     println!("- Control & Stream Port (TCP {DEFAULT_TCP_PORT}): Sẵn sàng tiếp nhận máy học sinh.");
     println!("- Tính năng lõi đã kích hoạt: Mở/Tắt App · Clear Desktop · Gửi/Thu bài · Bật(WOL)/Tắt máy · SafeGuard · Khóa Cốc Cốc 4 lớp.");
+}
+
+fn resolve_ui_html_path(requested: &PathBuf) -> PathBuf {
+    if requested.exists() {
+        return requested.clone();
+    }
+    let fallback = PathBuf::from("teacher-ui/index.html");
+    if fallback.exists() {
+        return fallback;
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            for rel in ["teacher-ui/index.html", "teacher-ui/dist/index.html"] {
+                let cand = dir.join(rel);
+                if cand.exists() {
+                    return cand;
+                }
+            }
+        }
+    }
+    requested.clone()
 }
 
 fn run_serve(cfg: ServeConfig) -> Result<(), String> {
@@ -136,12 +157,13 @@ fn run_serve(cfg: ServeConfig) -> Result<(), String> {
         cfg.data_dir.clone(),
     )?;
     let bound_tcp = server.bound_tcp_port();
+    let ui_html = resolve_ui_html_path(&cfg.ui_html);
 
     let http_bind = format!("127.0.0.1:{}", cfg.http_port);
     let (bound_http, http_shutdown) =
-        start_http_bridge(&http_bind, server.clone(), cfg.ui_html.clone())?;
+        start_http_bridge(&http_bind, server.clone(), ui_html.clone())?;
 
-    println!("[QLPM AI vNext — Teacher Core Server (--serve)]");
+    println!("[QLPM-AI v1.0 — Teacher Core Server (--serve)]");
     println!("- Mã phòng (room_key): {}", cfg.room_key);
     println!("- LAN TCP Server     : 0.0.0.0:{bound_tcp}");
     if cfg.udp_port > 0 {
@@ -151,7 +173,7 @@ fn run_serve(cfg: ServeConfig) -> Result<(), String> {
     }
     println!("- HTTP Bridge / UI   : http://127.0.0.1:{bound_http}");
     println!("- Thư mục dữ liệu    : {}", cfg.data_dir.display());
-    println!("- Giao diện HTML     : {}", cfg.ui_html.display());
+    println!("- Giao diện HTML     : {}", ui_html.display());
 
     while !http_shutdown.load(Ordering::SeqCst) {
         thread::sleep(Duration::from_millis(250));
@@ -167,13 +189,13 @@ fn main() {
         Ok(None) => print_banner(),
         Ok(Some(cfg)) => {
             if let Err(err) = run_serve(cfg) {
-                eprintln!("[QLPM Teacher Server Lỗi] {err}");
+                eprintln!("[QLPM-AI Server Lỗi] {err}");
                 std::process::exit(1);
             }
         }
         Err(err) => {
-            eprintln!("[QLPM Teacher Server Lỗi tham số] {err}");
-            eprintln!("Cách dùng: QuanLiPhongMay_Server --serve [--tcp-port 45450] [--udp-port 45451] [--http-port 8787] [--room phongmay] [--data-dir ./server_data]");
+            eprintln!("[QLPM-AI Server Lỗi tham số] {err}");
+            eprintln!("Cách dùng: QLPM_AI_Server --serve [--tcp-port 45450] [--udp-port 45451] [--http-port 8787] [--room phongmay] [--data-dir ./server_data]");
             std::process::exit(2);
         }
     }

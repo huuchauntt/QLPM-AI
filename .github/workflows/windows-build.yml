@@ -28,12 +28,12 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force dist_win | Out-Null
           Copy-Item target/release/MayTram.exe dist_win/
-          Copy-Item target/release/CaiDat_QuanLiPhongMay_vNext.exe dist_win/
-          Copy-Item target/release/QuanLiPhongMay_Server.exe dist_win/
+          Copy-Item target/release/CaiDat_QLPM_AI.exe dist_win/
+          Copy-Item target/release/QLPM_AI_Server.exe dist_win/
           Copy-Item -Recurse teacher-ui/dist dist_win/teacher-ui
           Copy-Item BUILD_WINDOWS.md dist_win/
 
       - uses: actions/upload-artifact@v4
         with:
-          name: QLPM-AI-vNext-windows-x64
+          name: QLPM-AI-v1.0-windows-x64
           path: dist_win/

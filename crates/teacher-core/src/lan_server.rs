@@ -1,4 +1,4 @@
-//! Thread-safe multi-client LAN TCP Server & UDP Auto-Discovery Beacon for QLPM AI vNext.
+//! Thread-safe multi-client LAN TCP Server & UDP Auto-Discovery Beacon for QLPM-AI v1.0.
 //!
 //! Handles concurrent Student Agent connections, room-key handshake, live heartbeats,
 //! screen thumbnail caching, safe homework file collection with path-traversal protection,
@@ -158,6 +158,10 @@ impl TeacherServerHandle {
         self.shared.bound_tcp_port
     }
 
+    pub fn room_key(&self) -> &str {
+        &self.shared.room_key
+    }
+
     pub fn connected_stations(&self) -> Vec<ConnectedStationSnapshot> {
         let guard = self.shared.stations.lock().unwrap_or_else(|e| e.into_inner());
         guard.values().map(StationState::snapshot).collect()
@@ -254,7 +258,7 @@ fn run_udp_beacon(shared: Arc<ServerShared>, udp_port: u16) {
     let beacon = TeacherBeacon {
         room_key: shared.room_key.clone(),
         tcp_port: shared.bound_tcp_port,
-        teacher_label: "QLPM AI vNext Teacher".to_string(),
+        teacher_label: "QLPM-AI Teacher".to_string(),
     };
     let payload = beacon.encode();
 
@@ -337,7 +341,7 @@ fn handle_client(mut stream: TcpStream, shared: Arc<ServerShared>) {
 
     let welcome = TeacherPacket::Welcome {
         accepted: true,
-        message: "Chào mừng kết nối QLPM AI vNext".to_string(),
+        message: "Chào mừng kết nối QLPM-AI v1.0".to_string(),
         thumb_interval_ms: 2000,
     };
     if welcome.write_to(&mut writer_stream).is_err() || writer_stream.flush().is_err() {
@@ -699,7 +703,7 @@ mod tests {
                 thumb_interval_ms,
             } => {
                 assert!(accepted);
-                assert_eq!(message, "Chào mừng kết nối QLPM AI vNext");
+                assert_eq!(message, "Chào mừng kết nối QLPM-AI v1.0");
                 assert_eq!(thumb_interval_ms, 2000);
             }
             other => panic!("Expected Welcome(true), got {other:?}"),
