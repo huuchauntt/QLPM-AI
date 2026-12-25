@@ -393,7 +393,8 @@ mod win_telemetry {
                 .next()
                 .unwrap_or(&full)
                 .to_string();
-            Some((exe, if title.is_empty() { exe.clone() } else { title }))
+            let label = if title.is_empty() { exe.clone() } else { title };
+            Some((exe, label))
         }
     }
 
