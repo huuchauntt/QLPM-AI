@@ -264,6 +264,18 @@ pub fn capture_screen_jpeg(
     encode_rgb_to_jpeg(width, height, &rgb, quality)
 }
 
+/// Render synthetic workstation state image as Baseline DCT JPEG (used in dry-run / unit tests).
+pub fn capture_state_jpeg(
+    width: u16,
+    height: u16,
+    active_app: &str,
+    locked: bool,
+    quality: u8,
+) -> Vec<u8> {
+    let rgb = render_state_rgb(width, height, active_app, locked);
+    encode_rgb_to_jpeg(width, height, &rgb, quality)
+}
+
 /// Capture (or synthesize) a valid 24-bit Windows BMP thumbnail of the student workstation.
 pub fn capture_screen_thumbnail(
     width: u16,
@@ -504,15 +516,23 @@ mod tests {
 
     #[test]
     fn locked_unlocked_and_highlight_apps_produce_distinct_bmp_bytes() {
-        let unlocked = capture_screen_thumbnail(160, 90, "winword.exe", false);
-        let locked = capture_screen_thumbnail(160, 90, "winword.exe", true);
-        let scratch = capture_screen_thumbnail(160, 90, "Scratch 3.exe", false);
-        let exam = capture_screen_thumbnail(160, 90, "ExamClient.exe", false);
+        let unlocked = encode_rgb_to_bmp24(160, 90, &render_state_rgb(160, 90, "winword.exe", false));
+        let locked = encode_rgb_to_bmp24(160, 90, &render_state_rgb(160, 90, "winword.exe", true));
+        let scratch = encode_rgb_to_bmp24(160, 90, &render_state_rgb(160, 90, "Scratch 3.exe", false));
+        let exam = encode_rgb_to_bmp24(160, 90, &render_state_rgb(160, 90, "ExamClient.exe", false));
 
-        assert_ne!(unlocked, locked);
-        assert_ne!(unlocked, scratch);
-        assert_ne!(unlocked, exam);
-        assert_ne!(locked, scratch);
+        assert!(unlocked != locked, "unlocked and locked synthetic BMPs must differ");
+        assert!(unlocked != scratch, "unlocked and scratch synthetic BMPs must differ");
+        assert!(unlocked != exam, "unlocked and exam synthetic BMPs must differ");
+        assert!(locked != scratch, "locked and scratch synthetic BMPs must differ");
+
+        // Also cover the public capture path (real Windows GDI when !locked vs locked overlay).
+        let live_unlocked = capture_screen_thumbnail(160, 90, "winword.exe", false);
+        let live_locked = capture_screen_thumbnail(160, 90, "winword.exe", true);
+        assert!(
+            live_unlocked != live_locked,
+            "capture_screen_thumbnail unlocked and locked frames must differ"
+        );
 
         let has_amber = locked[54..]
             .chunks_exact(3)

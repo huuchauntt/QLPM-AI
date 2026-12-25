@@ -2,7 +2,7 @@
 //! Zero external dependencies (pure Rust `std` + `qlpm-common`).
 
 use crate::actions;
-use crate::capture::capture_screen_jpeg;
+use crate::capture::{capture_screen_jpeg, capture_state_jpeg};
 use crate::coccoc_lock::{
     apply_lock_plan, build_coccoc_lock_plan, derive_lan_subnet_from_ip, rollback_firewall_lock,
 };
@@ -236,14 +236,25 @@ fn send_screen_jpeg(
     active_app: &str,
     locked: bool,
     stream_cfg: &StreamConfig,
+    use_real_capture: bool,
 ) -> Result<usize, String> {
-    let image_bytes = capture_screen_jpeg(
-        stream_cfg.width,
-        stream_cfg.height,
-        active_app,
-        locked,
-        stream_cfg.quality,
-    );
+    let image_bytes = if use_real_capture {
+        capture_screen_jpeg(
+            stream_cfg.width,
+            stream_cfg.height,
+            active_app,
+            locked,
+            stream_cfg.quality,
+        )
+    } else {
+        capture_state_jpeg(
+            stream_cfg.width,
+            stream_cfg.height,
+            active_app,
+            locked,
+            stream_cfg.quality,
+        )
+    };
     let byte_len = image_bytes.len();
     write_packet(
         writer,
@@ -433,7 +444,7 @@ pub fn run_agent_session_with_options(
                 return;
             };
             let _ = send_heartbeat(&writer_cb, &app, &title, false, &apps, use_real);
-            let _ = send_screen_jpeg(&writer_cb, &app, false, &cfg);
+            let _ = send_screen_jpeg(&writer_cb, &app, false, &cfg, use_real);
             let _ = write_packet(
                 &writer_cb,
                 &AgentPacket::ActionAck {
@@ -454,7 +465,13 @@ pub fn run_agent_session_with_options(
         &["MayTram.exe".to_string(), "explorer.exe".to_string()],
         options.execute_os_actions,
     )?;
-    let init_bytes = send_screen_jpeg(&writer, "Desktop sạch", screen_lock.is_locked(), &init_cfg)?;
+    let init_bytes = send_screen_jpeg(
+        &writer,
+        "Desktop sạch",
+        screen_lock.is_locked(),
+        &init_cfg,
+        options.execute_os_actions,
+    )?;
     log_lines.push(format!(
         "Đã gửi Heartbeat và ảnh màn hình JPEG ban đầu ({}x{}, {} bytes)",
         init_cfg.width, init_cfg.height, init_bytes
@@ -573,7 +590,7 @@ pub fn run_agent_session_with_options(
                             {
                                 break;
                             }
-                            if send_screen_jpeg(&bg_writer, &app, locked_now, &cfg).is_err() {
+                            if send_screen_jpeg(&bg_writer, &app, locked_now, &cfg, execute_os).is_err() {
                                 break;
                             }
                         }
@@ -641,7 +658,13 @@ pub fn run_agent_session_with_options(
                     let st = shared.lock().unwrap_or_else(|e| e.into_inner());
                     (st.active_app.clone(), st.stream_cfg.clone())
                 };
-                let bytes = send_screen_jpeg(&writer, &app, screen_lock.is_locked(), &cfg)?;
+                let bytes = send_screen_jpeg(
+                    &writer,
+                    &app,
+                    screen_lock.is_locked(),
+                    &cfg,
+                    options.execute_os_actions,
+                )?;
                 let summary = format!(
                     "Đã chụp và gửi ảnh màn hình {}x{} JPEG ({bytes} bytes)",
                     cfg.width, cfg.height
@@ -678,7 +701,13 @@ pub fn run_agent_session_with_options(
                     st.stream_cfg = new_cfg.clone();
                     st.active_app.clone()
                 };
-                let bytes = send_screen_jpeg(&writer, &app, screen_lock.is_locked(), &new_cfg)?;
+                let bytes = send_screen_jpeg(
+                    &writer,
+                    &app,
+                    screen_lock.is_locked(),
+                    &new_cfg,
+                    options.execute_os_actions,
+                )?;
                 let mode_label = if new_cfg.hd { "HD" } else { "Thumb" };
                 let summary = format!(
                     "Đã chuyển chế độ ảnh sang {mode_label} {}x{} (q={}, {}ms, {bytes} bytes)",
@@ -792,6 +821,7 @@ pub fn run_agent_session_with_options(
                                     &app,
                                     screen_lock.is_locked(),
                                     &cfg,
+                                    options.execute_os_actions,
                                 )?;
 
                                 let summary =
@@ -967,7 +997,13 @@ pub fn run_agent_session_with_options(
                     &apps,
                     options.execute_os_actions,
                 )?;
-                let _ = send_screen_jpeg(&writer, &app, screen_lock.is_locked(), &cfg)?;
+                let _ = send_screen_jpeg(
+                    &writer,
+                    &app,
+                    screen_lock.is_locked(),
+                    &cfg,
+                    options.execute_os_actions,
+                )?;
 
                 let summary = format!(
                     "Đã đóng {} ứng dụng học sinh, giữ lại {} tiến trình hệ thống ({})",
@@ -1237,10 +1273,24 @@ pub fn run_agent_session_with_options(
                     teacher_lan_subnet
                 };
                 let plan = build_coccoc_lock_plan(&safeguard.blocked_domains, &subnet, enabled);
-                let result = if enabled {
-                    apply_lock_plan(&plan)
+                let result = if options.execute_os_actions {
+                    if enabled {
+                        apply_lock_plan(&plan)
+                    } else {
+                        rollback_firewall_lock(&plan)
+                    }
+                } else if enabled {
+                    Ok(format!(
+                        "[Dry-run] Sẵn sàng áp dụng khóa Cốc Cốc 4 lớp ({} policy, {} rule firewall, {} lệnh diệt cây tiến trình).",
+                        plan.registry_policies.len(),
+                        plan.firewall_commands.len(),
+                        plan.kill_tree_commands.len()
+                    ))
                 } else {
-                    rollback_firewall_lock(&plan)
+                    Ok(format!(
+                        "[Dry-run] Sẵn sàng gỡ {} rule Firewall khóa cứng (giữ nguyên SafeGuard chạy nền).",
+                        plan.firewall_rollback_commands.len()
+                    ))
                 };
                 match result {
                     Ok(msg) => {
@@ -1302,7 +1352,13 @@ pub fn run_agent_session_with_options(
                     &apps,
                     options.execute_os_actions,
                 )?;
-                let _ = send_screen_jpeg(&writer, &app, new_locked, &cfg)?;
+                let _ = send_screen_jpeg(
+                    &writer,
+                    &app,
+                    new_locked,
+                    &cfg,
+                    options.execute_os_actions,
+                )?;
 
                 let summary = if new_locked {
                     format!("Đã khóa màn hình máy trạm: {message}")
@@ -1516,7 +1572,10 @@ mod tests {
                 AgentPacket::ScreenThumb { image_bytes, .. } => image_bytes,
                 other => panic!("Expected ScreenThumb after LaunchApp, got {other:?}"),
             };
-            assert_ne!(scratch_thumb, initial_thumb);
+            assert!(
+                scratch_thumb != initial_thumb,
+                "Scratch thumbnail should differ from initial desktop thumbnail"
+            );
             assert!(matches!(
                 AgentPacket::read_from(&mut conn).unwrap(),
                 AgentPacket::ActionAck { request_id: 2, ok: true, .. }
@@ -1716,7 +1775,10 @@ mod tests {
                 AgentPacket::ScreenThumb { image_bytes, .. } => image_bytes,
                 other => panic!("Expected ScreenThumb after SetScreenLock, got {other:?}"),
             };
-            assert_ne!(locked_thumb, initial_thumb);
+            assert!(
+                locked_thumb != initial_thumb,
+                "Locked thumbnail should differ from initial desktop thumbnail"
+            );
             assert!(matches!(
                 AgentPacket::read_from(&mut conn).unwrap(),
                 AgentPacket::ActionAck { request_id: 12, ok: true, .. }

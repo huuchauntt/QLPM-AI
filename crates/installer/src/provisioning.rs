@@ -150,6 +150,7 @@ pub fn execute_setup_plan(
     spec: &StudentInstallSpec,
     plan: &ProvisioningPlan,
     source_maytram: Option<&Path>,
+    execute_os_commands: bool,
 ) -> Result<Vec<String>, String> {
     let mut logs = Vec::new();
     fs::create_dir_all(&spec.install_dir)
@@ -180,41 +181,49 @@ pub fn execute_setup_plan(
 
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        use std::process::{Command, Stdio};
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        if execute_os_commands {
+            use std::os::windows::process::CommandExt;
+            use std::process::{Command, Stdio};
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-        for cmd in &plan.windows_setup_commands {
-            let status = Command::new("cmd")
-                .args(["/C", cmd])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .creation_flags(CREATE_NO_WINDOW)
-                .status();
-            match status {
-                Ok(s) if s.success() => logs.push(format!("OK: {cmd}")),
-                Ok(s) => logs.push(format!("WARN (code {:?}): {cmd}", s.code())),
-                Err(e) => logs.push(format!("ERR ({e}): {cmd}")),
+            for cmd in &plan.windows_setup_commands {
+                let status = Command::new("cmd")
+                    .args(["/C", cmd])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .status();
+                match status {
+                    Ok(s) if s.success() => logs.push(format!("OK: {cmd}")),
+                    Ok(s) => logs.push(format!("WARN (code {:?}): {cmd}", s.code())),
+                    Err(e) => logs.push(format!("ERR ({e}): {cmd}")),
+                }
             }
-        }
 
-        if dest_exe.exists() {
-            let _ = Command::new(&dest_exe)
-                .arg("--watchdog")
-                .arg("--config")
-                .arg(&plan.config_path)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .creation_flags(CREATE_NO_WINDOW)
-                .spawn();
-            logs.push("Đã khởi chạy MayTram.exe --watchdog chạy ngầm.".to_string());
+            if dest_exe.exists() {
+                let _ = Command::new(&dest_exe)
+                    .arg("--watchdog")
+                    .arg("--config")
+                    .arg(&plan.config_path)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .spawn();
+                logs.push("Đã khởi chạy MayTram.exe --watchdog chạy ngầm.".to_string());
+            }
+        } else {
+            logs.push(format!(
+                "[Dry-run] Sẵn sàng chạy {} lệnh thiết lập Windows.",
+                plan.windows_setup_commands.len()
+            ));
         }
     }
 
     #[cfg(not(windows))]
     {
+        let _ = execute_os_commands;
         logs.push(format!(
             "[Dry-run non-Windows] Sẵn sàng chạy {} lệnh thiết lập Windows.",
             plan.windows_setup_commands.len()
@@ -228,32 +237,41 @@ pub fn execute_setup_plan(
 pub fn execute_uninstall_plan(
     install_dir: &Path,
     plan: &ProvisioningPlan,
+    execute_os_commands: bool,
 ) -> Result<Vec<String>, String> {
     let mut logs = Vec::new();
 
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        use std::process::{Command, Stdio};
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        if execute_os_commands {
+            use std::os::windows::process::CommandExt;
+            use std::process::{Command, Stdio};
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-        for cmd in &plan.windows_uninstall_commands {
-            let status = Command::new("cmd")
-                .args(["/C", cmd])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .creation_flags(CREATE_NO_WINDOW)
-                .status();
-            match status {
-                Ok(s) if s.success() => logs.push(format!("OK: {cmd}")),
-                Ok(_) | Err(_) => logs.push(format!("SKIP: {cmd}")),
+            for cmd in &plan.windows_uninstall_commands {
+                let status = Command::new("cmd")
+                    .args(["/C", cmd])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .status();
+                match status {
+                    Ok(s) if s.success() => logs.push(format!("OK: {cmd}")),
+                    Ok(_) | Err(_) => logs.push(format!("SKIP: {cmd}")),
+                }
             }
+        } else {
+            logs.push(format!(
+                "[Dry-run] Sẵn sàng chạy {} lệnh gỡ cài đặt & hoàn nguyên sạch.",
+                plan.windows_uninstall_commands.len()
+            ));
         }
     }
 
     #[cfg(not(windows))]
     {
+        let _ = execute_os_commands;
         logs.push(format!(
             "[Dry-run non-Windows] Sẵn sàng chạy {} lệnh gỡ cài đặt & hoàn nguyên sạch.",
             plan.windows_uninstall_commands.len()
@@ -316,7 +334,7 @@ mod tests {
         let fake_exe = fake_src_dir.join("MayTram.exe");
         fs::write(&fake_exe, b"FAKE_MAYTRAM_BIN").unwrap();
 
-        let setup_logs = execute_setup_plan(&spec, &plan, Some(&fake_exe)).unwrap();
+        let setup_logs = execute_setup_plan(&spec, &plan, Some(&fake_exe), false).unwrap();
         assert!(!setup_logs.is_empty());
         assert!(dir.join("MayTram.exe").exists());
         assert_eq!(fs::read(dir.join("MayTram.exe")).unwrap(), b"FAKE_MAYTRAM_BIN");
@@ -326,7 +344,7 @@ mod tests {
         assert!(verify_uninstall_request(&plan.config_path, "").is_err());
         assert!(verify_uninstall_request(&plan.config_path, "GiaoVien#2026").is_ok());
 
-        let uninst_logs = execute_uninstall_plan(&dir, &plan).unwrap();
+        let uninst_logs = execute_uninstall_plan(&dir, &plan, false).unwrap();
         assert!(!uninst_logs.is_empty());
         assert!(!plan.config_path.exists());
 

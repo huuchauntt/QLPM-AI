@@ -19,7 +19,7 @@ Gói phát hành gồm: `QLPM_AI_Server.exe`, `MayTram.exe`, `CaiDat_QLPM_AI.exe
    cd QLPM-AI
    cargo test --workspace --release
    cargo build --workspace --release
-   wix build installer\wix\QLPM-AI-Student.wxs -d BinDir=target\release -o dist_win\QLPM-AI-Student-v1.1.msi
+   wix build -arch x64 installer\wix\QLPM-AI-Student.wxs -d BinDir=target\release -o dist_win\QLPM-AI-Student-v1.1.msi
    ```
 5. File kết quả trong `target\release\` (và `dist_win\`):
 

@@ -83,7 +83,7 @@ fn main() {
                     return;
                 }
                 let src = find_adjacent_maytram(&args);
-                match execute_setup_plan(&spec, &plan, src.as_deref()) {
+                match execute_setup_plan(&spec, &plan, src.as_deref(), true) {
                     Ok(logs) => {
                         if !quiet {
                             println!("[QLPM-AI v1.1 Installer] Hoàn tất cài đặt máy học sinh:");
@@ -129,7 +129,7 @@ fn main() {
                     enable_remote_power_wol: false,
                 };
                 match build_student_provisioning_plan(&spec)
-                    .and_then(|plan| execute_uninstall_plan(&dir, &plan))
+                    .and_then(|plan| execute_uninstall_plan(&dir, &plan, true))
                 {
                     Ok(logs) => {
                         if !quiet {

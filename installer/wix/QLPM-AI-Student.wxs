@@ -7,13 +7,13 @@
     Scope="perMachine"
     Language="1033">
 
-    <MajorUpgrade DowngradeErrorMessage="Phiên bản mới hơn của QLPM-AI Student Agent đã được cài đặt." />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of QLPM-AI Student Agent is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
     <!-- Tham số cài im lặng qua msiexec: ROOM=phongmay SERVER=AUTO PASSWORD=... -->
-    <Property Id="ROOM" Value="phongmay" />
-    <Property Id="SERVER" Value="AUTO" />
-    <Property Id="PASSWORD" Value="QLPM@2026" Hidden="yes" />
+    <Property Id="ROOM" Value="phongmay" Secure="yes" />
+    <Property Id="SERVER" Value="AUTO" Secure="yes" />
+    <Property Id="PASSWORD" Value="QLPM@2026" Hidden="yes" Secure="yes" />
 
     <StandardDirectory Id="CommonAppDataFolder">
       <Directory Id="INSTALLFOLDER" Name="QLPM-AI">
@@ -37,6 +37,7 @@
       ExeCommand='--install-student --quiet --dir "[INSTALLFOLDER]." --room "[ROOM]" --server "[SERVER]" --password "[PASSWORD]"'
       Execute="deferred"
       Impersonate="no"
+      HideTarget="yes"
       Return="check" />
 
     <InstallExecuteSequence>

@@ -31,7 +31,7 @@ jobs:
             dotnet tool install --global wix --version 5.0.2
           }
           New-Item -ItemType Directory -Force dist_win | Out-Null
-          wix build installer/wix/QLPM-AI-Student.wxs -d BinDir=target/release -o dist_win/QLPM-AI-Student-v1.1.msi
+          wix build -arch x64 installer/wix/QLPM-AI-Student.wxs -d BinDir=target\release -o dist_win/QLPM-AI-Student-v1.1.msi
 
       - name: Gom gói phát hành
         shell: pwsh
