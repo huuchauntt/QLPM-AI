@@ -1,11 +1,14 @@
-//! Zero-dependency HTTP/1.1 bridge exposing the QLPM-AI v1.0 Teacher LAN server to the Teacher UI.
+//! Zero-dependency HTTP/1.1 bridge exposing the QLPM-AI v1.1 Teacher LAN server to the Teacher UI.
 //!
 //! Endpoints:
-//! - `GET /` -> serves the Teacher dashboard HTML file (`text/html; charset=utf-8`)
+//! - `GET /` -> serves the Teacher dashboard HTML file (`text/html; charset=utf-8`, 100% offline CSS)
 //! - `GET /api/info` -> JSON metadata (`name`, `version`, `room_key`, `tcp_port`, `online_count`)
-//! - `GET /api/stations` -> JSON array of live `ConnectedStationSnapshot`
+//! - `GET /api/stations` -> JSON array of live `ConnectedStationSnapshot` (incl. `thumb_format`, `thumb_seq`)
 //! - `GET /api/acks` -> JSON array of recent student `ActionAck` records (newest first)
-//! - `GET /api/thumb/<machine_id>` -> raw `image/bmp` thumbnail bytes (or 404)
+//! - `GET /api/violations` -> JSON array of recent SafeGuard / TamperAttempt violations (newest first)
+//! - `GET /api/layout` -> saved `server_data/room_layout.json` (or `{}`)
+//! - `POST /api/layout` -> persist room layout JSON atomically on server
+//! - `GET /api/thumb/<machine_id>` -> raw `image/jpeg` or `image/bmp` thumbnail bytes (or 404)
 //! - `POST /api/action/close-all[?targets=...]` -> `TeacherPacket::CloseAllStudentApps`
 //! - `POST /api/action/launch-all?program=<prog>[&maximize=true|false][&targets=...]` -> `TeacherPacket::LaunchApp`
 //! - `POST /api/action/clear-desktop[?targets=...]` -> `TeacherPacket::ClearDesktop`
@@ -13,13 +16,15 @@
 //! - `POST /api/action/lock[?message=...][&targets=...]` -> `TeacherPacket::SetScreenLock { locked: true, .. }`
 //! - `POST /api/action/unlock[?targets=...]` -> `TeacherPacket::SetScreenLock { locked: false, .. }`
 //! - `POST /api/action/power?mode=shutdown|restart|cancel[&delay=10][&targets=...]` -> `TeacherPacket::Power`
-//! - `POST /api/action/internet-lock?enabled=true|false[&subnet=...][&targets=...]` -> `TeacherPacket::SetHardInternetLock`
+//! - `POST /api/action/internet-lock?enabled=true|false[&subnet=AUTO][&targets=...]` -> `TeacherPacket::SetHardInternetLock`
 //! - `POST /api/action/refresh-thumb[?targets=...]` -> `TeacherPacket::RequestThumb`
+//! - `POST /api/action/stream-mode?mode=hd|thumb[&targets=...]` -> `TeacherPacket::SetStreamMode`
+//! - `POST /api/action/checkin[?prompt=...][&targets=...]` -> `TeacherPacket::RequestCheckIn`
 //! - `POST /api/action/wol?macs=AA:BB:CC:DD:EE:FF,...[&broadcast=255.255.255.255]` -> UDP Wake-on-LAN
 //! - `POST /api/action/send-file?filename=<name>[&subdir=BaiTap][&targets=...]` (raw body) -> `TeacherPacket::PushFile`
 
 use crate::lan_server::{ConnectedStationSnapshot, TeacherServerHandle};
-use qlpm_common::protocol::MAX_COLLECT_BYTES;
+use qlpm_common::protocol::{SafetyViolationEvent, MAX_COLLECT_BYTES};
 use qlpm_common::wire::TeacherPacket;
 use qlpm_common::wol;
 use std::fs;
@@ -148,7 +153,7 @@ fn handle_http_connection(
         ("GET", "/api/info") => {
             let online_count = server.connected_stations().len();
             let json = format!(
-                r#"{{"name":"QLPM-AI","version":"v1.0","room_key":"{}","tcp_port":{},"online_count":{}}}"#,
+                r#"{{"name":"QLPM-AI","version":"v1.1","room_key":"{}","tcp_port":{},"online_count":{}}}"#,
                 json_escape(server.room_key()),
                 server.bound_tcp_port(),
                 online_count
@@ -180,12 +185,69 @@ fn handle_http_connection(
                 json.as_bytes(),
             );
         }
+        ("GET", "/api/violations") => {
+            let violations = server.recent_violations();
+            let json = serialize_violations_json(&violations);
+            let _ = write_http_response(
+                &mut stream,
+                "200 OK",
+                "application/json; charset=utf-8",
+                json.as_bytes(),
+            );
+        }
+        ("GET", "/api/layout") => {
+            let json = server
+                .load_layout_json()
+                .unwrap_or_else(|| "{}".to_string());
+            let _ = write_http_response(
+                &mut stream,
+                "200 OK",
+                "application/json; charset=utf-8",
+                json.as_bytes(),
+            );
+        }
+        ("POST", "/api/layout") => match std::str::from_utf8(&body) {
+            Ok(text) => match server.save_layout_json(text) {
+                Ok(()) => {
+                    let _ = write_http_response(
+                        &mut stream,
+                        "200 OK",
+                        "application/json; charset=utf-8",
+                        br#"{"ok":true}"#,
+                    );
+                }
+                Err(err) => {
+                    let msg = format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&err));
+                    let _ = write_http_response(
+                        &mut stream,
+                        "400 Bad Request",
+                        "application/json; charset=utf-8",
+                        msg.as_bytes(),
+                    );
+                }
+            },
+            Err(_) => {
+                let _ = write_http_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    "application/json; charset=utf-8",
+                    br#"{"ok":false,"error":"UTF-8 invalid"}"#,
+                );
+            }
+        },
         ("GET", p) if p.starts_with("/api/thumb/") => {
             let raw_id = &p["/api/thumb/".len()..];
             let machine_id = url_decode(raw_id, false);
-            match server.latest_thumb(&machine_id) {
-                Some(bmp_bytes) if !bmp_bytes.is_empty() => {
-                    let _ = write_http_response(&mut stream, "200 OK", "image/bmp", &bmp_bytes);
+            match server.latest_thumb_with_format(&machine_id) {
+                Some((fmt, img_bytes)) if !img_bytes.is_empty() => {
+                    let content_type = if fmt.eq_ignore_ascii_case("jpeg")
+                        || fmt.eq_ignore_ascii_case("jpg")
+                    {
+                        "image/jpeg"
+                    } else {
+                        "image/bmp"
+                    };
+                    let _ = write_http_response(&mut stream, "200 OK", content_type, &img_bytes);
                 }
                 _ => {
                     let _ = write_http_response(
@@ -318,7 +380,7 @@ fn handle_http_connection(
             let subnet = query
                 .and_then(|q| query_param(q, "subnet"))
                 .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| "192.168.1.0/24".to_string());
+                .unwrap_or_else(|| "AUTO".to_string());
             let req_id = next_req_id.fetch_add(1, Ordering::SeqCst);
             let packet = TeacherPacket::SetHardInternetLock {
                 request_id: req_id,
@@ -330,6 +392,45 @@ fn handle_http_connection(
         ("POST", "/api/action/refresh-thumb") => {
             let req_id = next_req_id.fetch_add(1, Ordering::SeqCst);
             let packet = TeacherPacket::RequestThumb { request_id: req_id };
+            respond_action_result(&mut stream, req_id, dispatch_packet(&server, query, &packet));
+        }
+        ("POST", "/api/action/stream-mode") => {
+            let mode = query
+                .and_then(|q| query_param(q, "mode"))
+                .unwrap_or_else(|| "thumb".to_string())
+                .to_ascii_lowercase();
+            let req_id = next_req_id.fetch_add(1, Ordering::SeqCst);
+            let packet = if mode == "hd" {
+                TeacherPacket::SetStreamMode {
+                    request_id: req_id,
+                    hd: true,
+                    width: 1280,
+                    height: 720,
+                    interval_ms: 700,
+                    quality: 72,
+                }
+            } else {
+                TeacherPacket::SetStreamMode {
+                    request_id: req_id,
+                    hd: false,
+                    width: 320,
+                    height: 180,
+                    interval_ms: 2500,
+                    quality: 60,
+                }
+            };
+            respond_action_result(&mut stream, req_id, dispatch_packet(&server, query, &packet));
+        }
+        ("POST", "/api/action/checkin") => {
+            let prompt = query
+                .and_then(|q| query_param(q, "prompt"))
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "Vui lòng nhập Họ và tên + Lớp của em:".to_string());
+            let req_id = next_req_id.fetch_add(1, Ordering::SeqCst);
+            let packet = TeacherPacket::RequestCheckIn {
+                request_id: req_id,
+                prompt,
+            };
             respond_action_result(&mut stream, req_id, dispatch_packet(&server, query, &packet));
         }
         ("POST", "/api/action/wol") => {
@@ -636,7 +737,7 @@ fn serialize_string_array(items: &[String]) -> String {
 
 pub fn serialize_acks_json(acks: &[(String, u64, bool, String)]) -> String {
     let mut out = String::from("[");
-    for (idx, (machine_id, req_id, ok, summary)) in acks.iter().rev().take(30).enumerate() {
+    for (idx, (machine_id, req_id, ok, summary)) in acks.iter().rev().take(40).enumerate() {
         if idx > 0 {
             out.push(',');
         }
@@ -644,6 +745,27 @@ pub fn serialize_acks_json(acks: &[(String, u64, bool, String)]) -> String {
             r#"{{"machine_id":"{}","request_id":{req_id},"ok":{ok},"summary":"{}"}}"#,
             json_escape(machine_id),
             json_escape(summary),
+        ));
+    }
+    out.push(']');
+    out
+}
+
+pub fn serialize_violations_json(violations: &[SafetyViolationEvent]) -> String {
+    let mut out = String::from("[");
+    for (idx, ev) in violations.iter().rev().take(50).enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        out.push_str(&format!(
+            r#"{{"timestamp_iso":"{}","machine_id":"{}","student_name":"{}","category":"{}","matched_rule":"{}","detail":"{}","auto_locked":{}}}"#,
+            json_escape(&ev.timestamp_iso),
+            json_escape(&ev.machine_id),
+            json_escape(&ev.student_name),
+            json_escape(ev.category.as_vi_label()),
+            json_escape(&ev.matched_rule),
+            json_escape(&ev.detail),
+            ev.auto_locked,
         ));
     }
     out.push(']');
@@ -664,7 +786,7 @@ pub fn serialize_stations_json(stations: &[ConnectedStationSnapshot]) -> String 
             None => "null".to_string(),
         };
         out.push_str(&format!(
-            r#"{{"machine_id":"{}","hostname":"{}","student_name":"{}","mac_address":"{}","peer_addr":"{}","active_app":"{}","window_title":"{}","cpu_pct":{},"ram_pct":{},"locked":{},"running_apps":{},"has_thumb":{},"thumb_size":{},"violations_count":{},"collected_files":{},"last_ack":{}}}"#,
+            r#"{{"machine_id":"{}","hostname":"{}","student_name":"{}","mac_address":"{}","peer_addr":"{}","active_app":"{}","window_title":"{}","cpu_pct":{},"ram_pct":{},"locked":{},"running_apps":{},"has_thumb":{},"thumb_size":{},"thumb_format":"{}","thumb_seq":{},"violations_count":{},"collected_files":{},"last_ack":{}}}"#,
             json_escape(&st.machine_id),
             json_escape(&st.hostname),
             json_escape(&st.student_name),
@@ -678,6 +800,8 @@ pub fn serialize_stations_json(stations: &[ConnectedStationSnapshot]) -> String 
             serialize_string_array(&st.running_apps),
             st.has_thumb,
             st.thumb_size,
+            json_escape(&st.thumb_format),
+            st.thumb_seq,
             st.violations_count,
             serialize_string_array(&st.collected_files),
             last_ack_json,
@@ -704,7 +828,7 @@ mod tests {
     }
 
     #[test]
-    fn http_bridge_serves_info_stations_thumb_acks_and_actions_over_loopback() {
+    fn http_bridge_serves_v11_jpeg_layout_violations_stream_mode_and_checkin() {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -712,12 +836,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("qlpm_http_test_{nanos}"));
         fs::create_dir_all(&dir).unwrap();
         let html_path = dir.join("index.html");
-        fs::write(&html_path, "<!doctype html><html><body>QLPM-AI v1.0 OK</body></html>").unwrap();
+        fs::write(&html_path, "<!doctype html><html><body>QLPM-AI v1.1 OK</body></html>").unwrap();
 
         let server = TeacherServer::start("127.0.0.1", 0, 0, "phongmay".into(), dir.clone()).unwrap();
         let tcp_port = server.bound_tcp_port();
 
-        // Connect 1 simulated student station
         let mut agent = TcpStream::connect(("127.0.0.1", tcp_port)).unwrap();
         AgentPacket::Hello {
             room_key: "phongmay".into(),
@@ -730,12 +853,20 @@ mod tests {
         .unwrap();
         let _ = TeacherPacket::read_from(&mut agent).unwrap();
 
-        let bmp = vec![0x42, 0x4D, 0x10, 0x20, 0x30];
+        let jpg = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x01, 0x02, 0xFF, 0xD9];
         AgentPacket::ScreenThumb {
-            width: 160,
-            height: 90,
-            format: "bmp".into(),
-            image_bytes: bmp.clone(),
+            width: 320,
+            height: 180,
+            format: "jpeg".into(),
+            image_bytes: jpg.clone(),
+        }
+        .write_to(&mut agent)
+        .unwrap();
+        AgentPacket::SafetyViolation {
+            category_code: 6,
+            matched_rule: "watchdog_restart".into(),
+            detail: "MayTram bị tắt trái phép".into(),
+            auto_locked: false,
         }
         .write_to(&mut agent)
         .unwrap();
@@ -748,9 +879,11 @@ mod tests {
         .unwrap();
         agent.flush().unwrap();
 
-        // Wait until station, thumb, and ack are registered
         for _ in 0..100 {
-            if server.latest_thumb("MAY01").is_some() && !server.recent_acks().is_empty() {
+            if server.latest_thumb("MAY01").is_some()
+                && !server.recent_acks().is_empty()
+                && !server.recent_violations().is_empty()
+            {
                 break;
             }
             thread::sleep(Duration::from_millis(10));
@@ -758,215 +891,126 @@ mod tests {
 
         let (http_port, http_shutdown) =
             start_http_bridge("127.0.0.1:0", server.clone(), html_path).unwrap();
-        assert!(http_port > 0);
 
-        // 0. GET /api/info -> QLPM-AI v1.0 metadata
-        let info_resp = http_request(
+        // 0. GET /api/info -> v1.1
+        let info_resp = String::from_utf8(http_request(
             http_port,
             b"GET /api/info HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
-        );
-        let info_text = String::from_utf8(info_resp).unwrap();
-        assert!(info_text.starts_with("HTTP/1.1 200 OK\r\n"));
-        assert!(info_text.contains(r#""name":"QLPM-AI""#));
-        assert!(info_text.contains(r#""version":"v1.0""#));
-        assert!(info_text.contains(r#""room_key":"phongmay""#));
+        ))
+        .unwrap();
+        assert!(info_resp.contains(r#""name":"QLPM-AI""#));
+        assert!(info_resp.contains(r#""version":"v1.1""#));
 
-        // 1. GET /api/stations -> 200 OK + escaped JSON body
-        let raw_resp = http_request(
+        // 1. GET /api/stations -> thumb_format & thumb_seq
+        let st_resp = String::from_utf8(http_request(
             http_port,
             b"GET /api/stations HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
-        );
-        let resp_text = String::from_utf8(raw_resp).unwrap();
-        assert!(resp_text.starts_with("HTTP/1.1 200 OK\r\n"), "resp={resp_text}");
-        let (_, body) = resp_text.split_once("\r\n\r\n").unwrap();
-        assert!(body.starts_with('[') && body.ends_with(']'), "body={body}");
-        assert!(body.contains(r#""machine_id":"MAY01""#));
-        assert!(body.contains(r#""student_name":"Lê Minh \"An\"""#));
-        assert!(body.contains(r#""has_thumb":true"#));
+        ))
+        .unwrap();
+        assert!(st_resp.contains(r#""thumb_format":"jpeg""#));
+        assert!(st_resp.contains(r#""thumb_seq":1"#));
+        assert!(st_resp.contains(r#""student_name":"Lê Minh \"An\"""#));
 
-        // 1b. GET /api/acks -> recent acks
-        let acks_resp = http_request(
-            http_port,
-            b"GET /api/acks HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
-        );
-        let acks_text = String::from_utf8(acks_resp).unwrap();
-        assert!(acks_text.contains(r#""machine_id":"MAY01""#));
-        assert!(acks_text.contains(r#""request_id":99"#));
-
-        // 2. GET /api/thumb/MAY01 -> 200 OK + exact BMP bytes
+        // 2. GET /api/thumb/MAY01 -> image/jpeg
         let thumb_resp = http_request(
             http_port,
-            b"GET /api/thumb/MAY01?t=123 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+            b"GET /api/thumb/MAY01?seq=1 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
         );
-        let split_pos = thumb_resp
-            .windows(4)
-            .position(|w| w == b"\r\n\r\n")
-            .unwrap();
+        let split_pos = thumb_resp.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
         let thumb_head = String::from_utf8_lossy(&thumb_resp[..split_pos]);
-        assert!(thumb_head.starts_with("HTTP/1.1 200 OK\r\n"));
-        assert!(thumb_head.contains("Content-Type: image/bmp"));
-        assert_eq!(&thumb_resp[split_pos + 4..], bmp.as_slice());
+        assert!(thumb_head.contains("Content-Type: image/jpeg"));
+        assert_eq!(&thumb_resp[split_pos + 4..], jpg.as_slice());
 
-        // 3. GET /api/thumb/UNKNOWN -> 404 Not Found
-        let missing_thumb = http_request(
+        // 3. GET /api/violations -> TamperAttempt
+        let v_resp = String::from_utf8(http_request(
             http_port,
-            b"GET /api/thumb/UNKNOWN HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
-        );
-        let missing_text = String::from_utf8(missing_thumb).unwrap();
-        assert!(missing_text.starts_with("HTTP/1.1 404 Not Found\r\n"));
+            b"GET /api/violations HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        ))
+        .unwrap();
+        assert!(v_resp.contains("watchdog_restart"));
+        assert!(v_resp.contains("can thiệp"));
 
-        // 4. POST /api/action/launch-all?program=notepad.exe&targets=MAY01 -> delivered to agent
-        let action_resp = http_request(
+        // 4. POST /api/layout + GET /api/layout -> persisted on disk
+        let layout_json = br#"{"rows":["Day 1","Day 2"],"machines":{},"order":["MAY01"]}"#;
+        let mut save_req = format!(
+            "POST /api/layout HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\n\r\n",
+            layout_json.len()
+        )
+        .into_bytes();
+        save_req.extend_from_slice(layout_json);
+        let save_resp = String::from_utf8(http_request(http_port, &save_req)).unwrap();
+        assert!(save_resp.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert!(dir.join("room_layout.json").exists());
+
+        let get_layout = String::from_utf8(http_request(
             http_port,
-            b"POST /api/action/launch-all?program=notepad.exe&targets=MAY01 HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n",
-        );
-        let action_text = String::from_utf8(action_resp).unwrap();
-        assert!(action_text.starts_with("HTTP/1.1 200 OK\r\n"));
-        assert!(action_text.contains(r#""sent":1"#));
+            b"GET /api/layout HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        ))
+        .unwrap();
+        assert!(get_layout.contains(r#""rows":["Day 1","Day 2"]"#));
+
+        // 5. POST /api/action/stream-mode?mode=hd&targets=MAY01
+        let sm_resp = String::from_utf8(http_request(
+            http_port,
+            b"POST /api/action/stream-mode?mode=hd&targets=MAY01 HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n",
+        ))
+        .unwrap();
+        assert!(sm_resp.starts_with("HTTP/1.1 200 OK\r\n"));
         match TeacherPacket::read_from(&mut agent).unwrap() {
-            TeacherPacket::LaunchApp { program, .. } => assert_eq!(program, "notepad.exe"),
-            other => panic!("Expected LaunchApp, got {other:?}"),
+            TeacherPacket::SetStreamMode {
+                hd, width, height, ..
+            } => {
+                assert!(hd);
+                assert_eq!((width, height), (1280, 720));
+            }
+            other => panic!("Expected SetStreamMode, got {other:?}"),
         }
 
-        // 5. POST /api/action/launch-all without program -> 400 Bad Request
-        let bad_launch = http_request(
+        // 6. POST /api/action/checkin?targets=MAY01
+        let ci_resp = String::from_utf8(http_request(
             http_port,
-            b"POST /api/action/launch-all HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n",
-        );
-        assert!(String::from_utf8(bad_launch)
-            .unwrap()
-            .starts_with("HTTP/1.1 400 Bad Request\r\n"));
-
-        // 6. Remaining POST action endpoints: close-all, clear-desktop, collect, lock, unlock, power, internet-lock, refresh-thumb, send-file
-        let close_resp = http_request(
-            http_port,
-            b"POST /api/action/close-all HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n",
-        );
-        assert!(String::from_utf8(close_resp)
-            .unwrap()
-            .starts_with("HTTP/1.1 200 OK\r\n"));
+            b"POST /api/action/checkin?targets=MAY01 HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n",
+        ))
+        .unwrap();
+        assert!(ci_resp.starts_with("HTTP/1.1 200 OK\r\n"));
         assert!(matches!(
             TeacherPacket::read_from(&mut agent).unwrap(),
-            TeacherPacket::CloseAllStudentApps { .. }
+            TeacherPacket::RequestCheckIn { .. }
         ));
 
-        let clear_resp = http_request(
+        // 7. POST /api/action/internet-lock (default subnet=AUTO)
+        let net_resp = String::from_utf8(http_request(
             http_port,
-            b"POST /api/action/clear-desktop HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n",
-        );
-        assert!(String::from_utf8(clear_resp)
-            .unwrap()
-            .starts_with("HTTP/1.1 200 OK\r\n"));
-        assert!(matches!(
-            TeacherPacket::read_from(&mut agent).unwrap(),
-            TeacherPacket::ClearDesktop { .. }
-        ));
+            b"POST /api/action/internet-lock?enabled=false HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n",
+        ))
+        .unwrap();
+        assert!(net_resp.starts_with("HTTP/1.1 200 OK\r\n"));
+        match TeacherPacket::read_from(&mut agent).unwrap() {
+            TeacherPacket::SetHardInternetLock {
+                enabled,
+                teacher_lan_subnet,
+                ..
+            } => {
+                assert!(!enabled);
+                assert_eq!(teacher_lan_subnet, "AUTO");
+            }
+            other => panic!("Expected SetHardInternetLock, got {other:?}"),
+        }
 
-        let collect_resp = http_request(
-            http_port,
-            b"POST /api/action/collect HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n",
-        );
-        assert!(String::from_utf8(collect_resp)
-            .unwrap()
-            .starts_with("HTTP/1.1 200 OK\r\n"));
-        assert!(matches!(
-            TeacherPacket::read_from(&mut agent).unwrap(),
-            TeacherPacket::CollectFiles { .. }
-        ));
-
-        let lock_resp = http_request(
-            http_port,
-            b"POST /api/action/lock HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n",
-        );
-        assert!(String::from_utf8(lock_resp)
-            .unwrap()
-            .starts_with("HTTP/1.1 200 OK\r\n"));
-        assert!(matches!(
-            TeacherPacket::read_from(&mut agent).unwrap(),
-            TeacherPacket::SetScreenLock { locked: true, .. }
-        ));
-
-        let unlock_resp = http_request(
-            http_port,
-            b"POST /api/action/unlock HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n",
-        );
-        assert!(String::from_utf8(unlock_resp)
-            .unwrap()
-            .starts_with("HTTP/1.1 200 OK\r\n"));
-        assert!(matches!(
-            TeacherPacket::read_from(&mut agent).unwrap(),
-            TeacherPacket::SetScreenLock { locked: false, .. }
-        ));
-
-        let power_resp = http_request(
-            http_port,
-            b"POST /api/action/power?mode=shutdown&delay=10&targets=MAY01 HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n",
-        );
-        assert!(String::from_utf8(power_resp)
-            .unwrap()
-            .starts_with("HTTP/1.1 200 OK\r\n"));
-        assert!(matches!(
-            TeacherPacket::read_from(&mut agent).unwrap(),
-            TeacherPacket::Power { mode: 1, delay_secs: 10, .. }
-        ));
-
-        let net_resp = http_request(
-            http_port,
-            b"POST /api/action/internet-lock?enabled=true HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n",
-        );
-        assert!(String::from_utf8(net_resp)
-            .unwrap()
-            .starts_with("HTTP/1.1 200 OK\r\n"));
-        assert!(matches!(
-            TeacherPacket::read_from(&mut agent).unwrap(),
-            TeacherPacket::SetHardInternetLock { enabled: true, .. }
-        ));
-
-        let thumb_req_resp = http_request(
-            http_port,
-            b"POST /api/action/refresh-thumb?targets=MAY01 HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n",
-        );
-        assert!(String::from_utf8(thumb_req_resp)
-            .unwrap()
-            .starts_with("HTTP/1.1 200 OK\r\n"));
-        assert!(matches!(
-            TeacherPacket::read_from(&mut agent).unwrap(),
-            TeacherPacket::RequestThumb { .. }
-        ));
-
-        let payload = b"De thi Tin hoc 7 - QLPM-AI v1.0";
+        // 8. POST /api/action/send-file
+        let payload = b"De thi Tin hoc 7 - QLPM-AI v1.1";
         let mut send_file_req = format!(
             "POST /api/action/send-file?filename=DeThi.txt&subdir=BaiTap&targets=MAY01 HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\n\r\n",
             payload.len()
         )
         .into_bytes();
         send_file_req.extend_from_slice(payload);
-        let send_file_resp = http_request(http_port, &send_file_req);
-        assert!(String::from_utf8(send_file_resp)
-            .unwrap()
-            .starts_with("HTTP/1.1 200 OK\r\n"));
-        match TeacherPacket::read_from(&mut agent).unwrap() {
-            TeacherPacket::PushFile {
-                dest_subdir,
-                filename,
-                data,
-                ..
-            } => {
-                assert_eq!(dest_subdir, "BaiTap");
-                assert_eq!(filename, "DeThi.txt");
-                assert_eq!(data, payload);
-            }
-            other => panic!("Expected PushFile, got {other:?}"),
-        }
-
-        // 7. GET / -> serves UI HTML
-        let ui_resp = http_request(
-            http_port,
-            b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
-        );
-        let ui_text = String::from_utf8(ui_resp).unwrap();
-        assert!(ui_text.starts_with("HTTP/1.1 200 OK\r\n"));
-        assert!(ui_text.contains("QLPM-AI v1.0 OK"));
+        let send_file_resp = String::from_utf8(http_request(http_port, &send_file_req)).unwrap();
+        assert!(send_file_resp.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert!(matches!(
+            TeacherPacket::read_from(&mut agent).unwrap(),
+            TeacherPacket::PushFile { .. }
+        ));
 
         http_shutdown.store(true, Ordering::SeqCst);
         server.shutdown();

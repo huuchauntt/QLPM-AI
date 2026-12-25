@@ -1,0 +1,46 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+    Name="QLPM-AI Student Agent"
+    Manufacturer="QLPM-AI"
+    Version="1.1.0.0"
+    UpgradeCode="B7C2A9E4-4D1F-4B8E-9C3A-2E7F5A1C8D01"
+    Scope="perMachine"
+    Language="1033">
+
+    <MajorUpgrade DowngradeErrorMessage="Phiên bản mới hơn của QLPM-AI Student Agent đã được cài đặt." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <!-- Tham số cài im lặng qua msiexec: ROOM=phongmay SERVER=AUTO PASSWORD=... -->
+    <Property Id="ROOM" Value="phongmay" />
+    <Property Id="SERVER" Value="AUTO" />
+    <Property Id="PASSWORD" Value="QLPM@2026" Hidden="yes" />
+
+    <StandardDirectory Id="CommonAppDataFolder">
+      <Directory Id="INSTALLFOLDER" Name="QLPM-AI">
+        <Component Id="MayTramComponent" Guid="1A2B3C4D-5E6F-4A8B-9C0D-112233445501">
+          <File Id="MayTramExe" Source="$(var.BinDir)\MayTram.exe" KeyPath="yes" />
+        </Component>
+        <Component Id="CaiDatComponent" Guid="1A2B3C4D-5E6F-4A8B-9C0D-112233445502">
+          <File Id="CaiDatExe" Source="$(var.BinDir)\CaiDat_QLPM_AI.exe" KeyPath="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="MainFeature" Title="QLPM-AI Student Agent" Level="1">
+      <ComponentRef Id="MayTramComponent" />
+      <ComponentRef Id="CaiDatComponent" />
+    </Feature>
+
+    <CustomAction
+      Id="ProvisionStudentAgent"
+      FileRef="CaiDatExe"
+      ExeCommand='--install-student --quiet --dir "[INSTALLFOLDER]." --room "[ROOM]" --server "[SERVER]" --password "[PASSWORD]"'
+      Execute="deferred"
+      Impersonate="no"
+      Return="check" />
+
+    <InstallExecuteSequence>
+      <Custom Action="ProvisionStudentAgent" After="InstallFiles" Condition="NOT Installed" />
+    </InstallExecuteSequence>
+  </Package>
+</Wix>

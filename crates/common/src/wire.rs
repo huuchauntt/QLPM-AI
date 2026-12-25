@@ -43,6 +43,10 @@ pub enum AgentPacket {
         detail: String,
         auto_locked: bool,
     },
+    StudentCheckIn {
+        student_name: String,
+        class_name: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,6 +106,18 @@ pub enum TeacherPacket {
         request_id: u64,
         locked: bool,
         message: String,
+    },
+    SetStreamMode {
+        request_id: u64,
+        hd: bool,
+        width: u16,
+        height: u16,
+        interval_ms: u32,
+        quality: u8,
+    },
+    RequestCheckIn {
+        request_id: u64,
+        prompt: String,
     },
 }
 
@@ -281,6 +297,15 @@ impl AgentPacket {
                 e.bool(*auto_locked);
                 e.finish()
             }
+            Self::StudentCheckIn {
+                student_name,
+                class_name,
+            } => {
+                let mut e = Enc::new(7);
+                e.str(student_name);
+                e.str(class_name);
+                e.finish()
+            }
         }
     }
 
@@ -323,6 +348,10 @@ impl AgentPacket {
                 matched_rule: d.str()?,
                 detail: d.str()?,
                 auto_locked: d.bool()?,
+            }),
+            7 => Ok(Self::StudentCheckIn {
+                student_name: d.str()?,
+                class_name: d.str()?,
             }),
             tag => Err(format!("Mã gói AgentPacket không hợp lệ: {tag}")),
         }
@@ -462,6 +491,29 @@ impl TeacherPacket {
                 e.str(message);
                 e.finish()
             }
+            Self::SetStreamMode {
+                request_id,
+                hd,
+                width,
+                height,
+                interval_ms,
+                quality,
+            } => {
+                let mut e = Enc::new(112);
+                e.u64(*request_id);
+                e.bool(*hd);
+                e.u16(*width);
+                e.u16(*height);
+                e.u32(*interval_ms);
+                e.u8(*quality);
+                e.finish()
+            }
+            Self::RequestCheckIn { request_id, prompt } => {
+                let mut e = Enc::new(113);
+                e.u64(*request_id);
+                e.str(prompt);
+                e.finish()
+            }
         }
     }
 
@@ -524,6 +576,18 @@ impl TeacherPacket {
                 locked: d.bool()?,
                 message: d.str()?,
             }),
+            112 => Ok(Self::SetStreamMode {
+                request_id: d.u64()?,
+                hd: d.bool()?,
+                width: d.u16()?,
+                height: d.u16()?,
+                interval_ms: d.u32()?,
+                quality: d.u8()?,
+            }),
+            113 => Ok(Self::RequestCheckIn {
+                request_id: d.u64()?,
+                prompt: d.str()?,
+            }),
             tag => Err(format!("Mã gói TeacherPacket không hợp lệ: {tag}")),
         }
     }
@@ -546,15 +610,23 @@ mod tests {
     #[test]
     fn agent_and_teacher_packets_roundtrip_binary_and_utf8() {
         let ap = AgentPacket::ScreenThumb {
-            width: 160,
-            height: 90,
-            format: "bmp".into(),
-            image_bytes: vec![0x42, 0x4D, 0x00, 0xFF, 0x10],
+            width: 320,
+            height: 180,
+            format: "jpeg".into(),
+            image_bytes: vec![0xFF, 0xD8, 0xFF, 0xE0, 0xFF, 0xD9],
         };
         let mut buf = Vec::new();
         ap.write_to(&mut buf).unwrap();
         let dec = AgentPacket::read_from(&mut Cursor::new(buf)).unwrap();
         assert_eq!(dec, ap);
+
+        let ci = AgentPacket::StudentCheckIn {
+            student_name: "Nguyễn Minh Anh".into(),
+            class_name: "7A".into(),
+        };
+        let mut cbuf = Vec::new();
+        ci.write_to(&mut cbuf).unwrap();
+        assert_eq!(AgentPacket::read_from(&mut Cursor::new(cbuf)).unwrap(), ci);
 
         let tp = TeacherPacket::PushFile {
             request_id: 99,
@@ -566,5 +638,25 @@ mod tests {
         tp.write_to(&mut tbuf).unwrap();
         let tdec = TeacherPacket::read_from(&mut Cursor::new(tbuf)).unwrap();
         assert_eq!(tdec, tp);
+
+        let sm = TeacherPacket::SetStreamMode {
+            request_id: 100,
+            hd: true,
+            width: 1280,
+            height: 720,
+            interval_ms: 700,
+            quality: 72,
+        };
+        let mut sbuf = Vec::new();
+        sm.write_to(&mut sbuf).unwrap();
+        assert_eq!(TeacherPacket::read_from(&mut Cursor::new(sbuf)).unwrap(), sm);
+
+        let rc = TeacherPacket::RequestCheckIn {
+            request_id: 101,
+            prompt: "Nhập họ tên và lớp".into(),
+        };
+        let mut rbuf = Vec::new();
+        rc.write_to(&mut rbuf).unwrap();
+        assert_eq!(TeacherPacket::read_from(&mut Cursor::new(rbuf)).unwrap(), rc);
     }
 }

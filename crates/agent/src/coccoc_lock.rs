@@ -35,10 +35,32 @@ pub struct CocCocLockPlan {
     pub registry_policies: Vec<RegistryPolicyEntry>,
     /// Layer 2: Windows Firewall rules blocking TCP & UDP (including UDP 443 QUIC) outside Teacher LAN subnet.
     pub firewall_commands: Vec<String>,
+    /// Layer 2 rollback: Commands removing only Firewall rules created by hard Internet lock.
+    pub firewall_rollback_commands: Vec<String>,
     /// Layer 3: Full process-tree termination commands killing background tray, Sidebar, and PiP windows.
     pub kill_tree_commands: Vec<String>,
     /// Layer 4: Clean rollback commands removing only QLPM-created rules & policies.
     pub rollback_commands: Vec<String>,
+}
+
+/// Derive a `/24` LAN subnet CIDR from a teacher IPv4 address (e.g. `10.20.30.4` -> `10.20.30.0/24`).
+/// Falls back to `192.168.1.0/24` if the input is not a valid non-loopback IPv4 address.
+pub fn derive_lan_subnet_from_ip(ip_or_addr: &str) -> String {
+    let host = ip_or_addr
+        .trim()
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .trim();
+    let octets: Vec<u8> = host
+        .split('.')
+        .filter_map(|p| p.parse::<u8>().ok())
+        .collect();
+    if octets.len() == 4 && octets[0] != 127 {
+        format!("{}.{}.{}.0/24", octets[0], octets[1], octets[2])
+    } else {
+        "192.168.1.0/24".to_string()
+    }
 }
 
 /// Build the complete 4-layer Cốc Cốc & Chromium hard lock plan.
@@ -123,25 +145,32 @@ pub fn build_coccoc_lock_plan(
         }
     }
 
+    // Build firewall rollback commands unconditionally so disabling hard lock always cleans up.
+    let mut firewall_rollback_commands = vec![
+        r#"netsh advfirewall firewall delete rule name="QLPM_Allow_Teacher_LAN""#.to_string(),
+    ];
+    for (label, _) in BROWSER_EXECUTABLES {
+        for proto in ["TCP", "UDP"] {
+            let rule_name = format!("{FIREWALL_RULE_PREFIX}{label}_{proto}");
+            firewall_rollback_commands.push(format!(
+                r#"netsh advfirewall firewall delete rule name="{rule_name}""#
+            ));
+        }
+    }
+    rollback_commands.extend(firewall_rollback_commands.iter().cloned());
+
     // Layer 2: Windows Firewall outbound block (TCP + UDP, preserving LAN Teacher subnet)
     let mut firewall_commands = Vec::new();
     if hard_internet_lock {
-        // Explicit allow rule for Teacher LAN subnet first
         firewall_commands.push(format!(
             r#"netsh advfirewall firewall add rule name="QLPM_Allow_Teacher_LAN" dir=out action=allow remoteip={teacher_lan_subnet} enable=yes"#
         ));
-        rollback_commands.push(
-            r#"netsh advfirewall firewall delete rule name="QLPM_Allow_Teacher_LAN""#.to_string(),
-        );
 
         for (label, exe_path) in BROWSER_EXECUTABLES {
             for proto in ["TCP", "UDP"] {
                 let rule_name = format!("{FIREWALL_RULE_PREFIX}{label}_{proto}");
                 firewall_commands.push(format!(
                     r#"netsh advfirewall firewall add rule name="{rule_name}" dir=out action=block program="{exe_path}" protocol={proto} enable=yes"#
-                ));
-                rollback_commands.push(format!(
-                    r#"netsh advfirewall firewall delete rule name="{rule_name}""#
                 ));
             }
         }
@@ -163,6 +192,7 @@ pub fn build_coccoc_lock_plan(
     CocCocLockPlan {
         registry_policies,
         firewall_commands,
+        firewall_rollback_commands,
         kill_tree_commands,
         rollback_commands,
     }
@@ -172,7 +202,10 @@ pub fn build_coccoc_lock_plan(
 pub fn apply_lock_plan(plan: &CocCocLockPlan) -> Result<String, String> {
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
         use std::process::Command;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
         for pol in &plan.registry_policies {
             let _ = Command::new("reg")
                 .args([
@@ -186,13 +219,20 @@ pub fn apply_lock_plan(plan: &CocCocLockPlan) -> Result<String, String> {
                     &pol.value_data,
                     "/f",
                 ])
+                .creation_flags(CREATE_NO_WINDOW)
                 .output();
         }
         for cmd in &plan.firewall_commands {
-            let _ = Command::new("cmd").args(["/C", cmd]).output();
+            let _ = Command::new("cmd")
+                .args(["/C", cmd])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
         }
         for cmd in &plan.kill_tree_commands {
-            let _ = Command::new("cmd").args(["/C", cmd]).output();
+            let _ = Command::new("cmd")
+                .args(["/C", cmd])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
         }
         Ok(format!(
             "Đã áp dụng khóa Cốc Cốc 4 lớp ({} policy, {} rule firewall, {} lệnh diệt cây tiến trình).",
@@ -208,6 +248,34 @@ pub fn apply_lock_plan(plan: &CocCocLockPlan) -> Result<String, String> {
             plan.registry_policies.len(),
             plan.firewall_commands.len(),
             plan.kill_tree_commands.len()
+        ))
+    }
+}
+
+/// Roll back only the hard Internet lock Firewall rules (keeps baseline SafeGuard registry policies active).
+pub fn rollback_firewall_lock(plan: &CocCocLockPlan) -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::Command;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        for cmd in &plan.firewall_rollback_commands {
+            let _ = Command::new("cmd")
+                .args(["/C", cmd])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
+        }
+        Ok(format!(
+            "Đã gỡ {} rule Firewall khóa cứng (giữ nguyên SafeGuard chạy nền).",
+            plan.firewall_rollback_commands.len()
+        ))
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(format!(
+            "[Dry-run non-Windows] Sẵn sàng gỡ {} rule Firewall khóa cứng (giữ nguyên SafeGuard chạy nền).",
+            plan.firewall_rollback_commands.len()
         ))
     }
 }
@@ -238,7 +306,21 @@ mod tests {
         }));
         assert!(plan.firewall_commands.iter().any(|c| c.contains("protocol=UDP") && c.contains("browser.exe")));
         assert!(plan.firewall_commands.iter().any(|c| c.contains("QLPM_Allow_Teacher_LAN")));
+        assert!(plan.firewall_rollback_commands.iter().any(|c| c.contains("QLPM_Block_Browser_CocCoc_UDP")));
         assert!(plan.kill_tree_commands.iter().any(|c| c == "taskkill /F /T /IM browser.exe"));
         assert!(!plan.rollback_commands.is_empty());
+
+        // Disabling hard lock still produces full firewall rollback commands
+        let unlock_plan = build_coccoc_lock_plan(&domains, "10.0.5.0/24", false);
+        assert!(unlock_plan.firewall_commands.is_empty());
+        assert_eq!(unlock_plan.firewall_rollback_commands.len(), plan.firewall_rollback_commands.len());
+    }
+
+    #[test]
+    fn derives_lan_subnet_from_teacher_ip() {
+        assert_eq!(derive_lan_subnet_from_ip("10.20.30.4:45450"), "10.20.30.0/24");
+        assert_eq!(derive_lan_subnet_from_ip("172.16.8.100"), "172.16.8.0/24");
+        assert_eq!(derive_lan_subnet_from_ip("127.0.0.1:45450"), "192.168.1.0/24");
+        assert_eq!(derive_lan_subnet_from_ip("invalid"), "192.168.1.0/24");
     }
 }

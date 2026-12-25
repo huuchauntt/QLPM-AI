@@ -1,4 +1,4 @@
-//! QLPM-AI v1.0 — Teacher Server Core.
+//! QLPM-AI v1.1 — Teacher Server Core.
 //! Hosts LAN UDP discovery beacon, manages RoomLayout & Wake-on-LAN, handles file push/collect,
 //! and writes automatic daily SafetyViolation logs.
 
@@ -118,13 +118,13 @@ fn print_banner() {
         tcp_port: DEFAULT_TCP_PORT,
         teacher_label: "Phòng Tin học 01".to_string(),
     };
-    println!("[QLPM-AI v1.0 — Teacher Core Server]");
+    println!("[QLPM-AI v1.1 — Teacher Core Server]");
     println!(
         "- LAN Discovery Beacon (UDP {DEFAULT_UDP_DISCOVERY_PORT}): {}",
         beacon.encode()
     );
     println!("- Control & Stream Port (TCP {DEFAULT_TCP_PORT}): Sẵn sàng tiếp nhận máy học sinh.");
-    println!("- Tính năng lõi đã kích hoạt: Mở/Tắt App · Clear Desktop · Gửi/Thu bài · Bật(WOL)/Tắt máy · SafeGuard · Khóa Cốc Cốc 4 lớp.");
+    println!("- Tính năng lõi đã kích hoạt: JPEG/HD · Mở/Tắt App · Clear Desktop · Gửi/Thu bài · Bật(WOL)/Tắt máy · SafeGuard · Khóa Cốc Cốc 4 lớp.");
 }
 
 fn resolve_ui_html_path(requested: &PathBuf) -> PathBuf {
@@ -163,7 +163,7 @@ fn run_serve(cfg: ServeConfig) -> Result<(), String> {
     let (bound_http, http_shutdown) =
         start_http_bridge(&http_bind, server.clone(), ui_html.clone())?;
 
-    println!("[QLPM-AI v1.0 — Teacher Core Server (--serve)]");
+    println!("[QLPM-AI v1.1 — Teacher Core Server (--serve)]");
     println!("- Mã phòng (room_key): {}", cfg.room_key);
     println!("- LAN TCP Server     : 0.0.0.0:{bound_tcp}");
     if cfg.udp_port > 0 {

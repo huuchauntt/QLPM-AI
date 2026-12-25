@@ -1,4 +1,4 @@
-//! Thread-safe multi-client LAN TCP Server & UDP Auto-Discovery Beacon for QLPM-AI v1.0.
+//! Thread-safe multi-client LAN TCP Server & UDP Auto-Discovery Beacon for QLPM-AI v1.1.
 //!
 //! Handles concurrent Student Agent connections, room-key handshake, live heartbeats,
 //! screen thumbnail caching, safe homework file collection with path-traversal protection,
@@ -19,6 +19,8 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const MAX_GLOBAL_ACKS: usize = 1_000;
+const MAX_RECENT_VIOLATIONS: usize = 200;
+const MAX_LAYOUT_JSON_BYTES: usize = 512 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConnectedStationSnapshot {
@@ -35,6 +37,8 @@ pub struct ConnectedStationSnapshot {
     pub running_apps: Vec<String>,
     pub has_thumb: bool,
     pub thumb_size: usize,
+    pub thumb_format: String,
+    pub thumb_seq: u64,
     pub violations_count: usize,
     pub collected_files: Vec<String>,
     pub last_ack: Option<(u64, bool, String)>,
@@ -53,7 +57,8 @@ struct StationState {
     ram_pct: u8,
     locked: bool,
     running_apps: Vec<String>,
-    latest_thumb_bmp: Option<Vec<u8>>,
+    latest_thumb: Option<(String, Vec<u8>)>,
+    thumb_seq: u64,
     violations_count: usize,
     collected_files: Vec<String>,
     last_ack: Option<(u64, bool, String)>,
@@ -62,7 +67,11 @@ struct StationState {
 
 impl StationState {
     fn snapshot(&self) -> ConnectedStationSnapshot {
-        let thumb_size = self.latest_thumb_bmp.as_ref().map_or(0, Vec::len);
+        let (thumb_format, thumb_size) = self
+            .latest_thumb
+            .as_ref()
+            .map(|(fmt, bytes)| (fmt.clone(), bytes.len()))
+            .unwrap_or_else(|| (String::new(), 0));
         ConnectedStationSnapshot {
             machine_id: self.machine_id.clone(),
             hostname: self.hostname.clone(),
@@ -77,6 +86,8 @@ impl StationState {
             running_apps: self.running_apps.clone(),
             has_thumb: thumb_size > 0,
             thumb_size,
+            thumb_format,
+            thumb_seq: self.thumb_seq,
             violations_count: self.violations_count,
             collected_files: self.collected_files.clone(),
             last_ack: self.last_ack.clone(),
@@ -92,7 +103,9 @@ struct ServerShared {
     next_conn_id: AtomicU64,
     stations: Mutex<BTreeMap<String, StationState>>,
     global_acks: Mutex<Vec<(String, u64, bool, String)>>,
+    recent_violations: Mutex<Vec<SafetyViolationEvent>>,
     log_mutex: Mutex<()>,
+    layout_mutex: Mutex<()>,
 }
 
 pub struct TeacherServer;
@@ -130,7 +143,9 @@ impl TeacherServer {
             next_conn_id: AtomicU64::new(1),
             stations: Mutex::new(BTreeMap::new()),
             global_acks: Mutex::new(Vec::new()),
+            recent_violations: Mutex::new(Vec::new()),
             log_mutex: Mutex::new(()),
+            layout_mutex: Mutex::new(()),
         });
 
         // Optional UDP broadcast discovery beacon
@@ -171,7 +186,14 @@ impl TeacherServerHandle {
         let guard = self.shared.stations.lock().unwrap_or_else(|e| e.into_inner());
         guard
             .get(machine_id)
-            .and_then(|st| st.latest_thumb_bmp.clone())
+            .and_then(|st| st.latest_thumb.as_ref().map(|(_, b)| b.clone()))
+    }
+
+    pub fn latest_thumb_with_format(&self, machine_id: &str) -> Option<(String, Vec<u8>)> {
+        let guard = self.shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .get(machine_id)
+            .and_then(|st| st.latest_thumb.clone())
     }
 
     pub fn recent_acks(&self) -> Vec<(String, u64, bool, String)> {
@@ -181,6 +203,49 @@ impl TeacherServerHandle {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         guard.clone()
+    }
+
+    pub fn recent_violations(&self) -> Vec<SafetyViolationEvent> {
+        let guard = self
+            .shared
+            .recent_violations
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard.clone()
+    }
+
+    pub fn load_layout_json(&self) -> Option<String> {
+        let _guard = self
+            .shared
+            .layout_mutex
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let path = self.shared.data_dir.join("room_layout.json");
+        fs::read_to_string(path).ok()
+    }
+
+    pub fn save_layout_json(&self, body: &str) -> Result<(), String> {
+        if body.len() > MAX_LAYOUT_JSON_BYTES {
+            return Err("Dữ liệu sơ đồ phòng máy vượt quá giới hạn 512 KB".to_string());
+        }
+        let trimmed = body.trim();
+        if !trimmed.starts_with('{') || !trimmed.ends_with('}') {
+            return Err("Định dạng sơ đồ JSON không hợp lệ".to_string());
+        }
+        let _guard = self
+            .shared
+            .layout_mutex
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        fs::create_dir_all(&self.shared.data_dir)
+            .map_err(|e| format!("Không tạo được thư mục dữ liệu: {e}"))?;
+        let tmp_path = self.shared.data_dir.join("room_layout.json.tmp");
+        let dest_path = self.shared.data_dir.join("room_layout.json");
+        fs::write(&tmp_path, trimmed.as_bytes())
+            .map_err(|e| format!("Không ghi được tệp tạm sơ đồ: {e}"))?;
+        fs::rename(&tmp_path, &dest_path)
+            .map_err(|e| format!("Không lưu được room_layout.json: {e}"))?;
+        Ok(())
     }
 
     pub fn send_to_station(&self, machine_id: &str, packet: &TeacherPacket) -> Result<(), String> {
@@ -341,8 +406,8 @@ fn handle_client(mut stream: TcpStream, shared: Arc<ServerShared>) {
 
     let welcome = TeacherPacket::Welcome {
         accepted: true,
-        message: "Chào mừng kết nối QLPM-AI v1.0".to_string(),
-        thumb_interval_ms: 2000,
+        message: "Chào mừng kết nối QLPM-AI v1.1".to_string(),
+        thumb_interval_ms: 2500,
     };
     if welcome.write_to(&mut writer_stream).is_err() || writer_stream.flush().is_err() {
         return;
@@ -372,7 +437,8 @@ fn handle_client(mut stream: TcpStream, shared: Arc<ServerShared>) {
                     ram_pct: 0,
                     locked: false,
                     running_apps: Vec::new(),
-                    latest_thumb_bmp: None,
+                    latest_thumb: None,
+                    thumb_seq: 0,
                     violations_count: 0,
                     collected_files: Vec::new(),
                     last_ack: None,
@@ -432,11 +498,21 @@ fn handle_client(mut stream: TcpStream, shared: Arc<ServerShared>) {
                     }
                 }
             }
-            AgentPacket::ScreenThumb { image_bytes, .. } => {
+            AgentPacket::ScreenThumb {
+                format,
+                image_bytes,
+                ..
+            } => {
+                let fmt = if format.trim().is_empty() {
+                    "bmp".to_string()
+                } else {
+                    format.trim().to_ascii_lowercase()
+                };
                 let mut guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(st) = guard.get_mut(&machine_id) {
                     if st.conn_id == conn_id {
-                        st.latest_thumb_bmp = Some(image_bytes);
+                        st.latest_thumb = Some((fmt, image_bytes));
+                        st.thumb_seq = st.thumb_seq.saturating_add(1);
                     }
                 }
             }
@@ -508,8 +584,48 @@ fn handle_client(mut stream: TcpStream, shared: Arc<ServerShared>) {
                     auto_locked,
                     process_terminated: auto_locked,
                 };
+                {
+                    let mut vlist = shared
+                        .recent_violations
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    if vlist.len() >= MAX_RECENT_VIOLATIONS {
+                        vlist.remove(0);
+                    }
+                    vlist.push(event.clone());
+                }
                 let _log_guard = shared.log_mutex.lock().unwrap_or_else(|e| e.into_inner());
                 let _ = violation_log::append_violation_csv(&shared.data_dir.join("logs"), "live", &event);
+            }
+            AgentPacket::StudentCheckIn {
+                student_name,
+                class_name,
+            } => {
+                let display_name = if class_name.trim().is_empty() {
+                    student_name.trim().to_string()
+                } else {
+                    format!("{} ({})", student_name.trim(), class_name.trim())
+                };
+                {
+                    let mut guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(st) = guard.get_mut(&machine_id) {
+                        if st.conn_id == conn_id && !display_name.is_empty() {
+                            st.student_name = display_name.clone();
+                        }
+                    }
+                }
+                if !display_name.is_empty() {
+                    let mut acks = shared.global_acks.lock().unwrap_or_else(|e| e.into_inner());
+                    if acks.len() >= MAX_GLOBAL_ACKS {
+                        acks.remove(0);
+                    }
+                    acks.push((
+                        machine_id.clone(),
+                        0,
+                        true,
+                        format!("Điểm danh: {display_name}"),
+                    ));
+                }
             }
         }
     }
@@ -602,6 +718,7 @@ fn violation_category_from_code(code: u8) -> ViolationCategory {
         2 => ViolationCategory::GameEmulator,
         3 => ViolationCategory::BlockedGame,
         4 => ViolationCategory::CocCocBackgroundBypass,
+        6 => ViolationCategory::TamperAttempt,
         _ => ViolationCategory::BlockedWebsite,
     }
 }
@@ -703,8 +820,8 @@ mod tests {
                 thumb_interval_ms,
             } => {
                 assert!(accepted);
-                assert_eq!(message, "Chào mừng kết nối QLPM-AI v1.0");
-                assert_eq!(thumb_interval_ms, 2000);
+                assert_eq!(message, "Chào mừng kết nối QLPM-AI v1.1");
+                assert_eq!(thumb_interval_ms, 2500);
             }
             other => panic!("Expected Welcome(true), got {other:?}"),
         }

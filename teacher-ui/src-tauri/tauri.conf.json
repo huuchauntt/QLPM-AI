@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "QLPM-AI",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "identifier": "vn.edu.qlpm.ai",
   "build": {
     "frontendDist": "../dist"
@@ -9,7 +9,7 @@
   "app": {
     "windows": [
       {
-        "title": "QLPM-AI v1.0 — Giám sát Phòng máy",
+        "title": "QLPM-AI v1.1 — Giám sát Phòng máy",
         "width": 1366,
         "height": 820,
         "minWidth": 1024,

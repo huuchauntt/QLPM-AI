@@ -19,6 +19,7 @@ pub enum ViolationCategory {
     BlockedGame,
     CocCocBackgroundBypass,
     BlockedWebsite,
+    TamperAttempt,
 }
 
 impl ViolationCategory {
@@ -29,6 +30,7 @@ impl ViolationCategory {
             Self::BlockedGame => "Trò chơi bị cấm (Roblox/Garena/MiniWorld/Minecraft)",
             Self::CocCocBackgroundBypass => "Cốc Cốc chạy nền / Lách TikTok",
             Self::BlockedWebsite => "Trang web bị cấm",
+            Self::TamperAttempt => "Cảnh báo can thiệp / Tắt MayTram trái phép",
         }
     }
 }

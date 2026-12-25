@@ -1,4 +1,4 @@
-name: Windows build (.exe)
+name: Windows build (.exe + .msi)
 
 on:
   push:
@@ -20,10 +20,20 @@ jobs:
       - name: Chạy test
         run: cargo test --workspace --release
 
-      - name: Build release
+      - name: Build release (.exe)
         run: cargo build --workspace --release
 
-      - name: Gom file .exe
+      - name: Cài WiX v5 & đóng gói .msi (Student Silent Install)
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:USERPROFILE\.dotnet\tools;$env:PATH"
+          if (-not (Get-Command wix -ErrorAction SilentlyContinue)) {
+            dotnet tool install --global wix --version 5.0.2
+          }
+          New-Item -ItemType Directory -Force dist_win | Out-Null
+          wix build installer/wix/QLPM-AI-Student.wxs -d BinDir=target/release -o dist_win/QLPM-AI-Student-v1.1.msi
+
+      - name: Gom gói phát hành
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist_win | Out-Null
@@ -31,9 +41,11 @@ jobs:
           Copy-Item target/release/CaiDat_QLPM_AI.exe dist_win/
           Copy-Item target/release/QLPM_AI_Server.exe dist_win/
           Copy-Item -Recurse teacher-ui/dist dist_win/teacher-ui
+          Copy-Item -Recurse docs dist_win/docs
           Copy-Item BUILD_WINDOWS.md dist_win/
+          Copy-Item README.md dist_win/
 
       - uses: actions/upload-artifact@v4
         with:
-          name: QLPM-AI-v1.0-windows-x64
+          name: QLPM-AI-v1.1-windows-x64
           path: dist_win/

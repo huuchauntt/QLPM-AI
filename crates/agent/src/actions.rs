@@ -68,10 +68,24 @@ pub fn clear_desktop(
                     .map_err(|e| format!("Không tạo được thư mục lưu tạm Desktop: {e}"))?;
                 archive_created = Some(archive_root.to_path_buf());
             }
-            let dest = archive_root.join(&name);
-            fs::rename(&path, &dest).map_err(|e| {
-                format!("Không chuyển được '{}' vào thư mục lưu tạm: {e}", path.display())
-            })?;
+            let dest = unique_archive_dest(archive_root, &name);
+            if fs::rename(&path, &dest).is_err() {
+                if path.is_dir() {
+                    copy_dir_all(&path, &dest).map_err(|e| {
+                        format!("Không sao chép được thư mục '{}' vào lưu tạm: {e}", path.display())
+                    })?;
+                    fs::remove_dir_all(&path).map_err(|e| {
+                        format!("Không dọn được thư mục gốc '{}': {e}", path.display())
+                    })?;
+                } else {
+                    fs::copy(&path, &dest).map_err(|e| {
+                        format!("Không sao chép được tệp '{}' vào lưu tạm: {e}", path.display())
+                    })?;
+                    fs::remove_file(&path).map_err(|e| {
+                        format!("Không dọn được tệp gốc '{}': {e}", path.display())
+                    })?;
+                }
+            }
         } else if path.is_dir() {
             fs::remove_dir_all(&path)
                 .map_err(|e| format!("Không xóa được thư mục '{}': {e}", path.display()))?;
@@ -88,6 +102,44 @@ pub fn clear_desktop(
         archive_dir: archive_created,
         cleaned_items,
     })
+}
+
+fn unique_archive_dest(archive_root: &Path, name: &str) -> PathBuf {
+    let direct = archive_root.join(name);
+    if !direct.exists() {
+        return direct;
+    }
+    let path = Path::new(name);
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| name.to_string());
+    let ext = path
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    for idx in 1..10_000 {
+        let candidate = archive_root.join(format!("{stem}_{idx}{ext}"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    archive_root.join(format!("{name}_dup"))
+}
+
+fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        let dst_path = dst.join(entry.file_name());
+        if ty.is_dir() {
+            copy_dir_all(&entry.path(), &dst_path)?;
+        } else {
+            fs::copy(entry.path(), dst_path)?;
+        }
+    }
+    Ok(())
 }
 
 /// Guard against path traversal (`../`) when saving a Teacher-pushed file on the Student PC.

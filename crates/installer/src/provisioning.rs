@@ -1,13 +1,25 @@
-//! Automatic Student PC Provisioning on Install:
+//! Automatic Student PC Provisioning on Install (QLPM-AI v1.1):
 //! 1. Password-protected tamper-resistant config (uninstall_password_hash)
-//! 2. Auto-start on Windows boot & user logon (Scheduled Task + Run key + Watchdog)
+//! 2. Auto-start on Windows boot & user logon (Scheduled Task + Run key + Watchdog w/ --config)
 //! 3. Automatic Wake-on-LAN & Remote Shutdown setup (NIC Power Management, disable Fast Startup, LAN Firewall allow)
-//! 4. Clean password-verified uninstall removing all tasks, firewall rules, and policies.
+//! 4. Real execution helper (with `--dry-run` option and hidden console execution on Windows)
+//! 5. Clean password-verified uninstall removing tasks, firewall rules (incl. QLPM_Block_Browser_*), and policies.
 
 use qlpm_common::discovery::{DEFAULT_TCP_PORT, DEFAULT_UDP_DISCOVERY_PORT};
 use qlpm_common::password::{hash_password, verify_password};
 use std::fs;
 use std::path::{Path, PathBuf};
+
+const BROWSER_RULE_LABELS: &[&str] = &[
+    "CocCoc",
+    "CocCoc_PF",
+    "CocCoc_PF86",
+    "Chrome",
+    "Chrome_User",
+    "Edge",
+    "Firefox",
+    "Brave",
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StudentInstallSpec {
@@ -35,15 +47,16 @@ pub fn build_student_provisioning_plan(spec: &StudentInstallSpec) -> Result<Prov
     let exe_path = spec.install_dir.join("MayTram.exe");
     let config_path = spec.install_dir.join("agent_config.conf");
     let exe_str = exe_path.to_string_lossy();
+    let cfg_str = config_path.to_string_lossy();
 
     let mut setup_cmds = vec![
-        // 1. Register Windows Scheduled Task so MayTram starts automatically on boot & logon (always background)
+        // 1. Scheduled Task so MayTram watchdog auto-starts on logon with explicit --config path
         format!(
-            r#"schtasks /Create /TN "QLPM_MayTram_AutoStart" /TR "\"{exe_str}\" --watchdog" /SC ONLOGON /RL HIGHEST /F"#
+            r#"schtasks /Create /TN "QLPM_MayTram_AutoStart" /TR "\"{exe_str}\" --watchdog --config \"{cfg_str}\"" /SC ONLOGON /RL HIGHEST /F"#
         ),
         // 2. Fallback HKLM Run key for all student accounts on the machine
         format!(
-            r#"reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" /v "QLPM_MayTram" /t REG_SZ /d "\"{exe_str}\" --watchdog" /f"#
+            r#"reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" /v "QLPM_MayTram" /t REG_SZ /d "\"{exe_str}\" --watchdog --config \"{cfg_str}\"" /f"#
         ),
         // 3. Open Windows Firewall for Teacher LAN discovery (UDP) and control channel (TCP)
         format!(
@@ -71,15 +84,41 @@ pub fn build_student_provisioning_plan(spec: &StudentInstallSpec) -> Result<Prov
         setup_cmds.push("powercfg /h off".to_string());
     }
 
-    let uninstall_cmds = vec![
+    let mut uninstall_cmds = vec![
         "taskkill /F /T /IM MayTram.exe".to_string(),
         r#"schtasks /Delete /TN "QLPM_MayTram_AutoStart" /F"#.to_string(),
         r#"reg delete "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" /v "QLPM_MayTram" /f"#.to_string(),
         r#"netsh advfirewall firewall delete rule name="QLPM_Allow_LAN_TCP""#.to_string(),
         r#"netsh advfirewall firewall delete rule name="QLPM_Allow_LAN_UDP""#.to_string(),
         r#"netsh advfirewall firewall delete rule name="QLPM_Allow_Teacher_LAN""#.to_string(),
-        r#"reg delete "HKLM\SOFTWARE\Policies\CocCoc\Browser\URLBlocklist" /f"#.to_string(),
     ];
+
+    for label in BROWSER_RULE_LABELS {
+        for proto in ["TCP", "UDP"] {
+            uninstall_cmds.push(format!(
+                r#"netsh advfirewall firewall delete rule name="QLPM_Block_Browser_{label}_{proto}""#
+            ));
+        }
+    }
+
+    for root in [
+        r"HKLM\SOFTWARE\Policies\CocCoc\Browser",
+        r"HKLM\SOFTWARE\Policies\Google\Chrome",
+        r"HKLM\SOFTWARE\Policies\Microsoft\Edge",
+    ] {
+        uninstall_cmds.push(format!(r#"reg delete "{root}\URLBlocklist" /f"#));
+        for val in [
+            "BackgroundModeEnabled",
+            "DnsOverHttpsMode",
+            "QuicAllowed",
+            "NewTabPageLocation",
+            "ForceGoogleSafeSearch",
+            "ForceYouTubeRestrict",
+            "IncognitoModeAvailability",
+        ] {
+            uninstall_cmds.push(format!(r#"reg delete "{root}" /v "{val}" /f"#));
+        }
+    }
 
     Ok(ProvisioningPlan {
         config_path,
@@ -103,6 +142,131 @@ pub fn write_student_config(spec: &StudentInstallSpec, plan: &ProvisioningPlan) 
     );
     fs::write(&plan.config_path, content)
         .map_err(|e| format!("Không ghi được file cấu hình '{}': {e}", plan.config_path.display()))
+}
+
+/// Execute setup: copy `MayTram.exe` (if supplied and different from destination), write config,
+/// run Windows setup commands (`schtasks`, `reg`, `netsh`, `icacls`, WOL), and start watchdog immediately.
+pub fn execute_setup_plan(
+    spec: &StudentInstallSpec,
+    plan: &ProvisioningPlan,
+    source_maytram: Option<&Path>,
+) -> Result<Vec<String>, String> {
+    let mut logs = Vec::new();
+    fs::create_dir_all(&spec.install_dir)
+        .map_err(|e| format!("Không tạo được thư mục cài đặt '{}': {e}", spec.install_dir.display()))?;
+
+    let dest_exe = spec.install_dir.join("MayTram.exe");
+    if let Some(src) = source_maytram {
+        if src.exists() {
+            let same_file = match (fs::canonicalize(src), fs::canonicalize(&dest_exe)) {
+                (Ok(a), Ok(b)) => a == b,
+                _ => false,
+            };
+            if !same_file {
+                fs::copy(src, &dest_exe).map_err(|e| {
+                    format!(
+                        "Không chép được '{}' tới '{}': {e}",
+                        src.display(),
+                        dest_exe.display()
+                    )
+                })?;
+                logs.push(format!("Đã chép MayTram.exe vào {}", dest_exe.display()));
+            }
+        }
+    }
+
+    write_student_config(spec, plan)?;
+    logs.push(format!("Đã ghi cấu hình bảo vệ mật khẩu tại {}", plan.config_path.display()));
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        for cmd in &plan.windows_setup_commands {
+            let status = Command::new("cmd")
+                .args(["/C", cmd])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW)
+                .status();
+            match status {
+                Ok(s) if s.success() => logs.push(format!("OK: {cmd}")),
+                Ok(s) => logs.push(format!("WARN (code {:?}): {cmd}", s.code())),
+                Err(e) => logs.push(format!("ERR ({e}): {cmd}")),
+            }
+        }
+
+        if dest_exe.exists() {
+            let _ = Command::new(&dest_exe)
+                .arg("--watchdog")
+                .arg("--config")
+                .arg(&plan.config_path)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn();
+            logs.push("Đã khởi chạy MayTram.exe --watchdog chạy ngầm.".to_string());
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        logs.push(format!(
+            "[Dry-run non-Windows] Sẵn sàng chạy {} lệnh thiết lập Windows.",
+            plan.windows_setup_commands.len()
+        ));
+    }
+
+    Ok(logs)
+}
+
+/// Execute clean password-verified uninstall: run rollback commands on Windows and delete config file.
+pub fn execute_uninstall_plan(
+    install_dir: &Path,
+    plan: &ProvisioningPlan,
+) -> Result<Vec<String>, String> {
+    let mut logs = Vec::new();
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        for cmd in &plan.windows_uninstall_commands {
+            let status = Command::new("cmd")
+                .args(["/C", cmd])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW)
+                .status();
+            match status {
+                Ok(s) if s.success() => logs.push(format!("OK: {cmd}")),
+                Ok(_) | Err(_) => logs.push(format!("SKIP: {cmd}")),
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        logs.push(format!(
+            "[Dry-run non-Windows] Sẵn sàng chạy {} lệnh gỡ cài đặt & hoàn nguyên sạch.",
+            plan.windows_uninstall_commands.len()
+        ));
+    }
+
+    let cfg_path = install_dir.join("agent_config.conf");
+    if cfg_path.exists() {
+        fs::remove_file(&cfg_path)
+            .map_err(|e| format!("Không xóa được '{}': {e}", cfg_path.display()))?;
+        logs.push(format!("Đã xóa {}", cfg_path.display()));
+    }
+    Ok(logs)
 }
 
 /// Verify teacher password from stored config before allowing uninstall!
@@ -142,14 +306,31 @@ mod tests {
         let plan = build_student_provisioning_plan(&spec).unwrap();
         assert!(plan.windows_setup_commands.iter().any(|c| c.contains("WakeOnMagicPacket")));
         assert!(plan.windows_setup_commands.iter().any(|c| c.contains("HiberbootEnabled")));
-        assert!(plan.windows_setup_commands.iter().any(|c| c.contains("QLPM_MayTram_AutoStart")));
+        assert!(plan.windows_setup_commands.iter().any(|c| c.contains("QLPM_MayTram_AutoStart") && c.contains("--config")));
         assert!(plan.windows_setup_commands.iter().any(|c| c.contains("icacls")));
+        assert!(plan.windows_uninstall_commands.iter().any(|c| c.contains("QLPM_Block_Browser_CocCoc_UDP")));
 
-        write_student_config(&spec, &plan).unwrap();
+        // Verify copy + config creation via execute_setup_plan
+        let fake_src_dir = std::env::temp_dir().join(format!("qlpm_inst_src_{nanos}"));
+        fs::create_dir_all(&fake_src_dir).unwrap();
+        let fake_exe = fake_src_dir.join("MayTram.exe");
+        fs::write(&fake_exe, b"FAKE_MAYTRAM_BIN").unwrap();
+
+        let setup_logs = execute_setup_plan(&spec, &plan, Some(&fake_exe)).unwrap();
+        assert!(!setup_logs.is_empty());
+        assert!(dir.join("MayTram.exe").exists());
+        assert_eq!(fs::read(dir.join("MayTram.exe")).unwrap(), b"FAKE_MAYTRAM_BIN");
+        assert!(plan.config_path.exists());
+
         assert!(verify_uninstall_request(&plan.config_path, "123456").is_err());
         assert!(verify_uninstall_request(&plan.config_path, "").is_err());
         assert!(verify_uninstall_request(&plan.config_path, "GiaoVien#2026").is_ok());
 
+        let uninst_logs = execute_uninstall_plan(&dir, &plan).unwrap();
+        assert!(!uninst_logs.is_empty());
+        assert!(!plan.config_path.exists());
+
         let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&fake_src_dir);
     }
 }
