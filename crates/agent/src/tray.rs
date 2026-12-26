@@ -101,6 +101,7 @@ mod win {
         fn GetCursorPos(pt: *mut Point) -> i32;
         fn SetForegroundWindow(hwnd: Hwnd) -> i32;
         fn SetTimer(hwnd: Hwnd, id: usize, elapse: u32, proc_: *const c_void) -> usize;
+        fn GetAsyncKeyState(v_key: i32) -> i16;
     }
     #[link(name = "gdi32")]
     extern "system" { fn GetStockObject(i: i32) -> *mut c_void; }
@@ -137,14 +138,22 @@ mod win {
         Shell_NotifyIconW(1, &mut nid); // NIM_MODIFY
     }
 
+    unsafe fn teacher_gesture() -> bool {
+        // Teacher-only access rule: Ctrl+Shift+click. Plain clicks do
+        // nothing, and no hint is shown on the student machine.
+        const VK_SHIFT: i32 = 0x10;
+        const VK_CONTROL: i32 = 0x11;
+        GetAsyncKeyState(VK_CONTROL) < 0 && GetAsyncKeyState(VK_SHIFT) < 0
+    }
+
     unsafe extern "system" fn tray_proc(hwnd: Hwnd, msg: u32, wp: usize, lp: isize) -> isize {
         match msg {
             WM_TIMER => { update_tip(hwnd); 0 }
             WM_TRAY => {
                 let event = (lp as u32) & 0xFFFF;
-                if event == WM_LBUTTONDBLCLK {
+                if event == WM_LBUTTONDBLCLK && teacher_gesture() {
                     show_status(hwnd);
-                } else if event == WM_RBUTTONUP {
+                } else if event == WM_RBUTTONUP && teacher_gesture() {
                     let mut pt = Point::default();
                     GetCursorPos(&mut pt);
                     let menu = CreatePopupMenu();
