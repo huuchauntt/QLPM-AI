@@ -14,6 +14,7 @@ pub mod jpeg;
 pub mod net_client;
 pub mod safeguard;
 pub mod screen_lock;
+pub mod tray;
 pub mod win_os;
 
 use coccoc_lock::{apply_lock_plan, build_coccoc_lock_plan, rollback_firewall_lock};
@@ -124,6 +125,10 @@ fn run_watchdog(args: &[String]) {
         None => return,
     };
     let cfg_path = default_config_path(args);
+    {
+        let dir = cfg_path.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from(r"C:\ProgramData\QLPM-AI"));
+        std::thread::spawn(move || tray::run_tray(dir));
+    }
     let exe_path = match std::env::current_exe() {
         Ok(p) => p,
         Err(_) => return,
@@ -340,6 +345,22 @@ fn main() {
         println!("- Chụp ảnh màn hình BMP 160x90: {} bytes", bmp.len());
         println!("- Chụp ảnh màn hình JPEG 320x180: {} bytes", jpg.len());
         println!("- Định danh tự động: ID='{}' · MAC='{}'", win_os::detect_machine_id(), win_os::detect_mac_address());
+        return;
+    }
+
+    if args.iter().any(|a| a == "--status-dialog") {
+        let cfg_path = default_config_path(&args);
+        let dir = cfg_path.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from(r"C:\ProgramData\QLPM-AI"));
+        let text = tray::status_text(&dir);
+        #[cfg(windows)]
+        {
+            #[link(name = "user32")]
+            extern "system" { fn MessageBoxW(hwnd: *mut core::ffi::c_void, text: *const u16, caption: *const u16, ty: u32) -> i32; }
+            let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+            unsafe { MessageBoxW(std::ptr::null_mut(), wide(&text).as_ptr(), wide("QLPM-AI — Máy học sinh").as_ptr(), 0x40); }
+        }
+        #[cfg(not(windows))]
+        println!("{text}");
         return;
     }
 

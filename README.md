@@ -18,7 +18,7 @@ PowerShell/dòng lệnh và MSI im lặng chỉ dành cho triển khai hàng lo�
 - **Không còn bí mật mặc định:** `ROOM` là secret phòng dài **>= 24 ký tự do server giáo viên sinh**, mật khẩu gỡ/khóa **>= 10 ký tự**; bộ cài và MSI **thất bại** nếu thiếu/yếu. Cách truyền khuyến nghị là file tham số `PARAMSFILE`/`--params-file` (bộ cài đọc rồi xóa, bí mật không nằm trên dòng lệnh); truyền `ROOM=`/`PASSWORD=` qua dòng lệnh vẫn chạy nhưng lộ trong danh sách tiến trình lúc cài.
 - **Hash mật khẩu PBKDF2-HMAC-SHA256 600.000 vòng**, muối ngẫu nhiên mật mã 16 byte (BCryptGenRandom), định dạng có phiên bản; hash cũ vẫn xác thực được để nâng cấp dần.
 - **Cấu hình tách hai file:** `agent_config.conf` (không bí mật) và `agent_secret.conf` (secret phòng + hash). ACL `SYSTEM`/`Administrators` toàn quyền, `Users` chỉ đọc/không sửa-xóa được. *Tồn dư đã biết:* agent chạy trong phiên đăng nhập học sinh nên tài khoản học sinh vẫn đọc được file secret; muốn giấu hẳn cần lõi Windows Service + helper theo phiên giao tiếp IPC (chưa làm). Học sinh có quyền Admin cục bộ vẫn can thiệp được hệ thống — QLPM-AI không hứa hẹn chống quản trị viên cục bộ.
-- **Một cơ chế tự khởi động duy nhất:** Scheduled Task `QLPM_MayTram_AutoStart` (ONLOGON, nhóm `Users`, quyền cao nhất khả dụng, không chạy trùng); bỏ HKLM Run key và bỏ spawn watchdog ngay sau cài (agent lên ở lần đăng nhập tiếp theo, hoặc `--start-now` khi cài tay).
+- **Tự khởi động:** Scheduled Task `QLPM_MayTram_AutoStart` (ONLOGON, nhóm `Users`, quyền cao nhất khả dụng) kèm HKLM Run dự phòng, chống chạy trùng bằng mutex theo phiên; bộ cài xác minh agent thật đã kết nối trước khi báo thành công.
 - **Gỡ cài đặt có xác thực và hoàn nguyên:** gỡ bằng `CaiDat_QLPM_AI.exe --uninstall` (hỏi mật khẩu) hoặc `msiexec /x ... PARAMSFILE=...`; gỡ không mật khẩu qua Apps and Features bị chặn trừ cờ quản trị tường minh `QLPM_ADMIN_FORCE_UNINSTALL=1`. Khi gỡ: dừng agent/watchdog, xóa task/Run key/firewall/config/secret, hoàn nguyên policy trình duyệt, Fast Startup, hibernate, WOL từ bản sao lưu lúc cài; `Archive` chỉ xóa khi chọn `--purge-archive`/`PURGEARCHIVE=1`.
 - **Nâng cấp/repair:** dừng agent trước khi thay file; không truyền `ROOM`/`PASSWORD` thì giữ nguyên secret + mật khẩu cũ, truyền mới thì áp dụng mới. Bước bắt buộc thất bại thì bộ cài thoát mã lỗi kèm `provisioning.log`, không báo thành công giả. `--dry-run` tuyệt đối không ghi/xóa file.
 - **Firewall máy học sinh:** bỏ rule TCP inbound; chỉ UDP discovery `remoteip=LocalSubnet` (Private/Domain) vì agent tự kết nối ra máy giáo viên.
@@ -63,3 +63,10 @@ cargo run -p qlpm-agent -- --selftest
 Xem chi tiết trong [BUILD_WINDOWS.md](BUILD_WINDOWS.md), [Hướng dẫn Cài đặt & Sử dụng](docs/HUONG_DAN_CAI_DAT_VA_SU_DUNG.md) và [Giới thiệu Chức năng & Quy trình](docs/GIOI_THIEU_CHUC_NANG_VA_QUY_TRINH.md).
 
 > **Lưu ý:** Các phần nâng cao (trình chiếu màn hình GV, chiếu bài bạn, điều khiển chuột/phím từ xa, khóa USB, Tauri 1-click app, tạo câu hỏi AI, Game 3D, sổ điểm vnEdu/SMAS) dự kiến triển khai ở **v1.2**. Trước khi cài toàn phòng 30–50 máy, hãy thử thực tế bản v1.1.1 trên 1 máy GV + 1 máy HS cô lập Windows 10/11 trọn vòng cài/nâng cấp/gỡ/cài lại trước khi triển khai cả phòng.
+
+
+## Kiểm tra máy học sinh đã cài QLPM-AI bằng nhấp chuột
+
+- Nhìn **khay hệ thống** góc dưới phải màn hình: biểu tượng QLPM-AI hiện trạng thái đã kết nối/chưa kết nối máy giáo viên. Nhấp đúp để xem trạng thái; nhấp chuột phải có menu Trạng thái kết nối, Kiểm tra kết nối, Mở nhật ký, Gỡ cài đặt (cần mật khẩu giáo viên). Học sinh không tự tắt/gỡ được nếu không có mật khẩu.
+- Mở **Start Menu** hoặc **Desktop**, nhấp lối tắt **QLPM-AI Máy học sinh** để xem trạng thái.
+- Mở **Settings > Apps > Installed apps** (Apps & Features), tìm **QLPM-AI — Quản lý phòng máy (máy học sinh)** để kiểm tra đã cài hoặc gỡ cài đặt bằng chuột.

@@ -13,10 +13,11 @@
 //!   delete it. Confidentiality against a standard student account reading
 //!   the room secret/hash is a known residual risk until the agent core
 //!   moves to a Windows Service + session helper with IPC.
-//! * Exactly one auto-start mechanism: Scheduled Task `QLPM_MayTram_AutoStart`
-//!   (ONLOGON, group principal, IgnoreNew). The legacy HKLM Run key is
-//!   removed, and the installer does not spawn a watchdog itself; the agent
-//!   starts at the next logon (or immediately with `--start-now`).
+//! * Auto-start: Scheduled Task `QLPM_MayTram_AutoStart` (ONLOGON, group
+//!   principal, IgnoreNew) plus an HKLM Run-key fallback. Real testing
+//!   26/12/2026 showed the group task alone did not bring the agent up
+//!   after reboot/logon on the teacher's machine; the watchdog's
+//!   per-session mutex prevents duplicates when both fire.
 //! * Firewall: no inbound TCP rule on the student PC (the agent dials out
 //!   to the teacher). Only UDP discovery inbound, limited to
 //!   `remoteip=LocalSubnet`, Private/Domain profiles.
@@ -311,10 +312,7 @@ fn setup_commands(spec: &StudentInstallSpec, plan_paths: &PlanPaths) -> Vec<OsCo
             &["/End", "/TN", TASK_NAME], false),
         OsCommand::new("Dừng tiến trình MayTram đang chạy (nếu có)", "taskkill.exe",
             &["/F", "/T", "/IM", "MayTram.exe"], false),
-        // Remove the legacy second auto-start mechanism.
-        OsCommand::new("Xóa HKLM Run key cũ (chỉ giữ Scheduled Task)", "reg.exe",
-            &["delete", r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
-              "/v", "QLPM_MayTram", "/f"], false),
+        // HKLM Run-key fallback is (re)added after task registration below.
         // Remove legacy firewall rules before re-adding the narrowed one.
         OsCommand::new("Xóa rule Firewall TCP inbound cũ", "netsh.exe",
             &["advfirewall", "firewall", "delete", "rule", "name=QLPM_Allow_LAN_TCP"], false),
@@ -323,6 +321,14 @@ fn setup_commands(spec: &StudentInstallSpec, plan_paths: &PlanPaths) -> Vec<OsCo
         // The single auto-start mechanism.
         OsCommand::new("Đăng ký Scheduled Task tự khởi động khi đăng nhập", "schtasks.exe",
             &["/Create", "/TN", TASK_NAME, "/XML", &task_xml, "/F"], true),
+        // Fallback auto-start: group-principal tasks did not fire after
+        // reboot/logon in real testing. HKLM Run launches the watchdog in
+        // every interactive logon; the per-session mutex dedupes.
+        OsCommand::new("Đăng ký HKLM Run tự khởi động dự phòng khi đăng nhập", "reg.exe",
+            &["add", r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+              "/v", "QLPM_MayTram", "/t", "REG_SZ",
+              "/d", &format!("\"{dir}\\MayTram.exe\" --watchdog --config \"{config}\""),
+              "/f"], true),
         // UDP discovery only, from the local subnet, any profile: home /
         // classroom Wi-Fi is often Public, where private/domain-only rules
         // silently block the beacon (real-test failure 26/12/2026).
@@ -399,6 +405,11 @@ fn uninstall_commands() -> Vec<OsCommand> {
         OsCommand::new("Xóa HKLM Run key (nếu còn)", "reg.exe",
             &["delete", r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
               "/v", "QLPM_MayTram", "/f"], false),
+        OsCommand::new("Xóa mục QLPM-AI khỏi Apps & Features", "reg.exe",
+            &["delete", r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\QLPM-AI", "/f"], false),
+        OsCommand::new("Xóa lối tắt QLPM-AI ở Start Menu và Desktop", "powershell.exe",
+            &["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
+              "Remove-Item -Force -ErrorAction SilentlyContinue 'C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\QLPM-AI Máy học sinh.lnk','C:\\Users\\Public\\Desktop\\QLPM-AI Máy học sinh.lnk'"], false),
         OsCommand::new("Xóa rule Firewall UDP discovery", "netsh.exe",
             &["advfirewall", "firewall", "delete", "rule", "name=QLPM_Allow_LAN_UDP"], false),
         OsCommand::new("Xóa rule Firewall TCP inbound cũ", "netsh.exe",
@@ -1222,6 +1233,20 @@ pub fn execute_setup_plan(
         }
     }
 
+    // Keep the click-only installer beside the agent so the tray menu and
+    // Apps & Features can open it later (password still required to
+    // uninstall). Best-effort: MSI deployments may not have it adjacent.
+    if let Ok(current) = std::env::current_exe() {
+        let name = current.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+        if name.contains("caidat") {
+            let dest_installer = spec.install_dir.join("CaiDat_QLPM_AI.exe");
+            let same = matches!((fs::canonicalize(&current), fs::canonicalize(&dest_installer)), (Ok(a), Ok(b)) if a == b);
+            if !same && fs::copy(&current, &dest_installer).is_ok() {
+                logs.push("Đã chép bộ cài nhấp chuột vào thư mục QLPM-AI để gỡ cài đặt bằng chuột.".to_string());
+            }
+        }
+    }
+
     write_student_config(spec, plan)?;
     logs.push(format!(
         "Đã ghi {} (không bí mật) và {} (secret + hash mật khẩu).",
@@ -1540,7 +1565,7 @@ mod tests {
     }
 
     #[test]
-    fn plan_has_single_autostart_no_tcp_inbound_and_local_subnet_udp() {
+    fn plan_has_task_and_runkey_autostart_no_tcp_inbound_and_local_subnet_udp() {
         let plan = build_student_provisioning_plan(&spec(temp_dir("plan"))).unwrap();
         let lines: Vec<String> = plan
             .windows_setup_commands
@@ -1550,9 +1575,8 @@ mod tests {
         // Exactly one Scheduled Task creation, with XML definition.
         assert_eq!(lines.iter().filter(|l| l.contains("/Create")).count(), 1);
         assert!(lines.iter().any(|l| l.contains(TASK_NAME) && l.contains("/XML")));
-        // Run key is only deleted, never added.
-        assert!(lines.iter().any(|l| l.contains("delete") && l.contains("CurrentVersion\\Run")));
-        assert!(!lines.iter().any(|l| l.contains("add") && l.contains("CurrentVersion\\Run")));
+        // HKLM Run fallback added with quoted watchdog command.
+        assert!(lines.iter().any(|l| l.contains("add") && l.contains("CurrentVersion\\Run") && l.contains("--watchdog --config")));
         // No inbound TCP rule is created; UDP is LocalSubnet-only.
         assert!(!lines.iter().any(|l| l.contains("QLPM_Allow_LAN_TCP") && l.contains("add rule")));
         let udp = lines.iter().find(|l| l.contains("QLPM_Allow_LAN_UDP") && l.contains("add rule")).unwrap();

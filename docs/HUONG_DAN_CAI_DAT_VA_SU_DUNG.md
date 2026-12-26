@@ -132,7 +132,7 @@ Cờ tùy chọn hữu ích:
 #### Những gì bộ cài tự động thiết lập:
 1. Sao lưu trạng thái hệ thống trước khi đổi (Fast Startup, hibernate, thuộc tính WOL card mạng, policy trình duyệt/URLBlocklist) vào `system_backup.conf` + `backup\*.reg` để hoàn nguyên khi gỡ; bản sao lưu gốc không bị ghi đè khi repair/nâng cấp.
 2. Ghi `agent_config.conf` (không bí mật: server/cổng/cờ) và `agent_secret.conf` (secret phòng + **hash PBKDF2-HMAC-SHA256 600.000 vòng**, muối ngẫu nhiên 16 byte; không lưu mật khẩu thô). ACL: `SYSTEM`/`Administrators` toàn quyền, `Users` chỉ đọc — học sinh standard user không sửa/xóa được, nhưng vẫn đọc được file secret vì agent chạy trong phiên đăng nhập của học sinh (tồn dư đã biết; xem README).
-3. Đăng ký **duy nhất** Scheduled Task `QLPM_MayTram_AutoStart` (ONLOGON, nhóm `Users`, quyền cao nhất khả dụng, không chạy trùng) gọi **`MayTram.exe --watchdog --config "<cfg>"`**; xóa HKLM Run key của bản cũ.
+3. Đăng ký Scheduled Task `QLPM_MayTram_AutoStart` (ONLOGON, nhóm `Users`, quyền cao nhất khả dụng) kèm HKLM Run dự phòng, gọi **`MayTram.exe --watchdog --config "<cfg>"`**, chống chạy trùng bằng mutex theo phiên.
 4. Firewall máy học sinh: chỉ **UDP discovery từ mạng con cục bộ** (`remoteip=LocalSubnet`, Private/Domain); không mở TCP inbound vì agent tự kết nối ra máy giáo viên.
 5. Bật **Wake-on-LAN** trên card mạng (`WakeOnMagicPacket`, `ShutdownWakeOnLan`) và tắt **Fast Startup** (`HiberbootEnabled=0`, `powercfg /h off`) — các bước tùy chọn này lỗi chỉ ghi cảnh báo vào `provisioning.log`.
 6. Bước bắt buộc (chép file, ghi config, ACL, Scheduled Task, Firewall UDP) lỗi thì bộ cài thoát mã lỗi, ghi `provisioning.log` và hoàn nguyên phần vừa tạo ở cài mới.
@@ -211,3 +211,10 @@ Mọi vi phạm **SafeGuard** (từ khóa nhạy cảm/18+/bạo lực, giả l�
 | Mất mạng khi máy đang bị khóa mà cần mở ngay | Máy GV mất kết nối | Nhấn **`Ctrl+Alt+Shift+U`** trên máy HS rồi nhập mật khẩu giáo viên |
 | Không thấy tệp khi Thu bài | Học sinh chưa lưu vào `Desktop\NopBai` | Nhắc học sinh lưu bài vào đúng **`Desktop\NopBai`** |
 | Không gỡ được phần mềm trên máy HS | Sai/thiếu mật khẩu GV (gỡ không mật khẩu bị chặn theo thiết kế) | Chạy `CaiDat_QLPM_AI.exe --uninstall` và nhập đúng mật khẩu đã đặt lúc cài; quản trị viên dùng cờ tường minh `QLPM_ADMIN_FORCE_UNINSTALL=1` khi thật cần |
+
+
+## Kiểm tra máy học sinh đã cài QLPM-AI bằng nhấp chuột
+
+- Nhìn **khay hệ thống** góc dưới phải màn hình: biểu tượng QLPM-AI hiện trạng thái đã kết nối/chưa kết nối máy giáo viên. Nhấp đúp để xem trạng thái; nhấp chuột phải có menu Trạng thái kết nối, Kiểm tra kết nối, Mở nhật ký, Gỡ cài đặt (cần mật khẩu giáo viên). Học sinh không tự tắt/gỡ được nếu không có mật khẩu.
+- Mở **Start Menu** hoặc **Desktop**, nhấp lối tắt **QLPM-AI Máy học sinh** để xem trạng thái.
+- Mở **Settings > Apps > Installed apps** (Apps & Features), tìm **QLPM-AI — Quản lý phòng máy (máy học sinh)** để kiểm tra đã cài hoặc gỡ cài đặt bằng chuột.
