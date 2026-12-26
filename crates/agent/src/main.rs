@@ -19,12 +19,15 @@ pub mod win_os;
 use coccoc_lock::{apply_lock_plan, build_coccoc_lock_plan, rollback_firewall_lock};
 use config::AgentConfig;
 use net_client::AgentSessionOptions;
+use qlpm_common::crypto::random_bytes;
 use qlpm_common::discovery::DEFAULT_UDP_DISCOVERY_PORT;
 use safeguard::SafeGuardEngine;
+use screen_lock::shared_controller;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::process::Command;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 fn parse_flag_value(args: &[String], flag: &str) -> Option<String> {
     args.windows(2).find_map(|w| {
@@ -56,9 +59,18 @@ fn default_config_path(args: &[String]) -> PathBuf {
     PathBuf::from("agent_config.conf")
 }
 
-fn load_agent_config(path: &PathBuf) -> AgentConfig {
+/// Load config for the production worker. Fail-closed (C12): a missing or
+/// invalid config (weak/default room secret, empty password hash — enforced
+/// by `config.rs`) must never silently fall back to a known default room.
+fn load_agent_config(path: &PathBuf) -> Result<AgentConfig, String> {
+    AgentConfig::load_from_file(path)
+}
+
+/// CLI/manual modes only: config is optional there because the room secret is
+/// passed explicitly with `--room`; defaults carry no secret.
+fn load_agent_config_optional(path: &PathBuf) -> AgentConfig {
     AgentConfig::load_from_file(path).unwrap_or(AgentConfig {
-        room_key: "phongmay".to_string(),
+        room_key: String::new(),
         server_ip: "AUTO".to_string(),
         tcp_port: 45450,
         udp_port: DEFAULT_UDP_DISCOVERY_PORT,
@@ -68,6 +80,14 @@ fn load_agent_config(path: &PathBuf) -> AgentConfig {
         auto_lock_on_violation: true,
         mac_address: String::new(),
     })
+}
+
+/// Exponential reconnect backoff with jitter (C12): 1, 2, 4, ... capped at
+/// 30 s plus up to 1 s of jitter so 30 workstations do not reconnect in sync.
+fn reconnect_backoff(attempt: u32) -> Duration {
+    let base_secs = 1u64 << attempt.min(5);
+    let jitter_ms = u64::from(random_bytes(2)[0]) * 4; // 0..=1020 ms
+    Duration::from_secs(base_secs.min(30)) + Duration::from_millis(jitter_ms)
 }
 
 fn run_watchdog(args: &[String]) {
@@ -108,13 +128,26 @@ fn run_watchdog(args: &[String]) {
 fn run_worker(args: &[String]) {
     win_os::hide_console_if_windows();
     let cfg_path = default_config_path(args);
-    let cfg = load_agent_config(&cfg_path);
+    // Let policy backup / unlock log live beside the real config file.
+    std::env::set_var("QLPM_AGENT_CONFIG", &cfg_path);
+    let cfg = match load_agent_config(&cfg_path) {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            // Fail-closed (C12): never run with a default/weak room secret or
+            // no emergency password. Exit 0 so the watchdog does not restart
+            // us in a tight loop; the teacher must fix the installation.
+            eprintln!("[MayTram] Cấu hình không hợp lệ, dừng agent: {err}");
+            return;
+        }
+    };
 
-    if cfg.always_on_safeguard {
-        let sg = SafeGuardEngine::default();
-        let baseline_plan = build_coccoc_lock_plan(&sg.blocked_domains, "192.168.1.0/24", false);
-        let _ = apply_lock_plan(&baseline_plan);
-    }
+    // C9: no "baseline" registry policy is written at startup anymore.
+    // Policy is only written while hard Internet lock is really enabled,
+    // with backup + rollback (see coccoc_lock).
+
+    // C6: one screen-lock controller for the whole process, shared by every
+    // network session across reconnects.
+    let screen_lock = shared_controller(&cfg.uninstall_password_hash, true);
 
     let machine_id = win_os::detect_machine_id();
     let student_name = win_os::detect_student_name();
@@ -130,6 +163,11 @@ fn run_worker(args: &[String]) {
         .and_then(|v| v.parse::<u32>().ok())
         .unwrap_or(0);
 
+    // Beacon nonces already used by this process (anti-replay, C1) and the
+    // reconnect backoff ladder (C12) live across sessions.
+    let mut seen_beacon_nonces: HashSet<String> = HashSet::new();
+    let mut reconnect_attempt: u32 = 0;
+
     loop {
         let server_addr = if cfg.server_ip.trim().is_empty()
             || cfg.server_ip.trim().eq_ignore_ascii_case("AUTO")
@@ -138,14 +176,17 @@ fn run_worker(args: &[String]) {
                 &cfg.room_key,
                 cfg.udp_port,
                 Duration::from_secs(5),
+                &mut seen_beacon_nonces,
             ) {
-                Ok((ip, port)) => format!("{ip}:{port}"),
+                Ok((ip, port, _label)) => format!("{ip}:{port}"),
                 Err(_) => {
-                    thread::sleep(Duration::from_secs(2));
+                    thread::sleep(reconnect_backoff(reconnect_attempt));
+                    reconnect_attempt = reconnect_attempt.saturating_add(1);
                     continue;
                 }
             }
         } else {
+            // Fixed teacher IP: still fully authenticated by the handshake.
             format!("{}:{}", cfg.server_ip.trim(), cfg.tcp_port)
         };
 
@@ -157,9 +198,11 @@ fn run_worker(args: &[String]) {
             initial_tamper_count: pending_tamper,
             always_on_safeguard: cfg.always_on_safeguard,
             auto_lock_on_violation: cfg.auto_lock_on_violation,
+            screen_lock: Some(std::sync::Arc::clone(&screen_lock)),
         };
 
-        let _ = net_client::run_agent_session_with_options(
+        let session_started = Instant::now();
+        let session_res = net_client::run_agent_session_with_options(
             &server_addr,
             &cfg.room_key,
             &machine_id,
@@ -169,7 +212,14 @@ fn run_worker(args: &[String]) {
             None,
         );
         pending_tamper = 0;
-        thread::sleep(Duration::from_secs(3));
+        // A session that stayed up a while resets the backoff ladder; a
+        // flapping connection backs off exponentially with jitter.
+        if session_res.is_ok() && session_started.elapsed() >= Duration::from_secs(60) {
+            reconnect_attempt = 0;
+        } else {
+            reconnect_attempt = reconnect_attempt.saturating_add(1);
+        }
+        thread::sleep(reconnect_backoff(reconnect_attempt));
     }
 }
 
@@ -178,9 +228,14 @@ fn main() {
 
     if args.iter().any(|a| a == "--selftest") {
         let sg = SafeGuardEngine::default();
-        let plan = build_coccoc_lock_plan(&sg.blocked_domains, "192.168.1.0/24", true);
-        let msg = apply_lock_plan(&plan).unwrap_or_else(|e| e);
-        let rb_msg = rollback_firewall_lock(&plan).unwrap_or_else(|e| e);
+        let (msg, rb_msg) =
+            match build_coccoc_lock_plan(&sg.blocked_domains, "192.168.1.0/24", true) {
+                Ok(plan) => (
+                    apply_lock_plan(&plan).unwrap_or_else(|e| e),
+                    rollback_firewall_lock(&plan).unwrap_or_else(|e| e),
+                ),
+                Err(e) => (e.clone(), e),
+            };
         let bmp = capture::capture_screen_thumbnail(160, 90, "Desktop sạch", false);
         let jpg = capture::capture_screen_jpeg(320, 180, "Desktop sạch", false, 60);
         println!("[QLPM-AI v1.1 · MayTram SelfTest OK]");
@@ -190,8 +245,8 @@ fn main() {
             sg.emulator_processes.len(),
             sg.game_processes.len()
         );
-        println!("- Khóa Cốc Cốc 4 lớp: {msg}");
-        println!("- Hoàn nguyên Firewall: {rb_msg}");
+        println!("- Khóa Internet cứng (policy + firewall phần bù CIDR): {msg}");
+        println!("- Hoàn nguyên firewall + policy: {rb_msg}");
         println!("- Chụp ảnh màn hình BMP 160x90: {} bytes", bmp.len());
         println!("- Chụp ảnh màn hình JPEG 320x180: {} bytes", jpg.len());
         println!("- Định danh tự động: ID='{}' · MAC='{}'", win_os::detect_machine_id(), win_os::detect_mac_address());
@@ -212,7 +267,17 @@ fn main() {
     let has_discover = args.iter().any(|a| a == "--discover");
 
     if connect_arg.is_some() || has_discover {
-        let room = parse_flag_value(&args, "--room").unwrap_or_else(|| "phongmay".to_string());
+        let cfg_path_cli = default_config_path(&args);
+        let cfg_cli = load_agent_config_optional(&cfg_path_cli);
+        let room = parse_flag_value(&args, "--room")
+            .filter(|r| !r.trim().is_empty())
+            .unwrap_or_else(|| cfg_cli.room_key.clone());
+        if room.trim().len() < 24 {
+            eprintln!(
+                "[MayTram] Thiếu bí mật phòng dài (>= 24 ký tự): truyền --room <secret> hoặc cấu hình agent_config.conf."
+            );
+            std::process::exit(2);
+        }
         let id_arg = parse_flag_value(&args, "--id");
         let workdir_arg = parse_flag_value(&args, "--workdir");
         let student = parse_flag_value(&args, "--student")
@@ -236,9 +301,14 @@ fn main() {
                 .and_then(|v| v.parse::<u64>().ok())
                 .unwrap_or(5000);
 
-            match net_client::discover_teacher_lan(&room, udp_port, Duration::from_millis(timeout_ms))
-            {
-                Ok((ip, tcp_port)) => {
+            let mut seen_nonces: HashSet<String> = HashSet::new();
+            match net_client::discover_teacher_lan(
+                &room,
+                udp_port,
+                Duration::from_millis(timeout_ms),
+                &mut seen_nonces,
+            ) {
+                Ok((ip, tcp_port, _label)) => {
                     let discovered = format!("{ip}:{tcp_port}");
                     println!("[MayTram Discover OK] {discovered}");
                     if id_arg.is_none() && workdir_arg.is_none() {
@@ -254,17 +324,20 @@ fn main() {
         };
 
         let machine_id = id_arg.unwrap_or_else(win_os::detect_machine_id);
-        let cfg_path = default_config_path(&args);
-        let cfg = load_agent_config(&cfg_path);
+        let cfg = cfg_cli;
 
         let opts = AgentSessionOptions {
             execute_os_actions: !dry_run_os,
             enable_background_loop: live_loop,
-            password_hash: cfg.uninstall_password_hash,
+            password_hash: cfg.uninstall_password_hash.clone(),
             workdir_override: workdir_arg.map(PathBuf::from),
             initial_tamper_count: tamper_alert,
             always_on_safeguard: cfg.always_on_safeguard,
             auto_lock_on_violation: cfg.auto_lock_on_violation,
+            screen_lock: Some(shared_controller(
+                &cfg.uninstall_password_hash,
+                !dry_run_os,
+            )),
         };
 
         match net_client::run_agent_session_with_options(
@@ -293,16 +366,6 @@ fn main() {
         }
     }
 
-    // Default invocation (no args) behaves as background worker for easy double-click launch.
-    let cfg_path = default_config_path(&args);
-    let cfg = load_agent_config(&cfg_path);
-    println!(
-        "[QLPM-AI v1.1 · MayTram] Khởi chạy ngầm · Phòng='{}' · Máy chủ='{}' · Watchdog={} · SafeGuard={}",
-        cfg.room_key, cfg.server_ip, cfg.watchdog_enabled, cfg.always_on_safeguard
-    );
-    if cfg.always_on_safeguard {
-        let sg = SafeGuardEngine::default();
-        let baseline_plan = build_coccoc_lock_plan(&sg.blocked_domains, "192.168.1.0/24", false);
-        let _ = apply_lock_plan(&baseline_plan);
-    }
+    // Default invocation (no args) runs the background worker.
+    run_worker(&args);
 }
