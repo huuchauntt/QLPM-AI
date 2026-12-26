@@ -4,26 +4,221 @@
 //!   and supports emergency local unlock via `Ctrl+Alt+Shift+U` + teacher password (verified against SHA-256 hash).
 //! - Deliberately DOES NOT touch Task Manager (`DisableTaskMgr`), per classroom policy.
 //! - On non-Windows or unit-test mode (`enable_os_ui == false`), manages lock state safely in memory.
+//!
+//! C6: exactly ONE controller is shared by the whole process (see [`shared_controller`]);
+//! every network session reuses it, so a reconnect can never strand the overlay with a
+//! controller that has no UI handle. Notifications always go to the global overlay HWND.
+//!
+//! C12: emergency-unlock attempts are rate-limited (exponential wait 1,2,4,... capped at
+//! 60 s; the prompt is locked out after 5 failures within 5 minutes) and every attempt is
+//! logged. Locking is refused when no password hash is configured, so the screen can
+//! never be locked with no local way back in.
 
 use qlpm_common::password::verify_password;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 type UnlockCallback = Arc<dyn Fn() + Send + Sync + 'static>;
 
+/// Failures allowed inside [`UNLOCK_FAILURE_WINDOW`] before the prompt locks out.
+pub const MAX_UNLOCK_FAILURES: usize = 5;
+/// Sliding window for counting emergency-unlock failures.
+pub const UNLOCK_FAILURE_WINDOW: Duration = Duration::from_secs(300);
+/// How long the prompt stays locked out once the failure budget is exhausted.
+pub const UNLOCK_LOCKOUT: Duration = Duration::from_secs(300);
+/// Upper bound of the exponential wait between failed attempts.
+pub const MAX_UNLOCK_WAIT: Duration = Duration::from_secs(60);
+
+/// Pure rate-limit state for emergency-unlock attempts (C12). Time is injected so the
+/// policy is unit-testable on any platform.
+#[derive(Debug, Default)]
+pub struct UnlockThrottle {
+    failures: Vec<Instant>,
+    consecutive_failures: u32,
+    next_allowed: Option<Instant>,
+    locked_until: Option<Instant>,
+}
+
+impl UnlockThrottle {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// `Ok(())` when an attempt may proceed now; `Err(wait)` when the caller must wait.
+    pub fn check(&mut self, now: Instant) -> Result<(), Duration> {
+        if let Some(until) = self.locked_until {
+            if now < until {
+                return Err(until - now);
+            }
+            // Lockout served: start with a clean slate.
+            self.locked_until = None;
+            self.failures.clear();
+            self.consecutive_failures = 0;
+            self.next_allowed = None;
+        }
+        if let Some(next) = self.next_allowed {
+            if now < next {
+                return Err(next - now);
+            }
+        }
+        Ok(())
+    }
+
+    /// Record a failed attempt; returns how long the next attempt must wait.
+    pub fn record_failure(&mut self, now: Instant) -> Duration {
+        self.failures
+            .retain(|t| now.duration_since(*t) < UNLOCK_FAILURE_WINDOW);
+        self.failures.push(now);
+        self.consecutive_failures = self.consecutive_failures.saturating_add(1);
+        if self.failures.len() >= MAX_UNLOCK_FAILURES {
+            self.locked_until = Some(now + UNLOCK_LOCKOUT);
+            self.next_allowed = self.locked_until;
+            return UNLOCK_LOCKOUT;
+        }
+        // 1, 2, 4, 8, ... capped at MAX_UNLOCK_WAIT.
+        let shift = self.consecutive_failures.saturating_sub(1).min(16);
+        let wait = Duration::from_secs(1u64 << shift).min(MAX_UNLOCK_WAIT);
+        self.next_allowed = Some(now + wait);
+        wait
+    }
+
+    pub fn record_success(&mut self) {
+        self.failures.clear();
+        self.consecutive_failures = 0;
+        self.next_allowed = None;
+        self.locked_until = None;
+    }
+
+    pub fn is_locked_out(&self, now: Instant) -> bool {
+        self.locked_until.is_some_and(|until| now < until)
+    }
+}
+
+/// Append an emergency-unlock audit line next to the config file when known
+/// (`QLPM_AGENT_CONFIG`), else next to the executable, else the temp dir.
+/// Best-effort: logging must never block unlocking.
+pub fn log_unlock_event(message: &str) {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let line = format!("[unix {stamp}] {message}\n");
+    eprint!("[QLPM-AI screen-lock] {line}");
+    let dir = std::env::var_os("QLPM_AGENT_CONFIG")
+        .map(std::path::PathBuf::from)
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .or_else(|| {
+            std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        })
+        .unwrap_or_else(std::env::temp_dir);
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("qlpm_unlock_attempts.log"))
+    {
+        let _ = f.write_all(line.as_bytes());
+    }
+}
+
 struct LockInner {
+    /// Desired lock state (what the teacher last asked for).
     locked: AtomicBool,
+    /// Real overlay visibility as reported by the UI thread (Windows).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    overlay_visible: AtomicBool,
+    enable_os_ui: AtomicBool,
     message: Mutex<String>,
     password_hash: Mutex<String>,
     on_emergency_unlock: Mutex<Option<UnlockCallback>>,
-    #[cfg(windows)]
-    ui_hwnd: Mutex<isize>,
+    throttle: Mutex<UnlockThrottle>,
+}
+
+/// Outcome of one emergency-unlock attempt, shared by the controller API and the
+/// Windows password prompt so both enforce identical rate limiting.
+pub enum UnlockOutcome {
+    Unlocked(Option<UnlockCallback>),
+    WrongPassword { wait: Duration },
+    Throttled { wait: Duration },
+    NoPasswordConfigured,
+}
+
+impl LockInner {
+    fn password_hash(&self) -> String {
+        self.password_hash
+            .lock()
+            .map(|h| h.clone())
+            .unwrap_or_default()
+    }
+
+    fn attempt_emergency_unlock(self: &Arc<Self>, candidate: &str) -> UnlockOutcome {
+        let hash = self.password_hash();
+        if hash.trim().is_empty() {
+            log_unlock_event("Mở khóa khẩn cấp bị từ chối: chưa cấu hình mật khẩu giáo viên.");
+            return UnlockOutcome::NoPasswordConfigured;
+        }
+        let now = Instant::now();
+        {
+            let mut throttle = self.throttle.lock().unwrap_or_else(|e| e.into_inner());
+            if let Err(wait) = throttle.check(now) {
+                log_unlock_event(&format!(
+                    "Mở khóa khẩn cấp bị chặn tạm thời, còn phải chờ {} giây.",
+                    wait.as_secs().max(1)
+                ));
+                return UnlockOutcome::Throttled { wait };
+            }
+        }
+        if verify_password(candidate, &hash) {
+            self.throttle
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .record_success();
+            log_unlock_event("Mở khóa khẩn cấp thành công bằng mật khẩu giáo viên.");
+            self.locked.store(false, Ordering::SeqCst);
+            #[cfg(windows)]
+            if self.enable_os_ui.load(Ordering::SeqCst) {
+                win32::notify_state_changed(self, false);
+            }
+            // Clone the callback out and drop the mutex before invoking it: the
+            // callback does network IO and must never run under our lock.
+            let cb = self
+                .on_emergency_unlock
+                .lock()
+                .ok()
+                .and_then(|slot| slot.clone());
+            UnlockOutcome::Unlocked(cb)
+        } else {
+            // Wait runs from when verification finished (the KDF is slow),
+            // not from when the attempt started.
+            let wait = self
+                .throttle
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .record_failure(Instant::now());
+            log_unlock_event(&format!(
+                "Mở khóa khẩn cấp sai mật khẩu; lần thử tiếp theo sau {} giây.",
+                wait.as_secs()
+            ));
+            UnlockOutcome::WrongPassword { wait }
+        }
+    }
 }
 
 #[derive(Clone)]
 pub struct ScreenLockController {
     inner: Arc<LockInner>,
-    enable_os_ui: bool,
+}
+
+impl std::fmt::Debug for ScreenLockController {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScreenLockController")
+            .field("locked", &self.is_locked())
+            .field("enable_os_ui", &self.is_os_ui_enabled())
+            .finish()
+    }
 }
 
 impl ScreenLockController {
@@ -31,21 +226,39 @@ impl ScreenLockController {
         let controller = Self {
             inner: Arc::new(LockInner {
                 locked: AtomicBool::new(false),
+                overlay_visible: AtomicBool::new(false),
+                enable_os_ui: AtomicBool::new(enable_os_ui),
                 message: Mutex::new("Giáo viên đã khóa màn hình.".to_string()),
                 password_hash: Mutex::new(password_hash),
                 on_emergency_unlock: Mutex::new(None),
-                #[cfg(windows)]
-                ui_hwnd: Mutex::new(0),
+                throttle: Mutex::new(UnlockThrottle::new()),
             }),
-            enable_os_ui,
         };
-
         #[cfg(windows)]
-        if controller.enable_os_ui {
+        if enable_os_ui {
             win32::ensure_lock_thread(Arc::clone(&controller.inner));
         }
-
         controller
+    }
+
+    /// Refresh password hash / UI enablement on the shared controller (config may be
+    /// reloaded between sessions) and re-sync the overlay with the current state.
+    pub fn configure(&self, password_hash: &str, enable_os_ui: bool) {
+        // Never let an empty hash wipe a configured one (fail-closed config
+        // loading already guarantees a real hash in production).
+        if !password_hash.trim().is_empty() {
+            if let Ok(mut slot) = self.inner.password_hash.lock() {
+                *slot = password_hash.to_string();
+            }
+        }
+        self.inner
+            .enable_os_ui
+            .store(enable_os_ui, Ordering::SeqCst);
+        #[cfg(windows)]
+        if enable_os_ui {
+            win32::ensure_lock_thread(Arc::clone(&self.inner));
+        }
+        self.sync_to_ui();
     }
 
     pub fn set_on_emergency_unlock<F>(&self, cb: F)
@@ -57,7 +270,23 @@ impl ScreenLockController {
         }
     }
 
-    pub fn set_locked(&self, locked: bool, message: &str) {
+    /// Detach the session callback when a network session ends so a stale callback
+    /// cannot write to a dead socket (and does not keep the writer alive).
+    pub fn clear_on_emergency_unlock(&self) {
+        if let Ok(mut slot) = self.inner.on_emergency_unlock.lock() {
+            *slot = None;
+        }
+    }
+
+    /// Lock or unlock. Locking is refused (C12) when no emergency password hash is
+    /// configured: a remote lock with no local way back in must never happen.
+    pub fn set_locked(&self, locked: bool, message: &str) -> Result<(), String> {
+        if locked && self.inner.password_hash().trim().is_empty() {
+            return Err(
+                "Từ chối khóa màn hình: máy trạm chưa cấu hình mật khẩu mở khóa khẩn cấp của giáo viên."
+                    .to_string(),
+            );
+        }
         self.inner.locked.store(locked, Ordering::SeqCst);
         if !message.trim().is_empty() {
             if let Ok(mut msg) = self.inner.message.lock() {
@@ -65,13 +294,40 @@ impl ScreenLockController {
             }
         }
         #[cfg(windows)]
-        if self.enable_os_ui {
+        if self.inner.enable_os_ui.load(Ordering::SeqCst) {
+            win32::ensure_lock_thread(Arc::clone(&self.inner));
             win32::notify_state_changed(&self.inner, locked);
+        }
+        Ok(())
+    }
+
+    /// Re-post the current desired state to the overlay (call when a new network
+    /// session starts, C6, so overlay, hook and heartbeat agree after a reconnect).
+    pub fn sync_to_ui(&self) {
+        #[cfg(windows)]
+        if self.inner.enable_os_ui.load(Ordering::SeqCst) {
+            win32::ensure_lock_thread(Arc::clone(&self.inner));
+            win32::notify_state_changed(&self.inner, self.inner.locked.load(Ordering::SeqCst));
         }
     }
 
+    /// Real lock state for heartbeats: on Windows with the OS UI enabled this is the
+    /// overlay's actual visibility, not merely the desired flag.
     pub fn is_locked(&self) -> bool {
+        #[cfg(windows)]
+        if self.inner.enable_os_ui.load(Ordering::SeqCst) {
+            return self.inner.overlay_visible.load(Ordering::SeqCst);
+        }
         self.inner.locked.load(Ordering::SeqCst)
+    }
+
+    /// Desired state last requested by the teacher / SafeGuard.
+    pub fn desired_locked(&self) -> bool {
+        self.inner.locked.load(Ordering::SeqCst)
+    }
+
+    pub fn has_password(&self) -> bool {
+        !self.inner.password_hash().trim().is_empty()
     }
 
     pub fn current_message(&self) -> String {
@@ -83,37 +339,40 @@ impl ScreenLockController {
     }
 
     pub fn try_emergency_unlock(&self, candidate_password: &str) -> bool {
-        let hash = self
-            .inner
-            .password_hash
-            .lock()
-            .map(|h| h.clone())
-            .unwrap_or_default();
-        if hash.is_empty() {
-            return false;
-        }
-        if verify_password(candidate_password, &hash) {
-            self.set_locked(false, "Đã mở khóa khẩn cấp bằng mật khẩu giáo viên.");
-            if let Ok(cb_guard) = self.inner.on_emergency_unlock.lock() {
-                if let Some(cb) = cb_guard.as_ref() {
+        match self.inner.attempt_emergency_unlock(candidate_password) {
+            UnlockOutcome::Unlocked(cb) => {
+                if let Some(cb) = cb {
                     cb();
                 }
+                true
             }
-            true
-        } else {
-            false
+            _ => false,
         }
     }
 
     pub fn is_os_ui_enabled(&self) -> bool {
-        self.enable_os_ui
+        self.inner.enable_os_ui.load(Ordering::SeqCst)
     }
+}
+
+/// The single process-wide screen-lock controller (C6). The first call creates it;
+/// later calls refresh its password hash / UI flag and re-sync the overlay, so every
+/// network session drives the same overlay and hook.
+pub fn shared_controller(password_hash: &str, enable_os_ui: bool) -> Arc<ScreenLockController> {
+    static SHARED: OnceLock<Arc<ScreenLockController>> = OnceLock::new();
+    let controller = SHARED.get_or_init(|| {
+        Arc::new(ScreenLockController::new(
+            password_hash.to_string(),
+            enable_os_ui,
+        ))
+    });
+    controller.configure(password_hash, enable_os_ui);
+    Arc::clone(controller)
 }
 
 #[cfg(windows)]
 mod win32 {
-    use super::LockInner;
-    use qlpm_common::password::verify_password;
+    use super::{LockInner, UnlockOutcome};
     use std::ffi::c_void;
     use std::ptr::{null, null_mut};
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -318,6 +577,7 @@ mod win32 {
         fn UnhookWindowsHookEx(hhk: HHOOK) -> i32;
         fn CallNextHookEx(hhk: HHOOK, n_code: i32, w_param: usize, l_param: isize) -> isize;
         fn MessageBoxW(hwnd: HWND, text: *const u16, caption: *const u16, u_type: u32) -> i32;
+        fn EnableWindow(hwnd: HWND, b_enable: i32) -> i32;
     }
 
     #[link(name = "gdi32")]
@@ -388,12 +648,14 @@ mod win32 {
                 (kb.flags & LLKHF_ALTDOWN) != 0 || (GetAsyncKeyState(VK_MENU) as u16 & 0x8000) != 0;
 
             if ctrl_down && alt_down && shift_down && kb.vk_code == VK_U {
-                if let Some(cell) = GLOBAL_UI.get() {
-                    if let Ok(state) = cell.lock() {
-                        if state.overlay_hwnd != 0 {
-                            PostMessageW(state.overlay_hwnd as HWND, WM_QLPM_SHOW_PROMPT, 0, 0);
-                        }
-                    }
+                // try_lock: a low-level hook that blocks gets silently removed by
+                // Windows. Extract the HWND, drop the lock, then post (async).
+                let overlay = GLOBAL_UI
+                    .get()
+                    .and_then(|cell| cell.try_lock().ok().map(|state| state.overlay_hwnd))
+                    .unwrap_or(0);
+                if overlay != 0 {
+                    PostMessageW(overlay as HWND, WM_QLPM_SHOW_PROMPT, 0, 0);
                 }
                 return 1;
             }
@@ -504,16 +766,45 @@ mod win32 {
         let Some(cell) = GLOBAL_UI.get() else {
             return;
         };
-        let Ok(mut state) = cell.lock() else {
-            return;
-        };
-        if enable && state.hook_handle == 0 {
+        if enable {
+            let already = cell
+                .lock()
+                .map(|state| state.hook_handle != 0)
+                .unwrap_or(true);
+            if already {
+                return;
+            }
+            // Install WITHOUT holding GLOBAL_UI: the hook proc itself locks it.
             let hmod = GetModuleHandleW(null());
             let hhk = SetWindowsHookExW(WH_KEYBOARD_LL, keyboard_hook_proc, hmod, 0);
-            state.hook_handle = hhk as isize;
-        } else if !enable && state.hook_handle != 0 {
-            UnhookWindowsHookEx(state.hook_handle as HHOOK);
-            state.hook_handle = 0;
+            if hhk.is_null() {
+                // Hook failed (N9): overlay still shows; emergency unlock via the
+                // prompt remains reachable only if the hook works, so log loudly.
+                super::log_unlock_event(
+                    "CẢNH BÁO: không cài được hook bàn phím khóa màn hình (SetWindowsHookExW trả NULL).",
+                );
+                return;
+            }
+            let mut duplicate = 0isize;
+            if let Ok(mut state) = cell.lock() {
+                if state.hook_handle == 0 {
+                    state.hook_handle = hhk as isize;
+                } else {
+                    duplicate = hhk as isize;
+                }
+            }
+            if duplicate != 0 {
+                UnhookWindowsHookEx(duplicate as HHOOK);
+            }
+        } else {
+            // Take the handle out, drop the lock, then unhook.
+            let handle = cell
+                .lock()
+                .map(|mut state| std::mem::take(&mut state.hook_handle))
+                .unwrap_or(0);
+            if handle != 0 {
+                UnhookWindowsHookEx(handle as HHOOK);
+            }
         }
     }
 
@@ -521,26 +812,25 @@ mod win32 {
         let Some(cell) = GLOBAL_UI.get() else {
             return;
         };
-        if let Ok(state) = cell.lock() {
-            if state.prompt_hwnd != 0 {
-                SetForegroundWindow(state.prompt_hwnd as HWND);
-                return;
-            }
+        let existing = cell.lock().map(|state| state.prompt_hwnd).unwrap_or(0);
+        if existing != 0 {
+            SetForegroundWindow(existing as HWND);
+            return;
         }
         let hinst = GetModuleHandleW(null());
         let cls = to_wide("QLPM_UnlockPromptClass");
         let title = to_wide("Mở khóa khẩn cấp — Mật khẩu GV");
-        let (_, _, vw, vh) = virtual_screen_bounds();
-        let px = (vw - 380) / 2;
-        let py = (vh - 180) / 2;
+        let (vx, vy, vw, vh) = virtual_screen_bounds();
+        let px = vx + (vw - 380) / 2;
+        let py = vy + (vh - 180) / 2;
 
         let dlg = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             cls.as_ptr(),
             title.as_ptr(),
             WS_OVERLAPPED | WS_CAPTION | WS_VISIBLE,
-            px.max(40),
-            py.max(40),
+            px,
+            py,
             380,
             180,
             parent,
@@ -643,46 +933,48 @@ mod win32 {
                     let len = GetWindowTextW(edit, buf.as_mut_ptr(), 255).max(0) as usize;
                     let candidate = String::from_utf16_lossy(&buf[..len]);
 
-                    let (ok, overlay_hwnd, cb_opt) = if let Some(cell) = GLOBAL_UI.get() {
-                        if let Ok(state) = cell.lock() {
-                            let hash = state
-                                .inner
-                                .password_hash
-                                .lock()
-                                .map(|h| h.clone())
-                                .unwrap_or_default();
-                            let valid = !hash.is_empty() && verify_password(&candidate, &hash);
-                            if valid {
-                                state.inner.locked.store(false, Ordering::SeqCst);
-                                let cb = state
-                                    .inner
-                                    .on_emergency_unlock
-                                    .lock()
-                                    .ok()
-                                    .and_then(|c| c.clone());
-                                (true, state.overlay_hwnd, cb)
-                            } else {
-                                (false, state.overlay_hwnd, None)
-                            }
-                        } else {
-                            (false, 0, None)
-                        }
-                    } else {
-                        (false, 0, None)
+                    // Clone the inner Arc out; never hold GLOBAL_UI while verifying
+                    // the password or calling any WinAPI (C5).
+                    let inner = GLOBAL_UI
+                        .get()
+                        .and_then(|cell| cell.lock().ok().map(|state| Arc::clone(&state.inner)));
+                    let Some(inner) = inner else {
+                        return 0;
                     };
-
-                    if ok {
-                        DestroyWindow(hwnd);
-                        if overlay_hwnd != 0 {
-                            PostMessageW(overlay_hwnd as HWND, WM_QLPM_SYNC_LOCK, 0, 0);
+                    match inner.attempt_emergency_unlock(&candidate) {
+                        UnlockOutcome::Unlocked(cb) => {
+                            // attempt_emergency_unlock already posted the overlay
+                            // sync; destroying the prompt sends WM_DESTROY
+                            // synchronously, which only clears prompt_hwnd.
+                            DestroyWindow(hwnd);
+                            if let Some(cb) = cb {
+                                cb();
+                            }
                         }
-                        if let Some(cb) = cb_opt {
-                            cb();
+                        UnlockOutcome::WrongPassword { wait }
+                        | UnlockOutcome::Throttled { wait } => {
+                            let secs = wait.as_secs().max(1);
+                            if wait >= super::UNLOCK_LOCKOUT {
+                                // Lock the input box itself (C12); the throttle
+                                // state lives in LockInner, so closing and
+                                // reopening the prompt cannot bypass it.
+                                EnableWindow(edit, 0);
+                                let ok_btn = GetDlgItem(hwnd, ID_BTN_OK as i32);
+                                EnableWindow(ok_btn, 0);
+                            }
+                            let text = to_wide(&format!(
+                                "Mật khẩu giáo viên không đúng hoặc đang bị giới hạn thử. Vui lòng chờ {secs} giây rồi thử lại."
+                            ));
+                            let cap = to_wide("QLPM-AI v1.1");
+                            MessageBoxW(hwnd, text.as_ptr(), cap.as_ptr(), 0x10);
                         }
-                    } else {
-                        let text = to_wide("Mật khẩu giáo viên không đúng.");
-                        let cap = to_wide("QLPM-AI v1.1");
-                        MessageBoxW(hwnd, text.as_ptr(), cap.as_ptr(), 0x10);
+                        UnlockOutcome::NoPasswordConfigured => {
+                            let text = to_wide(
+                                "Máy trạm chưa cấu hình mật khẩu mở khóa khẩn cấp. Liên hệ giáo viên để mở khóa từ máy chủ.",
+                            );
+                            let cap = to_wide("QLPM-AI v1.1");
+                            MessageBoxW(hwnd, text.as_ptr(), cap.as_ptr(), 0x10);
+                        }
                     }
                     return 0;
                 }
@@ -730,17 +1022,34 @@ mod win32 {
                     UpdateWindow(hwnd);
                     SetForegroundWindow(hwnd);
                     set_hook_enabled(true);
-                } else {
-                    set_hook_enabled(false);
                     if let Some(cell) = GLOBAL_UI.get() {
-                        if let Ok(mut state) = cell.lock() {
-                            if state.prompt_hwnd != 0 {
-                                DestroyWindow(state.prompt_hwnd as HWND);
-                                state.prompt_hwnd = 0;
-                            }
+                        if let Ok(state) = cell.lock() {
+                            state.inner.overlay_visible.store(true, Ordering::SeqCst);
                         }
                     }
+                } else {
+                    set_hook_enabled(false);
+                    // C5: take prompt_hwnd OUT and drop the mutex before
+                    // DestroyWindow. DestroyWindow on this thread synchronously
+                    // sends WM_DESTROY to prompt_wnd_proc, which locks GLOBAL_UI;
+                    // holding it here self-deadlocked the UI thread forever.
+                    let prompt = GLOBAL_UI
+                        .get()
+                        .and_then(|cell| {
+                            cell.lock()
+                                .ok()
+                                .map(|mut state| std::mem::take(&mut state.prompt_hwnd))
+                        })
+                        .unwrap_or(0);
+                    if prompt != 0 {
+                        DestroyWindow(prompt as HWND);
+                    }
                     ShowWindow(hwnd, SW_HIDE);
+                    if let Some(cell) = GLOBAL_UI.get() {
+                        if let Ok(state) = cell.lock() {
+                            state.inner.overlay_visible.store(false, Ordering::SeqCst);
+                        }
+                    }
                 }
                 return 0;
             }
@@ -767,15 +1076,32 @@ mod win32 {
                 hook_handle: 0,
             })
         });
-        if let Ok(mut state) = cell.lock() {
-            state.inner = Arc::clone(&inner);
+        // Always point the UI at the latest (shared) inner and, if the overlay
+        // already exists, re-sync it with the current desired state (C6).
+        let existing_overlay = cell
+            .lock()
+            .map(|mut state| {
+                state.inner = Arc::clone(&inner);
+                state.overlay_hwnd
+            })
+            .unwrap_or(0);
+        if existing_overlay != 0 {
+            let locked = inner.locked.load(Ordering::SeqCst);
+            unsafe {
+                PostMessageW(
+                    existing_overlay as HWND,
+                    WM_QLPM_SYNC_LOCK,
+                    usize::from(locked),
+                    0,
+                );
+            }
         }
 
         if THREAD_STARTED.swap(true, Ordering::SeqCst) {
             return;
         }
 
-        let _ = thread::Builder::new()
+        let spawn_res = thread::Builder::new()
             .name("qlpm-screen-lock-ui".to_string())
             .spawn(move || unsafe {
                 let hinst = GetModuleHandleW(null());
@@ -831,36 +1157,65 @@ mod win32 {
                     null_mut(),
                 );
                 if hwnd.is_null() {
+                    // Allow a later retry instead of believing a dead thread (N9).
+                    inner.overlay_visible.store(false, Ordering::SeqCst);
+                    THREAD_STARTED.store(false, Ordering::SeqCst);
                     return;
                 }
 
-                if let Ok(mut slot) = inner.ui_hwnd.lock() {
-                    *slot = hwnd as isize;
-                }
                 if let Some(c) = GLOBAL_UI.get() {
                     if let Ok(mut state) = c.lock() {
                         state.overlay_hwnd = hwnd as isize;
                     }
                 }
-                if inner.locked.load(Ordering::SeqCst) {
-                    PostMessageW(hwnd, WM_QLPM_SYNC_LOCK, 1, 0);
-                }
+                // Sync whatever state was requested before the window existed.
+                PostMessageW(
+                    hwnd,
+                    WM_QLPM_SYNC_LOCK,
+                    usize::from(inner.locked.load(Ordering::SeqCst)),
+                    0,
+                );
 
                 let mut msg: Msg = std::mem::zeroed();
                 while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
                     TranslateMessage(&msg);
                     DispatchMessageW(&msg);
                 }
+                // UI thread ended: clear handles so a later ensure can restart it.
+                if let Some(c) = GLOBAL_UI.get() {
+                    if let Ok(mut state) = c.lock() {
+                        state.overlay_hwnd = 0;
+                        state.prompt_hwnd = 0;
+                        state.hook_handle = 0;
+                    }
+                }
+                inner.overlay_visible.store(false, Ordering::SeqCst);
+                THREAD_STARTED.store(false, Ordering::SeqCst);
             });
+        if spawn_res.is_err() {
+            THREAD_STARTED.store(false, Ordering::SeqCst);
+        }
     }
 
+    /// Notify the GLOBAL overlay window (C6) — never a per-session HWND copy, which
+    /// was 0 for every controller created after the first reconnect.
     pub fn notify_state_changed(inner: &Arc<LockInner>, locked: bool) {
-        let hwnd = inner.ui_hwnd.lock().map(|h| *h).unwrap_or(0);
-        if hwnd != 0 {
+        let overlay = GLOBAL_UI
+            .get()
+            .and_then(|cell| {
+                cell.lock().ok().map(|mut state| {
+                    state.inner = Arc::clone(inner);
+                    state.overlay_hwnd
+                })
+            })
+            .unwrap_or(0);
+        if overlay != 0 {
             unsafe {
-                PostMessageW(hwnd as HWND, WM_QLPM_SYNC_LOCK, usize::from(locked), 0);
+                PostMessageW(overlay as HWND, WM_QLPM_SYNC_LOCK, usize::from(locked), 0);
             }
         }
+        // overlay == 0: UI thread not up yet; ensure_lock_thread syncs the desired
+        // state as soon as the window is created.
     }
 }
 
@@ -881,7 +1236,7 @@ mod tests {
         });
 
         assert!(!ctrl.is_locked());
-        ctrl.set_locked(true, "Chú ý nghe giảng");
+        ctrl.set_locked(true, "Chú ý nghe giảng").unwrap();
         assert!(ctrl.is_locked());
         assert_eq!(ctrl.current_message(), "Chú ý nghe giảng");
 
@@ -889,8 +1244,78 @@ mod tests {
         assert!(ctrl.is_locked());
         assert_eq!(hits.load(Ordering::SeqCst), 0);
 
+        // The failed attempt imposes a 1 s wait; a correct password inside the
+        // wait is still refused (rate limit applies to every attempt).
+        assert!(!ctrl.try_emergency_unlock("GV_Unlock#1"));
+        assert!(ctrl.is_locked());
+    }
+
+    #[test]
+    fn emergency_unlock_succeeds_without_prior_failures() {
+        let hash = hash_password("GV_Unlock#1").unwrap();
+        let ctrl = ScreenLockController::new(hash, false);
+        ctrl.set_locked(true, "Khóa").unwrap();
         assert!(ctrl.try_emergency_unlock("GV_Unlock#1"));
         assert!(!ctrl.is_locked());
-        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn locking_without_password_hash_is_refused() {
+        // C12: no emergency password -> remote lock must be refused, not applied.
+        let ctrl = ScreenLockController::new(String::new(), false);
+        assert!(ctrl.set_locked(true, "Khóa").is_err());
+        assert!(!ctrl.is_locked());
+        assert!(!ctrl.desired_locked());
+        // Unlocking is always allowed.
+        assert!(ctrl.set_locked(false, "").is_ok());
+        assert!(!ctrl.try_emergency_unlock("bat-ky"));
+    }
+
+    #[test]
+    fn unlock_throttle_backs_off_and_locks_out() {
+        let t0 = Instant::now();
+        let mut th = UnlockThrottle::new();
+        assert!(th.check(t0).is_ok());
+
+        // Waits grow 1, 2, 4, 8 s; the 5th failure inside 5 minutes locks out.
+        let mut now = t0;
+        for expected in [1u64, 2, 4, 8] {
+            let wait = th.record_failure(now);
+            assert_eq!(wait, Duration::from_secs(expected));
+            assert!(th.check(now).is_err());
+            now += wait;
+            assert!(th.check(now).is_ok());
+        }
+        let wait = th.record_failure(now);
+        assert_eq!(wait, UNLOCK_LOCKOUT);
+        assert!(th.is_locked_out(now));
+        assert!(th.check(now + Duration::from_secs(60)).is_err());
+        // After serving the lockout the slate is clean.
+        let after = now + UNLOCK_LOCKOUT + Duration::from_secs(1);
+        assert!(th.check(after).is_ok());
+        assert!(!th.is_locked_out(after));
+
+        // Success resets the exponential ladder.
+        th.record_failure(after);
+        th.record_success();
+        assert_eq!(
+            th.record_failure(after),
+            Duration::from_secs(1),
+            "ladder must restart after a success"
+        );
+    }
+
+    #[test]
+    fn unlock_throttle_wait_is_capped() {
+        let mut th = UnlockThrottle::new();
+        let mut now = Instant::now();
+        // Space failures beyond the 5-minute window so lockout never triggers;
+        // the consecutive-failure ladder still caps at MAX_UNLOCK_WAIT.
+        let mut last = Duration::ZERO;
+        for _ in 0..10 {
+            last = th.record_failure(now);
+            now += UNLOCK_FAILURE_WINDOW + Duration::from_secs(1);
+        }
+        assert_eq!(last, MAX_UNLOCK_WAIT);
     }
 }
