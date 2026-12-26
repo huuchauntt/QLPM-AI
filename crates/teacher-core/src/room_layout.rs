@@ -16,7 +16,6 @@ pub struct StationRecord {
 
 #[derive(Debug, Clone)]
 pub struct RoomLayout {
-    pub room_key: String,
     pub rows: Vec<String>,
     pub stations: Vec<StationRecord>,
 }
@@ -117,7 +116,6 @@ mod tests {
     #[test]
     fn custom_rows_renumber_even_odd_and_wol_work() {
         let mut layout = RoomLayout {
-            room_key: "phongmay".to_string(),
             rows: vec!["Dãy Cửa sổ".to_string(), "Dãy Giữa".to_string()],
             stations: vec![
                 StationRecord {
