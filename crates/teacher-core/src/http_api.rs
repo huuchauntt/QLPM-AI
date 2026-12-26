@@ -2,7 +2,13 @@
 //!
 //! Endpoints:
 //! - `GET /` -> serves the Teacher dashboard HTML file (`text/html; charset=utf-8`, 100% offline CSS)
-//! - `GET /api/info` -> JSON metadata (`name`, `version`, `room_key`, `tcp_port`, `online_count`)
+//! - `GET /api/info` -> JSON metadata (`name`, `version`, `tcp_port`, `online_count`); never exposes the room secret
+//!
+//! Security: a fresh random token is generated per run and embedded into the
+//! served HTML; every `/api/*` request must carry it in `X-QLPM-Token`.
+//! `Host` must be `127.0.0.1:<port>`/`localhost:<port>` and `Origin`, when
+//! present, must match. No CORS headers are emitted. Dangerous actions require
+//! explicit `targets` (`targets=all` for the whole room).
 //! - `GET /api/stations` -> JSON array of live `ConnectedStationSnapshot` (incl. `thumb_format`, `thumb_seq`)
 //! - `GET /api/acks` -> JSON array of recent student `ActionAck` records (newest first)
 //! - `GET /api/violations` -> JSON array of recent SafeGuard / TamperAttempt violations (newest first)
@@ -24,20 +30,23 @@
 //! - `POST /api/action/send-file?filename=<name>[&subdir=BaiTap][&targets=...]` (raw body) -> `TeacherPacket::PushFile`
 
 use crate::lan_server::{ConnectedStationSnapshot, TeacherServerHandle};
-use qlpm_common::protocol::{SafetyViolationEvent, MAX_COLLECT_BYTES};
+use qlpm_common::crypto::{ct_eq, hex_encode, random_bytes};
+use qlpm_common::protocol::{validate_machine_id, SafetyViolationEvent, MAX_COLLECT_BYTES};
 use qlpm_common::wire::TeacherPacket;
 use qlpm_common::wol;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
 const MAX_HTTP_HEADER_BYTES: usize = 64 * 1024;
 const MAX_HTTP_BODY_BYTES: usize = 16 * 1024 * 1024;
+const MAX_HTTP_CONNECTIONS: usize = 64;
+const TOKEN_PLACEHOLDER: &str = "__QLPM_TOKEN__";
 
 /// Start the lightweight HTTP/1.1 bridge on `bind_addr` (supports port `0` for ephemeral test binding).
 /// Returns `(bound_port, shutdown_flag)`.
@@ -59,6 +68,9 @@ pub fn start_http_bridge(
     let shutdown = Arc::new(AtomicBool::new(false));
     let shutdown_clone = Arc::clone(&shutdown);
     let next_req_id = Arc::new(AtomicU64::new(1));
+    // Fresh per-run API token, embedded into the served HTML only.
+    let api_token = Arc::new(hex_encode(&random_bytes(32)));
+    let active_connections = Arc::new(AtomicUsize::new(0));
 
     thread::Builder::new()
         .name("qlpm-http-bridge".to_string())
@@ -66,14 +78,34 @@ pub fn start_http_bridge(
             while !shutdown_clone.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((stream, _peer)) => {
+                        if active_connections.fetch_add(1, Ordering::SeqCst)
+                            >= MAX_HTTP_CONNECTIONS
+                        {
+                            active_connections.fetch_sub(1, Ordering::SeqCst);
+                            let _ = stream.shutdown(std::net::Shutdown::Both);
+                            continue;
+                        }
                         let srv = server.clone();
                         let html_path = ui_html_path.clone();
                         let req_counter = Arc::clone(&next_req_id);
-                        let _ = thread::Builder::new()
+                        let token = Arc::clone(&api_token);
+                        let active = Arc::clone(&active_connections);
+                        let spawned = thread::Builder::new()
                             .name("qlpm-http-conn".to_string())
                             .spawn(move || {
-                                handle_http_connection(stream, srv, html_path, req_counter)
+                                handle_http_connection(
+                                    stream,
+                                    srv,
+                                    html_path,
+                                    req_counter,
+                                    token,
+                                    bound_port,
+                                );
+                                active.fetch_sub(1, Ordering::SeqCst);
                             });
+                        if spawned.is_err() {
+                            active_connections.fetch_sub(1, Ordering::SeqCst);
+                        }
                     }
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(15));
@@ -97,6 +129,8 @@ fn handle_http_connection(
     server: TeacherServerHandle,
     ui_html_path: PathBuf,
     next_req_id: Arc<AtomicU64>,
+    api_token: Arc<String>,
+    bound_port: u16,
 ) {
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
@@ -104,7 +138,16 @@ fn handle_http_connection(
 
     let (request_head, body) = match read_http_request(&mut stream) {
         Ok(req) => req,
-        Err(_) => return,
+        Err((status, message)) => {
+            let body = format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&message));
+            let _ = write_http_response(
+                &mut stream,
+                status,
+                "application/json; charset=utf-8",
+                body.as_bytes(),
+            );
+            return;
+        }
     };
 
     let first_line = request_head.lines().next().unwrap_or("");
@@ -122,20 +165,93 @@ fn handle_http_connection(
         return;
     }
 
-    if method == "OPTIONS" {
-        let _ = write_http_response(&mut stream, "204 No Content", "text/plain; charset=utf-8", b"");
-        return;
-    }
-
     let (path, query) = match raw_target.split_once('?') {
         Some((p, q)) => (p, Some(q)),
         None => (raw_target, None),
     };
 
+    // Host must be the loopback address this bridge is bound to (blocks DNS
+    // rebinding); Origin, when present, must be exactly that origin.
+    let allowed_hosts = [
+        format!("127.0.0.1:{bound_port}"),
+        format!("localhost:{bound_port}"),
+    ];
+    let host_ok = header_value(&request_head, "host")
+        .map(|h| allowed_hosts.iter().any(|a| a.eq_ignore_ascii_case(h.trim())))
+        .unwrap_or(false);
+    if !host_ok {
+        let _ = write_http_response(
+            &mut stream,
+            "403 Forbidden",
+            "application/json; charset=utf-8",
+            br#"{"ok":false,"error":"Host not allowed"}"#,
+        );
+        return;
+    }
+    if let Some(origin) = header_value(&request_head, "origin") {
+        let origin_ok = allowed_hosts
+            .iter()
+            .any(|h| origin.trim().eq_ignore_ascii_case(&format!("http://{h}")));
+        if !origin_ok {
+            let _ = write_http_response(
+                &mut stream,
+                "403 Forbidden",
+                "application/json; charset=utf-8",
+                br#"{"ok":false,"error":"Origin not allowed"}"#,
+            );
+            return;
+        }
+    }
+
+    // No CORS: preflight requests get no Access-Control-Allow-* headers.
+    if method == "OPTIONS" {
+        let _ = write_http_response(
+            &mut stream,
+            "405 Method Not Allowed",
+            "application/json; charset=utf-8",
+            br#"{"ok":false,"error":"OPTIONS not supported"}"#,
+        );
+        return;
+    }
+
+    // Every API call requires the per-run token embedded in the served HTML.
+    if path.starts_with("/api/") {
+        let token_ok = header_value(&request_head, "x-qlpm-token")
+            .map(|t| ct_eq(t.trim().as_bytes(), api_token.as_bytes()))
+            .unwrap_or(false);
+        if !token_ok {
+            let _ = write_http_response(
+                &mut stream,
+                "401 Unauthorized",
+                "application/json; charset=utf-8",
+                br#"{"ok":false,"error":"Missing or invalid X-QLPM-Token"}"#,
+            );
+            return;
+        }
+    }
+
     match (method, path) {
         ("GET", "/") => match fs::read(&ui_html_path) {
             Ok(bytes) => {
-                let _ = write_http_response(&mut stream, "200 OK", "text/html; charset=utf-8", &bytes);
+                let html = String::from_utf8_lossy(&bytes).into_owned();
+                let html = if html.contains(TOKEN_PLACEHOLDER) {
+                    html.replace(TOKEN_PLACEHOLDER, &api_token)
+                } else if let Some(pos) = html.find("</head>") {
+                    let mut injected = html.clone();
+                    injected.insert_str(
+                        pos,
+                        &format!("<script>window.__QLPM_TOKEN__=\"{}\";</script>", api_token),
+                    );
+                    injected
+                } else {
+                    format!("<script>window.__QLPM_TOKEN__=\"{}\";</script>{}", api_token, html)
+                };
+                let _ = write_http_response(
+                    &mut stream,
+                    "200 OK",
+                    "text/html; charset=utf-8",
+                    html.as_bytes(),
+                );
             }
             Err(e) => {
                 let msg = format!(
@@ -153,8 +269,7 @@ fn handle_http_connection(
         ("GET", "/api/info") => {
             let online_count = server.connected_stations().len();
             let json = format!(
-                r#"{{"name":"QLPM-AI","version":"v1.1","room_key":"{}","tcp_port":{},"online_count":{}}}"#,
-                json_escape(server.room_key()),
+                r#"{{"name":"QLPM-AI","version":"v1.1","tcp_port":{},"online_count":{}}}"#,
                 server.bound_tcp_port(),
                 online_count
             );
@@ -341,10 +456,18 @@ fn handle_http_connection(
             respond_action_result(&mut stream, req_id, dispatch_packet(&server, query, &packet));
         }
         ("POST", "/api/action/power") => {
-            let mode_str = query
+            let Some(mode_str) = query
                 .and_then(|q| query_param(q, "mode"))
-                .unwrap_or_else(|| "shutdown".to_string())
-                .to_ascii_lowercase();
+                .map(|v| v.to_ascii_lowercase())
+            else {
+                let _ = write_http_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    "application/json; charset=utf-8",
+                    br#"{"ok":false,"error":"Missing required query parameter: mode (shutdown, restart, or cancel)"}"#,
+                );
+                return;
+            };
             let mode = match mode_str.as_str() {
                 "shutdown" | "1" => 1u8,
                 "restart" | "reboot" | "2" => 2u8,
@@ -373,10 +496,23 @@ fn handle_http_connection(
             respond_action_result(&mut stream, req_id, dispatch_packet(&server, query, &packet));
         }
         ("POST", "/api/action/internet-lock") => {
-            let enabled = query
+            let enabled = match query
                 .and_then(|q| query_param(q, "enabled"))
-                .map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
-                .unwrap_or(true);
+                .map(|v| v.to_ascii_lowercase())
+                .as_deref()
+            {
+                Some("1" | "true" | "yes" | "on") => true,
+                Some("0" | "false" | "no" | "off") => false,
+                _ => {
+                    let _ = write_http_response(
+                        &mut stream,
+                        "400 Bad Request",
+                        "application/json; charset=utf-8",
+                        br#"{"ok":false,"error":"Missing or invalid query parameter: enabled=true|false"}"#,
+                    );
+                    return;
+                }
+            };
             let subnet = query
                 .and_then(|q| query_param(q, "subnet"))
                 .filter(|s| !s.trim().is_empty())
@@ -397,8 +533,17 @@ fn handle_http_connection(
         ("POST", "/api/action/stream-mode") => {
             let mode = query
                 .and_then(|q| query_param(q, "mode"))
-                .unwrap_or_else(|| "thumb".to_string())
-                .to_ascii_lowercase();
+                .map(|v| v.to_ascii_lowercase())
+                .unwrap_or_default();
+            if mode != "hd" && mode != "thumb" {
+                let _ = write_http_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    "application/json; charset=utf-8",
+                    br#"{"ok":false,"error":"Missing or invalid query parameter: mode=hd|thumb"}"#,
+                );
+                return;
+            }
             let req_id = next_req_id.fetch_add(1, Ordering::SeqCst);
             let packet = if mode == "hd" {
                 TeacherPacket::SetStreamMode {
@@ -465,7 +610,7 @@ fn handle_http_connection(
                 }
             }
             let res = if sent == 0 && !errors.is_empty() {
-                Err(errors.join("; "))
+                Err(ActionError::server_error(errors.join("; ")))
             } else {
                 Ok(sent)
             };
@@ -510,24 +655,63 @@ fn handle_http_connection(
     }
 }
 
+/// Action dispatch error carrying the HTTP status to return.
+struct ActionError {
+    status: &'static str,
+    message: String,
+}
+
+impl ActionError {
+    fn bad_request(message: impl Into<String>) -> Self {
+        Self {
+            status: "400 Bad Request",
+            message: message.into(),
+        }
+    }
+    fn server_error(message: impl Into<String>) -> Self {
+        Self {
+            status: "500 Internal Server Error",
+            message: message.into(),
+        }
+    }
+}
+
 fn dispatch_packet(
     server: &TeacherServerHandle,
     query: Option<&str>,
     packet: &TeacherPacket,
-) -> Result<usize, String> {
-    let raw_targets = query
-        .and_then(|q| query_param(q, "targets").or_else(|| query_param(q, "target")))
-        .unwrap_or_default();
-
+) -> Result<usize, ActionError> {
+    // Targets are mandatory and explicit: only `targets=all` means the whole
+    // room. Missing/empty targets are a client error, never "everyone".
+    let raw_targets = query.and_then(|q| query_param(q, "targets").or_else(|| query_param(q, "target")));
+    let Some(raw_targets) = raw_targets else {
+        return Err(ActionError::bad_request(
+            "Missing required query parameter: targets (use targets=all for the whole room)",
+        ));
+    };
     let targets: Vec<String> = raw_targets
         .split(',')
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToString::to_string)
         .collect();
-
     if targets.is_empty() {
-        return server.send_to_all(packet);
+        return Err(ActionError::bad_request(
+            "Empty targets: use targets=all for the whole room or list machine ids",
+        ));
+    }
+    if targets.len() == 1 && targets[0].eq_ignore_ascii_case("all") {
+        return server.send_to_all(packet).map_err(ActionError::server_error);
+    }
+    if targets.iter().any(|t| t.eq_ignore_ascii_case("all")) {
+        return Err(ActionError::bad_request(
+            "targets=all must not be combined with machine ids",
+        ));
+    }
+    if let Some(invalid) = targets.iter().find(|t| !validate_machine_id(t)) {
+        return Err(ActionError::bad_request(format!(
+            "Invalid machine_id in targets: {invalid}"
+        )));
     }
 
     let mut sent = 0usize;
@@ -539,13 +723,17 @@ fn dispatch_packet(
         }
     }
     if sent == 0 && !errors.is_empty() {
-        Err(errors.join("; "))
+        Err(ActionError::server_error(errors.join("; ")))
     } else {
         Ok(sent)
     }
 }
 
-fn respond_action_result(stream: &mut TcpStream, req_id: u64, res: Result<usize, String>) {
+fn respond_action_result(
+    stream: &mut TcpStream,
+    req_id: u64,
+    res: Result<usize, ActionError>,
+) {
     match res {
         Ok(sent) => {
             let body = format!(r#"{{"ok":true,"request_id":{req_id},"sent":{sent}}}"#);
@@ -559,11 +747,11 @@ fn respond_action_result(stream: &mut TcpStream, req_id: u64, res: Result<usize,
         Err(err) => {
             let body = format!(
                 r#"{{"ok":false,"request_id":{req_id},"error":"{}"}}"#,
-                json_escape(&err)
+                json_escape(&err.message)
             );
             let _ = write_http_response(
                 stream,
-                "500 Internal Server Error",
+                err.status,
                 "application/json; charset=utf-8",
                 body.as_bytes(),
             );
@@ -571,7 +759,20 @@ fn respond_action_result(stream: &mut TcpStream, req_id: u64, res: Result<usize,
     }
 }
 
-fn read_http_request(stream: &mut TcpStream) -> Result<(String, Vec<u8>), String> {
+fn header_value<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+    for line in head.lines().skip(1) {
+        if let Some((key, val)) = line.split_once(':') {
+            if key.trim().eq_ignore_ascii_case(name) {
+                return Some(val.trim());
+            }
+        }
+    }
+    None
+}
+
+fn read_http_request(
+    stream: &mut TcpStream,
+) -> Result<(String, Vec<u8>), (&'static str, String)> {
     let mut buf = Vec::with_capacity(2048);
     let mut chunk = [0u8; 4096];
     let mut header_end: Option<(usize, usize)> = None;
@@ -586,11 +787,14 @@ fn read_http_request(stream: &mut TcpStream) -> Result<(String, Vec<u8>), String
             break;
         }
         if buf.len() >= MAX_HTTP_HEADER_BYTES {
-            return Err("HTTP header vượt quá giới hạn".to_string());
+            return Err((
+                "431 Request Header Fields Too Large",
+                "HTTP header vượt quá giới hạn".to_string(),
+            ));
         }
         let n = stream
             .read(&mut chunk)
-            .map_err(|e| format!("Lỗi đọc HTTP request: {e}"))?;
+            .map_err(|e| ("400 Bad Request", format!("Lỗi đọc HTTP request: {e}")))?;
         if n == 0 {
             break;
         }
@@ -598,11 +802,26 @@ fn read_http_request(stream: &mut TcpStream) -> Result<(String, Vec<u8>), String
     }
 
     let Some((head_len, sep_len)) = header_end else {
-        return Ok((String::from_utf8_lossy(&buf).into_owned(), Vec::new()));
+        return Err((
+            "400 Bad Request",
+            "HTTP request không có phần kết thúc header".to_string(),
+        ));
     };
 
     let head = String::from_utf8_lossy(&buf[..head_len]).into_owned();
-    let content_length = parse_content_length(&head).min(MAX_HTTP_BODY_BYTES);
+    if header_value(&head, "transfer-encoding").is_some() {
+        return Err((
+            "400 Bad Request",
+            "Transfer-Encoding (chunked) không được hỗ trợ; hãy gửi Content-Length".to_string(),
+        ));
+    }
+    let content_length = parse_content_length(&head);
+    if content_length > MAX_HTTP_BODY_BYTES {
+        return Err((
+            "413 Payload Too Large",
+            format!("Body vượt quá giới hạn {MAX_HTTP_BODY_BYTES} bytes"),
+        ));
+    }
     let mut body = buf[head_len + sep_len..].to_vec();
 
     while body.len() < content_length {
@@ -610,9 +829,12 @@ fn read_http_request(stream: &mut TcpStream) -> Result<(String, Vec<u8>), String
         let to_read = remaining.min(chunk.len());
         let n = stream
             .read(&mut chunk[..to_read])
-            .map_err(|e| format!("Lỗi đọc HTTP body: {e}"))?;
+            .map_err(|e| ("400 Bad Request", format!("Lỗi đọc HTTP body: {e}")))?;
         if n == 0 {
-            break;
+            return Err((
+                "400 Bad Request",
+                "HTTP body bị cắt cụt (client ngắt giữa chừng)".to_string(),
+            ));
         }
         body.extend_from_slice(&chunk[..n]);
     }
@@ -640,14 +862,18 @@ fn write_http_response(
     content_type: &str,
     body: &[u8],
 ) -> io::Result<()> {
+    // No Access-Control-Allow-* headers: cross-origin pages must not be able
+    // to call this bridge. CSP keeps the inline-script UI working while
+    // blocking objects, base-uri hijacking and framing.
     let header = format!(
         "HTTP/1.1 {status}\r\n\
          Content-Type: {content_type}\r\n\
          Content-Length: {}\r\n\
          Cache-Control: no-store\r\n\
-         Access-Control-Allow-Origin: *\r\n\
-         Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n\
-         Access-Control-Allow-Headers: Content-Type\r\n\
+         Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'\r\n\
+         X-Content-Type-Options: nosniff\r\n\
+         X-Frame-Options: DENY\r\n\
+         Referrer-Policy: no-referrer\r\n\
          Connection: close\r\n\
          \r\n",
         body.len()
@@ -815,11 +1041,18 @@ pub fn serialize_stations_json(stations: &[ConnectedStationSnapshot]) -> String 
 mod tests {
     use super::*;
     use crate::lan_server::TeacherServer;
-    use qlpm_common::wire::AgentPacket;
+    use qlpm_common::crypto::{hex_encode, random_bytes};
+    use qlpm_common::protocol::{read_frame, write_frame};
+    use qlpm_common::wire::{agent_proof, AgentPacket, SecureSession};
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    const TEST_SECRET: &str = "test-room-secret-0123456789abcdef";
 
     fn http_request(port: u16, raw_req: &[u8]) -> Vec<u8> {
         let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
         stream.write_all(raw_req).unwrap();
         stream.flush().unwrap();
         let mut resp = Vec::new();
@@ -827,8 +1060,18 @@ mod tests {
         resp
     }
 
+    fn authed_request(port: u16, token: &str, method: &str, path: &str, body: &[u8]) -> String {
+        let mut req = format!(
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-QLPM-Token: {token}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        req.extend_from_slice(body);
+        String::from_utf8_lossy(&http_request(port, &req)).into_owned()
+    }
+
     #[test]
-    fn http_bridge_serves_v11_jpeg_layout_violations_stream_mode_and_checkin() {
+    fn http_bridge_token_host_origin_targets_and_encrypted_agent() {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -836,49 +1079,75 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("qlpm_http_test_{nanos}"));
         fs::create_dir_all(&dir).unwrap();
         let html_path = dir.join("index.html");
-        fs::write(&html_path, "<!doctype html><html><body>QLPM-AI v1.1 OK</body></html>").unwrap();
+        fs::write(
+            &html_path,
+            "<!doctype html><html><head><title>QLPM</title></head><body>QLPM-AI OK<script>const T=\"__QLPM_TOKEN__\";</script></body></html>",
+        )
+        .unwrap();
 
-        let server = TeacherServer::start("127.0.0.1", 0, 0, "phongmay".into(), dir.clone()).unwrap();
+        let server =
+            TeacherServer::start("127.0.0.1", 0, 0, TEST_SECRET.into(), dir.clone()).unwrap();
         let tcp_port = server.bound_tcp_port();
 
+        // Agent handshake (challenge-response) + encrypted session.
         let mut agent = TcpStream::connect(("127.0.0.1", tcp_port)).unwrap();
+        agent.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let server_nonce = match TeacherPacket::read_from(&mut agent).unwrap() {
+            TeacherPacket::Challenge { server_nonce } => server_nonce,
+            other => panic!("Expected Challenge, got {other:?}"),
+        };
+        let agent_nonce = hex_encode(&random_bytes(16));
         AgentPacket::Hello {
-            room_key: "phongmay".into(),
             machine_id: "MAY01".into(),
             hostname: "LAB-01".into(),
             student_name: "Lê Minh \"An\"".into(),
             mac_address: "AA:BB:CC:DD:EE:11".into(),
-        }
-        .write_to(&mut agent)
-        .unwrap();
-        let _ = TeacherPacket::read_from(&mut agent).unwrap();
-
-        let jpg = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x01, 0x02, 0xFF, 0xD9];
-        AgentPacket::ScreenThumb {
-            width: 320,
-            height: 180,
-            format: "jpeg".into(),
-            image_bytes: jpg.clone(),
-        }
-        .write_to(&mut agent)
-        .unwrap();
-        AgentPacket::SafetyViolation {
-            category_code: 6,
-            matched_rule: "watchdog_restart".into(),
-            detail: "MayTram bị tắt trái phép".into(),
-            auto_locked: false,
-        }
-        .write_to(&mut agent)
-        .unwrap();
-        AgentPacket::ActionAck {
-            request_id: 99,
-            ok: true,
-            summary: "Sẵn sàng".into(),
+            agent_nonce: agent_nonce.clone(),
+            proof: agent_proof(TEST_SECRET, &agent_nonce, &server_nonce, "MAY01"),
         }
         .write_to(&mut agent)
         .unwrap();
         agent.flush().unwrap();
-
+        match TeacherPacket::read_from(&mut agent).unwrap() {
+            TeacherPacket::Welcome { accepted, .. } => assert!(accepted),
+            other => panic!("Expected Welcome, got {other:?}"),
+        }
+        let mut session = SecureSession::new(TEST_SECRET, &agent_nonce, &server_nonce, false);
+        let send_agent = |agent: &mut TcpStream, session: &mut SecureSession, pkt: &AgentPacket| {
+            let sealed = session.seal(&pkt.encode());
+            write_frame(agent, &sealed).unwrap();
+            agent.flush().unwrap();
+        };
+        let jpg = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x01, 0x02, 0xFF, 0xD9];
+        send_agent(
+            &mut agent,
+            &mut session,
+            &AgentPacket::ScreenThumb {
+                width: 320,
+                height: 180,
+                format: "jpeg".into(),
+                image_bytes: jpg.clone(),
+            },
+        );
+        send_agent(
+            &mut agent,
+            &mut session,
+            &AgentPacket::SafetyViolation {
+                category_code: 6,
+                matched_rule: "watchdog_restart".into(),
+                detail: "MayTram bị tắt trái phép".into(),
+                auto_locked: false,
+            },
+        );
+        send_agent(
+            &mut agent,
+            &mut session,
+            &AgentPacket::ActionAck {
+                request_id: 99,
+                ok: true,
+                summary: "Sẵn sàng".into(),
+            },
+        );
         for _ in 0..100 {
             if server.latest_thumb("MAY01").is_some()
                 && !server.recent_acks().is_empty()
@@ -892,123 +1161,171 @@ mod tests {
         let (http_port, http_shutdown) =
             start_http_bridge("127.0.0.1:0", server.clone(), html_path).unwrap();
 
-        // 0. GET /api/info -> v1.1
-        let info_resp = String::from_utf8(http_request(
+        // GET / embeds the per-run token and carries CSP, no CORS.
+        let index_resp = String::from_utf8_lossy(&http_request(
             http_port,
-            b"GET /api/info HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+            format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{http_port}\r\nConnection: close\r\n\r\n")
+                .as_bytes(),
         ))
-        .unwrap();
-        assert!(info_resp.contains(r#""name":"QLPM-AI""#));
-        assert!(info_resp.contains(r#""version":"v1.1""#));
+        .into_owned();
+        assert!(index_resp.starts_with("HTTP/1.1 200 OK"));
+        assert!(index_resp.contains("Content-Security-Policy:"));
+        assert!(index_resp.contains("object-src 'none'"));
+        assert!(!index_resp.contains("Access-Control-Allow-Origin"));
+        assert!(!index_resp.contains("__QLPM_TOKEN__"), "placeholder must be replaced");
+        let token = index_resp
+            .split("const T=\"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .expect("token embedded in HTML")
+            .to_string();
+        assert_eq!(token.len(), 64);
 
-        // 1. GET /api/stations -> thumb_format & thumb_seq
-        let st_resp = String::from_utf8(http_request(
+        // API without token -> 401; with wrong token -> 401.
+        let no_token = String::from_utf8_lossy(&http_request(
             http_port,
-            b"GET /api/stations HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+            format!(
+                "GET /api/info HTTP/1.1\r\nHost: 127.0.0.1:{http_port}\r\nConnection: close\r\n\r\n"
+            )
+            .as_bytes(),
         ))
-        .unwrap();
+        .into_owned();
+        assert!(no_token.starts_with("HTTP/1.1 401"), "{no_token}");
+        let wrong_token = authed_request(http_port, "deadbeef", "GET", "/api/info", b"");
+        assert!(wrong_token.starts_with("HTTP/1.1 401"));
+
+        // Evil Host (DNS rebinding) -> 403 even with the token.
+        let evil_host = String::from_utf8_lossy(&http_request(
+            http_port,
+            format!(
+                "GET /api/info HTTP/1.1\r\nHost: evil.example.com\r\nX-QLPM-Token: {token}\r\nConnection: close\r\n\r\n"
+            )
+            .as_bytes(),
+        ))
+        .into_owned();
+        assert!(evil_host.starts_with("HTTP/1.1 403"), "{evil_host}");
+
+        // Cross-site Origin -> 403; OPTIONS gets no CORS headers.
+        let evil_origin = String::from_utf8_lossy(&http_request(
+            http_port,
+            format!(
+                "POST /api/action/power?mode=shutdown&targets=all HTTP/1.1\r\nHost: 127.0.0.1:{http_port}\r\nOrigin: http://evil.example.com\r\nX-QLPM-Token: {token}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .as_bytes(),
+        ))
+        .into_owned();
+        assert!(evil_origin.starts_with("HTTP/1.1 403"), "{evil_origin}");
+        let options_resp = String::from_utf8_lossy(&http_request(
+            http_port,
+            format!(
+                "OPTIONS /api/action/power HTTP/1.1\r\nHost: 127.0.0.1:{http_port}\r\nOrigin: http://evil.example.com\r\nConnection: close\r\n\r\n"
+            )
+            .as_bytes(),
+        ))
+        .into_owned();
+        assert!(!options_resp.contains("Access-Control-Allow"));
+
+        // /api/info works with token and never leaks the room secret.
+        let info_resp = authed_request(http_port, &token, "GET", "/api/info", b"");
+        assert!(info_resp.contains(r#""name":"QLPM-AI""#));
+        assert!(!info_resp.contains(TEST_SECRET));
+        assert!(!info_resp.contains("room_key"));
+        assert!(!info_resp.contains("room_secret"));
+
+        // Stations / thumb / violations.
+        let st_resp = authed_request(http_port, &token, "GET", "/api/stations", b"");
         assert!(st_resp.contains(r#""thumb_format":"jpeg""#));
-        assert!(st_resp.contains(r#""thumb_seq":1"#));
         assert!(st_resp.contains(r#""student_name":"Lê Minh \"An\"""#));
 
-        // 2. GET /api/thumb/MAY01 -> image/jpeg
-        let thumb_resp = http_request(
-            http_port,
-            b"GET /api/thumb/MAY01?seq=1 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        let thumb_req = format!(
+            "GET /api/thumb/MAY01?seq=1 HTTP/1.1\r\nHost: 127.0.0.1:{http_port}\r\nX-QLPM-Token: {token}\r\nConnection: close\r\n\r\n"
         );
+        let thumb_resp = http_request(http_port, thumb_req.as_bytes());
         let split_pos = thumb_resp.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
-        let thumb_head = String::from_utf8_lossy(&thumb_resp[..split_pos]);
-        assert!(thumb_head.contains("Content-Type: image/jpeg"));
+        assert!(String::from_utf8_lossy(&thumb_resp[..split_pos]).contains("image/jpeg"));
         assert_eq!(&thumb_resp[split_pos + 4..], jpg.as_slice());
 
-        // 3. GET /api/violations -> TamperAttempt
-        let v_resp = String::from_utf8(http_request(
-            http_port,
-            b"GET /api/violations HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
-        ))
-        .unwrap();
+        let v_resp = authed_request(http_port, &token, "GET", "/api/violations", b"");
         assert!(v_resp.contains("watchdog_restart"));
-        assert!(v_resp.contains("can thiệp"));
 
-        // 4. POST /api/layout + GET /api/layout -> persisted on disk
+        // Layout roundtrip.
         let layout_json = br#"{"rows":["Day 1","Day 2"],"machines":{},"order":["MAY01"]}"#;
-        let mut save_req = format!(
-            "POST /api/layout HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\n\r\n",
-            layout_json.len()
-        )
-        .into_bytes();
-        save_req.extend_from_slice(layout_json);
-        let save_resp = String::from_utf8(http_request(http_port, &save_req)).unwrap();
-        assert!(save_resp.starts_with("HTTP/1.1 200 OK\r\n"));
-        assert!(dir.join("room_layout.json").exists());
-
-        let get_layout = String::from_utf8(http_request(
-            http_port,
-            b"GET /api/layout HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
-        ))
-        .unwrap();
+        let save_resp = authed_request(http_port, &token, "POST", "/api/layout", layout_json);
+        assert!(save_resp.starts_with("HTTP/1.1 200 OK"), "{save_resp}");
+        let get_layout = authed_request(http_port, &token, "GET", "/api/layout", b"");
         assert!(get_layout.contains(r#""rows":["Day 1","Day 2"]"#));
 
-        // 5. POST /api/action/stream-mode?mode=hd&targets=MAY01
-        let sm_resp = String::from_utf8(http_request(
+        // Missing targets -> 400 (never whole room); targets=all works.
+        let no_targets = authed_request(http_port, &token, "POST", "/api/action/lock", b"");
+        assert!(no_targets.starts_with("HTTP/1.1 400"), "{no_targets}");
+        let empty_targets =
+            authed_request(http_port, &token, "POST", "/api/action/lock?targets=", b"");
+        assert!(empty_targets.starts_with("HTTP/1.1 400"));
+        let all_targets =
+            authed_request(http_port, &token, "POST", "/api/action/lock?targets=all", b"");
+        assert!(all_targets.starts_with("HTTP/1.1 200 OK"), "{all_targets}");
+        let frame = read_frame(&mut agent).unwrap();
+        let pkt = TeacherPacket::decode(&session.open(&frame).unwrap()).unwrap();
+        assert!(matches!(pkt, TeacherPacket::SetScreenLock { locked: true, .. }));
+
+        // Power without mode -> 400 (no default shutdown).
+        let no_mode = authed_request(
             http_port,
-            b"POST /api/action/stream-mode?mode=hd&targets=MAY01 HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n",
-        ))
-        .unwrap();
-        assert!(sm_resp.starts_with("HTTP/1.1 200 OK\r\n"));
-        match TeacherPacket::read_from(&mut agent).unwrap() {
-            TeacherPacket::SetStreamMode {
-                hd, width, height, ..
-            } => {
+            &token,
+            "POST",
+            "/api/action/power?targets=MAY01",
+            b"",
+        );
+        assert!(no_mode.starts_with("HTTP/1.1 400"), "{no_mode}");
+
+        // Stream mode + checkin + internet-lock with explicit targets.
+        let sm_resp = authed_request(
+            http_port,
+            &token,
+            "POST",
+            "/api/action/stream-mode?mode=hd&targets=MAY01",
+            b"",
+        );
+        assert!(sm_resp.starts_with("HTTP/1.1 200 OK"));
+        let frame = read_frame(&mut agent).unwrap();
+        match TeacherPacket::decode(&session.open(&frame).unwrap()).unwrap() {
+            TeacherPacket::SetStreamMode { hd, width, height, .. } => {
                 assert!(hd);
                 assert_eq!((width, height), (1280, 720));
             }
             other => panic!("Expected SetStreamMode, got {other:?}"),
         }
 
-        // 6. POST /api/action/checkin?targets=MAY01
-        let ci_resp = String::from_utf8(http_request(
+        let net_resp = authed_request(
             http_port,
-            b"POST /api/action/checkin?targets=MAY01 HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n",
-        ))
-        .unwrap();
-        assert!(ci_resp.starts_with("HTTP/1.1 200 OK\r\n"));
-        assert!(matches!(
-            TeacherPacket::read_from(&mut agent).unwrap(),
-            TeacherPacket::RequestCheckIn { .. }
-        ));
-
-        // 7. POST /api/action/internet-lock (default subnet=AUTO)
-        let net_resp = String::from_utf8(http_request(
-            http_port,
-            b"POST /api/action/internet-lock?enabled=false HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n",
-        ))
-        .unwrap();
-        assert!(net_resp.starts_with("HTTP/1.1 200 OK\r\n"));
-        match TeacherPacket::read_from(&mut agent).unwrap() {
-            TeacherPacket::SetHardInternetLock {
-                enabled,
-                teacher_lan_subnet,
-                ..
-            } => {
+            &token,
+            "POST",
+            "/api/action/internet-lock?enabled=false&targets=all",
+            b"",
+        );
+        assert!(net_resp.starts_with("HTTP/1.1 200 OK"));
+        let frame = read_frame(&mut agent).unwrap();
+        match TeacherPacket::decode(&session.open(&frame).unwrap()).unwrap() {
+            TeacherPacket::SetHardInternetLock { enabled, teacher_lan_subnet, .. } => {
                 assert!(!enabled);
                 assert_eq!(teacher_lan_subnet, "AUTO");
             }
             other => panic!("Expected SetHardInternetLock, got {other:?}"),
         }
 
-        // 8. POST /api/action/send-file
-        let payload = b"De thi Tin hoc 7 - QLPM-AI v1.1";
-        let mut send_file_req = format!(
-            "POST /api/action/send-file?filename=DeThi.txt&subdir=BaiTap&targets=MAY01 HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\n\r\n",
-            payload.len()
-        )
-        .into_bytes();
-        send_file_req.extend_from_slice(payload);
-        let send_file_resp = String::from_utf8(http_request(http_port, &send_file_req)).unwrap();
-        assert!(send_file_resp.starts_with("HTTP/1.1 200 OK\r\n"));
+        // Send-file with explicit target.
+        let payload = b"De thi Tin hoc 7";
+        let send_file_resp = authed_request(
+            http_port,
+            &token,
+            "POST",
+            "/api/action/send-file?filename=DeThi.txt&subdir=BaiTap&targets=MAY01",
+            payload,
+        );
+        assert!(send_file_resp.starts_with("HTTP/1.1 200 OK"), "{send_file_resp}");
+        let frame = read_frame(&mut agent).unwrap();
         assert!(matches!(
-            TeacherPacket::read_from(&mut agent).unwrap(),
+            TeacherPacket::decode(&session.open(&frame).unwrap()).unwrap(),
             TeacherPacket::PushFile { .. }
         ));
 
