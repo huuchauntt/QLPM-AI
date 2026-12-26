@@ -229,8 +229,15 @@ fn prompt(label: &str, secret: bool) -> Option<String> {
 
 #[cfg(windows)]
 fn is_elevated() -> bool {
+    #[link(name = "kernel32")]
     extern "system" {
         fn GetCurrentProcess() -> *mut core::ffi::c_void;
+        fn CloseHandle(h_object: *mut core::ffi::c_void) -> i32;
+    }
+    // OpenProcessToken/GetTokenInformation live in advapi32, which the
+    // MSVC linker does not pull in by default (LNK2019 without this).
+    #[link(name = "advapi32")]
+    extern "system" {
         fn OpenProcessToken(
             process_handle: *mut core::ffi::c_void,
             desired_access: u32,
@@ -243,7 +250,6 @@ fn is_elevated() -> bool {
             token_information_length: u32,
             return_length: *mut u32,
         ) -> i32;
-        fn CloseHandle(h_object: *mut core::ffi::c_void) -> i32;
     }
     const TOKEN_QUERY: u32 = 0x0008;
     const TOKEN_ELEVATION_CLASS: u32 = 20;
