@@ -1,6 +1,12 @@
-//! QLPM-AI v1.1 — Teacher Server Core.
+//! QLPM-AI — Teacher Server Core.
 //! Hosts LAN UDP discovery beacon, manages RoomLayout & Wake-on-LAN, handles file push/collect,
 //! and writes automatic daily SafetyViolation logs.
+//!
+//! The room secret is read from the `QLPM_ROOM_SECRET` environment variable or
+//! from `teacher_config.conf` next to the executable (`room_secret=...`). If
+//! neither exists, a fresh 32-byte random secret is generated, written to that
+//! file and printed once so the teacher can enter it when installing student
+//! machines. Weak secrets and the old default are refused.
 
 pub mod http_api;
 pub mod lan_server;
@@ -9,8 +15,9 @@ pub mod violation_log;
 
 use crate::http_api::start_http_bridge;
 use crate::lan_server::TeacherServer;
-use qlpm_common::discovery::{TeacherBeacon, DEFAULT_TCP_PORT, DEFAULT_UDP_DISCOVERY_PORT};
-use std::path::PathBuf;
+use qlpm_common::crypto::{hex_encode, random_bytes};
+use qlpm_common::discovery::{DEFAULT_TCP_PORT, DEFAULT_UDP_DISCOVERY_PORT};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::Duration;
@@ -22,7 +29,6 @@ struct ServeConfig {
     tcp_port: u16,
     udp_port: u16,
     http_port: u16,
-    room_key: String,
     data_dir: PathBuf,
     ui_html: PathBuf,
 }
@@ -33,7 +39,6 @@ impl Default for ServeConfig {
             tcp_port: DEFAULT_TCP_PORT,
             udp_port: DEFAULT_UDP_DISCOVERY_PORT,
             http_port: DEFAULT_HTTP_PORT,
-            room_key: "phongmay".to_string(),
             data_dir: PathBuf::from("./server_data"),
             ui_html: PathBuf::from("teacher-ui/dist/index.html"),
         }
@@ -79,16 +84,6 @@ fn parse_serve_args(args: &[String]) -> Result<Option<ServeConfig>, String> {
                     .map_err(|_| format!("Cổng --http-port không hợp lệ: '{val}'"))?;
                 i += 2;
             }
-            "--room" => {
-                let val = args
-                    .get(i + 1)
-                    .ok_or_else(|| "Thiếu giá trị cho --room".to_string())?;
-                if val.trim().is_empty() {
-                    return Err("Mã phòng --room không được để trống".to_string());
-                }
-                cfg.room_key = val.clone();
-                i += 2;
-            }
             "--data-dir" => {
                 let val = args
                     .get(i + 1)
@@ -104,7 +99,9 @@ fn parse_serve_args(args: &[String]) -> Result<Option<ServeConfig>, String> {
                 i += 2;
             }
             other => {
-                return Err(format!("Tham số dòng lệnh không hợp lệ: '{other}'"));
+                return Err(format!(
+                    "Tham số dòng lệnh không hợp lệ: '{other}' (bí mật phòng đặt qua biến môi trường QLPM_ROOM_SECRET hoặc tệp teacher_config.conf cạnh chương trình, không truyền qua dòng lệnh)"
+                ));
             }
         }
     }
@@ -112,19 +109,107 @@ fn parse_serve_args(args: &[String]) -> Result<Option<ServeConfig>, String> {
     Ok(Some(cfg))
 }
 
+fn validate_room_secret(secret: &str) -> Result<String, String> {
+    let secret = secret.trim();
+    if secret.eq_ignore_ascii_case("phongmay") {
+        return Err(
+            "room_secret đang là giá trị mặc định cũ đã công khai; hãy đặt bí mật mới dài ít nhất 24 ký tự."
+                .to_string(),
+        );
+    }
+    if secret.chars().count() < 24 {
+        return Err("room_secret quá ngắn: cần ít nhất 24 ký tự.".to_string());
+    }
+    if secret.chars().any(|c| c.is_control()) {
+        return Err("room_secret chứa ký tự điều khiển không hợp lệ.".to_string());
+    }
+    Ok(secret.to_string())
+}
+
+fn parse_room_secret_config(text: &str) -> Option<String> {
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if let Some((key, value)) = line.split_once('=') {
+            if key.trim() == "room_secret" {
+                return Some(value.trim().to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Resolve the room secret from the environment or the config file.
+/// Returns `(secret, generated)`; `generated` is true only when a brand-new
+/// secret was created and written to the config file (print it once then).
+fn resolve_room_secret_from(
+    env_secret: Option<String>,
+    config_path: &Path,
+) -> Result<(String, bool), String> {
+    if let Some(env_secret) = env_secret {
+        if !env_secret.trim().is_empty() {
+            return Ok((validate_room_secret(&env_secret)?, false));
+        }
+    }
+
+    match std::fs::read_to_string(config_path) {
+        Ok(text) => {
+            if let Some(existing) = parse_room_secret_config(&text) {
+                return Ok((validate_room_secret(&existing)?, false));
+            }
+            // Config exists but has no room_secret yet: append a generated one.
+            let secret = hex_encode(&random_bytes(32));
+            let mut updated = text;
+            if !updated.ends_with('\n') {
+                updated.push('\n');
+            }
+            updated.push_str(&format!("room_secret={secret}\n"));
+            std::fs::write(config_path, updated).map_err(|e| {
+                format!(
+                    "Không ghi được room_secret vào '{}': {e}",
+                    config_path.display()
+                )
+            })?;
+            Ok((secret, true))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let secret = hex_encode(&random_bytes(32));
+            let content = format!(
+                "# QLPM-AI teacher configuration\n# Nhập room_secret này khi cài máy học sinh. Giữ bí mật, không chia sẻ.\nroom_secret={secret}\n"
+            );
+            std::fs::write(config_path, content).map_err(|e| {
+                format!(
+                    "Không tạo được tệp cấu hình '{}': {e}",
+                    config_path.display()
+                )
+            })?;
+            Ok((secret, true))
+        }
+        Err(e) => Err(format!(
+            "Không đọc được tệp cấu hình '{}': {e}",
+            config_path.display()
+        )),
+    }
+}
+
+fn teacher_config_path() -> Result<PathBuf, String> {
+    let exe = std::env::current_exe()
+        .map_err(|e| format!("Không xác định được đường dẫn chương trình: {e}"))?;
+    let dir = exe
+        .parent()
+        .ok_or_else(|| "Không xác định được thư mục chứa chương trình".to_string())?;
+    Ok(dir.join("teacher_config.conf"))
+}
+
 fn print_banner() {
-    let beacon = TeacherBeacon {
-        room_key: "phongmay".to_string(),
-        tcp_port: DEFAULT_TCP_PORT,
-        teacher_label: "Phòng Tin học 01".to_string(),
-    };
-    println!("[QLPM-AI v1.1 — Teacher Core Server]");
+    println!("[QLPM-AI — Teacher Core Server]");
     println!(
-        "- LAN Discovery Beacon (UDP {DEFAULT_UDP_DISCOVERY_PORT}): {}",
-        beacon.encode()
+        "- LAN Discovery Beacon v2 (UDP {DEFAULT_UDP_DISCOVERY_PORT}): ký HMAC bằng room_secret, không phát bí mật dạng rõ."
     );
-    println!("- Control & Stream Port (TCP {DEFAULT_TCP_PORT}): Sẵn sàng tiếp nhận máy học sinh.");
-    println!("- Tính năng lõi đã kích hoạt: JPEG/HD · Mở/Tắt App · Clear Desktop · Gửi/Thu bài · Bật(WOL)/Tắt máy · SafeGuard · Khóa Cốc Cốc 4 lớp.");
+    println!("- Control & Stream Port (TCP {DEFAULT_TCP_PORT}): bắt tay challenge-response, mã hóa ChaCha20-Poly1305.");
+    println!("- Chạy với --serve để khởi động; room_secret lấy từ QLPM_ROOM_SECRET hoặc teacher_config.conf cạnh chương trình (tự sinh và in ra một lần nếu chưa có).");
 }
 
 fn resolve_ui_html_path(requested: &PathBuf) -> PathBuf {
@@ -149,11 +234,17 @@ fn resolve_ui_html_path(requested: &PathBuf) -> PathBuf {
 }
 
 fn run_serve(cfg: ServeConfig) -> Result<(), String> {
+    let config_path = teacher_config_path()?;
+    let (room_secret, generated) = resolve_room_secret_from(
+        std::env::var("QLPM_ROOM_SECRET").ok(),
+        &config_path,
+    )?;
+
     let server = TeacherServer::start(
         "0.0.0.0",
         cfg.tcp_port,
         cfg.udp_port,
-        cfg.room_key.clone(),
+        room_secret.clone(),
         cfg.data_dir.clone(),
     )?;
     let bound_tcp = server.bound_tcp_port();
@@ -163,11 +254,18 @@ fn run_serve(cfg: ServeConfig) -> Result<(), String> {
     let (bound_http, http_shutdown) =
         start_http_bridge(&http_bind, server.clone(), ui_html.clone())?;
 
-    println!("[QLPM-AI v1.1 — Teacher Core Server (--serve)]");
-    println!("- Mã phòng (room_key): {}", cfg.room_key);
-    println!("- LAN TCP Server     : 0.0.0.0:{bound_tcp}");
+    println!("[QLPM-AI — Teacher Core Server (--serve)]");
+    if generated {
+        // Printed exactly once, when first generated, so the teacher can type
+        // it into the student installer. It is stored in teacher_config.conf.
+        println!("- Đã tạo room_secret mới và lưu vào {}", config_path.display());
+        println!("- room_secret (chỉ in lần đầu này, nhập khi cài máy học sinh): {room_secret}");
+    } else {
+        println!("- room_secret: đã nạp từ QLPM_ROOM_SECRET hoặc {} (không in ra)", config_path.display());
+    }
+    println!("- LAN TCP Server     : 0.0.0.0:{bound_tcp} (challenge-response + mã hóa phiên)");
     if cfg.udp_port > 0 {
-        println!("- UDP Discovery      : 255.255.255.255:{}", cfg.udp_port);
+        println!("- UDP Discovery v2   : 255.255.255.255:{} (beacon ký HMAC)", cfg.udp_port);
     } else {
         println!("- UDP Discovery      : Tắt (udp_port=0)");
     }
@@ -195,7 +293,8 @@ fn main() {
         }
         Err(err) => {
             eprintln!("[QLPM-AI Server Lỗi tham số] {err}");
-            eprintln!("Cách dùng: QLPM_AI_Server --serve [--tcp-port 45450] [--udp-port 45451] [--http-port 8787] [--room phongmay] [--data-dir ./server_data]");
+            eprintln!("Cách dùng: QLPM_AI_Server --serve [--tcp-port 45450] [--udp-port 45451] [--http-port 8787] [--data-dir ./server_data]");
+            eprintln!("Bí mật phòng: đặt biến môi trường QLPM_ROOM_SECRET hoặc dòng room_secret=... trong teacher_config.conf cạnh chương trình; chưa có sẽ tự sinh.");
             std::process::exit(2);
         }
     }
@@ -206,7 +305,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_serve_cli_options_and_default_banner_mode() {
+    fn parses_serve_cli_options_and_rejects_room_flag() {
         assert_eq!(parse_serve_args(&[]).unwrap(), None);
 
         let args: Vec<String> = [
@@ -217,8 +316,6 @@ mod tests {
             "45501",
             "--http-port",
             "9090",
-            "--room",
-            "tin7a",
             "--data-dir",
             "/tmp/qlpm_data",
         ]
@@ -230,7 +327,56 @@ mod tests {
         assert_eq!(cfg.tcp_port, 45500);
         assert_eq!(cfg.udp_port, 45501);
         assert_eq!(cfg.http_port, 9090);
-        assert_eq!(cfg.room_key, "tin7a");
         assert_eq!(cfg.data_dir, PathBuf::from("/tmp/qlpm_data"));
+
+        let room_args: Vec<String> = ["--serve", "--room", "phongmay"]
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+        assert!(parse_serve_args(&room_args).is_err());
+    }
+
+    fn temp_config_path(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!("qlpm_teacher_config_{tag}_{nanos}.conf"))
+    }
+
+    #[test]
+    fn room_secret_generated_once_then_reused() {
+        let path = temp_config_path("gen");
+        let (secret, generated) = resolve_room_secret_from(None, &path).unwrap();
+        assert!(generated);
+        assert_eq!(secret.len(), 64); // 32 random bytes as hex
+        assert!(validate_room_secret(&secret).is_ok());
+
+        let (again, generated_again) = resolve_room_secret_from(None, &path).unwrap();
+        assert!(!generated_again);
+        assert_eq!(again, secret);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn room_secret_env_precedence_and_validation() {
+        let path = temp_config_path("env");
+        let env_secret = "env-room-secret-0123456789abcdef".to_string();
+        let (secret, generated) =
+            resolve_room_secret_from(Some(env_secret.clone()), &path).unwrap();
+        assert_eq!(secret, env_secret);
+        assert!(!generated);
+        assert!(!path.exists(), "env secret must not create the config file");
+
+        assert!(resolve_room_secret_from(Some("phongmay".into()), &path).is_err());
+        assert!(resolve_room_secret_from(Some("short".into()), &path).is_err());
+
+        std::fs::write(&path, "room_secret=phongmay\n").unwrap();
+        assert!(resolve_room_secret_from(None, &path).is_err());
+        std::fs::write(&path, "# comment\nroom_secret=file-room-secret-0123456789ab\n").unwrap();
+        let (from_file, generated) = resolve_room_secret_from(None, &path).unwrap();
+        assert_eq!(from_file, "file-room-secret-0123456789ab");
+        assert!(!generated);
+        let _ = std::fs::remove_file(&path);
     }
 }
