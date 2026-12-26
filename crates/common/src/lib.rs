@@ -1,5 +1,6 @@
-//! Shared protocol, security hashing, Wake-on-LAN, and LAN discovery primitives for QLPM-AI v1.0.
+//! Shared protocol, cryptography, security hashing, Wake-on-LAN, and LAN discovery primitives for QLPM-AI.
 
+pub mod crypto;
 pub mod discovery;
 pub mod password;
 pub mod protocol;
