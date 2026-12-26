@@ -1,6 +1,6 @@
-# Giới thiệu Chức năng, Nguyên tắc Hoạt động & Quy trình Sử dụng **QLPM-AI v1.1**
+# Giới thiệu Chức năng, Nguyên tắc Hoạt động & Quy trình Sử dụng **QLPM-AI v1.1.1**
 
-Tài liệu mô tả từng mục trong giao diện **QLPM-AI v1.1**, kiến trúc lõi Windows thật (JPEG/HD, Watchdog, khóa Win32, khóa Cốc Cốc 4 lớp, hoàn toàn offline) và quy trình chuẩn cho một tiết thực hành phòng **30–50 máy**.
+Tài liệu mô tả từng mục trong giao diện **QLPM-AI v1.1.1**, kiến trúc lõi Windows thật (JPEG/HD, Watchdog, khóa Win32, khóa Cốc Cốc 4 lớp, hoàn toàn offline) và quy trình chuẩn cho một tiết thực hành phòng **30–50 máy**.
 
 ---
 
@@ -91,9 +91,9 @@ sequenceDiagram
 ```
 
 ### 2.2. Bảo mật, Chống tắt & Quyền Admin trên Máy HS
-- **Không khóa Task Manager (`DisableTaskMgr`):** Theo định hướng vận hành thực tế, QLPM-AI v1.1 dùng cơ chế **Watchdog** (tự phục hồi sau 1 giây) + **cảnh báo đỏ `TamperAttempt`** ghi `violations_live.csv` thay vì khóa công cụ hệ thống Windows.
-- **Khóa màn hình Win32 + Mở khóa khẩn cấp:** `screen_lock.rs` tạo overlay topmost và chặn `Alt+Tab`, `Alt+F4`, `Win`, `Ctrl+Esc`, `Alt+Esc` qua `WH_KEYBOARD_LL`; nhấn **`Ctrl+Alt+Shift+U`** + mật khẩu SHA-256 của giáo viên để mở khóa cục bộ khi mất mạng.
-- **Bảo vệ gỡ cài đặt:** Mật khẩu băm **SHA-256 có muối** (`QLPM-AI-v1:` + `constant_time_eq`). Khi gỡ, bộ cài xóa task, Run key, rule `QLPM_Block_Browser_*` và Policy Registry.
+- **Không khóa Task Manager (`DisableTaskMgr`):** Theo định hướng vận hành thực tế, QLPM-AI dùng cơ chế **Watchdog** (tự phục hồi sau 1 giây) + **cảnh báo đỏ `TamperAttempt`** ghi `violations_live.csv` thay vì khóa công cụ hệ thống Windows.
+- **Khóa màn hình Win32 + Mở khóa khẩn cấp:** `screen_lock.rs` tạo overlay topmost và chặn `Alt+Tab`, `Alt+F4`, `Win`, `Ctrl+Esc`, `Alt+Esc` qua `WH_KEYBOARD_LL`; nhấn **`Ctrl+Alt+Shift+U`** + mật khẩu giáo viên (PBKDF2) để mở khóa cục bộ khi mất mạng.
+- **Bảo vệ gỡ cài đặt:** Không bí mật mặc định; secret phòng >= 24 ký tự do server giáo viên sinh, mật khẩu >= 10 ký tự lưu dạng **PBKDF2-HMAC-SHA256 600.000 vòng** + muối CSPRNG 16 byte trong `agent_secret.conf` (ACL `Users` chỉ đọc; học sinh standard user vẫn đọc được vì agent chạy trong phiên của học sinh — tồn dư đã biết). Một Scheduled Task ONLOGON duy nhất. Gỡ phải xác thực mật khẩu (gỡ không mật khẩu bị chặn trừ cờ quản trị tường minh) và hoàn nguyên task/Run key/firewall/policy/Fast Startup/hibernate/WOL từ bản sao lưu lúc cài.
 - **Chống Path Traversal & Giới hạn dung lượng:** Kiểm tra nghiêm ngặt khi gửi bài vào `Desktop\BaiTap`, thu bài từ `Desktop\NopBai` (tối đa 500 MB) và lưu `room_layout.json` (tối đa 512 KB).
 
 ### 2.3. Always-On SafeGuard & Khóa Cốc Cốc 4 lớp
@@ -102,7 +102,7 @@ sequenceDiagram
 
 ### 2.4. Điểm mới kỹ thuật của Bộ cài & HTTP API v1.1
 - **HTTP API (`http_api.rs`):** `/api/info` (`version: "v1.1"`), `/api/stations` (kèm `thumb_format`, `thumb_seq`), `/api/thumb/<id>` (`image/jpeg` hoặc `image/bmp`), `GET /api/violations`, `GET`/`POST /api/layout`, `POST /api/action/stream-mode?mode=hd|thumb`, `POST /api/action/checkin`.
-- **WiX v5 MSI (`installer/wix/QLPM-AI-Student.wxs`):** Hỗ trợ triển khai im lặng `msiexec /i QLPM-AI-Student-v1.1.msi /qn ROOM=... PASSWORD=... SERVER=AUTO`.
+- **WiX v5 MSI (`installer/wix/QLPM-AI-Student.wxs`, Version 1.1.1.0):** Triển khai im lặng khuyến nghị `msiexec /i QLPM-AI-Student-v1.1.1.msi /qn PARAMSFILE=<file tham số>` để bí mật không nằm trên dòng lệnh; truyền `ROOM=`/`PASSWORD=` vẫn chạy nhưng lộ trong danh sách tiến trình lúc cài. Cài mới thiếu/yếu tham số sẽ thất bại; nâng cấp/repair không truyền tham số giữ nguyên secret + mật khẩu cũ.
 
 ---
 
