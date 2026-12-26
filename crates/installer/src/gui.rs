@@ -12,12 +12,14 @@
 use std::path::PathBuf;
 
 /// Validate the GUI form. Pure logic, unit-tested without a window.
-pub fn validate_gui_form(room: &str, password: &str, confirm: &str) -> Result<(), String> {
-    if room.trim().chars().count() < 24 {
-        return Err(
-            "Mã bí mật phòng chưa đúng: hãy sao chép mã dài từ giao diện máy giáo viên (nút \"Mã phòng\") rồi dán vào ô đầu tiên."
-                .to_string(),
-        );
+pub fn validate_gui_form(room_name: &str, room_code: &str, password: &str, confirm: &str) -> Result<(), String> {
+    if room_name.trim().is_empty() {
+        return Err("Thầy chọn tên phòng trong danh sách hoặc nhập tên phòng giúp em.".to_string());
+    }
+    let code = qlpm_common::discovery::normalize_room_secret(room_code);
+    let legacy = code.len() == 64 && code.chars().all(|c| c.is_ascii_hexdigit());
+    if !legacy {
+        qlpm_common::discovery::validate_room_code(&code)?;
     }
     if password.chars().count() < 10 {
         return Err("Mật khẩu giáo viên cần dài ít nhất 10 ký tự.".to_string());
@@ -42,7 +44,7 @@ pub fn run_gui(dir: PathBuf) -> i32 {
 #[cfg(windows)]
 mod win {
     use super::validate_gui_form;
-    use crate::provisioning;
+    use crate::{diagnostics, provisioning};
     use crate::{is_elevated, run_install, run_uninstall, Cli};
     use std::ffi::c_void;
     use std::path::PathBuf;
@@ -82,6 +84,11 @@ mod win {
     const ID_INSTALL: usize = 105;
     const ID_UNINSTALL: usize = 106;
     const ID_CLOSE: usize = 107;
+    const ID_ROOMLIST: usize = 108;
+    const ID_CODE: usize = 109;
+    const ID_SCAN: usize = 110;
+    const ID_CHECK: usize = 111;
+    const LBN_SELCHANGE: usize = 1;
 
     #[repr(C)]
     struct WndClassExW {
@@ -137,6 +144,7 @@ mod win {
         fn UpdateWindow(hwnd: Hwnd) -> i32;
         fn DestroyWindow(hwnd: Hwnd) -> i32;
         fn GetMessageW(lp_msg: *mut Msg, hwnd: Hwnd, min: u32, max: u32) -> i32;
+        fn IsDialogMessageW(hwnd: Hwnd, msg: *mut Msg) -> i32;
         fn TranslateMessage(lp_msg: *const Msg) -> i32;
         fn DispatchMessageW(lp_msg: *const Msg) -> isize;
         fn PostQuitMessage(n_exit_code: i32);
@@ -241,7 +249,7 @@ mod win {
     }
 
     unsafe fn set_busy(parent: Hwnd, busy: bool) {
-        for id in [ID_INSTALL, ID_UNINSTALL, ID_CLOSE] {
+        for id in [ID_INSTALL, ID_UNINSTALL, ID_CLOSE, ID_SCAN, ID_CHECK] {
             let btn = GetDlgItem(parent, id as i32);
             if !btn.is_null() {
                 EnableWindow(btn, if busy { 0 } else { 1 });
@@ -265,35 +273,78 @@ mod win {
         }
     }
 
+    unsafe fn do_scan(hwnd: Hwnd) {
+        set_busy(hwnd, true);
+        set_status(hwnd, "Đang dò các phòng trong mạng LAN, thầy chờ vài giây...");
+        let rooms = diagnostics::discover_rooms(std::time::Duration::from_secs(3));
+        let list = GetDlgItem(hwnd, ID_ROOMLIST as i32);
+        SendMessageW(list, 0x0184, 0, 0); // LB_RESETCONTENT
+        for room in &rooms {
+            let text = format!("{} ({})", room.room_name, room.teacher_ip);
+            SendMessageW(list, 0x0180, 0, wide(&text).as_ptr() as isize); // LB_ADDSTRING
+        }
+        set_busy(hwnd, false);
+        if rooms.is_empty() {
+            set_status(hwnd, "Chưa dò thấy phòng nào. Thầy kiểm tra máy giáo viên đã mở QLPM_AI_Server.exe chưa, hai máy cùng mạng LAN/Wi-Fi chưa, rồi bấm Quét phòng lại. Thầy cũng có thể tự nhập tên phòng và mã phòng ở dưới.");
+        } else {
+            SendMessageW(list, 0x0186, 0, 0); // LB_SETCURSEL
+            SetWindowTextW(GetDlgItem(hwnd, ID_ROOM as i32), wide(&rooms[0].room_name).as_ptr());
+            set_status(hwnd, &format!("Đã dò thấy {} phòng. Thầy nhấp chọn đúng tên phòng, nhập mã phòng do thầy đặt rồi bấm Kiểm tra kết nối hoặc Cài đặt.", rooms.len()));
+        }
+    }
+
+    unsafe fn do_check(hwnd: Hwnd) {
+        let room_name = get_text(hwnd, ID_ROOM);
+        let code = get_text(hwnd, ID_CODE);
+        if room_name.trim().is_empty() || code.trim().is_empty() {
+            let e = "Thầy chọn tên phòng và nhập mã phòng trước, rồi bấm Kiểm tra kết nối giúp em.";
+            set_status(hwnd, e);
+            message(hwnd, e, MB_ICONERROR);
+            return;
+        }
+        set_busy(hwnd, true);
+        set_status(hwnd, "Đang kiểm tra kết nối tới máy giáo viên, thầy chờ vài giây...");
+        let (ok, lines) = diagnostics::check_connection(&room_name, &code);
+        set_busy(hwnd, false);
+        let text = lines.join("\r\n");
+        set_status(hwnd, &text);
+        message(hwnd, &text, if ok { MB_ICONINFORMATION } else { MB_ICONERROR });
+    }
+
     unsafe fn do_install(hwnd: Hwnd) {
-        let room = get_text(hwnd, ID_ROOM);
+        let room_name = get_text(hwnd, ID_ROOM);
+        let code = get_text(hwnd, ID_CODE);
         let password = get_text(hwnd, ID_PASSWORD);
         let confirm = get_text(hwnd, ID_CONFIRM);
-        if let Err(e) = validate_gui_form(&room, &password, &confirm) {
+        if let Err(e) = validate_gui_form(&room_name, &code, &password, &confirm) {
             set_status(hwnd, &e);
             message(hwnd, &e, MB_ICONERROR);
             return;
         }
         let dir = INSTALL_DIR.get().cloned().unwrap_or_else(|| PathBuf::from(r"C:\ProgramData\QLPM-AI"));
         set_busy(hwnd, true);
-        set_status(
-            hwnd,
-            "Đang cài đặt máy học sinh, thầy chờ vài giây...\r\n- Chép chương trình và ghi cấu hình\r\n- Đăng ký tự khởi động khi đăng nhập\r\n- Thiết lập tường lửa mạng nội bộ",
-        );
+        set_status(hwnd, "Đang cài đặt máy học sinh, thầy chờ vài giây...");
         let mut cli = base_cli(&dir);
         cli.install = true;
         cli.start_now = true;
-        cli.room = Some(room.trim().to_string());
+        cli.room = Some(diagnostics::room_key_from_input(&room_name, &code));
         cli.password = Some(password);
         cli.server = Some("AUTO".to_string());
-        let code = run_install(&cli, dir);
-        set_busy(hwnd, false);
-        if code == 0 {
-            let ok = "Cài đặt thành công!\r\n\r\nMáy học sinh sẽ tự kết nối về máy giáo viên. Thầy quay lại giao diện máy giáo viên để kiểm tra máy đã hiện trong lưới màn hình chưa.\r\n\r\nHãy ghi nhớ mật khẩu giáo viên vừa đặt: dùng để mở khóa khẩn cấp và gỡ cài đặt.";
-            set_status(hwnd, ok);
-            message(hwnd, ok, MB_ICONINFORMATION);
+        let code_rc = run_install(&cli, dir);
+        if code_rc == 0 {
+            set_status(hwnd, "Đã cài đặt, đang kiểm tra kết nối tới máy giáo viên...");
+            let (ok, lines) = diagnostics::check_connection(&room_name, &code);
+            set_busy(hwnd, false);
+            let text = if ok {
+                format!("Cài đặt thành công và kết nối tốt!\r\n\r\n{}\r\n\r\nMáy học sinh sẽ hiện trên giao diện máy giáo viên. Hãy ghi nhớ mật khẩu giáo viên vừa đặt.", lines.join("\r\n"))
+            } else {
+                format!("Đã cài đặt nhưng chưa kết nối được tới máy giáo viên:\r\n\r\n{}\r\n\r\nThầy làm theo cách sửa ở trên rồi bấm Kiểm tra kết nối lại.", lines.join("\r\n"))
+            };
+            set_status(hwnd, &text);
+            message(hwnd, &text, if ok { MB_ICONINFORMATION } else { MB_ICONERROR });
         } else {
-            let err = "Cài đặt chưa thành công. Thầy kiểm tra lại mã bí mật phòng (sao chép từ giao diện máy giáo viên) rồi bấm Cài đặt lại. Nếu vẫn lỗi, chụp màn hình này gửi hỗ trợ.";
+            set_busy(hwnd, false);
+            let err = "Cài đặt chưa thành công. Thầy kiểm tra lại tên phòng, mã phòng rồi bấm Cài đặt lại. Nếu vẫn lỗi, chụp màn hình này gửi hỗ trợ.";
             set_status(hwnd, err);
             message(hwnd, err, MB_ICONERROR);
         }
@@ -331,6 +382,21 @@ mod win {
             WM_COMMAND => {
                 match w_param & 0xFFFF {
                     ID_INSTALL => do_install(hwnd),
+                    ID_SCAN => do_scan(hwnd),
+                    ID_CHECK => do_check(hwnd),
+                    ID_ROOMLIST => {
+                        if (w_param >> 16) & 0xFFFF == LBN_SELCHANGE {
+                            let list = GetDlgItem(hwnd, ID_ROOMLIST as i32);
+                            let sel = SendMessageW(list, 0x0188, 0, 0);
+                            if sel >= 0 {
+                                let mut buf = [0u16; 512];
+                                let len = SendMessageW(list, 0x0189, sel as usize, buf.as_mut_ptr() as isize).max(0) as usize;
+                                let text = String::from_utf16_lossy(&buf[..len.min(511)]);
+                                let name = text.rsplit_once(" (").map(|(n, _)| n.to_string()).unwrap_or(text);
+                                SetWindowTextW(GetDlgItem(hwnd, ID_ROOM as i32), wide(&name).as_ptr());
+                            }
+                        }
+                    }
                     ID_UNINSTALL => do_uninstall(hwnd),
                     ID_CLOSE => {
                         DestroyWindow(hwnd);
@@ -403,7 +469,7 @@ mod win {
             if RegisterClassExW(&wc) == 0 {
                 return 1;
             }
-            let (w, h) = (560, 520);
+            let (w, h) = (560, 700);
             let x = (GetSystemMetrics(0) - w) / 2;
             let y = (GetSystemMetrics(1) - h) / 2;
             let hwnd = CreateWindowExW(
@@ -430,46 +496,30 @@ mod win {
             let label = |text: &str, y: i32, height: i32| {
                 control(hwnd, "STATIC", text, 0, 24, y, 496, height, 0, font)
             };
-            label("Cài đặt QLPM-AI cho máy học sinh này — chỉ cần nhấp chuột:", 16, 24);
-            label("1. Mã bí mật phòng (sao chép từ giao diện máy giáo viên, nút \"Mã phòng\", rồi dán vào đây):", 48, 40);
-            let room_edit = control(
-                hwnd, "EDIT", "", WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL,
-                24, 92, 496, 30, ID_ROOM, font,
-            );
-            label("2. Mật khẩu giáo viên (từ 10 ký tự, hiện dấu * khi gõ):", 132, 24);
-            control(
-                hwnd, "EDIT", "", WS_BORDER | WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL,
-                24, 158, 496, 30, ID_PASSWORD, font,
-            );
-            label("3. Nhập lại mật khẩu giáo viên để xác nhận:", 196, 24);
-            control(
-                hwnd, "EDIT", "", WS_BORDER | WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL,
-                24, 222, 496, 30, ID_CONFIRM, font,
-            );
-            control(
-                hwnd, "BUTTON", "Cài đặt", WS_TABSTOP | BS_DEFPUSHBUTTON,
-                24, 266, 150, 40, ID_INSTALL, font,
-            );
-            control(
-                hwnd, "BUTTON", "Gỡ cài đặt", WS_TABSTOP,
-                188, 266, 150, 40, ID_UNINSTALL, font,
-            );
-            control(
-                hwnd, "BUTTON", "Đóng", WS_TABSTOP,
-                370, 266, 150, 40, ID_CLOSE, font,
-            );
+            label("Cài đặt QLPM-AI cho máy học sinh này — chỉ cần nhấp chuột (Tab để chuyển ô):", 16, 24);
+            label("1. Chọn phòng trong mạng LAN:", 44, 24);
+            control(hwnd, "LISTBOX", "", WS_BORDER | WS_TABSTOP | WS_VSCROLL, 24, 70, 340, 64, ID_ROOMLIST, font);
+            control(hwnd, "BUTTON", "Quét phòng", WS_TABSTOP, 380, 70, 140, 40, ID_SCAN, font);
+            label("Tên phòng (tự điền khi chọn, hoặc thầy tự nhập):", 142, 24);
+            let room_edit = control(hwnd, "EDIT", "", WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL, 24, 168, 496, 30, ID_ROOM, font);
+            label("2. Mã phòng do thầy tự đặt trên máy giáo viên:", 206, 24);
+            control(hwnd, "EDIT", "", WS_BORDER | WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL, 24, 232, 496, 30, ID_CODE, font);
+            label("3. Mật khẩu giáo viên (từ 10 ký tự, hiện dấu * khi gõ):", 270, 24);
+            control(hwnd, "EDIT", "", WS_BORDER | WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL, 24, 296, 496, 30, ID_PASSWORD, font);
+            label("4. Nhập lại mật khẩu giáo viên để xác nhận:", 334, 24);
+            control(hwnd, "EDIT", "", WS_BORDER | WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL, 24, 360, 496, 30, ID_CONFIRM, font);
+            control(hwnd, "BUTTON", "Cài đặt", WS_TABSTOP | BS_DEFPUSHBUTTON, 24, 402, 150, 40, ID_INSTALL, font);
+            control(hwnd, "BUTTON", "Kiểm tra kết nối", WS_TABSTOP, 188, 402, 170, 40, ID_CHECK, font);
+            control(hwnd, "BUTTON", "Gỡ cài đặt", WS_TABSTOP, 372, 402, 148, 40, ID_UNINSTALL, font);
             let initial_status = if !is_elevated() {
                 "Chương trình chưa có quyền quản trị. Hãy đóng cửa sổ này, bấm chuột phải vào CaiDat_QLPM_AI.exe và chọn \"Run as administrator\", hoặc nhấp đúp lại và bấm Yes ở hộp thoại xin quyền."
             } else if existing.is_some() {
-                "Máy này đã cài QLPM-AI trước đó. Bấm Cài đặt sẽ cập nhật và đặt mật khẩu giáo viên mới theo ô nhập phía trên. Bấm Gỡ cài đặt cần nhập đúng mật khẩu hiện tại."
+                "Máy này đã cài QLPM-AI trước đó. Chọn đúng tên phòng, nhập mã phòng và mật khẩu mới rồi bấm Cài đặt để cập nhật. Nếu máy giáo viên vừa đổi mã phòng, bắt buộc cài lại bằng mã mới. Bấm Gỡ cài đặt cần nhập đúng mật khẩu hiện tại."
             } else {
-                "Sẵn sàng cài đặt. Máy học sinh và máy giáo viên cần cùng mạng LAN. Sau khi cài, máy sẽ tự hiện trên giao diện máy giáo viên."
+                "Sẵn sàng cài đặt. Bấm Quét phòng để chọn tên phòng, nhập mã phòng do thầy đặt, rồi bấm Kiểm tra kết nối hoặc Cài đặt. Hai máy cần cùng mạng LAN."
             };
-            control(
-                hwnd, "EDIT", initial_status,
-                WS_BORDER | ES_MULTILINE | ES_READONLY | WS_VSCROLL,
-                24, 322, 496, 140, ID_STATUS, font,
-            );
+            control(hwnd, "EDIT", initial_status, WS_BORDER | ES_MULTILINE | ES_READONLY | WS_VSCROLL, 24, 456, 496, 150, ID_STATUS, font);
+            control(hwnd, "BUTTON", "Đóng", WS_TABSTOP, 370, 618, 150, 36, ID_CLOSE, font);
             ShowWindow(hwnd, SW_SHOWNORMAL);
             UpdateWindow(hwnd);
             SetFocus(room_edit);
@@ -479,8 +529,10 @@ mod win {
                 if rc <= 0 {
                     break;
                 }
-                TranslateMessage(&msg);
-                DispatchMessageW(&msg);
+                if IsDialogMessageW(hwnd, &mut msg) == 0 {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
             }
             0
         }
@@ -493,9 +545,10 @@ mod tests {
 
     #[test]
     fn gui_form_validation() {
-        assert!(validate_gui_form(&"a".repeat(64), "matkhau123", "matkhau123").is_ok());
-        assert!(validate_gui_form("1234567890", "matkhau123", "matkhau123").is_err());
-        assert!(validate_gui_form(&"a".repeat(64), "ngan", "ngan").is_err());
-        assert!(validate_gui_form(&"a".repeat(64), "matkhau123", "matkhau124").is_err());
+        assert!(validate_gui_form("Phòng Tin học 1", "phongtin1-2026", "matkhau123", "matkhau123").is_ok());
+        assert!(validate_gui_form("", "phongtin1-2026", "matkhau123", "matkhau123").is_err());
+        assert!(validate_gui_form("Phòng Tin học 1", "ngan", "matkhau123", "matkhau123").is_err());
+        assert!(validate_gui_form("Phòng Tin học 1", "phongtin1-2026", "ngan", "ngan").is_err());
+        assert!(validate_gui_form("Phòng Tin học 1", "phongtin1-2026", "matkhau123", "matkhau124").is_err());
     }
 }

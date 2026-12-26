@@ -18,6 +18,7 @@
 //! Exit codes: 0 success, 1 execution failure, 2 usage/validation error,
 //! 3 uninstall authentication failure.
 
+pub mod diagnostics;
 pub mod gui;
 pub mod provisioning;
 
@@ -41,6 +42,8 @@ struct Cli {
     admin_force_uninstall: bool,
     purge_archive: bool,
     room: Option<String>,
+    room_name: Option<String>,
+    check_connection: bool,
     server: Option<String>,
     password: Option<String>,
     params_file: Option<PathBuf>,
@@ -100,6 +103,8 @@ fn parse_cli(args: &[String]) -> Result<Cli, String> {
                 }
             }
             "--room" => cli.room = Some(take_value("--room")?),
+            "--room-name" => cli.room_name = Some(take_value("--room-name")?),
+            "--check-connection" => cli.check_connection = true,
             "--server" => cli.server = Some(take_value("--server")?),
             "--password" => cli.password = Some(take_value("--password")?),
             "--params-file" => cli.params_file = Some(PathBuf::from(take_value("--params-file")?)),
@@ -182,6 +187,7 @@ fn is_interactive() -> bool {
 /// One keystroke applied to a masked password buffer. Pure logic so the
 /// '*' feedback behaviour is unit-testable without a console.
 #[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
 enum MaskKey {
     Push(char),
     Backspace,
@@ -190,6 +196,7 @@ enum MaskKey {
     Ignore,
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn classify_mask_key(ch: char) -> MaskKey {
     match ch {
         '\r' | '\n' => MaskKey::Submit,
@@ -638,7 +645,13 @@ fn main() {
 
     // Double-click (no arguments) or explicit --gui: click-only window.
     // CLI modes below remain for bulk/MSI deployment.
-    let code = if cli.gui || (!cli.install && !cli.uninstall && args.len() <= 1) {
+    let code = if cli.check_connection {
+        let name = cli.room_name.clone().unwrap_or_else(|| "Phòng Tin học".to_string());
+        let code_input = cli.room.clone().unwrap_or_default();
+        let (ok, lines) = diagnostics::check_connection(&name, &code_input);
+        for line in lines { println!("{line}"); }
+        if ok { 0 } else { 1 }
+    } else if cli.gui || (!cli.install && !cli.uninstall && args.len() <= 1) {
         gui::run_gui(dir)
     } else if cli.install {
         run_install(&cli, dir)

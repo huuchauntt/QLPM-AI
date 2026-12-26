@@ -313,13 +313,15 @@ fn setup_commands(spec: &StudentInstallSpec, plan_paths: &PlanPaths) -> Vec<OsCo
         // The single auto-start mechanism.
         OsCommand::new("Đăng ký Scheduled Task tự khởi động khi đăng nhập", "schtasks.exe",
             &["/Create", "/TN", TASK_NAME, "/XML", &task_xml, "/F"], true),
-        // UDP discovery only, from the local subnet, Private/Domain only.
+        // UDP discovery only, from the local subnet, any profile: home /
+        // classroom Wi-Fi is often Public, where private/domain-only rules
+        // silently block the beacon (real-test failure 26/12/2026).
         // No inbound TCP: the agent connects out to the teacher server.
         OsCommand::new("Firewall: UDP discovery từ mạng con cục bộ", "netsh.exe",
             &["advfirewall", "firewall", "add", "rule",
               "name=QLPM_Allow_LAN_UDP", "dir=in", "action=allow",
               "protocol=UDP", &format!("localport={udp_port}"),
-              "remoteip=LocalSubnet", "profile=private,domain", "enable=yes"], true),
+              "remoteip=LocalSubnet", "profile=any", "enable=yes"], true),
         // ACLs run AFTER task/firewall registration: if a required step
         // fails on a fresh install, rollback must still be able to delete
         // the config files it just wrote (read-only ACLs applied first
@@ -343,6 +345,11 @@ fn setup_commands(spec: &StudentInstallSpec, plan_paths: &PlanPaths) -> Vec<OsCo
               "/grant:r", "SYSTEM:F",
               "/grant:r", "Administrators:F",
               "/grant:r", "Users:R"], true),
+        OsCommand::new("ACL thư mục log agent (Users ghi được)", "icacls.exe",
+            &[&format!("{dir}\\logs"), "/inheritance:r",
+              "/grant:r", "SYSTEM:(OI)(CI)F",
+              "/grant:r", "Administrators:(OI)(CI)F",
+              "/grant:r", "Users:(OI)(CI)M"], false),
         OsCommand::new("ACL file sao lưu trạng thái hệ thống", "icacls.exe",
             &[&backup, "/inheritance:r",
               "/grant:r", "SYSTEM:F",
@@ -795,7 +802,17 @@ pub fn start_agent_task() -> Result<(), String> {
             "schtasks.exe",
             &["/Run", "/TN", TASK_NAME],
             true,
-        ))
+        ))?;
+        // Verify MayTram really started in the user session; schtasks /Run
+        // succeeding does not prove the agent is running (principal/session
+        // mismatch was a suspected real-test failure mode).
+        for _ in 0..20 {
+            if agent_process_running() {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        Err("Đã yêu cầu khởi chạy nhưng chưa thấy MayTram.exe chạy. Hãy đăng xuất rồi đăng nhập lại, hoặc khởi động lại máy học sinh; agent sẽ tự chạy khi đăng nhập.".to_string())
     }
     #[cfg(not(windows))]
     {
@@ -1029,6 +1046,7 @@ pub fn execute_setup_plan(
     validate_room_key(&spec.room_key)?;
     validate_server(&spec.server_ip)?;
     let mut logs: Vec<String> = Vec::new();
+    let _ = fs::create_dir_all(spec.install_dir.join("logs"));
     fs::create_dir_all(&spec.install_dir).map_err(|e| {
         format!("Không tạo được thư mục cài đặt '{}': {e}", spec.install_dir.display())
     })?;

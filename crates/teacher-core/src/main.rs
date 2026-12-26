@@ -12,6 +12,7 @@ pub mod http_api;
 pub mod lan_server;
 pub mod room_layout;
 pub mod violation_log;
+pub mod win_ui;
 
 use crate::http_api::start_http_bridge;
 use crate::lan_server::TeacherServer;
@@ -214,6 +215,67 @@ fn resolve_room_secret_from(
     }
 }
 
+fn parse_config_value(text: &str, wanted: &str) -> Option<String> {
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') { continue; }
+        if let Some((key, value)) = line.split_once('=') {
+            if key.trim() == wanted { return Some(value.trim().to_string()); }
+        }
+    }
+    None
+}
+
+fn write_teacher_config(path: &Path, room_name: &str, derived_key: &str) -> Result<(), String> {
+    let content = format!(
+        "# QLPM-AI teacher configuration\n# Ten phong va khoa dan xuat tu ma phong do giao vien tu chon.\nroom_name={room_name}\nroom_secret={derived_key}\n"
+    );
+    std::fs::write(path, content).map_err(|e| format!("Không ghi được cấu hình phòng '{}': {e}", path.display()))
+}
+
+/// Resolve (room_name, derived room key). First double-click run shows the
+/// click-only setup window: teacher chooses room name + memorable code;
+/// only the PBKDF2-derived key is stored. Legacy configs (auto-generated
+/// secret, no name) get the setup window with the option to keep the old
+/// key so installed students keep working.
+fn resolve_room(config_path: &Path, click_only: bool) -> Result<(String, String), String> {
+    if let Ok(env_secret) = std::env::var("QLPM_ROOM_SECRET") {
+        if !env_secret.trim().is_empty() {
+            let name = std::fs::read_to_string(config_path).ok()
+                .and_then(|t| parse_config_value(&t, "room_name"))
+                .unwrap_or_else(|| "Phòng Tin học".to_string());
+            return Ok((name, validate_room_secret(&env_secret)?));
+        }
+    }
+    let text = std::fs::read_to_string(config_path).unwrap_or_default();
+    let existing_name = parse_config_value(&text, "room_name");
+    let existing_key = parse_config_value(&text, "room_secret")
+        .and_then(|v| validate_room_secret(&v).ok());
+    if let (Some(name), Some(key)) = (&existing_name, &existing_key) {
+        return Ok((name.clone(), key.clone()));
+    }
+    if click_only {
+        let legacy = existing_key.is_some();
+        if let Some((name, code)) = win_ui::room_setup_window(legacy) {
+            let key = if code.is_empty() {
+                existing_key.clone().unwrap_or_else(|| hex_encode(&random_bytes(32)))
+            } else {
+                qlpm_common::discovery::derive_room_key(&name, &code)
+            };
+            write_teacher_config(config_path, &name, &key)?;
+            return Ok((name, key));
+        }
+        if legacy {
+            // Teacher closed setup: keep old key, default name, do not block.
+            return Ok(("Phòng Tin học".to_string(), existing_key.unwrap()));
+        }
+        return Err("Thầy chưa thiết lập tên phòng và mã phòng nên máy chủ chưa khởi động. Nhấp đúp lại chương trình để thiết lập.".to_string());
+    }
+    // Terminal/technician mode: keep previous behaviour.
+    let (key, _generated) = resolve_room_secret_from(None, config_path)?;
+    Ok((existing_name.unwrap_or_else(|| "Phòng Tin học".to_string()), key))
+}
+
 fn teacher_config_path() -> Result<PathBuf, String> {
     let exe = std::env::current_exe()
         .map_err(|e| format!("Không xác định được đường dẫn chương trình: {e}"))?;
@@ -292,18 +354,146 @@ fn open_browser(url: &str) {
     }
 }
 
-fn run_serve(cfg: ServeConfig) -> Result<(), String> {
-    let config_path = teacher_config_path()?;
-    let (room_secret, generated) = resolve_room_secret_from(
-        std::env::var("QLPM_ROOM_SECRET").ok(),
-        &config_path,
-    )?;
 
-    let server = TeacherServer::start(
+// ---------------------------------------------------------------------------
+// Teacher firewall: without inbound rules for TCP 45450 / UDP 45451 the
+// student agent can hear the beacon yet never connect, especially on a
+// Public-profile home Wi-Fi (root cause of the 26/12/2026 real test: the
+// installer only created a student-side UDP rule, private/domain only).
+// On first serve the server checks for its rules and, if missing, asks
+// once through UAC (click-only) to create program-scoped rules limited to
+// the local subnet on any profile.
+// ---------------------------------------------------------------------------
+
+#[cfg(windows)]
+fn is_elevated() -> bool {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> *mut core::ffi::c_void;
+        fn CloseHandle(h: *mut core::ffi::c_void) -> i32;
+    }
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn OpenProcessToken(p: *mut core::ffi::c_void, access: u32, token: *mut *mut core::ffi::c_void) -> i32;
+        fn GetTokenInformation(t: *mut core::ffi::c_void, class: u32, info: *mut core::ffi::c_void, len: u32, ret: *mut u32) -> i32;
+    }
+    unsafe {
+        let mut token: *mut core::ffi::c_void = core::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), 0x0008, &mut token) == 0 { return false; }
+        let mut elevation: u32 = 0;
+        let mut returned: u32 = 0;
+        let ok = GetTokenInformation(token, 20, &mut elevation as *mut u32 as *mut core::ffi::c_void, 4, &mut returned) != 0;
+        CloseHandle(token);
+        ok && elevation != 0
+    }
+}
+
+#[cfg(windows)]
+fn netsh(args: &[&str]) -> bool {
+    std::process::Command::new("netsh.exe").args(args)
+        .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+        .status().map(|st| st.success()).unwrap_or(false)
+}
+
+#[cfg(windows)]
+fn teacher_firewall_rules_present() -> bool {
+    ["QLPM_Teacher_TCP", "QLPM_Teacher_UDP"].iter().all(|name| {
+        std::process::Command::new("netsh.exe")
+            .args(["advfirewall", "firewall", "show", "rule", &format!("name={name}")])
+            .output().map(|o| o.status.success()).unwrap_or(false)
+    })
+}
+
+/// Create the teacher rules. Requires elevation; called from the hidden
+/// `--setup-firewall` relaunch. Program-scoped + LocalSubnet + any profile
+/// so a Public-profile classroom/home network still works while the ports
+/// stay unreachable from outside the LAN subnet.
+#[cfg(windows)]
+fn setup_teacher_firewall(tcp_port: u16, udp_port: u16) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = exe.to_string_lossy().into_owned();
+    for (name, proto, port) in [("QLPM_Teacher_TCP", "TCP", tcp_port), ("QLPM_Teacher_UDP", "UDP", udp_port)] {
+        let _ = netsh(&["advfirewall", "firewall", "delete", "rule", &format!("name={name}")]);
+        let port_s = port.to_string();
+        let program = format!("program={exe}");
+        let localport = format!("localport={port_s}");
+        if !netsh(&["advfirewall", "firewall", "add", "rule", &format!("name={name}"),
+            "dir=in", "action=allow", &format!("protocol={proto}"), &localport,
+            &program, "remoteip=LocalSubnet", "profile=any", "enable=yes"]) {
+            return Err(format!("Không tạo được rule tường lửa {name}."));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn ensure_teacher_firewall(tcp_port: u16, udp_port: u16) {
+    if teacher_firewall_rules_present() { return; }
+    if is_elevated() {
+        match setup_teacher_firewall(tcp_port, udp_port) {
+            Ok(()) => println!("- Tường lửa máy giáo viên: đã mở cổng điều khiển trong mạng nội bộ."),
+            Err(e) => eprintln!("[QLPM-AI] {e} Máy học sinh có thể không kết nối được."),
+        }
+        return;
+    }
+    // One UAC prompt, click-only: relaunch self elevated in setup mode and wait.
+    println!("- Lần đầu chạy: Windows sẽ hỏi quyền để mở tường lửa cho phòng máy, thầy bấm Yes giúp em.");
+    #[repr(C)]
+    struct ShellExecuteInfoW {
+        cb_size: u32, f_mask: u32, hwnd: *mut core::ffi::c_void,
+        lp_verb: *const u16, lp_file: *const u16, lp_parameters: *const u16,
+        lp_directory: *const u16, n_show: i32, h_inst_app: *mut core::ffi::c_void,
+        lp_id_list: *mut core::ffi::c_void, lp_class: *const u16, hkey_class: *mut core::ffi::c_void,
+        dw_hot_key: u32, h_icon_or_monitor: *mut core::ffi::c_void, h_process: *mut core::ffi::c_void,
+    }
+    #[link(name = "shell32")]
+    extern "system" { fn ShellExecuteExW(info: *mut ShellExecuteInfoW) -> i32; }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn WaitForSingleObject(h: *mut core::ffi::c_void, ms: u32) -> u32;
+        fn CloseHandle(h: *mut core::ffi::c_void) -> i32;
+    }
+    let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+    let Ok(exe) = std::env::current_exe() else { return };
+    let verb = wide("runas");
+    let file = wide(&exe.to_string_lossy());
+    let params = wide(&format!("--setup-firewall {tcp_port} {udp_port}"));
+    let mut info = ShellExecuteInfoW {
+        cb_size: std::mem::size_of::<ShellExecuteInfoW>() as u32,
+        f_mask: 0x0000_0040, // SEE_MASK_NOCLOSEPROCESS
+        hwnd: core::ptr::null_mut(), lp_verb: verb.as_ptr(), lp_file: file.as_ptr(),
+        lp_parameters: params.as_ptr(), lp_directory: core::ptr::null(),
+        n_show: 0, h_inst_app: core::ptr::null_mut(), lp_id_list: core::ptr::null_mut(),
+        lp_class: core::ptr::null(), hkey_class: core::ptr::null_mut(),
+        dw_hot_key: 0, h_icon_or_monitor: core::ptr::null_mut(), h_process: core::ptr::null_mut(),
+    };
+    unsafe {
+        if ShellExecuteExW(&mut info) != 0 && !info.h_process.is_null() {
+            WaitForSingleObject(info.h_process, 30_000);
+            CloseHandle(info.h_process);
+        }
+    }
+    if teacher_firewall_rules_present() {
+        println!("- Tường lửa máy giáo viên: đã mở cổng điều khiển trong mạng nội bộ.");
+    } else {
+        eprintln!("[QLPM-AI] Chưa mở được tường lửa máy giáo viên. Nếu máy học sinh không hiện, hãy chạy lại chương trình và bấm Yes khi Windows hỏi quyền.");
+    }
+}
+
+#[cfg(not(windows))]
+fn ensure_teacher_firewall(_tcp_port: u16, _udp_port: u16) {}
+
+fn run_serve(cfg: ServeConfig) -> Result<(), String> {
+    ensure_teacher_firewall(cfg.tcp_port, cfg.udp_port);
+    let config_path = teacher_config_path()?;
+    let (room_name, room_secret) = resolve_room(&config_path, cfg.open_browser)?;
+
+    let server = TeacherServer::start_with_room_name(
         "0.0.0.0",
         cfg.tcp_port,
         cfg.udp_port,
         room_secret.clone(),
+        room_name.clone(),
         cfg.data_dir.clone(),
     )?;
     let bound_tcp = server.bound_tcp_port();
@@ -313,15 +503,7 @@ fn run_serve(cfg: ServeConfig) -> Result<(), String> {
     let (bound_http, http_shutdown) =
         start_http_bridge(&http_bind, server.clone(), ui_html.clone())?;
 
-    println!("[QLPM-AI — Teacher Core Server (--serve)]");
-    if generated {
-        // Printed exactly once, when first generated, so the teacher can type
-        // it into the student installer. It is stored in teacher_config.conf.
-        println!("- Đã tạo room_secret mới và lưu vào {}", config_path.display());
-        println!("- room_secret (chỉ in lần đầu này, nhập khi cài máy học sinh): {room_secret}");
-    } else {
-        println!("- room_secret: đã nạp từ QLPM_ROOM_SECRET hoặc {} (không in ra)", config_path.display());
-    }
+    println!("[QLPM-AI — Teacher Core Server] Phòng: {room_name}");
     println!("- LAN TCP Server     : 0.0.0.0:{bound_tcp} (challenge-response + mã hóa phiên)");
     if cfg.udp_port > 0 {
         println!("- UDP Discovery v2   : 255.255.255.255:{} (beacon ký HMAC)", cfg.udp_port);
@@ -331,13 +513,16 @@ fn run_serve(cfg: ServeConfig) -> Result<(), String> {
     println!("- HTTP Bridge / UI   : http://127.0.0.1:{bound_http}");
     println!("- Thư mục dữ liệu    : {}", cfg.data_dir.display());
     println!("- Giao diện HTML     : {}", ui_html.display());
-    println!("- Đừng đóng cửa sổ này khi đang dạy: đóng cửa sổ là dừng máy chủ phòng máy.");
     if cfg.open_browser {
         open_browser(&format!("http://127.0.0.1:{bound_http}"));
-    }
-
-    while !http_shutdown.load(Ordering::SeqCst) {
-        thread::sleep(Duration::from_millis(250));
+        // Background tray mode: no console to keep open; closing the
+        // browser does not stop the server, only Thoát in the tray does.
+        win_ui::run_tray(&room_name, bound_http);
+    } else {
+        println!("- Chế độ dòng lệnh: nhấn Ctrl+C để dừng máy chủ.");
+        while !http_shutdown.load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(250));
+        }
     }
 
     server.shutdown();
@@ -346,6 +531,16 @@ fn run_serve(cfg: ServeConfig) -> Result<(), String> {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(|a| a == "--setup-firewall").unwrap_or(false) {
+        #[cfg(windows)]
+        {
+            let tcp = args.get(1).and_then(|v| v.parse().ok()).unwrap_or(DEFAULT_TCP_PORT);
+            let udp = args.get(2).and_then(|v| v.parse().ok()).unwrap_or(DEFAULT_UDP_DISCOVERY_PORT);
+            std::process::exit(if setup_teacher_firewall(tcp, udp).is_ok() { 0 } else { 1 });
+        }
+        #[cfg(not(windows))]
+        std::process::exit(0);
+    }
     match parse_serve_args(&args) {
         Ok(None) => print_banner(),
         Ok(Some(cfg)) => {

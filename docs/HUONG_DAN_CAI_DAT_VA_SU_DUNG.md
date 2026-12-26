@@ -44,12 +44,13 @@ Tài liệu dành cho **giáo viên Tin học** và **kỹ thuật viên quản 
 
 ## 1.5. Cài đặt nhanh chỉ bằng nhấp chuột (khuyến nghị)
 
-1. **Máy giáo viên:** giải nén gói, nhấp đúp **`QLPM_AI_Server.exe`**. Chương trình tự chạy máy chủ và tự mở trình duyệt tới giao diện giám sát. Không đóng cửa sổ chương trình khi đang dạy.
-2. Trên giao diện máy giáo viên, bấm nút **🔑 Mã phòng** để sao chép mã bí mật phòng.
-3. **Máy học sinh:** sao chép cả thư mục gói sang máy học sinh (cùng mạng LAN), nhấp đúp **`CaiDat_QLPM_AI.exe`**, bấm **Yes** khi Windows hỏi quyền quản trị.
-4. Dán mã bí mật phòng vào ô đầu tiên, nhập mật khẩu giáo viên (từ 10 ký tự, hiện dấu *) hai lần cho khớp, rồi bấm **Cài đặt**.
-5. Chờ thông báo **Cài đặt thành công**, quay lại máy giáo viên kiểm tra máy học sinh đã hiện trong lưới màn hình.
+1. **Máy giáo viên:** giải nén gói, nhấp đúp **`QLPM_AI_Server.exe`**. Lần đầu, cửa sổ thiết lập hiện ra: thầy đặt **Tên phòng** (ví dụ Phòng Tin học 1) và **Mã phòng do thầy tự chọn** (ít nhất 8 ký tự, ví dụ phongtin1-2026), nhập lại mã để xác nhận rồi bấm **Lưu và mở giao diện giám sát**. Nếu Windows hỏi quyền tường lửa, bấm **Yes** một lần. Chương trình chạy ẩn nền, có biểu tượng ở khay hệ thống (góc dưới phải màn hình): nhấp chuột phải để **Mở giao diện giám sát** hoặc **Thoát**. Đóng trình duyệt không dừng máy chủ; không còn cửa sổ đen phải giữ mở.
+2. **Máy học sinh:** sao chép cả thư mục gói sang máy học sinh (cùng mạng LAN), nhấp đúp **`CaiDat_QLPM_AI.exe`**, bấm **Yes** khi Windows hỏi quyền quản trị.
+3. Bấm **Quét phòng**, nhấp chọn đúng **Tên phòng** trong danh sách, nhập **Mã phòng** thầy đã đặt, nhập mật khẩu giáo viên (từ 10 ký tự, hiện dấu *) hai lần. Phím **Tab** chuyển ô, **Enter** bấm nút chính.
+4. Bấm **Kiểm tra kết nối** để xem chẩn đoán từng bước bằng tiếng Việt, hoặc bấm **Cài đặt** luôn: cài xong chương trình tự kiểm tra kết nối và báo rõ nếu chưa kết nối được kèm cách sửa.
+5. Quay lại máy giáo viên kiểm tra máy học sinh đã hiện trong lưới màn hình.
 6. **Gỡ cài đặt:** nhấp đúp `CaiDat_QLPM_AI.exe`, nhập mật khẩu giáo viên, bấm **Gỡ cài đặt**.
+7. **Đổi mã phòng:** nếu máy giáo viên đặt mã phòng mới, máy học sinh đã cài bằng mã cũ sẽ không kết nối nữa và phải cài lại bằng mã mới; cửa sổ cài đặt và nút Kiểm tra kết nối sẽ báo rõ điều này.
 
 PowerShell/dòng lệnh và MSI im lặng chỉ dành cho triển khai hàng loạt nâng cao, xem hướng dẫn cài đặt.
 

@@ -29,13 +29,16 @@ use crate::safeguard::{ForgivenRules, GuardAction, SafeGuardEngine, ViolationCoo
 use crate::screen_lock::{shared_controller, ScreenLockController};
 use crate::win_os::{self, StudentPaths};
 use qlpm_common::crypto::{ct_eq, hex_encode, random_bytes};
+#[cfg(test)]
 use qlpm_common::discovery::TeacherBeacon;
 use qlpm_common::protocol::{read_frame, write_frame, ClearDesktopOptions, PowerAction, ViolationCategory};
 use qlpm_common::wire::{agent_proof, teacher_proof, AgentPacket, SecureSession, TeacherPacket};
 use std::collections::HashSet;
 use std::fs;
-use std::io::{ErrorKind, Write};
-use std::net::{TcpStream, ToSocketAddrs, UdpSocket};
+use std::io::Write;
+use std::net::{TcpStream, ToSocketAddrs};
+#[cfg(test)]
+use std::net::UdpSocket;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -54,7 +57,6 @@ pub const SESSION_READ_DEADLINE: Duration = Duration::from_secs(30);
 pub const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const WRITER_QUEUE_CAPACITY: usize = 64;
 const MAX_LOG_LINES: usize = 500;
-const MAX_SEEN_BEACON_NONCES: usize = 8192;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentSessionResult {
@@ -124,67 +126,18 @@ struct SharedSessionState {
     stream_cfg: StreamConfig,
 }
 
-/// Listen on UDP `udp_port` for a signed Teacher beacon (v2). Only beacons
-/// passing `decode_and_verify` with the room `secret` are trusted, and a
-/// beacon nonce already used in this process is rejected (anti-replay, C1).
-/// Returns `(teacher_ip, teacher_tcp_port, teacher_label)`.
+/// Discover the teacher actively (probe + signed beacon reply) and
+/// passively (periodic beacon). Delegates to qlpm-common so the installer
+/// diagnostic uses the exact same path. Errors distinguish "no teacher
+/// heard" from "teacher heard but room code wrong".
 pub fn discover_teacher_lan(
-    secret: &str,
+    room_code: &str,
     udp_port: u16,
     timeout: Duration,
     seen_nonces: &mut HashSet<String>,
 ) -> Result<(String, u16, String), String> {
-    let socket = UdpSocket::bind(("0.0.0.0", udp_port))
-        .map_err(|e| format!("Không thể mở cổng UDP {udp_port} để tìm máy chủ giáo viên: {e}"))?;
-
-    let deadline = Instant::now() + timeout;
-    let mut buf = [0u8; 2048];
-
-    loop {
-        let now = Instant::now();
-        if now >= deadline {
-            return Err(format!(
-                "Hết thời gian chờ ({} ms) tìm máy chủ giáo viên trên UDP {udp_port}.",
-                timeout.as_millis()
-            ));
-        }
-        let remaining = deadline.saturating_duration_since(now);
-        socket
-            .set_read_timeout(Some(remaining))
-            .map_err(|e| format!("Không đặt được read_timeout cho socket UDP: {e}"))?;
-
-        match socket.recv_from(&mut buf) {
-            Ok((n, src)) => {
-                let Ok(text) = std::str::from_utf8(&buf[..n]) else {
-                    continue;
-                };
-                // Unsigned, wrong-secret, stale or replayed beacons are ignored:
-                // a random LAN machine can no longer impersonate the teacher.
-                let Some(beacon) = TeacherBeacon::decode_and_verify(text, secret) else {
-                    continue;
-                };
-                if seen_nonces.contains(&beacon.nonce_hex) {
-                    continue;
-                }
-                if seen_nonces.len() >= MAX_SEEN_BEACON_NONCES {
-                    // Timestamp freshness (180 s in decode_and_verify) still
-                    // bounds replay after this reset.
-                    seen_nonces.clear();
-                }
-                seen_nonces.insert(beacon.nonce_hex.clone());
-                return Ok((src.ip().to_string(), beacon.tcp_port, beacon.teacher_label));
-            }
-            Err(e) if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::TimedOut => {
-                return Err(format!(
-                    "Hết thời gian chờ ({} ms) tìm máy chủ giáo viên trên UDP {udp_port}.",
-                    timeout.as_millis()
-                ));
-            }
-            Err(e) => {
-                return Err(format!("Lỗi nhận gói UDP tìm máy chủ giáo viên: {e}"));
-            }
-        }
-    }
+    qlpm_common::discovery::discover_teacher(room_code, udp_port, timeout, seen_nonces)
+        .map_err(|e| e.to_string())
 }
 
 /// Safely resolve a relative subdirectory inside `base`, blocking path traversal (`..` / root).

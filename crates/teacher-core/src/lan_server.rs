@@ -6,13 +6,13 @@
 
 use crate::violation_log;
 use qlpm_common::crypto::{ct_eq, hex_decode, hex_encode, random_bytes};
-use qlpm_common::discovery::TeacherBeacon;
+use qlpm_common::discovery::{broadcast_targets, encode_room_announcement, is_discovery_probe, TeacherBeacon};
 use qlpm_common::protocol::{
     clean_display_text, sanitize_limited_text, validate_machine_id, write_frame,
     SafetyViolationEvent, ViolationCategory, MAX_FRAME_BYTES,
 };
 use qlpm_common::wire::{agent_proof, teacher_proof, AgentPacket, SecureSession, TeacherPacket};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream, UdpSocket};
@@ -111,8 +111,21 @@ impl StationState {
     }
 }
 
+/// One connection attempt outcome, shown in the teacher UI log so a
+/// rejected student machine is diagnosable instead of silently absent
+/// (real-test feedback 26/12/2026).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectionEvent {
+    pub id: u64,
+    pub peer_addr: String,
+    pub machine_id: String,
+    pub accepted: bool,
+    pub reason: String,
+}
+
 struct ServerShared {
     bound_tcp_port: u16,
+    room_name: String,
     room_secret: String,
     active_connections: AtomicUsize,
     data_dir: PathBuf,
@@ -121,6 +134,7 @@ struct ServerShared {
     stations: Mutex<BTreeMap<String, StationState>>,
     global_acks: Mutex<Vec<(String, u64, bool, String)>>,
     recent_violations: Mutex<Vec<SafetyViolationEvent>>,
+    connection_events: Mutex<VecDeque<ConnectionEvent>>,
     log_mutex: Mutex<()>,
     layout_mutex: Mutex<()>,
 }
@@ -139,6 +153,17 @@ impl TeacherServer {
         tcp_port: u16,
         udp_port: u16,
         room_secret: String,
+        data_dir: PathBuf,
+    ) -> Result<TeacherServerHandle, String> {
+        Self::start_with_room_name(bind_ip, tcp_port, udp_port, room_secret, "Phòng Tin học".to_string(), data_dir)
+    }
+
+    pub fn start_with_room_name(
+        bind_ip: &str,
+        tcp_port: u16,
+        udp_port: u16,
+        room_secret: String,
+        room_name: String,
         data_dir: PathBuf,
     ) -> Result<TeacherServerHandle, String> {
         if room_secret.chars().count() < 24 || room_secret.eq_ignore_ascii_case("phongmay") {
@@ -160,6 +185,7 @@ impl TeacherServer {
 
         let shared = Arc::new(ServerShared {
             bound_tcp_port,
+            room_name: if room_name.trim().is_empty() { "Phòng Tin học".to_string() } else { room_name.trim().to_string() },
             room_secret,
             active_connections: AtomicUsize::new(0),
             data_dir,
@@ -168,17 +194,24 @@ impl TeacherServer {
             stations: Mutex::new(BTreeMap::new()),
             global_acks: Mutex::new(Vec::new()),
             recent_violations: Mutex::new(Vec::new()),
+            connection_events: Mutex::new(VecDeque::new()),
             log_mutex: Mutex::new(()),
             layout_mutex: Mutex::new(()),
         });
 
-        // Optional UDP broadcast discovery beacon
+        // Optional UDP discovery: periodic signed beacon broadcast plus a
+        // probe responder that answers student discovery probes unicast.
         if udp_port > 0 {
             let beacon_shared = Arc::clone(&shared);
             thread::Builder::new()
                 .name("qlpm-udp-beacon".to_string())
                 .spawn(move || run_udp_beacon(beacon_shared, udp_port))
                 .map_err(|e| format!("Không khởi chạy được luồng UDP beacon: {e}"))?;
+            let probe_shared = Arc::clone(&shared);
+            thread::Builder::new()
+                .name("qlpm-udp-probe".to_string())
+                .spawn(move || run_udp_probe_responder(probe_shared, udp_port))
+                .map_err(|e| format!("Không khởi chạy được luồng trả lời dò máy giáo viên: {e}"))?;
         }
 
         // TCP accept loop
@@ -193,6 +226,8 @@ impl TeacherServer {
 }
 
 impl TeacherServerHandle {
+    pub fn room_name(&self) -> String { self.shared.room_name.clone() }
+
     pub fn bound_tcp_port(&self) -> u16 {
         self.shared.bound_tcp_port
     }
@@ -234,6 +269,11 @@ impl TeacherServerHandle {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         guard.clone()
+    }
+
+    pub fn connection_events(&self) -> Vec<ConnectionEvent> {
+        let guard = self.shared.connection_events.lock().unwrap_or_else(|e| e.into_inner());
+        guard.iter().cloned().collect()
     }
 
     pub fn recent_violations(&self) -> Vec<SafetyViolationEvent> {
@@ -335,6 +375,19 @@ impl TeacherServerHandle {
     }
 }
 
+fn record_connection_event(shared: &ServerShared, peer_addr: &str, machine_id: &str, accepted: bool, reason: &str) {
+    let id = shared.next_conn_id.fetch_add(1, Ordering::SeqCst);
+    let mut guard = shared.connection_events.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.len() >= 50 { guard.pop_front(); }
+    guard.push_back(ConnectionEvent {
+        id,
+        peer_addr: peer_addr.to_string(),
+        machine_id: machine_id.to_string(),
+        accepted,
+        reason: reason.to_string(),
+    });
+}
+
 fn write_teacher_packet(
     writer: &Arc<Mutex<StationWriter>>,
     packet: &TeacherPacket,
@@ -357,14 +410,17 @@ fn run_udp_beacon(shared: Arc<ServerShared>, udp_port: u16) {
         Err(_) => return,
     };
     let _ = socket.set_broadcast(true);
-    let target = format!("255.255.255.255:{udp_port}");
+    // Send on every subnet broadcast, not only 255.255.255.255, which
+    // Windows may route through a virtual/VPN adapter (real-test
+    // failure mode 26/12/2026).
+    let targets = broadcast_targets();
 
     while !shared.shutdown.load(Ordering::SeqCst) {
         // Fresh timestamp + nonce each second; the beacon is HMAC-signed and
         // never contains the room secret itself.
         let beacon = TeacherBeacon {
             tcp_port: shared.bound_tcp_port,
-            teacher_label: "QLPM-AI Teacher".to_string(),
+            teacher_label: shared.room_name.clone(),
             timestamp: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map(|d| d.as_secs())
@@ -372,12 +428,56 @@ fn run_udp_beacon(shared: Arc<ServerShared>, udp_port: u16) {
             nonce_hex: hex_encode(&random_bytes(16)),
         };
         let payload = beacon.encode_with_secret(&shared.room_secret);
-        let _ = socket.send_to(payload.as_bytes(), &target);
+        let announce = encode_room_announcement(&shared.room_name, shared.bound_tcp_port);
+        for target in &targets {
+            let _ = socket.send_to(payload.as_bytes(), (*target, udp_port));
+            let _ = socket.send_to(announce.as_bytes(), (*target, udp_port));
+        }
         for _ in 0..10 {
             if shared.shutdown.load(Ordering::SeqCst) {
                 return;
             }
             thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+fn signed_beacon_payload(shared: &ServerShared) -> String {
+    TeacherBeacon {
+        tcp_port: shared.bound_tcp_port,
+        teacher_label: shared.room_name.clone(),
+        timestamp: SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
+        nonce_hex: hex_encode(&random_bytes(16)),
+    }.encode_with_secret(&shared.room_secret)
+}
+
+/// Answer active discovery probes with a signed beacon, unicast to the
+/// student. The reply matches the student's outbound UDP flow, so it
+/// passes the student firewall even on a Public network profile where
+/// inbound broadcast is filtered.
+fn run_udp_probe_responder(shared: Arc<ServerShared>, udp_port: u16) {
+    let socket = match UdpSocket::bind(("0.0.0.0", udp_port)) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("[QLPM-AI] Không mở được cổng UDP {udp_port} trả lời dò máy giáo viên: {e}");
+            return;
+        }
+    };
+    let _ = socket.set_read_timeout(Some(Duration::from_millis(500)));
+    let mut buf = [0u8; 2048];
+    while !shared.shutdown.load(Ordering::SeqCst) {
+        match socket.recv_from(&mut buf) {
+            Ok((n, src)) => {
+                if let Ok(text) = std::str::from_utf8(&buf[..n]) {
+                    if is_discovery_probe(text) {
+                        let payload = signed_beacon_payload(&shared);
+                        let _ = socket.send_to(payload.as_bytes(), src);
+                        let announce = encode_room_announcement(&shared.room_name, shared.bound_tcp_port);
+                        let _ = socket.send_to(announce.as_bytes(), src);
+                    }
+                }
+            }
+            Err(_) => {}
         }
     }
 }
@@ -557,6 +657,9 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
             "[QLPM-AI] Từ chối kết nối từ {peer_addr}: Hello không hợp lệ hoặc sai proof (machine_id hợp lệ: {})",
             validate_machine_id(&machine_id)
         );
+        record_connection_event(&shared, &peer_addr, &machine_id, false,
+            if proof_ok { "Thông tin máy học sinh không hợp lệ (machine_id/tên máy/MAC)." }
+            else { "Sai mã phòng: máy học sinh đang dùng mã phòng khác với máy giáo viên." });
         let _ = writer_stream.shutdown(Shutdown::Both);
         return;
     }
@@ -613,6 +716,8 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
         eprintln!(
             "[QLPM-AI] Từ chối kết nối trùng machine_id '{machine_id}' từ {peer_addr}: máy đang online, giữ nguyên máy cũ"
         );
+        record_connection_event(&shared, &peer_addr, &machine_id, false,
+            "Trùng mã máy (machine_id) với một máy đang online.");
         let reject = TeacherPacket::Welcome {
             accepted: false,
             message: "Từ chối kết nối: machine_id đang online từ một kết nối khác.".to_string(),
@@ -648,6 +753,7 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
         }
         return;
     }
+    record_connection_event(&shared, &peer_addr, &machine_id, true, "Kết nối và xác thực thành công.");
     // Only now may commands be dispatched to this station (Welcome is first).
     {
         let mut guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());

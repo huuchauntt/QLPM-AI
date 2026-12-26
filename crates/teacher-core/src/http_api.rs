@@ -285,25 +285,15 @@ fn handle_http_connection(
                 );
             }
         },
-        ("GET", "/api/room-secret") => {
-            // Token-authenticated local UI only (checked above): lets the
-            // teacher copy the room secret with one click instead of
-            // hunting through teacher_config.conf.
-            let json = format!(
-                r#"{{"room_secret":"{}"}}"#,
-                json_escape(&server.room_secret_for_local_ui())
-            );
-            let _ = write_http_response(
-                &mut stream,
-                "200 OK",
-                "application/json; charset=utf-8",
-                json.as_bytes(),
-            );
+        ("GET", "/api/room-info") => {
+            let json = format!(r#"{{"room_name":"{}"}}"#, json_escape(&server.room_name()));
+            let _ = write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", json.as_bytes());
         }
         ("GET", "/api/info") => {
             let online_count = server.connected_stations().len();
             let json = format!(
-                r#"{{"name":"QLPM-AI","version":"v1.1","tcp_port":{},"online_count":{}}}"#,
+                r#"{{"name":"QLPM-AI","version":"v1.1","room_name":"{}","tcp_port":{},"online_count":{}}}"#,
+                json_escape(&server.room_name()),
                 server.bound_tcp_port(),
                 online_count
             );
@@ -333,6 +323,11 @@ fn handle_http_connection(
                 "application/json; charset=utf-8",
                 json.as_bytes(),
             );
+        }
+        ("GET", "/api/connection-events") => {
+            let events = server.connection_events();
+            let json = serialize_connection_events_json(&events);
+            let _ = write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", json.as_bytes());
         }
         ("GET", "/api/violations") => {
             let violations = server.recent_violations();
@@ -1014,6 +1009,19 @@ pub fn serialize_acks_json(acks: &[(String, u64, bool, String)]) -> String {
             r#"{{"machine_id":"{}","request_id":{req_id},"ok":{ok},"summary":"{}"}}"#,
             json_escape(machine_id),
             json_escape(summary),
+        ));
+    }
+    out.push(']');
+    out
+}
+
+pub fn serialize_connection_events_json(events: &[crate::lan_server::ConnectionEvent]) -> String {
+    let mut out = String::from("[");
+    for (idx, ev) in events.iter().rev().take(50).enumerate() {
+        if idx > 0 { out.push(','); }
+        out.push_str(&format!(
+            r#"{{"id":{},"peer_addr":"{}","machine_id":"{}","accepted":{},"reason":"{}"}}"#,
+            ev.id, json_escape(&ev.peer_addr), json_escape(&ev.machine_id), ev.accepted, json_escape(&ev.reason),
         ));
     }
     out.push(']');

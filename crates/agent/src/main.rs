@@ -125,6 +125,20 @@ fn run_watchdog(args: &[String]) {
     }
 }
 
+/// Append one line to logs/agent.log beside the config (installer ACLs
+/// the logs folder writable by Users). Never logs the room code.
+fn agent_log(cfg_path: &PathBuf, message: &str) {
+    use std::io::Write;
+    let Some(dir) = cfg_path.parent() else { return };
+    let logs = dir.join("logs");
+    let _ = std::fs::create_dir_all(&logs);
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(logs.join("agent.log")) {
+        let _ = writeln!(f, "[{secs}] {message}");
+    }
+    eprintln!("[MayTram] {message}");
+}
+
 fn run_worker(args: &[String]) {
     win_os::hide_console_if_windows();
     let cfg_path = default_config_path(args);
@@ -136,7 +150,7 @@ fn run_worker(args: &[String]) {
             // Fail-closed (C12): never run with a default/weak room secret or
             // no emergency password. Exit 0 so the watchdog does not restart
             // us in a tight loop; the teacher must fix the installation.
-            eprintln!("[MayTram] Cấu hình không hợp lệ, dừng agent: {err}");
+            agent_log(&cfg_path, &format!("Cấu hình không hợp lệ, dừng agent: {err}"));
             return;
         }
     };
@@ -178,8 +192,13 @@ fn run_worker(args: &[String]) {
                 Duration::from_secs(5),
                 &mut seen_beacon_nonces,
             ) {
-                Ok((ip, port, _label)) => format!("{ip}:{port}"),
-                Err(_) => {
+                Ok((ip, port, _label)) => {
+                    agent_log(&cfg_path, &format!("Đã dò thấy máy giáo viên {ip}:{port}, đang kết nối..."));
+                    format!("{ip}:{port}")
+                }
+                Err(err) => {
+                    agent_log(&cfg_path, &format!("Chưa kết nối được: {err} Kiểm tra: máy giáo viên đã mở chương trình chưa, hai máy cùng mạng LAN/Wi-Fi chưa, mã phòng đã đúng chưa."));
+
                     thread::sleep(reconnect_backoff(reconnect_attempt));
                     reconnect_attempt = reconnect_attempt.saturating_add(1);
                     continue;
@@ -211,6 +230,10 @@ fn run_worker(args: &[String]) {
             &opts,
             None,
         );
+        match &session_res {
+            Ok(_) => agent_log(&cfg_path, &format!("Phiên kết nối tới {server_addr} đã kết thúc.")),
+            Err(err) => agent_log(&cfg_path, &format!("Kết nối tới {server_addr} thất bại: {err}")),
+        }
         pending_tamper = 0;
         // A session that stayed up a while resets the backoff ladder; a
         // flapping connection backs off exponentially with jitter.
