@@ -1,17 +1,21 @@
 //! Binary-safe, zero-dependency wire codec for Teacher <-> Student LAN TCP communication.
 //! Supports real binary file transfer, real screen thumbnail bytes, remote control, and SafeGuard alerts.
 
+use crate::crypto::{aead_open, aead_seal, hex_encode, hmac_sha256};
 use crate::protocol::{read_frame, write_frame};
 use std::io::{Read, Write};
+
+pub use crate::protocol::validate_machine_id;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentPacket {
     Hello {
-        room_key: String,
         machine_id: String,
         hostname: String,
         student_name: String,
         mac_address: String,
+        agent_nonce: String,
+        proof: String,
     },
     Heartbeat {
         active_app: String,
@@ -51,10 +55,15 @@ pub enum AgentPacket {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TeacherPacket {
+    Challenge {
+        server_nonce: String,
+    },
     Welcome {
         accepted: bool,
         message: String,
         thumb_interval_ms: u32,
+        server_nonce: String,
+        proof: String,
     },
     RequestThumb {
         request_id: u64,
@@ -218,18 +227,20 @@ impl AgentPacket {
     pub fn encode(&self) -> Vec<u8> {
         match self {
             Self::Hello {
-                room_key,
                 machine_id,
                 hostname,
                 student_name,
                 mac_address,
+                agent_nonce,
+                proof,
             } => {
                 let mut e = Enc::new(1);
-                e.str(room_key);
                 e.str(machine_id);
                 e.str(hostname);
                 e.str(student_name);
                 e.str(mac_address);
+                e.str(agent_nonce);
+                e.str(proof);
                 e.finish()
             }
             Self::Heartbeat {
@@ -313,11 +324,12 @@ impl AgentPacket {
         let mut d = Dec::new(bytes);
         match d.u8()? {
             1 => Ok(Self::Hello {
-                room_key: d.str()?,
                 machine_id: d.str()?,
                 hostname: d.str()?,
                 student_name: d.str()?,
                 mac_address: d.str()?,
+                agent_nonce: d.str()?,
+                proof: d.str()?,
             }),
             2 => Ok(Self::Heartbeat {
                 active_app: d.str()?,
@@ -370,15 +382,24 @@ impl AgentPacket {
 impl TeacherPacket {
     pub fn encode(&self) -> Vec<u8> {
         match self {
+            Self::Challenge { server_nonce } => {
+                let mut e = Enc::new(100);
+                e.str(server_nonce);
+                e.finish()
+            }
             Self::Welcome {
                 accepted,
                 message,
                 thumb_interval_ms,
+                server_nonce,
+                proof,
             } => {
                 let mut e = Enc::new(101);
                 e.bool(*accepted);
                 e.str(message);
                 e.u32(*thumb_interval_ms);
+                e.str(server_nonce);
+                e.str(proof);
                 e.finish()
             }
             Self::RequestThumb { request_id } => {
@@ -520,10 +541,15 @@ impl TeacherPacket {
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
         let mut d = Dec::new(bytes);
         match d.u8()? {
+            100 => Ok(Self::Challenge {
+                server_nonce: d.str()?,
+            }),
             101 => Ok(Self::Welcome {
                 accepted: d.bool()?,
                 message: d.str()?,
                 thumb_interval_ms: d.u32()?,
+                server_nonce: d.str()?,
+                proof: d.str()?,
             }),
             102 => Ok(Self::RequestThumb {
                 request_id: d.u64()?,
@@ -602,6 +628,140 @@ impl TeacherPacket {
     }
 }
 
+
+// ---------------------------------------------------------------------------
+// Challenge-response proofs and the encrypted session (C1/C3)
+// ---------------------------------------------------------------------------
+
+fn proof_with_label(
+    label: &str,
+    secret: &str,
+    agent_nonce: &str,
+    server_nonce: &str,
+    machine_id: &str,
+) -> String {
+    let msg = format!("{label}|{agent_nonce}|{server_nonce}|{machine_id}");
+    hex_encode(&hmac_sha256(secret.as_bytes(), msg.as_bytes()))
+}
+
+/// Proof an agent sends in `Hello` to show it knows the room secret, bound to
+/// both nonces and its machine_id (anti-replay, anti-impersonation).
+pub fn agent_proof(
+    secret: &str,
+    agent_nonce: &str,
+    server_nonce: &str,
+    machine_id: &str,
+) -> String {
+    proof_with_label("qlpm-agent-proof", secret, agent_nonce, server_nonce, machine_id)
+}
+
+/// Proof the teacher sends in `Welcome` so the agent can verify it is talking
+/// to the real teacher (distinct label from the agent proof).
+pub fn teacher_proof(
+    secret: &str,
+    agent_nonce: &str,
+    server_nonce: &str,
+    machine_id: &str,
+) -> String {
+    proof_with_label(
+        "qlpm-teacher-proof",
+        secret,
+        agent_nonce,
+        server_nonce,
+        machine_id,
+    )
+}
+
+fn derive_direction_key(
+    secret: &str,
+    label: &str,
+    agent_nonce: &str,
+    server_nonce: &str,
+) -> [u8; 32] {
+    let msg = format!("{label}|{agent_nonce}|{server_nonce}");
+    hmac_sha256(secret.as_bytes(), msg.as_bytes())
+}
+
+/// Encrypted, authenticated session after the handshake. Every frame after
+/// `Welcome` is sealed with ChaCha20-Poly1305 under a per-direction key
+/// derived from the room secret and both handshake nonces. The AEAD nonce is
+/// `direction(4 bytes) || counter(u64 BE)`; `open` only accepts the exact next
+/// counter, so replayed or reordered frames are rejected.
+///
+/// Clone the session to split read/write threads: use one clone only for
+/// sealing and the other only for opening (each direction has its own key and
+/// counter, so the two clones never reuse a nonce).
+#[derive(Debug, Clone)]
+pub struct SecureSession {
+    send_key: [u8; 32],
+    recv_key: [u8; 32],
+    send_dir: [u8; 4],
+    recv_dir: [u8; 4],
+    send_counter: u64,
+    recv_counter: u64,
+}
+
+impl SecureSession {
+    pub fn new(secret: &str, agent_nonce: &str, server_nonce: &str, is_teacher: bool) -> Self {
+        let t2a = derive_direction_key(secret, "qlpm-key-t2a", agent_nonce, server_nonce);
+        let a2t = derive_direction_key(secret, "qlpm-key-a2t", agent_nonce, server_nonce);
+        if is_teacher {
+            Self {
+                send_key: t2a,
+                recv_key: a2t,
+                send_dir: *b"T2A\0",
+                recv_dir: *b"A2T\0",
+                send_counter: 0,
+                recv_counter: 0,
+            }
+        } else {
+            Self {
+                send_key: a2t,
+                recv_key: t2a,
+                send_dir: *b"A2T\0",
+                recv_dir: *b"T2A\0",
+                send_counter: 0,
+                recv_counter: 0,
+            }
+        }
+    }
+
+    fn nonce_and_aad(dir: &[u8; 4], counter: u64) -> ([u8; 12], Vec<u8>) {
+        let mut nonce = [0u8; 12];
+        nonce[..4].copy_from_slice(dir);
+        nonce[4..].copy_from_slice(&counter.to_be_bytes());
+        let mut aad = Vec::with_capacity(24);
+        aad.extend_from_slice(b"qlpm-session-v1|");
+        aad.extend_from_slice(dir);
+        aad.extend_from_slice(&counter.to_be_bytes());
+        (nonce, aad)
+    }
+
+    /// Seal one plaintext frame. Returns `ciphertext || tag`.
+    pub fn seal(&mut self, pt: &[u8]) -> Vec<u8> {
+        let counter = self.send_counter;
+        self.send_counter = counter
+            .checked_add(1)
+            .expect("SecureSession send counter overflow: reconnect required");
+        let (nonce, aad) = Self::nonce_and_aad(&self.send_dir, counter);
+        aead_seal(&self.send_key, &nonce, &aad, pt)
+    }
+
+    /// Open one sealed frame. Only the exact next expected counter is
+    /// accepted, which rejects replays and out-of-order frames. On failure the
+    /// expected counter is left unchanged.
+    pub fn open(&mut self, ct: &[u8]) -> Result<Vec<u8>, String> {
+        let (nonce, aad) = Self::nonce_and_aad(&self.recv_dir, self.recv_counter);
+        let pt = aead_open(&self.recv_key, &nonce, &aad, ct)
+            .ok_or_else(|| "Khung mã hóa không xác thực được (sai khóa/phát lại)".to_string())?;
+        self.recv_counter = self
+            .recv_counter
+            .checked_add(1)
+            .ok_or_else(|| "SecureSession receive counter overflow".to_string())?;
+        Ok(pt)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -658,5 +818,93 @@ mod tests {
         let mut rbuf = Vec::new();
         rc.write_to(&mut rbuf).unwrap();
         assert_eq!(TeacherPacket::read_from(&mut Cursor::new(rbuf)).unwrap(), rc);
+    }
+
+    #[test]
+    fn hello_challenge_welcome_roundtrip() {
+        let hello = AgentPacket::Hello {
+            machine_id: "MAY01".into(),
+            hostname: "PC-01".into(),
+            student_name: "Nguyễn Văn A".into(),
+            mac_address: "AA:BB:CC:DD:EE:01".into(),
+            agent_nonce: "00112233445566778899aabbccddeeff".into(),
+            proof: "ab".repeat(32),
+        };
+        assert_eq!(AgentPacket::decode(&hello.encode()).unwrap(), hello);
+
+        let challenge = TeacherPacket::Challenge {
+            server_nonce: "ffeeddccbbaa99887766554433221100".into(),
+        };
+        assert_eq!(TeacherPacket::decode(&challenge.encode()).unwrap(), challenge);
+
+        let welcome = TeacherPacket::Welcome {
+            accepted: true,
+            message: "OK".into(),
+            thumb_interval_ms: 2500,
+            server_nonce: "ffeeddccbbaa99887766554433221100".into(),
+            proof: "cd".repeat(32),
+        };
+        assert_eq!(TeacherPacket::decode(&welcome.encode()).unwrap(), welcome);
+    }
+
+    #[test]
+    fn proofs_are_label_separated_and_bound() {
+        let secret = "test-room-secret-0123456789abcdef";
+        let a = agent_proof(secret, "aa", "bb", "MAY01");
+        let t = teacher_proof(secret, "aa", "bb", "MAY01");
+        assert_ne!(a, t);
+        assert_eq!(a.len(), 64);
+        // Bound to machine_id and both nonces.
+        assert_ne!(a, agent_proof(secret, "aa", "bb", "MAY02"));
+        assert_ne!(a, agent_proof(secret, "aa", "cc", "MAY01"));
+        assert_ne!(a, agent_proof(secret, "dd", "bb", "MAY01"));
+        assert_ne!(a, agent_proof("other-secret-0123456789abcdef00", "aa", "bb", "MAY01"));
+    }
+
+    #[test]
+    fn secure_session_roundtrip_replay_and_tamper() {
+        let secret = "test-room-secret-0123456789abcdef";
+        let mut teacher = SecureSession::new(secret, "agentnonce", "servernonce", true);
+        let mut agent = SecureSession::new(secret, "agentnonce", "servernonce", false);
+
+        // Teacher -> agent, two frames in order.
+        let c1 = teacher.seal(b"lock");
+        let c2 = teacher.seal(b"unlock");
+        // Out-of-order frame must be rejected, then in-order still works.
+        assert!(agent.open(&c2).is_err());
+        assert_eq!(agent.open(&c1).unwrap(), b"lock");
+        // Replay of an already-opened frame must be rejected.
+        assert!(agent.open(&c1).is_err());
+        assert_eq!(agent.open(&c2).unwrap(), b"unlock");
+
+        // Agent -> teacher.
+        let h1 = agent.seal(b"heartbeat");
+        assert_eq!(teacher.open(&h1).unwrap(), b"heartbeat");
+        assert!(teacher.open(&h1).is_err());
+
+        // Tampered frame and wrong-secret session must fail.
+        let c3 = teacher.seal(b"power");
+        let mut bad = c3.clone();
+        bad[0] ^= 1;
+        assert!(agent.open(&bad).is_err());
+        assert_eq!(agent.open(&c3).unwrap(), b"power");
+
+        let mut impostor = SecureSession::new("wrong-secret-0123456789abcdef00", "agentnonce", "servernonce", true);
+        let forged = impostor.seal(b"lock");
+        let mut agent2 = SecureSession::new(secret, "agentnonce", "servernonce", false);
+        assert!(agent2.open(&forged).is_err());
+    }
+
+    #[test]
+    fn secure_session_clone_split_directions() {
+        let secret = "test-room-secret-0123456789abcdef";
+        let teacher = SecureSession::new(secret, "an", "sn", true);
+        let mut teacher_write = teacher.clone();
+        let mut teacher_read = teacher;
+        let mut agent = SecureSession::new(secret, "an", "sn", false);
+        let cmd = teacher_write.seal(b"cmd1");
+        assert_eq!(agent.open(&cmd).unwrap(), b"cmd1");
+        let ack = agent.seal(b"ack1");
+        assert_eq!(teacher_read.open(&ack).unwrap(), b"ack1");
     }
 }
