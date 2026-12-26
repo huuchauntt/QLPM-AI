@@ -347,9 +347,48 @@ pub fn hide_console_if_windows() {
         #[link(name = "kernel32")]
         extern "system" {
             fn FreeConsole() -> i32;
+            fn CreateFileW(
+                name: *const u16,
+                access: u32,
+                share: u32,
+                attrs: *mut core::ffi::c_void,
+                disposition: u32,
+                flags: u32,
+                template: *mut core::ffi::c_void,
+            ) -> *mut core::ffi::c_void;
+            fn SetStdHandle(kind: u32, handle: *mut core::ffi::c_void) -> i32;
         }
         unsafe {
             let _ = FreeConsole();
+            // FreeConsole closes the console but leaves the std handles
+            // pointing at closed handles. Inheriting those into a child
+            // makes CreateProcess fail with os error 6 ("handle is
+            // invalid") and eprintln! panic — together they killed the
+            // watchdog before the worker/tray ever appeared in real
+            // testing. Point stdin/stdout/stderr at NUL instead; the
+            // handle is intentionally leaked for the process lifetime.
+            let nul: Vec<u16> = "NUL\0".encode_utf16().collect();
+            const GENERIC_READ: u32 = 0x8000_0000;
+            const GENERIC_WRITE: u32 = 0x4000_0000;
+            const FILE_SHARE_READ_WRITE: u32 = 0x0000_0003;
+            const OPEN_EXISTING: u32 = 3;
+            let handle = CreateFileW(
+                nul.as_ptr(),
+                GENERIC_READ | GENERIC_WRITE,
+                FILE_SHARE_READ_WRITE,
+                core::ptr::null_mut(),
+                OPEN_EXISTING,
+                0,
+                core::ptr::null_mut(),
+            );
+            if !handle.is_null() && handle as isize != -1 {
+                const STD_INPUT_HANDLE: u32 = 0xFFFF_FFF6;
+                const STD_OUTPUT_HANDLE: u32 = 0xFFFF_FFF5;
+                const STD_ERROR_HANDLE: u32 = 0xFFFF_FFF4;
+                let _ = SetStdHandle(STD_INPUT_HANDLE, handle);
+                let _ = SetStdHandle(STD_OUTPUT_HANDLE, handle);
+                let _ = SetStdHandle(STD_ERROR_HANDLE, handle);
+            }
         }
     }
 }

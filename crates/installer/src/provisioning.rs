@@ -259,6 +259,7 @@ pub fn scheduled_task_xml(exe_path: &Path, config_path: &Path) -> String {
   <Principals>
     <Principal id="Author">
       <GroupId>S-1-5-32-545</GroupId>
+      <LogonType>Group</LogonType>
       <RunLevel>HighestAvailable</RunLevel>
     </Principal>
   </Principals>
@@ -293,7 +294,14 @@ pub fn scheduled_task_xml(exe_path: &Path, config_path: &Path) -> String {
 }
 
 pub fn task_xml_is_group_principal(xml: &str) -> bool {
+    // LogonType must be explicitly Group: when absent, Task Scheduler
+    // defaults to InteractiveToken, and GroupId + InteractiveToken
+    // registers successfully but the task never runs (Microsoft
+    // TASK_LOGON_GROUP trap — root cause of agent not starting after
+    // reboot/logon in real testing 26/12/2026). Absence in the queried
+    // XML therefore fails this check, it does not pass it.
     xml.contains("S-1-5-32-545")
+        && xml.contains("<LogonType>Group</LogonType>")
         && !xml.contains("InteractiveToken")
         && xml.contains("LogonTrigger")
         && xml.contains("--watchdog --config")
@@ -369,7 +377,7 @@ fn setup_commands(spec: &StudentInstallSpec, plan_paths: &PlanPaths) -> Vec<OsCo
               "/grant:r", "Administrators:F",
               "/grant:r", "Users:R"], true),
         OsCommand::new("ACL thư mục log agent (Users ghi được)", "icacls.exe",
-            &[&format!("{dir}\\logs"), "/inheritance:r",
+            &[&format!("{dir}\\logs"), "/inheritance:r", "/T",
               "/grant:r", "SYSTEM:(OI)(CI)F",
               "/grant:r", "Administrators:(OI)(CI)F",
               "/grant:r", "Users:(OI)(CI)M"], true),
@@ -917,6 +925,9 @@ fn launch_agent_direct(install_dir: &Path) -> Result<(), String> {
         .arg("--config")
         .arg(&config)
         .current_dir(install_dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
         .spawn()
         .map(|_| ())
@@ -952,9 +963,16 @@ pub fn ensure_agent_connected(install_dir: &Path, since: u64) -> Result<AgentSta
         if let Some(st) = wait_agent_connected(install_dir, relaunched_at, std::time::Duration::from_secs(15)) {
             return Ok(st);
         }
+        let log_tail = std::fs::read_to_string(install_dir.join("logs").join("agent.log"))
+            .map(|raw| {
+                let lines: Vec<&str> = raw.lines().collect();
+                lines[lines.len().saturating_sub(5)..].join(" | ")
+            })
+            .unwrap_or_default();
         Err(format!(
-            "Chương trình máy học sinh chưa kết nối được tới máy giáo viên sau khi khởi chạy bằng Scheduled Task và khởi chạy trực tiếp. {} Cách sửa: kiểm tra máy giáo viên đang mở và cùng mạng LAN, bấm Cài đặt lại; nếu vẫn không hiện, đăng xuất rồi đăng nhập lại máy học sinh để agent tự chạy khi đăng nhập.",
-            agent_status_summary(install_dir)
+            "Chương trình máy học sinh chưa kết nối được tới máy giáo viên sau khi khởi chạy bằng Scheduled Task và khởi chạy trực tiếp. {} Nhật ký agent gần nhất: {} Cách sửa: kiểm tra máy giáo viên đang mở và cùng mạng LAN, bấm Cài đặt lại; nếu vẫn không hiện, đăng xuất rồi đăng nhập lại máy học sinh để agent tự chạy khi đăng nhập.",
+            agent_status_summary(install_dir),
+            if log_tail.is_empty() { "(chưa có logs/agent.log)".to_string() } else { log_tail }
         ))
     }
     #[cfg(not(windows))]
@@ -1270,6 +1288,11 @@ pub fn execute_setup_plan(
         }
     }
 
+    // Invalidate any stale connected/tray proof from a previous agent:
+    // success after this install must come from the new agent only.
+    for stale in ["agent_status.conf", "tray_ready.conf"] {
+        let _ = fs::remove_file(spec.install_dir.join("logs").join(stale));
+    }
     write_student_config(spec, plan)?;
     logs.push(format!(
         "Đã ghi {} (không bí mật) và {} (secret + hash mật khẩu).",
@@ -1624,7 +1647,10 @@ mod tests {
                                      Path::new(r"C:\ProgramData\QLPM-AI\agent_config.conf"));
         assert!(xml.contains("S-1-5-32-545"));
         assert!(xml.contains("HighestAvailable"));
+        assert!(xml.contains("<LogonType>Group</LogonType>"), "missing LogonType defaults to InteractiveToken and the group task never runs");
         assert!(!xml.contains("InteractiveToken"), "GroupId + InteractiveToken registers but never runs (Microsoft TASK_LOGON_GROUP trap)");
+        assert!(task_xml_is_group_principal(&xml));
+        assert!(!task_xml_is_group_principal(&xml.replace("<LogonType>Group</LogonType>", "")), "postcondition must reject XML without explicit LogonType Group");
         assert!(xml.contains("IgnoreNew"));
         assert!(xml.contains("LogonTrigger"));
         assert!(xml.contains("--watchdog --config"));

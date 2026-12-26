@@ -147,7 +147,10 @@ fn run_watchdog(args: &[String]) {
             .arg("--worker")
             .arg("--config")
             .arg(&cfg_path)
-            .env("QLPM_TRAY_OWNED", "1");
+            .env("QLPM_TRAY_OWNED", "1")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
         if tamper_count > 0 {
             child_cmd.arg("--tamper-alert").arg(tamper_count.to_string());
         }
@@ -189,7 +192,8 @@ fn agent_log(cfg_path: &PathBuf, message: &str) {
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(logs.join("agent.log")) {
         let _ = writeln!(f, "[{secs}] {message}");
     }
-    eprintln!("[MayTram] {message}");
+    // Never panic on a closed stderr: logging must not kill the agent.
+    let _ = writeln!(std::io::stderr(), "[MayTram] {message}");
 }
 
 fn write_status(cfg_path: &PathBuf, state: &str, machine_id: &str, teacher_addr: &str, detail: &str) {
