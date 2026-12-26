@@ -1,11 +1,157 @@
 //! Always-On Background SafeGuard Engine:
 //! - Automatically runs whenever MayTram starts in the background.
-//! - Blocks sensitive/adult/porn/violence keywords (word-boundary aware to prevent academic false positives).
-//! - Blocks Android/game emulators (BlueStacks, LDPlayer, Nox, MEmu, GameLoop, MuMu).
-//! - Blocks Roblox, Garena, Mini World, and Minecraft (including smart javaw.exe cmdline/title inspection).
-//! - Produces structured SafetyViolationEvent records for auto-locking and alerting the Teacher.
+//! - Blocks sensitive/adult/porn keywords (word-boundary aware), Android/game
+//!   emulators, and Roblox / Garena / Mini World / Minecraft.
+//! - Produces structured SafetyViolationEvent records for alerting the Teacher.
+//!
+//! C7 false-positive guards:
+//! - Learning applications (Word, PowerPoint, Excel, OneNote, Scratch, VS Code,
+//!   Visual Studio, Explorer, Notepad, ...) are WARN-ONLY: a lesson file whose name
+//!   mentions a game or a sensitive topic is reported, never killed or locked.
+//! - Ambiguous de-accented keywords that occur in ordinary lesson text
+//!   ("nguoi lon", "bao luc", "tu tu", "danh nhau") were removed; only specific
+//!   phrases remain.
+//! - Window-title / keyword rules only apply to the FOREGROUND window. Known
+//!   game/emulator executables are still recognised by name in the background
+//!   (that cannot false-positive on lesson content).
+//! - The caller never kills a process tree, honours a per rule+title cooldown, and
+//!   a "forgiven" set: after the teacher unlocks, the same rule+title cannot
+//!   re-lock the machine for 10 minutes (see [`ForgivenRules`]).
 
 use qlpm_common::protocol::{SafetyViolationEvent, ViolationCategory};
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+/// Learning applications that must never be killed or auto-locked by SafeGuard;
+/// violations inside them are warnings for the teacher only (C7).
+pub const LEARNING_APP_ALLOWLIST: &[&str] = &[
+    "winword.exe",
+    "powerpnt.exe",
+    "excel.exe",
+    "onenote.exe",
+    "onenoteim.exe",
+    "outlook.exe",
+    "soffice.exe",
+    "soffice.bin",
+    "scratch 3.exe",
+    "scratch.exe",
+    "code.exe",
+    "devenv.exe",
+    "explorer.exe",
+    "notepad.exe",
+    "notepad++.exe",
+    "mspaint.exe",
+    "calc.exe",
+    "pythonw.exe",
+    "idle.exe",
+    "geogebra.exe",
+    "mindmaple.exe",
+    "mindmaplelite.exe",
+];
+
+/// Browsers: a game title in a browser tab is a warning (hard Internet lock and
+/// domain policy handle the site); a sensitive keyword in the foreground browser
+/// remains a blocking violation.
+pub const BROWSER_PROCESSES: &[&str] = &[
+    "browser.exe", // Cốc Cốc
+    "chrome.exe",
+    "msedge.exe",
+    "firefox.exe",
+    "brave.exe",
+    "opera.exe",
+    "arc.exe",
+];
+
+pub fn is_learning_app(exe_name: &str) -> bool {
+    let low = exe_name.trim().to_ascii_lowercase();
+    LEARNING_APP_ALLOWLIST.iter().any(|a| *a == low)
+}
+
+pub fn is_browser_app(exe_name: &str) -> bool {
+    let low = exe_name.trim().to_ascii_lowercase();
+    BROWSER_PROCESSES.iter().any(|a| *a == low)
+}
+
+/// What the caller may do about a finding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuardAction {
+    /// Report to the teacher only; never kill, never lock.
+    WarnOnly,
+    /// May terminate the single offending process and (if configured) lock.
+    Block,
+}
+
+#[derive(Debug, Clone)]
+pub struct GuardFinding {
+    pub event: SafetyViolationEvent,
+    pub action: GuardAction,
+    /// Stable key for cooldown / forgiven bookkeeping: rule + normalized title.
+    pub rule_key: String,
+    pub title_key: String,
+}
+
+/// How long a teacher unlock forgives the same rule+title (C7).
+pub const FORGIVEN_DURATION: Duration = Duration::from_secs(600);
+/// Minimum gap between repeated events for the same rule+title (C7 anti-spam).
+pub const VIOLATION_COOLDOWN: Duration = Duration::from_secs(180);
+
+/// "Đã tha" set: rule+title pairs the teacher has implicitly approved by unlocking.
+#[derive(Debug, Default)]
+pub struct ForgivenRules {
+    entries: HashMap<(String, String), Instant>,
+}
+
+impl ForgivenRules {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn forgive(&mut self, rule_key: &str, title_key: &str, now: Instant) {
+        self.prune(now);
+        self.entries
+            .insert((rule_key.to_string(), title_key.to_string()), now);
+    }
+
+    pub fn is_forgiven(&mut self, rule_key: &str, title_key: &str, now: Instant) -> bool {
+        self.prune(now);
+        self.entries
+            .contains_key(&(rule_key.to_string(), title_key.to_string()))
+    }
+
+    fn prune(&mut self, now: Instant) {
+        self.entries
+            .retain(|_, at| now.duration_since(*at) < FORGIVEN_DURATION);
+    }
+}
+
+/// Per rule+title event cooldown so one stuck window cannot spam the teacher.
+#[derive(Debug, Default)]
+pub struct ViolationCooldowns {
+    last: HashMap<(String, String), Instant>,
+}
+
+impl ViolationCooldowns {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// True (and marks) when an event for this rule+title may be emitted now.
+    pub fn check_and_mark(&mut self, rule_key: &str, title_key: &str, now: Instant) -> bool {
+        let key = (rule_key.to_string(), title_key.to_string());
+        if let Some(at) = self.last.get(&key) {
+            if now.duration_since(*at) < VIOLATION_COOLDOWN {
+                return false;
+            }
+        }
+        self.last.insert(key, now);
+        // Bound memory: drop entries far past the cooldown.
+        if self.last.len() > 512 {
+            self.last
+                .retain(|_, at| now.duration_since(*at) < VIOLATION_COOLDOWN);
+        }
+        true
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct ProcessSnapshot {
@@ -27,10 +173,13 @@ pub struct SafeGuardEngine {
 impl Default for SafeGuardEngine {
     fn default() -> Self {
         Self {
+            // C7: ambiguous de-accented phrases removed ("nguoi lon" = người lớn,
+            // "bao luc" = bạo lực, "tu tu" = từ từ/tự tử, "danh nhau" = đánh nhau):
+            // all occur in normal Văn/Sử/HĐTN lesson text. Only specific phrases stay.
             sensitive_keywords: vec![
                 "sex", "xxx", "porn", "pornhub", "xvideos", "xnxx", "hentai", "jav",
-                "18+", "khieu dam", "doi truy", "phim nguoi lon", "nguoi lon",
-                "bao luc", "gore", "chem giet", "tu tu", "danh nhau",
+                "18+", "khieu dam", "doi truy", "phim nguoi lon", "gore", "chem giet",
+                "phim sex", "clip sex", "truyen sex", "anh sex",
             ]
             .into_iter()
             .map(String::from)
@@ -164,7 +313,189 @@ fn contains_whole_phrase(haystack_norm: &str, phrase_norm: &str) -> bool {
 }
 
 impl SafeGuardEngine {
-    /// Inspect a running process + window title; returns a SafetyViolationEvent if blocked.
+    fn finding(
+        &self,
+        category: ViolationCategory,
+        matched_rule: String,
+        detail: String,
+        action: GuardAction,
+        proc_info: &ProcessSnapshot,
+        machine_id: &str,
+        student_name: &str,
+        timestamp_iso: &str,
+    ) -> GuardFinding {
+        let title_key = normalize_vn(proc_info.window_title.trim());
+        GuardFinding {
+            event: SafetyViolationEvent {
+                timestamp_iso: timestamp_iso.to_string(),
+                machine_id: machine_id.to_string(),
+                student_name: student_name.to_string(),
+                category,
+                matched_rule: matched_rule.clone(),
+                detail,
+                // Filled in truthfully by the caller after it acts.
+                auto_locked: false,
+                process_terminated: false,
+            },
+            action,
+            rule_key: matched_rule.to_ascii_lowercase(),
+            title_key,
+        }
+    }
+
+    /// Inspect a running process. `is_foreground` gates every title/keyword rule
+    /// (C7): background windows and tabs are never judged by their titles. Known
+    /// game/emulator executables are recognised by name regardless of focus.
+    /// Learning applications are always [`GuardAction::WarnOnly`].
+    pub fn inspect_process_classified(
+        &self,
+        proc_info: &ProcessSnapshot,
+        is_foreground: bool,
+        machine_id: &str,
+        student_name: &str,
+        timestamp_iso: &str,
+    ) -> Option<GuardFinding> {
+        let exe_low = proc_info.exe_name.trim().to_ascii_lowercase();
+        let learning = is_learning_app(&exe_low);
+        let browser = is_browser_app(&exe_low);
+        let cmd_norm = normalize_vn(&proc_info.command_line);
+        let title_norm = normalize_vn(&proc_info.window_title);
+        let combined = format!("{title_norm} {cmd_norm}");
+
+        // 1. Emulator / blocked-game executables by name (never learning apps).
+        if !learning && self.emulator_processes.iter().any(|e| e == &exe_low) {
+            return Some(self.finding(
+                ViolationCategory::GameEmulator,
+                exe_low.clone(),
+                format!(
+                    "Phát hiện ứng dụng giả lập '{}' (PID {})",
+                    proc_info.exe_name, proc_info.pid
+                ),
+                GuardAction::Block,
+                proc_info,
+                machine_id,
+                student_name,
+                timestamp_iso,
+            ));
+        }
+        if !learning && self.game_processes.iter().any(|g| g == &exe_low) {
+            return Some(self.finding(
+                ViolationCategory::BlockedGame,
+                exe_low.clone(),
+                format!(
+                    "Phát hiện trò chơi bị cấm '{}' (PID {})",
+                    proc_info.exe_name, proc_info.pid
+                ),
+                GuardAction::Block,
+                proc_info,
+                machine_id,
+                student_name,
+                timestamp_iso,
+            ));
+        }
+
+        // 2. Minecraft via Java launcher (command line is not lesson content;
+        //    title part only counts in the foreground).
+        if exe_low == "javaw.exe" || exe_low == "java.exe" {
+            for marker in ["minecraft", "tlauncher", "sklauncher", "mojang", "forge"] {
+                if cmd_norm.contains(marker) || (is_foreground && title_norm.contains(marker)) {
+                    return Some(self.finding(
+                        ViolationCategory::BlockedGame,
+                        format!("{exe_low}+{marker}"),
+                        format!(
+                            "Phát hiện Minecraft chạy qua Java ('{}' — tiêu đề: '{}')",
+                            proc_info.exe_name, proc_info.window_title
+                        ),
+                        GuardAction::Block,
+                        proc_info,
+                        machine_id,
+                        student_name,
+                        timestamp_iso,
+                    ));
+                }
+            }
+        }
+
+        // Everything below judges window titles: foreground only (C7).
+        if !is_foreground {
+            return None;
+        }
+        let _ = combined;
+
+        // 3. Sensitive keywords in the foreground title. Learning apps warn only.
+        for kw in &self.sensitive_keywords {
+            let kw_norm = normalize_vn(kw);
+            if contains_whole_phrase(&title_norm, &kw_norm) {
+                return Some(self.finding(
+                    ViolationCategory::SensitiveAdultOrViolence,
+                    kw.clone(),
+                    format!(
+                        "Phát hiện từ khóa nhạy cảm '{}' trên cửa sổ '{}' ({}){}",
+                        kw,
+                        proc_info.window_title,
+                        proc_info.exe_name,
+                        if learning {
+                            " — ứng dụng học tập, chỉ cảnh báo"
+                        } else {
+                            ""
+                        }
+                    ),
+                    if learning {
+                        GuardAction::WarnOnly
+                    } else {
+                        GuardAction::Block
+                    },
+                    proc_info,
+                    machine_id,
+                    student_name,
+                    timestamp_iso,
+                ));
+            }
+        }
+
+        // 4. Game/emulator title markers (renamed executables, web versions).
+        //    Learning apps and browsers warn only; an unknown foreground program
+        //    presenting itself as a blocked game is blocked.
+        for marker in &self.game_title_markers {
+            if contains_whole_phrase(&title_norm, marker) {
+                let category = if ["bluestacks", "ldplayer", "noxplayer", "gameloop"]
+                    .contains(&marker.as_str())
+                {
+                    ViolationCategory::GameEmulator
+                } else {
+                    ViolationCategory::BlockedGame
+                };
+                return Some(self.finding(
+                    category,
+                    marker.clone(),
+                    format!(
+                        "Phát hiện cửa sổ bị cấm '{}' (tiến trình: {}){}",
+                        proc_info.window_title,
+                        proc_info.exe_name,
+                        if learning || browser {
+                            " — chỉ cảnh báo, không đóng ứng dụng"
+                        } else {
+                            ""
+                        }
+                    ),
+                    if learning || browser {
+                        GuardAction::WarnOnly
+                    } else {
+                        GuardAction::Block
+                    },
+                    proc_info,
+                    machine_id,
+                    student_name,
+                    timestamp_iso,
+                ));
+            }
+        }
+
+        None
+    }
+
+    /// Backwards-compatible wrapper (foreground assumed). Prefer
+    /// [`Self::inspect_process_classified`] so WarnOnly findings are not acted on.
     pub fn inspect_process(
         &self,
         proc_info: &ProcessSnapshot,
@@ -172,105 +503,8 @@ impl SafeGuardEngine {
         student_name: &str,
         timestamp_iso: &str,
     ) -> Option<SafetyViolationEvent> {
-        let exe_low = proc_info.exe_name.trim().to_ascii_lowercase();
-        let cmd_norm = normalize_vn(&proc_info.command_line);
-        let title_norm = normalize_vn(&proc_info.window_title);
-        let combined = format!("{title_norm} {cmd_norm}");
-
-        // 1. Emulator detection
-        if self.emulator_processes.iter().any(|e| e == &exe_low) {
-            return Some(SafetyViolationEvent {
-                timestamp_iso: timestamp_iso.to_string(),
-                machine_id: machine_id.to_string(),
-                student_name: student_name.to_string(),
-                category: ViolationCategory::GameEmulator,
-                matched_rule: exe_low,
-                detail: format!("Phát hiện ứng dụng giả lập '{}' (PID {})", proc_info.exe_name, proc_info.pid),
-                auto_locked: true,
-                process_terminated: true,
-            });
-        }
-
-        // 2. Direct blocked games (Roblox, Garena, Mini World, Minecraft)
-        if self.game_processes.iter().any(|g| g == &exe_low) {
-            return Some(SafetyViolationEvent {
-                timestamp_iso: timestamp_iso.to_string(),
-                machine_id: machine_id.to_string(),
-                student_name: student_name.to_string(),
-                category: ViolationCategory::BlockedGame,
-                matched_rule: exe_low,
-                detail: format!("Phát hiện trò chơi bị cấm '{}' (PID {})", proc_info.exe_name, proc_info.pid),
-                auto_locked: true,
-                process_terminated: true,
-            });
-        }
-
-        // 3. Smart Minecraft / Java launcher check (does NOT block normal Java coding lessons)
-        if exe_low == "javaw.exe" || exe_low == "java.exe" {
-            for marker in ["minecraft", "tlauncher", "sklauncher", "mojang", "forge"] {
-                if combined.contains(marker) {
-                    return Some(SafetyViolationEvent {
-                        timestamp_iso: timestamp_iso.to_string(),
-                        machine_id: machine_id.to_string(),
-                        student_name: student_name.to_string(),
-                        category: ViolationCategory::BlockedGame,
-                        matched_rule: format!("{exe_low}+{marker}"),
-                        detail: format!(
-                            "Phát hiện Minecraft chạy qua Java ('{}' — tiêu đề: '{}')",
-                            proc_info.exe_name, proc_info.window_title
-                        ),
-                        auto_locked: true,
-                        process_terminated: true,
-                    });
-                }
-            }
-        }
-
-        // 4. Sensitive / Adult / Violence keyword check on window title or browser URL
-        for kw in &self.sensitive_keywords {
-            let kw_norm = normalize_vn(kw);
-            if contains_whole_phrase(&title_norm, &kw_norm) {
-                return Some(SafetyViolationEvent {
-                    timestamp_iso: timestamp_iso.to_string(),
-                    machine_id: machine_id.to_string(),
-                    student_name: student_name.to_string(),
-                    category: ViolationCategory::SensitiveAdultOrViolence,
-                    matched_rule: kw.clone(),
-                    detail: format!(
-                        "Phát hiện từ khóa nhạy cảm '{}' trên cửa sổ '{}' ({})",
-                        kw, proc_info.window_title, proc_info.exe_name
-                    ),
-                    auto_locked: true,
-                    process_terminated: true,
-                });
-            }
-        }
-
-        // 5. Blocked games/emulators disguised by renamed executable (check window title)
-        for marker in &self.game_title_markers {
-            if contains_whole_phrase(&title_norm, marker) {
-                let category = if ["bluestacks", "ldplayer", "noxplayer", "gameloop"].contains(&marker.as_str()) {
-                    ViolationCategory::GameEmulator
-                } else {
-                    ViolationCategory::BlockedGame
-                };
-                return Some(SafetyViolationEvent {
-                    timestamp_iso: timestamp_iso.to_string(),
-                    machine_id: machine_id.to_string(),
-                    student_name: student_name.to_string(),
-                    category,
-                    matched_rule: marker.clone(),
-                    detail: format!(
-                        "Phát hiện cửa sổ bị cấm '{}' (tiến trình: {})",
-                        proc_info.window_title, proc_info.exe_name
-                    ),
-                    auto_locked: true,
-                    process_terminated: true,
-                });
-            }
-        }
-
-        None
+        self.inspect_process_classified(proc_info, true, machine_id, student_name, timestamp_iso)
+            .map(|f| f.event)
     }
 
     /// Inspect a URL or search query read via browser UI Automation / proxy.
@@ -282,6 +516,9 @@ impl SafeGuardEngine {
         student_name: &str,
         timestamp_iso: &str,
     ) -> Option<SafetyViolationEvent> {
+        if is_learning_app(browser_exe) {
+            return None;
+        }
         let norm = normalize_vn(url_or_title);
         for kw in &self.sensitive_keywords {
             let kw_norm = normalize_vn(kw);
@@ -293,8 +530,8 @@ impl SafeGuardEngine {
                     category: ViolationCategory::SensitiveAdultOrViolence,
                     matched_rule: kw.clone(),
                     detail: format!("URL/Tìm kiếm chứa từ khóa bị cấm '{kw}' trên {browser_exe}"),
-                    auto_locked: true,
-                    process_terminated: true,
+                    auto_locked: false,
+                    process_terminated: false,
                 });
             }
         }
@@ -314,8 +551,8 @@ impl SafeGuardEngine {
                     category: cat,
                     matched_rule: dom.clone(),
                     detail: format!("Truy cập tên miền bị cấm '{dom}' trên {browser_exe}"),
-                    auto_locked: true,
-                    process_terminated: true,
+                    auto_locked: false,
+                    process_terminated: false,
                 });
             }
         }
@@ -402,5 +639,91 @@ mod tests {
             "2026-12-24T08:41:00Z",
         );
         assert!(ok.is_none());
+    }
+
+    fn snap(exe: &str, title: &str) -> ProcessSnapshot {
+        ProcessSnapshot {
+            pid: 777,
+            exe_name: exe.to_string(),
+            command_line: String::new(),
+            window_title: title.to_string(),
+        }
+    }
+
+    #[test]
+    fn learning_apps_are_warn_only_never_blocked() {
+        let engine = SafeGuardEngine::default();
+        // Lesson file named after a game, opened in Word / PowerPoint / Scratch / VS Code.
+        for exe in ["WINWORD.EXE", "POWERPNT.EXE", "EXCEL.EXE", "Scratch 3.exe", "Code.exe", "devenv.exe", "explorer.exe", "notepad.exe"] {
+            let f = engine
+                .inspect_process_classified(&snap(exe, "Thuyết trình về Roblox và Minecraft"), true, "M", "HS", "t")
+                .unwrap_or_else(|| panic!("expected warn finding for {exe}"));
+            assert_eq!(f.action, GuardAction::WarnOnly, "{exe} must never be killed/locked");
+        }
+        // Sensitive keyword inside a learning app is also warn-only.
+        let f = engine
+            .inspect_process_classified(&snap("WINWORD.EXE", "Bài văn: phim sex trong văn học"), true, "M", "HS", "t")
+            .unwrap();
+        assert_eq!(f.action, GuardAction::WarnOnly);
+    }
+
+    #[test]
+    fn ambiguous_lesson_phrases_no_longer_trigger() {
+        let engine = SafeGuardEngine::default();
+        for title in [
+            "Người lớn và trẻ em - HĐTN 7",
+            "Bạo lực học đường - bài thuyết trình",
+            "Đọc từ từ, rõ ràng - Ngữ văn 7",
+            "Hai đội đánh nhau trong truyện lịch sử",
+            "Tự tử và phòng chống - chuyên đề tâm lý",
+        ] {
+            assert!(
+                engine
+                    .inspect_process_classified(&snap("chrome.exe", title), true, "M", "HS", "t")
+                    .is_none(),
+                "lesson title must not trigger: {title}"
+            );
+        }
+        // Specific phrases still trigger in a foreground browser.
+        let f = engine
+            .inspect_process_classified(&snap("chrome.exe", "phim người lớn hay nhất"), true, "M", "HS", "t")
+            .unwrap();
+        assert_eq!(f.action, GuardAction::Block);
+    }
+
+    #[test]
+    fn background_titles_are_not_judged_but_game_exes_are() {
+        let engine = SafeGuardEngine::default();
+        // Background browser tab / Word doc with a banned title: no finding.
+        assert!(engine
+            .inspect_process_classified(&snap("chrome.exe", "Roblox - phim sex"), false, "M", "HS", "t")
+            .is_none());
+        // Background known game executable: still blocked by name.
+        let f = engine
+            .inspect_process_classified(&snap("RobloxPlayerBeta.exe", ""), false, "M", "HS", "t")
+            .unwrap();
+        assert_eq!(f.action, GuardAction::Block);
+        // Foreground browser on a game site: warn only (no tab massacre).
+        let f = engine
+            .inspect_process_classified(&snap("browser.exe", "Roblox"), true, "M", "HS", "t")
+            .unwrap();
+        assert_eq!(f.action, GuardAction::WarnOnly);
+    }
+
+    #[test]
+    fn forgiven_rules_and_cooldown() {
+        let t0 = Instant::now();
+        let mut forgiven = ForgivenRules::new();
+        assert!(!forgiven.is_forgiven("roblox", "roblox", t0));
+        forgiven.forgive("roblox", "roblox", t0);
+        assert!(forgiven.is_forgiven("roblox", "roblox", t0 + Duration::from_secs(599)));
+        assert!(!forgiven.is_forgiven("roblox", "roblox", t0 + FORGIVEN_DURATION));
+        assert!(!forgiven.is_forgiven("minecraft", "roblox", t0));
+
+        let mut cd = ViolationCooldowns::new();
+        assert!(cd.check_and_mark("sex", "phim sex", t0));
+        assert!(!cd.check_and_mark("sex", "phim sex", t0 + Duration::from_secs(60)));
+        assert!(cd.check_and_mark("sex", "phim sex", t0 + VIOLATION_COOLDOWN));
+        assert!(cd.check_and_mark("sex", "tieu de khac", t0));
     }
 }
