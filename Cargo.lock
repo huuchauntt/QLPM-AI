@@ -4,25 +4,25 @@ version = 4
 
 [[package]]
 name = "qlpm-agent"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "qlpm-common",
 ]
 
 [[package]]
 name = "qlpm-common"
-version = "1.1.0"
+version = "1.1.1"
 
 [[package]]
 name = "qlpm-installer"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "qlpm-common",
 ]
 
 [[package]]
 name = "qlpm-teacher"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "qlpm-common",
 ]
