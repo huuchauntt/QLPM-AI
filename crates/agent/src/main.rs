@@ -130,6 +130,7 @@ fn run_watchdog(args: &[String]) {
     };
 
     let mut tamper_count: u32 = 0;
+    let mut restart_delay_secs: u64 = 1;
     loop {
         let mut child_cmd = Command::new(&exe_path);
         child_cmd
@@ -146,11 +147,21 @@ fn run_watchdog(args: &[String]) {
             child_cmd.creation_flags(CREATE_NO_WINDOW);
         }
 
+        let started = Instant::now();
         match child_cmd.status() {
             Ok(status) if status.success() => break,
-            Ok(_) | Err(_) => {
+            Ok(status) => {
                 tamper_count = tamper_count.saturating_add(1);
-                thread::sleep(Duration::from_secs(1));
+                agent_log(&cfg_path, &format!("Worker MayTram thoát với mã {:?}; watchdog khởi động lại sau {restart_delay_secs} giây.", status.code()));
+                if started.elapsed() >= Duration::from_secs(60) { restart_delay_secs = 1; }
+                thread::sleep(Duration::from_secs(restart_delay_secs));
+                restart_delay_secs = (restart_delay_secs * 2).min(30);
+            }
+            Err(e) => {
+                tamper_count = tamper_count.saturating_add(1);
+                agent_log(&cfg_path, &format!("Watchdog không khởi chạy được worker: {e}; thử lại sau {restart_delay_secs} giây."));
+                thread::sleep(Duration::from_secs(restart_delay_secs));
+                restart_delay_secs = (restart_delay_secs * 2).min(30);
             }
         }
     }
@@ -187,7 +198,9 @@ fn run_worker(args: &[String]) {
             // us in a tight loop; the teacher must fix the installation.
             agent_log(&cfg_path, &format!("Cấu hình không hợp lệ, dừng agent: {err}"));
             write_status(&cfg_path, "config_error", &win_os::detect_machine_id(), "", &err);
-            return;
+            // Non-zero so the task/watchdog do not record a false success;
+            // watchdog backs off instead of respawning every second.
+            std::process::exit(78);
         }
     };
 

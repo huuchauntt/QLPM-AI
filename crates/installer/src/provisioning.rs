@@ -251,7 +251,6 @@ pub fn scheduled_task_xml(exe_path: &Path, config_path: &Path) -> String {
   <Principals>
     <Principal id="Author">
       <GroupId>S-1-5-32-545</GroupId>
-      <LogonType>InteractiveToken</LogonType>
       <RunLevel>HighestAvailable</RunLevel>
     </Principal>
   </Principals>
@@ -283,6 +282,13 @@ pub fn scheduled_task_xml(exe_path: &Path, config_path: &Path) -> String {
 </Task>
 "#
     )
+}
+
+pub fn task_xml_is_group_principal(xml: &str) -> bool {
+    xml.contains("S-1-5-32-545")
+        && !xml.contains("InteractiveToken")
+        && xml.contains("LogonTrigger")
+        && xml.contains("--watchdog --config")
 }
 
 fn setup_commands(spec: &StudentInstallSpec, plan_paths: &PlanPaths) -> Vec<OsCommand> {
@@ -353,7 +359,7 @@ fn setup_commands(spec: &StudentInstallSpec, plan_paths: &PlanPaths) -> Vec<OsCo
             &[&format!("{dir}\\logs"), "/inheritance:r",
               "/grant:r", "SYSTEM:(OI)(CI)F",
               "/grant:r", "Administrators:(OI)(CI)F",
-              "/grant:r", "Users:(OI)(CI)M"], false),
+              "/grant:r", "Users:(OI)(CI)M"], true),
         OsCommand::new("ACL file sao lưu trạng thái hệ thống", "icacls.exe",
             &[&backup, "/inheritance:r",
               "/grant:r", "SYSTEM:F",
@@ -1254,8 +1260,14 @@ pub fn execute_setup_plan(
 
             if failure.is_none() {
                 // Post-conditions: task registered, UDP rule present.
-                if run_capture("schtasks.exe", &["/Query", "/TN", TASK_NAME]).is_none() {
+                let task_xml_out = run_capture("schtasks.exe", &["/Query", "/TN", TASK_NAME, "/XML"]);
+                if task_xml_out.is_none() {
                     failure = Some("Scheduled Task không tồn tại sau khi đăng ký.".to_string());
+                } else if !task_xml_out.as_deref().map(task_xml_is_group_principal).unwrap_or(false) {
+                    // GroupId + InteractiveToken registers successfully but
+                    // never runs (Microsoft TASK_LOGON_GROUP trap); read the
+                    // registered definition back instead of assuming.
+                    failure = Some("Scheduled Task đăng ký sai principal/LogonType (phải là BUILTIN\\Users group, không InteractiveToken); agent sẽ không tự chạy khi học sinh đăng nhập.".to_string());
                 } else if run_capture(
                     "netsh.exe",
                     &["advfirewall", "firewall", "show", "rule", "name=QLPM_Allow_LAN_UDP"],
@@ -1556,7 +1568,7 @@ mod tests {
                                      Path::new(r"C:\ProgramData\QLPM-AI\agent_config.conf"));
         assert!(xml.contains("S-1-5-32-545"));
         assert!(xml.contains("HighestAvailable"));
-        assert!(xml.contains("InteractiveToken"), "agent must run in the interactive student session");
+        assert!(!xml.contains("InteractiveToken"), "GroupId + InteractiveToken registers but never runs (Microsoft TASK_LOGON_GROUP trap)");
         assert!(xml.contains("IgnoreNew"));
         assert!(xml.contains("LogonTrigger"));
         assert!(xml.contains("--watchdog --config"));
