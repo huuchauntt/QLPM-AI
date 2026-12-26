@@ -204,7 +204,18 @@ pub fn collect_student_files(source_dir: &Path, max_bytes: u64) -> Result<Collec
     })
 }
 
+fn sanitize_power_reason(reason: &str) -> String {
+    reason
+        .chars()
+        .filter(|c| !c.is_control() && *c != '"')
+        .take(200)
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
 /// Build the exact Windows command line for Remote Power (Shutdown / Restart / Cancel).
+/// Executed as an argv array (never through a shell); the reason is sanitized anyway.
 pub fn build_power_command(action: &PowerAction) -> Vec<String> {
     match action {
         PowerAction::Shutdown { delay_secs, reason } => vec![
@@ -214,7 +225,7 @@ pub fn build_power_command(action: &PowerAction) -> Vec<String> {
             "/t".to_string(),
             delay_secs.to_string(),
             "/c".to_string(),
-            reason.clone(),
+            sanitize_power_reason(reason),
         ],
         PowerAction::Restart { delay_secs, reason } => vec![
             "shutdown.exe".to_string(),
@@ -223,7 +234,7 @@ pub fn build_power_command(action: &PowerAction) -> Vec<String> {
             "/t".to_string(),
             delay_secs.to_string(),
             "/c".to_string(),
-            reason.clone(),
+            sanitize_power_reason(reason),
         ],
         PowerAction::CancelPending => vec!["shutdown.exe".to_string(), "/a".to_string()],
     }
@@ -256,7 +267,77 @@ pub const PROTECTED_SYSTEM_PROCESSES: &[&str] = &[
     "unikeynt.exe",
     "evkey64.exe",
     "evkey32.exe",
+    "idle",
+    "fontdrvhost.exe",
+    "dllhost.exe",
+    "lsaiso.exe",
+    "secure system",
+    "memory compression",
+    "systemsettings.exe",
+    "textinputhost.exe",
+    "applicationframehost.exe",
+    "searchindexer.exe",
+    "wmiprvse.exe",
+    "msmpeng.exe",
+    "securityhealthservice.exe",
+    "nissrv.exe",
+    "sppsvc.exe",
+    "trustedinstaller.exe",
+    "tiworker.exe",
+    "vssvc.exe",
+    "wudfhost.exe",
+    "dashost.exe",
+    "smartscreen.exe",
+    "consent.exe",
+    "logonui.exe",
+    "csrss.exe",
 ];
+
+pub fn is_protected_process(process_name: &str) -> bool {
+    let low = process_name.trim().to_ascii_lowercase();
+    PROTECTED_SYSTEM_PROCESSES.iter().any(|p| *p == low)
+}
+
+/// Validate a process image name for CloseApp / kill-by-image (C8): a plain
+/// `name.exe` file name only — no paths, no wildcards (taskkill /IM honours
+/// `*`/`?`), no quotes/control characters, and never a protected process or
+/// MayTram itself. Returns the trimmed name.
+pub fn validate_process_image_name(process_name: &str) -> Result<String, String> {
+    let name = process_name.trim();
+    if name.is_empty() {
+        return Err("Tên tiến trình cần đóng không được để trống.".to_string());
+    }
+    if name.len() > 128 {
+        return Err("Tên tiến trình quá dài.".to_string());
+    }
+    if name.contains(['/', '\\', '*', '?', '"', '<', '>', '|', ':', ';', '&', '%'])
+        || name.chars().any(|c| c.is_control())
+    {
+        return Err(format!(
+            "Tên tiến trình không hợp lệ (chỉ chấp nhận tên file .exe thuần, không đường dẫn/ký tự đại diện): '{process_name}'"
+        ));
+    }
+    let low = name.to_ascii_lowercase();
+    if !low.ends_with(".exe") || low.len() <= 4 {
+        return Err(format!(
+            "Tên tiến trình phải là tên file .exe: '{process_name}'"
+        ));
+    }
+    let stem = &low[..low.len() - 4];
+    if stem.trim().is_empty()
+        || !stem
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '.' | '_' | '-' | '+' | '(' | ')'))
+    {
+        return Err(format!("Tên tiến trình không hợp lệ: '{process_name}'"));
+    }
+    if is_protected_process(name) {
+        return Err(format!(
+            "Từ chối đóng tiến trình hệ thống/được bảo vệ: '{name}'"
+        ));
+    }
+    Ok(name.to_string())
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CloseAllAppsPlan {
@@ -265,16 +346,18 @@ pub struct CloseAllAppsPlan {
     pub commands: Vec<Vec<String>>,
 }
 
-/// Build the exact Windows command line for closing one app remotely.
-pub fn build_close_app_command(process_name: &str, force: bool) -> Vec<String> {
+/// Build the exact Windows argv for closing one app remotely (C8).
+/// Validates the image name and never kills the process tree (`/T` removed):
+/// only the named application itself is terminated.
+pub fn build_close_app_command(process_name: &str, force: bool) -> Result<Vec<String>, String> {
+    let name = validate_process_image_name(process_name)?;
     let mut args = vec!["taskkill.exe".to_string()];
     if force {
         args.push("/F".to_string());
     }
-    args.push("/T".to_string());
     args.push("/IM".to_string());
-    args.push(process_name.to_string());
-    args
+    args.push(name);
+    Ok(args)
 }
 
 /// Plan closing ALL student-opened applications on a workstation while strictly protecting
@@ -310,10 +393,17 @@ pub fn plan_close_all_student_apps(
         }
     }
 
-    let commands = to_close
-        .iter()
-        .map(|p| build_close_app_command(p, force))
-        .collect();
+    // Every command is validated; anything invalid or protected is dropped
+    // from the close list instead of reaching taskkill.
+    let mut validated_close = Vec::new();
+    let mut commands = Vec::new();
+    for p in to_close {
+        if let Ok(cmd) = build_close_app_command(&p, force) {
+            validated_close.push(p);
+            commands.push(cmd);
+        }
+    }
+    let to_close = validated_close;
 
     CloseAllAppsPlan {
         processes_to_close: to_close,
@@ -322,51 +412,360 @@ pub fn plan_close_all_student_apps(
     }
 }
 
-/// Resolve friendly classroom app names (Word, Excel, PowerPoint, Paint, Scratch, Python...) to executables.
+/// One allowlisted teaching application (C8): friendly aliases, the real exe
+/// name, and candidate absolute install paths (`%VAR%` expanded at resolve time).
+pub struct TeachingApp {
+    pub aliases: &'static [&'static str],
+    pub exe_name: &'static str,
+    pub candidate_paths: &'static [&'static str],
+}
+
+
+/// LaunchApp allowlist: only these teaching applications may be started remotely.
+/// Anything else (URLs, .bat/.ps1/.msi, UNC paths, protocol handlers, arbitrary
+/// executables) is refused — there is no shell (`cmd /C start`) anywhere (C8).
+pub const TEACHING_APPS: &[TeachingApp] = &[
+    TeachingApp {
+        aliases: &["word", "winword", "microsoft word"],
+        exe_name: "WINWORD.EXE",
+        candidate_paths: &[
+            concat!(r"%ProgramFiles%\Microsoft Office\root\Office16\", "WINWORD.EXE"),
+            concat!(r"%ProgramFiles(x86)%\Microsoft Office\root\Office16\", "WINWORD.EXE"),
+            concat!(r"%ProgramFiles%\Microsoft Office\Office15\", "WINWORD.EXE"),
+            concat!(r"%ProgramFiles(x86)%\Microsoft Office\Office15\", "WINWORD.EXE"),
+        ],
+    },
+    TeachingApp {
+        aliases: &["excel", "microsoft excel"],
+        exe_name: "EXCEL.EXE",
+        candidate_paths: &[
+            concat!(r"%ProgramFiles%\Microsoft Office\root\Office16\", "EXCEL.EXE"),
+            concat!(r"%ProgramFiles(x86)%\Microsoft Office\root\Office16\", "EXCEL.EXE"),
+            concat!(r"%ProgramFiles%\Microsoft Office\Office15\", "EXCEL.EXE"),
+            concat!(r"%ProgramFiles(x86)%\Microsoft Office\Office15\", "EXCEL.EXE"),
+        ],
+    },
+    TeachingApp {
+        aliases: &["powerpoint", "ppt", "powerpnt", "microsoft powerpoint"],
+        exe_name: "POWERPNT.EXE",
+        candidate_paths: &[
+            concat!(r"%ProgramFiles%\Microsoft Office\root\Office16\", "POWERPNT.EXE"),
+            concat!(r"%ProgramFiles(x86)%\Microsoft Office\root\Office16\", "POWERPNT.EXE"),
+            concat!(r"%ProgramFiles%\Microsoft Office\Office15\", "POWERPNT.EXE"),
+            concat!(r"%ProgramFiles(x86)%\Microsoft Office\Office15\", "POWERPNT.EXE"),
+        ],
+    },
+    TeachingApp {
+        aliases: &["onenote", "microsoft onenote"],
+        exe_name: "ONENOTE.EXE",
+        candidate_paths: &[
+            concat!(r"%ProgramFiles%\Microsoft Office\root\Office16\", "ONENOTE.EXE"),
+            concat!(r"%ProgramFiles(x86)%\Microsoft Office\root\Office16\", "ONENOTE.EXE"),
+        ],
+    },
+    TeachingApp {
+        aliases: &["paint", "mspaint"],
+        exe_name: "mspaint.exe",
+        candidate_paths: &[r"%SystemRoot%\System32\mspaint.exe"],
+    },
+    TeachingApp {
+        aliases: &["notepad"],
+        exe_name: "notepad.exe",
+        candidate_paths: &[r"%SystemRoot%\System32\notepad.exe"],
+    },
+    TeachingApp {
+        aliases: &["calc", "calculator"],
+        exe_name: "calc.exe",
+        candidate_paths: &[r"%SystemRoot%\System32\calc.exe"],
+    },
+    TeachingApp {
+        aliases: &["explorer", "file explorer"],
+        exe_name: "explorer.exe",
+        candidate_paths: &[r"%SystemRoot%\explorer.exe"],
+    },
+    TeachingApp {
+        aliases: &["scratch", "scratch3", "scratch 3"],
+        exe_name: "Scratch 3.exe",
+        candidate_paths: &[
+            r"%ProgramFiles%\Scratch 3\Scratch 3.exe",
+            r"%LOCALAPPDATA%\Programs\Scratch 3\Scratch 3.exe",
+            r"%LOCALAPPDATA%\Programs\scratch-desktop\Scratch 3.exe",
+        ],
+    },
+    TeachingApp {
+        aliases: &["python", "idle", "pythonw"],
+        exe_name: "pythonw.exe",
+        candidate_paths: &[
+            r"%LOCALAPPDATA%\Programs\Python\Python314\pythonw.exe",
+            r"%LOCALAPPDATA%\Programs\Python\Python313\pythonw.exe",
+            r"%LOCALAPPDATA%\Programs\Python\Python312\pythonw.exe",
+            r"%LOCALAPPDATA%\Programs\Python\Python311\pythonw.exe",
+            r"%LOCALAPPDATA%\Programs\Python\Python310\pythonw.exe",
+            r"%ProgramFiles%\Python312\pythonw.exe",
+            r"%ProgramFiles%\Python311\pythonw.exe",
+        ],
+    },
+    TeachingApp {
+        aliases: &["vscode", "vs code", "code"],
+        exe_name: "Code.exe",
+        candidate_paths: &[
+            r"%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe",
+            r"%ProgramFiles%\Microsoft VS Code\Code.exe",
+        ],
+    },
+    TeachingApp {
+        aliases: &["visual studio", "devenv"],
+        exe_name: "devenv.exe",
+        candidate_paths: &[
+            r"%ProgramFiles%\Microsoft Visual Studio\2022\Community\Common7\IDE\devenv.exe",
+            r"%ProgramFiles%\Microsoft Visual Studio\2022\Professional\Common7\IDE\devenv.exe",
+            r"%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\Common7\IDE\devenv.exe",
+            r"%ProgramFiles(x86)%\Microsoft Visual Studio\2019\Community\Common7\IDE\devenv.exe",
+        ],
+    },
+    TeachingApp {
+        aliases: &["chrome", "google chrome"],
+        exe_name: "chrome.exe",
+        candidate_paths: &[
+            r"%ProgramFiles%\Google\Chrome\Application\chrome.exe",
+            r"%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe",
+            r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe",
+        ],
+    },
+    TeachingApp {
+        aliases: &["edge", "msedge", "microsoft edge"],
+        exe_name: "msedge.exe",
+        candidate_paths: &[
+            r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe",
+            r"%ProgramFiles%\Microsoft\Edge\Application\msedge.exe",
+        ],
+    },
+    TeachingApp {
+        aliases: &["coccoc", "coc coc"],
+        exe_name: "browser.exe",
+        candidate_paths: &[
+            r"%LOCALAPPDATA%\CocCoc\Browser\Application\browser.exe",
+            r"%ProgramFiles%\CocCoc\Browser\Application\browser.exe",
+            r"%ProgramFiles(x86)%\CocCoc\Browser\Application\browser.exe",
+        ],
+    },
+    TeachingApp {
+        aliases: &["firefox"],
+        exe_name: "firefox.exe",
+        candidate_paths: &[
+            r"%ProgramFiles%\Mozilla Firefox\firefox.exe",
+            r"%ProgramFiles(x86)%\Mozilla Firefox\firefox.exe",
+        ],
+    },
+    TeachingApp {
+        aliases: &["libreoffice", "soffice", "writer"],
+        exe_name: "soffice.exe",
+        candidate_paths: &[
+            r"%ProgramFiles%\LibreOffice\program\soffice.exe",
+            r"%ProgramFiles(x86)%\LibreOffice\program\soffice.exe",
+        ],
+    },
+    TeachingApp {
+        aliases: &["geogebra"],
+        exe_name: "GeoGebra.exe",
+        candidate_paths: &[
+            r"%ProgramFiles%\GeoGebra\GeoGebra.exe",
+            r"%LOCALAPPDATA%\Programs\GeoGebra\GeoGebra.exe",
+        ],
+    },
+];
+
+fn find_teaching_app(program: &str) -> Option<&'static TeachingApp> {
+    let low = program.trim().to_ascii_lowercase();
+    TEACHING_APPS.iter().find(|app| {
+        app.exe_name.eq_ignore_ascii_case(&low)
+            || app.aliases.iter().any(|a| *a == low)
+    })
+}
+
+/// Resolve friendly classroom app names to the allowlisted exe name.
+/// Unknown names are returned unchanged (callers that execute must use
+/// [`validate_launch_request`], which refuses anything not allowlisted).
 pub fn resolve_teaching_app_alias(program: &str) -> String {
-    match program.trim().to_ascii_lowercase().as_str() {
-        "word" | "winword" => "winword.exe".to_string(),
-        "excel" => "excel.exe".to_string(),
-        "powerpoint" | "ppt" => "powerpnt.exe".to_string(),
-        "paint" => "mspaint.exe".to_string(),
-        "notepad" => "notepad.exe".to_string(),
-        "calc" | "calculator" => "calc.exe".to_string(),
-        "scratch" | "scratch3" => "Scratch 3.exe".to_string(),
-        "python" | "idle" => "pythonw.exe".to_string(),
-        "chrome" => "chrome.exe".to_string(),
-        "edge" => "msedge.exe".to_string(),
-        other => {
-            let _ = other;
-            program.trim().to_string()
-        }
+    match find_teaching_app(program) {
+        Some(app) => app.exe_name.to_string(),
+        None => program.trim().to_string(),
     }
 }
 
-/// Build the Windows command line to launch 1 chosen application across student workstations.
+/// A validated remote-launch request: allowlisted app + filtered arguments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchSpec {
+    pub exe_name: String,
+    /// Absolute path supplied by the teacher (already checked to name an
+    /// allowlisted exe); existence is verified again at execution time.
+    pub explicit_path: Option<PathBuf>,
+    pub args: Vec<String>,
+    pub maximize: bool,
+}
+
+fn validate_launch_arg(arg: &str) -> Result<String, String> {
+    let a = arg.trim();
+    if a.is_empty() {
+        return Err("Tham số mở ứng dụng không được để trống.".to_string());
+    }
+    if a.len() > 512 {
+        return Err("Tham số mở ứng dụng quá dài.".to_string());
+    }
+    // No shell is involved, but reject anything that could smuggle a second
+    // command, a URL/protocol handler, a UNC path or an environment expansion.
+    if a.chars().any(|c| c.is_control())
+        || a.contains(['&', '|', ';', '<', '>', '^', '`', '"', '%', '\n', '\r'])
+        || a.contains("://")
+        || a.starts_with("\\\\")
+    {
+        return Err(format!("Tham số mở ứng dụng chứa ký tự không an toàn: '{arg}'"));
+    }
+    Ok(a.to_string())
+}
+
+/// Validate a LaunchApp request against the teaching-app allowlist (C8).
+/// Accepts: a known alias, a known exe name, or an absolute local path whose
+/// file name is a known exe. Rejects URLs, UNC paths, scripts/installers,
+/// relative paths with separators, and dangerous argument characters.
+pub fn validate_launch_request(
+    program: &str,
+    args: &[String],
+    maximize: bool,
+) -> Result<LaunchSpec, String> {
+    let raw = program.trim();
+    if raw.is_empty() {
+        return Err("Tên hoặc đường dẫn ứng dụng cần mở không được để trống.".to_string());
+    }
+    if raw.contains("://") || raw.starts_with("\\\\") {
+        return Err(format!(
+            "Từ chối mở URL/đường dẫn mạng từ xa: '{program}'"
+        ));
+    }
+    if raw.chars().any(|c| c.is_control() || matches!(c, '"' | '&' | '|' | ';' | '<' | '>' | '^' | '`' | '%')) {
+        return Err(format!("Tên ứng dụng chứa ký tự không an toàn: '{program}'"));
+    }
+    if args.len() > 16 {
+        return Err("Quá nhiều tham số mở ứng dụng.".to_string());
+    }
+    let clean_args = args
+        .iter()
+        .filter(|a| !a.trim().is_empty())
+        .map(|a| validate_launch_arg(a))
+        .collect::<Result<Vec<_>, _>>()?;
+
+    // Alias or bare exe name.
+    if !raw.contains(['/', '\\']) {
+        let app = find_teaching_app(raw).ok_or_else(|| {
+            format!("Ứng dụng '{program}' không nằm trong danh sách ứng dụng dạy học được phép mở từ xa.")
+        })?;
+        return Ok(LaunchSpec {
+            exe_name: app.exe_name.to_string(),
+            explicit_path: None,
+            args: clean_args,
+            maximize,
+        });
+    }
+
+    // Absolute local path: drive-letter form `X:\...\name.exe` only.
+    let bytes = raw.as_bytes();
+    let is_drive_abs = bytes.len() > 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/');
+    if !is_drive_abs {
+        return Err(format!(
+            "Chỉ chấp nhận đường dẫn tuyệt đối trên ổ đĩa cục bộ cho ứng dụng dạy học: '{program}'"
+        ));
+    }
+    let file_name = raw.rsplit(['/', '\\']).next().unwrap_or("");
+    let app = find_teaching_app(file_name).ok_or_else(|| {
+        format!("Tệp '{file_name}' không nằm trong danh sách ứng dụng dạy học được phép mở từ xa.")
+    })?;
+    if !file_name.eq_ignore_ascii_case(app.exe_name) {
+        return Err(format!(
+            "Tệp '{file_name}' không khớp ứng dụng dạy học đã biết."
+        ));
+    }
+    Ok(LaunchSpec {
+        exe_name: app.exe_name.to_string(),
+        explicit_path: Some(PathBuf::from(raw)),
+        args: clean_args,
+        maximize,
+    })
+}
+
+/// Expand `%VAR%` references from the process environment; `None` if a variable
+/// is unset (candidate path then cannot exist).
+pub fn expand_env_vars(template: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut rest = template;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        let end = after.find('%')?;
+        let var = &after[..end];
+        if var.is_empty() {
+            return None;
+        }
+        out.push_str(&std::env::var(var).ok()?);
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
+/// Resolve a validated launch spec to an existing absolute executable path:
+/// explicit teacher path first, then known install locations, then PATH dirs
+/// (still requiring the exact allowlisted exe name to exist there).
+pub fn resolve_launch_path(spec: &LaunchSpec) -> Result<PathBuf, String> {
+    if let Some(path) = &spec.explicit_path {
+        if path.is_file() {
+            return Ok(path.clone());
+        }
+        return Err(format!(
+            "Không tìm thấy ứng dụng tại đường dẫn đã chỉ định: {}",
+            path.display()
+        ));
+    }
+    let app = find_teaching_app(&spec.exe_name)
+        .ok_or_else(|| format!("Ứng dụng '{}' không nằm trong danh sách cho phép.", spec.exe_name))?;
+    for template in app.candidate_paths {
+        if let Some(expanded) = expand_env_vars(template) {
+            let path = PathBuf::from(expanded);
+            if path.is_file() {
+                return Ok(path);
+            }
+        }
+    }
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join(&spec.exe_name);
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
+    }
+    Err(format!(
+        "Không tìm thấy '{}' trên máy học sinh (chưa cài đặt hoặc cài ở vị trí lạ).",
+        spec.exe_name
+    ))
+}
+
+/// Build the argv for a validated launch (no shell). First element is the
+/// explicit absolute path when given, otherwise the allowlisted exe name;
+/// real execution resolves it via [`resolve_launch_path`] first.
 pub fn build_launch_app_command(
     program: &str,
     args: &[String],
     maximize: bool,
 ) -> Result<Vec<String>, String> {
-    let resolved = resolve_teaching_app_alias(program);
-    if resolved.is_empty() {
-        return Err("Tên hoặc đường dẫn ứng dụng cần mở không được để trống.".to_string());
-    }
-    let mut cmd = vec![
-        "cmd.exe".to_string(),
-        "/C".to_string(),
-        "start".to_string(),
-        String::new(),
-    ];
-    if maximize {
-        cmd.push("/MAX".to_string());
-    }
-    cmd.push(resolved);
-    for a in args {
-        if !a.trim().is_empty() {
-            cmd.push(a.trim().to_string());
-        }
-    }
+    let spec = validate_launch_request(program, args, maximize)?;
+    let mut cmd = vec![match &spec.explicit_path {
+        Some(path) => path.to_string_lossy().into_owned(),
+        None => spec.exe_name.clone(),
+    }];
+    cmd.extend(spec.args.iter().cloned());
     Ok(cmd)
 }
 
@@ -431,8 +830,9 @@ mod tests {
         assert!(cmd.contains(&"/s".to_string()));
         assert!(cmd.contains(&"10".to_string()));
 
-        let kill = build_close_app_command("WINWORD.EXE", true);
-        assert_eq!(kill, vec!["taskkill.exe", "/F", "/T", "/IM", "WINWORD.EXE"]);
+        let kill = build_close_app_command("WINWORD.EXE", true).unwrap();
+        // No /T: never kill the whole process tree by default (C7/C8).
+        assert_eq!(kill, vec!["taskkill.exe", "/F", "/IM", "WINWORD.EXE"]);
     }
 
     #[test]
@@ -460,13 +860,85 @@ mod tests {
 
     #[test]
     fn launch_app_resolves_classroom_aliases_and_rejects_empty() {
+        // No cmd /C start anywhere: argv is the allowlisted exe + filtered args.
         let cmd = build_launch_app_command("word", &["D:\\BaiTap\\De1.docx".into()], true).unwrap();
-        assert_eq!(cmd, vec!["cmd.exe", "/C", "start", "", "/MAX", "winword.exe", "D:\\BaiTap\\De1.docx"]);
+        assert_eq!(cmd, vec!["WINWORD.EXE", "D:\\BaiTap\\De1.docx"]);
 
         let py = build_launch_app_command("python", &["-m".into(), "idlelib".into()], false).unwrap();
-        assert_eq!(py, vec!["cmd.exe", "/C", "start", "", "pythonw.exe", "-m", "idlelib"]);
+        assert_eq!(py, vec!["pythonw.exe", "-m", "idlelib"]);
 
         assert!(build_launch_app_command("   ", &[], false).is_err());
     }
-}
 
+    #[test]
+    fn launch_app_allowlist_rejects_injection_and_unknown_programs() {
+        for bad in [
+            "calc.exe&shutdown.exe",
+            "word&calc",
+            "https://example.com/evil.exe",
+            "\\\\server\\share\\WINWORD.EXE",
+            "C:\\Windows\\System32\\cmd.exe",
+            "C:\\Temp\\evil.bat",
+            "C:\\Temp\\evil.ps1",
+            "setup.msi",
+            "robloxplayerbeta.exe",
+            "..\\WINWORD.EXE",
+            "WINWORD.EXE /c calc",
+            "mshta.exe",
+            "rundll32.exe",
+        ] {
+            assert!(
+                validate_launch_request(bad, &[], false).is_err(),
+                "must reject launch program: {bad}"
+            );
+        }
+        // Dangerous arguments are rejected even for an allowlisted app.
+        for bad_arg in ["a&b", "x|y", "https://evil.example", "\\\\srv\\share", "%PATH%", "a;b"] {
+            assert!(
+                validate_launch_request("word", &[bad_arg.into()], false).is_err(),
+                "must reject launch arg: {bad_arg}"
+            );
+        }
+        // Known alias / exe / absolute allowlisted path pass validation.
+        assert!(validate_launch_request("scratch", &[], true).is_ok());
+        assert!(validate_launch_request("POWERPNT.EXE", &[], false).is_ok());
+        let spec = validate_launch_request(
+            "C:\\Program Files\\Microsoft Office\\root\\Office16\\WINWORD.EXE",
+            &["D:\\BaiTap\\De1.docx".into()],
+            false,
+        )
+        .unwrap();
+        assert_eq!(spec.exe_name, "WINWORD.EXE");
+        assert!(spec.explicit_path.is_some());
+        // Resolving a nonexistent explicit path fails honestly.
+        assert!(resolve_launch_path(&spec).is_err());
+    }
+
+    #[test]
+    fn close_app_validation_blocks_wildcards_paths_and_protected() {
+        assert_eq!(
+            validate_process_image_name("Scratch 3.exe").unwrap(),
+            "Scratch 3.exe"
+        );
+        for bad in [
+            "*.exe",
+            "win*.exe",
+            "C:\\Windows\\WINWORD.EXE",
+            "winword",
+            "winword.exe /F",
+            "MayTram.exe",
+            "lsass.exe",
+            "explorer.exe",
+            "svchost.exe",
+            "",
+            ".exe",
+            "a|b.exe",
+        ] {
+            assert!(
+                validate_process_image_name(bad).is_err(),
+                "must reject close target: {bad}"
+            );
+            assert!(build_close_app_command(bad, true).is_err());
+        }
+    }
+}
