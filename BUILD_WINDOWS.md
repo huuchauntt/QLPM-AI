@@ -1,10 +1,10 @@
-# Build & Triển khai QLPM-AI v1.1 trên Windows 10/11
+# Build & Triển khai QLPM-AI v1.1.1 trên Windows 10/11
 
 ## Cách 1 — Tải bản build tự động (`.exe` + `.msi`, không cần cài gì)
 1. Vào kho → tab **Actions** → workflow **Windows build (.exe + .msi)**.
-2. Chọn lần chạy mới nhất (xanh ✓) → mục **Artifacts** → tải **`QLPM-AI-v1.1-windows-x64.zip`**.
+2. Chọn lần chạy mới nhất (xanh ✓) → mục **Artifacts** → tải **`QLPM-AI-v1.1.1-windows-x64.zip`**.
 
-Gói phát hành gồm: `QLPM_AI_Server.exe`, `MayTram.exe`, `CaiDat_QLPM_AI.exe`, **`QLPM-AI-Student-v1.1.msi`**, thư mục `teacher-ui\`, `docs\`, `BUILD_WINDOWS.md`, `README.md`.
+Gói phát hành gồm: `QLPM_AI_Server.exe`, `MayTram.exe`, `CaiDat_QLPM_AI.exe`, **`QLPM-AI-Student-v1.1.1.msi`**, thư mục `teacher-ui\`, `docs\`, `BUILD_WINDOWS.md`, `README.md`.
 
 ## Cách 2 — Tự build trên máy Windows
 1. Cài **Visual Studio Build Tools 2022** (chọn *"Desktop development with C++"*).
@@ -19,45 +19,68 @@ Gói phát hành gồm: `QLPM_AI_Server.exe`, `MayTram.exe`, `CaiDat_QLPM_AI.exe
    cd QLPM-AI
    cargo test --workspace --release
    cargo build --workspace --release
-   wix build -arch x64 installer\wix\QLPM-AI-Student.wxs -d BinDir=target\release -o dist_win\QLPM-AI-Student-v1.1.msi
+   wix build -arch x64 installer\wix\QLPM-AI-Student.wxs -d BinDir=target\release -o dist_win\QLPM-AI-Student-v1.1.1.msi
    ```
+   Tên file `.msi` phải khớp `Version` trong `installer\wix\QLPM-AI-Student.wxs` (workflow CI kiểm tra điều này và tự đặt tên theo version).
 5. File kết quả trong `target\release\` (và `dist_win\`):
 
 | File | Cài ở | Vai trò |
 |---|---|---|
 | `QLPM_AI_Server.exe` | Máy giáo viên | Server LAN (TCP/UDP) + HTTP API (`--serve`) |
 | `teacher-ui\index.html` | Máy giáo viên | Giao diện giám sát 100% offline (0 CDN) |
-| `QLPM-AI-Student-v1.1.msi` | Máy học sinh | Gói cài đặt im lặng (WiX v5) tự chạy `CaiDat_QLPM_AI.exe` |
-| `CaiDat_QLPM_AI.exe` | Máy học sinh | Bộ cài đặt thật: mật khẩu gỡ, Watchdog, Firewall, WOL (`--quiet`/`--dry-run`) |
+| `QLPM-AI-Student-v1.1.1.msi` | Máy học sinh | Gói cài đặt im lặng (WiX v5) tự chạy `CaiDat_QLPM_AI.exe` |
+| `CaiDat_QLPM_AI.exe` | Máy học sinh | Bộ cài đặt thật: mật khẩu gỡ, Scheduled Task, Firewall, WOL (`--quiet`/`--dry-run`/`--params-file`) |
 | `MayTram.exe` | Máy học sinh | Agent chạy ngầm: GDI JPEG/HD, SafeGuard, khóa Win32, khóa Cốc Cốc |
 
+## Chuẩn bị bí mật trước khi cài (bắt buộc từ v1.1.1)
+- **Secret phòng (`ROOM`)**: chuỗi dài **ít nhất 24 ký tự do server giáo viên sinh**. Không còn mã phòng mặc định công khai; bộ cài từ chối `ROOM` ngắn hơn 24 ký tự.
+- **Mật khẩu giáo viên (`PASSWORD`)**: giáo viên tự chọn, **ít nhất 10 ký tự**, dùng để gỡ cài đặt/mở khóa khẩn cấp. Bộ cài từ chối mật khẩu ngắn hơn; không có mật khẩu mặc định.
+- **Cách truyền khuyến nghị — file tham số** (bí mật không nằm trên dòng lệnh `msiexec`/bộ cài): script triển khai ghi file `params.txt` vào thư mục chỉ quản trị viên đọc được, bộ cài đọc rồi **xóa file ngay**:
+  ```text
+  room=<secret phòng >= 24 ký tự>
+  server=AUTO
+  password=<mật khẩu giáo viên >= 10 ký tự>
+  ```
+- Cách truyền qua `ROOM=... PASSWORD=...` trên dòng lệnh vẫn chạy để tương thích, nhưng khi đó bí mật hiện trong danh sách tiến trình lúc cài và có thể bị ghi lại bởi script/lịch sử lệnh. Chỉ dùng khi không dùng được file tham số.
+
 ## Chạy nhanh trên máy giáo viên & máy học sinh
-1. **Máy giáo viên** (giữ `QLPM_AI_Server.exe` và thư mục `teacher-ui` nằm cạnh nhau):
-   ```powershell
-   .\QLPM_AI_Server.exe --serve --room phongmay --http-port 8787
-   ```
-   Sau đó mở trình duyệt vào `http://127.0.0.1:8787` để giám sát phòng máy trực tiếp (tự lưu sơ đồ tại `server_data\room_layout.json`).
+1. **Máy giáo viên** (giữ `QLPM_AI_Server.exe` và thư mục `teacher-ui` nằm cạnh nhau): khởi chạy server theo hướng dẫn của server, lấy **secret phòng** server sinh ra để cài máy học sinh, rồi mở trình duyệt vào `http://127.0.0.1:8787`.
 
 2. **Máy học sinh — Cài im lặng bằng `.msi` (khuyến nghị cho 30–50 máy):**
    Mở PowerShell / CMD bằng **Run as administrator**:
    ```powershell
-   msiexec /i QLPM-AI-Student-v1.1.msi /qn ROOM=phongmay PASSWORD=<MAT_KHAU_GV> SERVER=AUTO
+   msiexec /i QLPM-AI-Student-v1.1.1.msi /qn PARAMSFILE=C:\QLPM-Setup\params.txt
    ```
-   *(Thay `<MAT_KHAU_GV>` bằng mật khẩu riêng do giáo viên tự chọn; không dùng giá trị mặc định mẫu trong mã nguồn `.wxs`. Đổi `SERVER=AUTO` thành IP máy GV nếu mạng chặn UDP broadcast.)*
+   *(Đổi `server=AUTO` trong file tham số thành IP máy GV nếu mạng chặn UDP broadcast. Cài mới thiếu `PARAMSFILE` và thiếu `ROOM`/`PASSWORD` sẽ thất bại, không tự dùng giá trị mặc định.)*
 
 3. **Máy học sinh — Hoặc cài bằng `CaiDat_QLPM_AI.exe`:**
    ```powershell
-   .\CaiDat_QLPM_AI.exe --install-student --room phongmay --password <MAT_KHAU_GV> --server AUTO
+   .\CaiDat_QLPM_AI.exe --install-student --params-file C:\QLPM-Setup\params.txt
    ```
-   Có thể thêm `--dry-run` để xem trước/chỉ tạo file cấu hình mà chưa chỉnh hệ thống, hoặc `--quiet` để chạy im lặng.
+   - `--dry-run`: chỉ in kế hoạch, **tuyệt đối không ghi/xóa file hay sửa hệ thống** (file tham số cũng không bị xóa khi dry-run).
+   - `--quiet`: chạy im lặng.
+   - Agent tự khởi động ở **lần đăng nhập tiếp theo** của học sinh qua Scheduled Task duy nhất `QLPM_MayTram_AutoStart`. Thêm `--start-now` nếu muốn yêu cầu task chạy ngay sau khi cài tay.
 
-4. **Gỡ cài đặt trên máy học sinh (yêu cầu mật khẩu GV):**
+4. **Nâng cấp / sửa chữa:** chạy lại `.msi` bản mới. Không truyền `ROOM`/`PASSWORD` thì giữ nguyên secret + mật khẩu cũ (truyền `SERVER` mới vẫn áp dụng); truyền `PARAMSFILE` hoặc cả `ROOM`+`PASSWORD` thì áp dụng thông tin mới. Bộ cài dừng agent đang chạy trước khi thay file.
+
+5. **Gỡ cài đặt trên máy học sinh (yêu cầu mật khẩu GV):**
    ```powershell
-   C:\ProgramData\QLPM-AI\CaiDat_QLPM_AI.exe --uninstall --password <MAT_KHAU_GV>
+   # Cách 1: bộ gỡ hỏi mật khẩu (không hiện trên dòng lệnh)
+   C:\ProgramData\QLPM-AI\CaiDat_QLPM_AI.exe --uninstall
+   # sau đó gỡ nốt bản ghi MSI bằng quyền quản trị:
+   msiexec /x QLPM-AI-Student-v1.1.1.msi /qn QLPM_ADMIN_FORCE_UNINSTALL=1
+
+   # Cách 2: gỡ thẳng bằng MSI kèm file tham số chứa password
+   msiexec /x QLPM-AI-Student-v1.1.1.msi /qn PARAMSFILE=C:\QLPM-Setup\params.txt
    ```
+   Thêm `PURGEARCHIVE=1` (MSI) hoặc `--purge-archive` (exe) nếu muốn xóa cả thư mục `Archive` của Clear Desktop; mặc định giữ nguyên. Gỡ qua **Apps and Features** không mật khẩu sẽ **bị chặn**; chỉ quản trị viên mới gỡ được không mật khẩu bằng cờ tường minh `QLPM_ADMIN_FORCE_UNINSTALL=1` / `--admin-force-uninstall`. Khi gỡ, bộ cài dừng agent/watchdog, xóa Scheduled Task + Run key cũ, rule Firewall, config/secret, và hoàn nguyên policy trình duyệt, Fast Startup, hibernate, WOL theo bản sao lưu lúc cài.
+
+> [!IMPORTANT]
+> **Thử trước trên 1 máy cô lập** (không nối vào phòng đang dạy) trọn vòng: cài mới → đăng nhập lại kiểm tra agent lên server → nâng cấp/repair → đổi mật khẩu → gỡ sai mật khẩu (phải bị chặn) → gỡ đúng mật khẩu → cài lại. Chỉ triển khai cả phòng khi vòng thử này đạt trên đúng bản Windows/tài khoản học sinh (standard user hay admin) của phòng.
 
 > [!NOTE]
-> - Bộ cài và `MayTram.exe` cần chạy **Run as administrator** để ghi Registry/Firewall/`schtasks`/WOL.
-> - **Watchdog** không khóa Task Manager (`DisableTaskMgr`), mà tự chạy lại `MayTram.exe` sau 1 giây nếu bị tắt và báo đỏ `TamperAttempt` về máy giáo viên.
+> - Bộ cài cần chạy **Run as administrator** để ghi Registry/Firewall/`schtasks`/WOL/ACL.
+> - Cấu hình tách hai file trong `C:\ProgramData\QLPM-AI\`: `agent_config.conf` (không bí mật) và `agent_secret.conf` (secret phòng + hash PBKDF2-HMAC-SHA256 600.000 vòng của mật khẩu GV). ACL: `SYSTEM`/`Administrators` toàn quyền, `Users` chỉ đọc (không sửa/xóa được). Vì agent chạy trong phiên đăng nhập của học sinh nên tài khoản học sinh vẫn *đọc* được file secret; đây là tồn dư đã biết cho tới khi lõi agent chuyển thành Windows Service + helper theo phiên (xem README).
+> - Firewall máy học sinh chỉ mở **UDP discovery từ mạng con cục bộ** (`remoteip=LocalSubnet`, Private/Domain); không mở TCP inbound vì agent tự kết nối ra máy giáo viên.
+> - **Watchdog** không khóa Task Manager (`DisableTaskMgr`), mà tự chạy lại `MayTram.exe` nếu bị tắt và báo `TamperAttempt` về máy giáo viên. Học sinh có quyền Admin vẫn có thể can thiệp sâu vào hệ thống; QLPM-AI không hứa hẹn chống được quản trị viên cục bộ.
 > - **Mở khóa khẩn cấp cục bộ** trên máy học sinh: nhấn **`Ctrl+Alt+Shift+U`** rồi nhập mật khẩu giáo viên.
-> - Khuyến nghị smoke-test thực tế trên **1 máy GV + 1–2 máy HS Windows 10/11** trước khi triển khai cả phòng 30–50 máy.
