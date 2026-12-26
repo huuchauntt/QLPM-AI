@@ -18,7 +18,7 @@ use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream, UdpSocket};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -54,6 +54,9 @@ pub struct ConnectedStationSnapshot {
 
 struct StationState {
     conn_id: u64,
+    /// Room generation this station authenticated under. A room switch
+    /// bumps the generation and disconnects every older station.
+    room_generation: u64,
     machine_id: String,
     hostname: String,
     student_name: String,
@@ -124,10 +127,20 @@ pub struct ConnectionEvent {
     pub reason: String,
 }
 
+/// The room the server currently serves. Switching rooms (teacher moves
+/// between labs) swaps this atomically: beacon, room announcement and
+/// handshake auth all read it, so only students of the newly selected
+/// room (matching name + code) can discover/connect/show afterwards.
+#[derive(Debug, Clone)]
+struct ActiveRoom {
+    name: String,
+    derived_key: String,
+    generation: u64,
+}
+
 struct ServerShared {
     bound_tcp_port: u16,
-    room_name: String,
-    room_secret: String,
+    active_room: RwLock<ActiveRoom>,
     active_connections: AtomicUsize,
     data_dir: PathBuf,
     shutdown: AtomicBool,
@@ -187,8 +200,11 @@ impl TeacherServer {
 
         let shared = Arc::new(ServerShared {
             bound_tcp_port,
-            room_name: if room_name.trim().is_empty() { "Phòng Tin học".to_string() } else { room_name.trim().to_string() },
-            room_secret,
+            active_room: RwLock::new(ActiveRoom {
+                name: if room_name.trim().is_empty() { "Phòng Tin học".to_string() } else { room_name.trim().to_string() },
+                derived_key: room_secret,
+                generation: 1,
+            }),
             active_connections: AtomicUsize::new(0),
             data_dir,
             shutdown: AtomicBool::new(false),
@@ -229,17 +245,77 @@ impl TeacherServer {
 }
 
 impl TeacherServerHandle {
-    pub fn room_name(&self) -> String { self.shared.room_name.clone() }
+    pub fn room_name(&self) -> String {
+        self.shared
+            .active_room
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .name
+            .clone()
+    }
 
     pub fn bound_tcp_port(&self) -> u16 {
         self.shared.bound_tcp_port
     }
 
-    /// Room secret for the token-authenticated local teacher UI only
-    /// (the "Mã phòng" copy button). Never exposed on the LAN or in
-    /// /api/info.
-    pub fn room_secret_for_local_ui(&self) -> String {
-        self.shared.room_secret.clone()
+    /// Switch the served room without restarting: beacon/announcement/
+    /// auth immediately use the new room, and every station of the old
+    /// room is disconnected safely (sockets shut down, grid cleared) so
+    /// only matching name+code students of the new room can connect and
+    /// show. Returns how many old-room stations were disconnected.
+    /// The derived key is never returned anywhere.
+    pub fn switch_room(&self, room_name: &str, derived_key: &str) -> Result<usize, String> {
+        let name = room_name.trim();
+        if name.is_empty() {
+            return Err("Tên phòng không được để trống.".to_string());
+        }
+        if derived_key.chars().count() < 24 || derived_key.eq_ignore_ascii_case("phongmay") {
+            return Err("Khóa phòng không hợp lệ: cần ít nhất 24 ký tự và không dùng giá trị mặc định cũ.".to_string());
+        }
+        let (old_name, generation) = {
+            let mut room = self
+                .shared
+                .active_room
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            if room.name == name && room.derived_key == derived_key {
+                return Ok(0); // already serving this exact room
+            }
+            let old_name = room.name.clone();
+            room.name = name.to_string();
+            room.derived_key = derived_key.to_string();
+            room.generation = room.generation.wrapping_add(1);
+            (old_name, room.generation)
+        };
+        // Disconnect old-room stations. The active room was swapped
+        // first, so a reconnect attempt racing this switch already has
+        // to authenticate against the new room.
+        let writers: Vec<Arc<Mutex<StationWriter>>> = {
+            let mut guard = self.shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+            let old: Vec<_> = guard
+                .values()
+                .filter(|st| st.room_generation != generation)
+                .map(|st| Arc::clone(&st.writer))
+                .collect();
+            guard.retain(|_, st| st.room_generation == generation);
+            old
+        };
+        let disconnected = writers.len();
+        for writer in writers {
+            if let Ok(guard) = writer.lock() {
+                let _ = guard.stream.shutdown(Shutdown::Both);
+            }
+        }
+        record_connection_event_kind(
+            &self.shared,
+            "",
+            "",
+            "room-switch",
+            &format!(
+                "Đã chuyển phòng từ '{old_name}' sang '{name}' (không cần khởi động lại); đã ngắt {disconnected} máy của phòng cũ. Máy học sinh của phòng mới sẽ tự dò và kết nối."
+            ),
+        );
+        Ok(disconnected)
     }
 
     pub fn connected_stations(&self) -> Vec<ConnectedStationSnapshot> {
@@ -446,6 +522,14 @@ fn write_teacher_packet(
     Ok(())
 }
 
+fn active_room_snapshot(shared: &ServerShared) -> ActiveRoom {
+    shared
+        .active_room
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
 fn run_udp_beacon(shared: Arc<ServerShared>, udp_port: u16) {
     let socket = match UdpSocket::bind("0.0.0.0:0") {
         Ok(s) => s,
@@ -459,18 +543,20 @@ fn run_udp_beacon(shared: Arc<ServerShared>, udp_port: u16) {
 
     while !shared.shutdown.load(Ordering::SeqCst) {
         // Fresh timestamp + nonce each second; the beacon is HMAC-signed and
-        // never contains the room secret itself.
+        // never contains the room secret itself. Read the active room each
+        // round so a room switch is announced within a second.
+        let room = active_room_snapshot(&shared);
         let beacon = TeacherBeacon {
             tcp_port: shared.bound_tcp_port,
-            teacher_label: shared.room_name.clone(),
+            teacher_label: room.name.clone(),
             timestamp: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map(|d| d.as_secs())
                 .unwrap_or(0),
             nonce_hex: hex_encode(&random_bytes(16)),
         };
-        let payload = beacon.encode_with_secret(&shared.room_secret);
-        let announce = encode_room_announcement(&shared.room_name, shared.bound_tcp_port);
+        let payload = beacon.encode_with_secret(&room.derived_key);
+        let announce = encode_room_announcement(&room.name, shared.bound_tcp_port);
         for target in &targets {
             let _ = socket.send_to(payload.as_bytes(), (*target, udp_port));
             let _ = socket.send_to(announce.as_bytes(), (*target, udp_port));
@@ -484,13 +570,20 @@ fn run_udp_beacon(shared: Arc<ServerShared>, udp_port: u16) {
     }
 }
 
+/// Plain room announcement for the student installer scan: always the
+/// *active* room, so after a switch students only see the new lab.
+fn announcement_payload(shared: &ServerShared) -> String {
+    encode_room_announcement(&active_room_snapshot(shared).name, shared.bound_tcp_port)
+}
+
 fn signed_beacon_payload(shared: &ServerShared) -> String {
+    let room = active_room_snapshot(shared);
     TeacherBeacon {
         tcp_port: shared.bound_tcp_port,
-        teacher_label: shared.room_name.clone(),
+        teacher_label: room.name,
         timestamp: SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
         nonce_hex: hex_encode(&random_bytes(16)),
-    }.encode_with_secret(&shared.room_secret)
+    }.encode_with_secret(&room.derived_key)
 }
 
 /// Answer active discovery probes with a signed beacon, unicast to the
@@ -525,7 +618,8 @@ fn run_udp_probe_responder(shared: Arc<ServerShared>, udp_port: u16) {
                         }
                         let payload = signed_beacon_payload(&shared);
                         let _ = socket.send_to(payload.as_bytes(), src);
-                        let announce = encode_room_announcement(&shared.room_name, shared.bound_tcp_port);
+                        // Student installer scan sees only the active room.
+                        let announce = announcement_payload(&shared);
                         let _ = socket.send_to(announce.as_bytes(), src);
                     }
                 }
@@ -717,7 +811,11 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
     let nonce_ok = hex_decode(&agent_nonce)
         .map(|n| (8..=64).contains(&n.len()))
         .unwrap_or(false);
-    let expected_proof = agent_proof(&shared.room_secret, &agent_nonce, &server_nonce, &machine_id);
+    // Authenticate against the room active at handshake time. If the
+    // teacher switches rooms mid-handshake, the generation check below
+    // rejects this connection instead of letting an old-room student in.
+    let room = active_room_snapshot(&shared);
+    let expected_proof = agent_proof(&room.derived_key, &agent_nonce, &server_nonce, &machine_id);
     let proof_ok = ct_eq(proof.as_bytes(), expected_proof.as_bytes());
 
     if !validate_machine_id(&machine_id)
@@ -750,7 +848,7 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
             message: "Kiểm tra kết nối đạt (không đăng ký máy trạm).".to_string(),
             thumb_interval_ms: 0,
             server_nonce: server_nonce.clone(),
-            proof: teacher_proof(&shared.room_secret, &agent_nonce, &server_nonce, &machine_id),
+            proof: teacher_proof(&room.derived_key, &agent_nonce, &server_nonce, &machine_id),
         };
         let _ = welcome.write_to(&mut writer_stream);
         let _ = writer_stream.flush();
@@ -760,7 +858,17 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
         return;
     }
 
-    let session = SecureSession::new(&shared.room_secret, &agent_nonce, &server_nonce, true);
+    if active_room_snapshot(&shared).generation != room.generation {
+        eprintln!(
+            "[QLPM-AI] Từ chối kết nối từ {peer_addr}: phòng đã chuyển trong lúc bắt tay, máy học sinh thuộc phòng cũ."
+        );
+        record_connection_event(&shared, &peer_addr, &machine_id, false,
+            "Phòng đã chuyển trong lúc bắt tay; máy học sinh thuộc phòng cũ nên không kết nối vào phòng mới.");
+        let _ = writer_stream.shutdown(Shutdown::Both);
+        return;
+    }
+
+    let session = SecureSession::new(&room.derived_key, &agent_nonce, &server_nonce, true);
     let writer = Arc::new(Mutex::new(StationWriter {
         stream: writer_stream,
         session: session.clone(),
@@ -778,6 +886,7 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                 machine_id.clone(),
                 StationState {
                     conn_id,
+                    room_generation: room.generation,
                     machine_id: machine_id.clone(),
                     hostname,
                     student_name,
@@ -803,7 +912,7 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
     };
 
     let teacher_proof_value =
-        teacher_proof(&shared.room_secret, &agent_nonce, &server_nonce, &machine_id);
+        teacher_proof(&room.derived_key, &agent_nonce, &server_nonce, &machine_id);
 
     if duplicate {
         eprintln!(
@@ -908,6 +1017,10 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
     let mut last_heartbeat = Instant::now();
     let mut disconnect_reason = "máy giáo viên đang tắt".to_string();
     while !shared.shutdown.load(Ordering::SeqCst) {
+        if active_room_snapshot(&shared).generation != room.generation {
+            disconnect_reason = "giáo viên đã chuyển sang phòng khác".to_string();
+            break;
+        }
         let frame = match reader.next_frame(last_heartbeat + HEARTBEAT_DEADLINE, &shared) {
             Ok(frame) => frame,
             Err(err) => {
@@ -1628,6 +1741,93 @@ mod tests {
         assert_eq!(server.send_to_all(&pkt).unwrap(), 2);
         assert_eq!(recv_teacher(&mut c1, &mut s1), pkt);
         assert_eq!(recv_teacher(&mut c2, &mut s2), pkt);
+
+        server.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn switch_room_disconnects_old_stations_and_authenticates_new_room_only() {
+        const KEY2: &str = "derived-key-phong-2-0123456789abcdef";
+        let dir = temp_data_dir("switchroom");
+        let server = TeacherServer::start_with_room_name(
+            "127.0.0.1", 0, 0, TEST_SECRET.into(),
+            "Phòng Tin học 1".into(), dir.clone(),
+        ).unwrap();
+        let port = server.bound_tcp_port();
+        let (mut old_client, _old_session) =
+            connect_agent(port, TEST_SECRET, "MAY01", "HS Phòng 1");
+        assert!(wait_until(1000, || server.connected_stations().len() == 1));
+
+        // Student scan payloads (probe reply + periodic announcement)
+        // name the active room, and the signed beacon verifies only
+        // with the active room's key.
+        let scan_payloads = |server: &TeacherServerHandle| {
+            (
+                announcement_payload(&server.shared),
+                signed_beacon_payload(&server.shared),
+            )
+        };
+        let (announce, beacon) = scan_payloads(&server);
+        assert_eq!(
+            qlpm_common::discovery::decode_room_announcement(&announce).unwrap().room_name,
+            "Phòng Tin học 1"
+        );
+        assert!(TeacherBeacon::decode_and_verify(&beacon, TEST_SECRET).is_some());
+        assert!(TeacherBeacon::decode_and_verify(&beacon, KEY2).is_none());
+
+        // Switch without restart: old station disconnected + grid cleared.
+        let disconnected = server.switch_room("Phòng Tin học 2", KEY2).unwrap();
+        assert_eq!(disconnected, 1);
+        assert_eq!(server.room_name(), "Phòng Tin học 2");
+        assert!(server.connected_stations().is_empty());
+        old_client.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let mut one = [0u8; 1];
+        assert!(
+            matches!(old_client.read(&mut one), Ok(0) | Err(_)),
+            "old-room station socket must be closed by the switch"
+        );
+        assert!(server.connection_events().iter().any(|e| e.kind == "room-switch"));
+
+        // Scan now sees only the new room; beacon verifies with new key.
+        let (announce, beacon) = scan_payloads(&server);
+        assert_eq!(
+            qlpm_common::discovery::decode_room_announcement(&announce).unwrap().room_name,
+            "Phòng Tin học 2"
+        );
+        assert!(TeacherBeacon::decode_and_verify(&beacon, KEY2).is_some());
+        assert!(TeacherBeacon::decode_and_verify(&beacon, TEST_SECRET).is_none());
+
+        // Old-room student (old name+code => old key) is rejected...
+        let mut stale = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stale.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let server_nonce = match TeacherPacket::read_from(&mut stale).unwrap() {
+            TeacherPacket::Challenge { server_nonce } => server_nonce,
+            other => panic!("Expected Challenge, got {other:?}"),
+        };
+        let agent_nonce = hex_encode(&random_bytes(16));
+        AgentPacket::Hello {
+            machine_id: "MAY01".into(),
+            hostname: "PC-MAY01".into(),
+            student_name: "HS Phòng 1".into(),
+            mac_address: "AA:BB:CC:DD:EE:01".into(),
+            agent_nonce: agent_nonce.clone(),
+            proof: agent_proof(TEST_SECRET, &agent_nonce, &server_nonce, "MAY01"),
+        }.write_to(&mut stale).unwrap();
+        stale.flush().unwrap();
+        assert!(TeacherPacket::read_from(&mut stale).is_err());
+        assert!(server.connected_stations().is_empty());
+
+        // ...while the same machine with the new room's key connects.
+        let (_new_client, _new_session) = connect_agent(port, KEY2, "MAY01", "HS Phòng 2");
+        assert!(wait_until(1000, || server.connected_stations().len() == 1));
+        assert_eq!(server.connected_stations()[0].student_name, "HS Phòng 2");
+
+        // Switching to the room already served is a no-op (no disconnect).
+        assert_eq!(server.switch_room("Phòng Tin học 2", KEY2).unwrap(), 0);
+        assert_eq!(server.connected_stations().len(), 1);
+        assert!(server.switch_room("Phòng X", "short").is_err());
+        assert_eq!(server.room_name(), "Phòng Tin học 2");
 
         server.shutdown();
         let _ = fs::remove_dir_all(&dir);

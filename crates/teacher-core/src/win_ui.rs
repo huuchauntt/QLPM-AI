@@ -2,6 +2,11 @@
 //! window (room name + teacher-chosen room code) and system-tray icon so
 //! the server runs in the background with no console window to keep open
 //! (teacher feedback 26/12/2026).
+//!
+//! Tray rule contrast: on the *teacher* machine a plain click (left or
+//! right) opens the tray menu — no modifier keys. The Ctrl+Shift+click
+//! gate exists only on student machines, so students cannot open the
+//! agent menu.
 
 #[cfg(not(windows))]
 pub fn room_setup_window(_legacy: bool) -> Option<(String, String)> {
@@ -9,7 +14,13 @@ pub fn room_setup_window(_legacy: bool) -> Option<(String, String)> {
 }
 
 #[cfg(not(windows))]
-pub fn run_tray(_room_name: &str, _http_port: u16, _tcp_port: u16, _udp_port: u16) {}
+pub fn run_tray(
+    _room_name: std::sync::Arc<std::sync::Mutex<String>>,
+    _http_port: u16,
+    _tcp_port: u16,
+    _udp_port: u16,
+) {
+}
 
 #[cfg(not(windows))]
 pub fn confirm_replace_instance(_old_exe: &str, _new_exe: &str, _room: &str) -> bool { true }
@@ -45,7 +56,9 @@ mod win {
     const WM_USER: u32 = 0x0400;
     const WM_TRAY: u32 = WM_USER + 20;
     const WM_RBUTTONUP: u32 = 0x0205;
-    const WM_LBUTTONDBLCLK: u32 = 0x0203;
+    const WM_LBUTTONUP: u32 = 0x0202;
+    const MF_SEPARATOR: u32 = 0x0000_0800;
+    const MF_CHECKED: u32 = 0x0000_0008;
     const EM_SETPASSWORDCHAR: u32 = 0x00CC;
     const MB_ICONERROR: u32 = 0x0010;
     const MB_ICONINFORMATION: u32 = 0x0040;
@@ -61,6 +74,7 @@ mod win {
     const ID_MENU_ROOM: usize = 302;
     const ID_MENU_EXIT: usize = 303;
     const ID_MENU_FIREWALL: usize = 304;
+    const ID_MENU_AUTOSTART: usize = 305;
 
     #[repr(C)]
     struct WndClassExW {
@@ -172,6 +186,10 @@ mod win {
                             message(hwnd, "Thầy nhập Tên phòng giúp em, ví dụ: Phòng Tin học 1.", MB_ICONERROR);
                             return 0;
                         }
+                        if name.contains('|') {
+                            message(hwnd, "Tên phòng không được chứa ký tự '|'. Thầy đặt tên khác giúp em, ví dụ: Phòng Tin học 1.", MB_ICONERROR);
+                            return 0;
+                        }
                         if code.is_empty() && legacy {
                             // Keep the existing derived key, only set the name.
                             if let Some(slot) = SETUP_RESULT.get() {
@@ -259,7 +277,14 @@ mod win {
         }
     }
 
-    static TRAY_ROOM: OnceLock<String> = OnceLock::new();
+    static TRAY_ROOM: OnceLock<std::sync::Arc<std::sync::Mutex<String>>> = OnceLock::new();
+
+    fn current_room_name() -> String {
+        TRAY_ROOM
+            .get()
+            .and_then(|slot| slot.lock().ok().map(|name| name.clone()))
+            .unwrap_or_default()
+    }
     static TRAY_PORT: OnceLock<u16> = OnceLock::new();
     static TRAY_TCP: OnceLock<u16> = OnceLock::new();
     static TRAY_UDP: OnceLock<u16> = OnceLock::new();
@@ -294,23 +319,42 @@ mod win {
             wide(&format!("http://127.0.0.1:{port}")).as_ptr(), null(), null(), SW_SHOWNORMAL);
     }
 
+    unsafe fn show_tray_menu(hwnd: Hwnd, right_button: bool) {
+        let mut pt = Point::default();
+        GetCursorPos(&mut pt);
+        let menu = CreatePopupMenu();
+        AppendMenuW(menu, 0, ID_MENU_OPEN, wide("Mở giao diện giám sát").as_ptr());
+        AppendMenuW(menu, 0, ID_MENU_ROOM, wide("Tên phòng / Mã phòng").as_ptr());
+        AppendMenuW(menu, MF_SEPARATOR, 0, null());
+        // Autostart state for *this* executable, with a check mark.
+        let autostart_on = std::env::current_exe()
+            .map(|exe| crate::autostart::autostart_enabled(&exe))
+            .unwrap_or(false);
+        AppendMenuW(
+            menu,
+            if autostart_on { MF_CHECKED } else { 0 },
+            ID_MENU_AUTOSTART,
+            wide("Tự khởi động khi đăng nhập Windows").as_ptr(),
+        );
+        AppendMenuW(menu, 0, ID_MENU_FIREWALL, wide("Sửa tường lửa / Kiểm tra cổng điều khiển").as_ptr());
+        AppendMenuW(menu, MF_SEPARATOR, 0, null());
+        AppendMenuW(menu, 0, ID_MENU_EXIT, wide("Thoát (dừng máy chủ phòng máy)").as_ptr());
+        SetForegroundWindow(hwnd);
+        // Track the button that opened the menu so a plain left click
+        // can also select an item.
+        TrackPopupMenu(menu, if right_button { 0x0002 } else { 0x0000 }, pt.x, pt.y, 0, hwnd, null());
+        DestroyMenu(menu);
+    }
+
     unsafe extern "system" fn tray_proc(hwnd: Hwnd, msg: u32, wp: usize, lp: isize) -> isize {
         match msg {
             WM_TRAY => {
                 let event = (lp as u32) & 0xFFFF;
-                if event == WM_LBUTTONDBLCLK {
-                    open_ui();
-                } else if event == WM_RBUTTONUP {
-                    let mut pt = Point::default();
-                    GetCursorPos(&mut pt);
-                    let menu = CreatePopupMenu();
-                    AppendMenuW(menu, 0, ID_MENU_OPEN, wide("Mở giao diện giám sát").as_ptr());
-                    AppendMenuW(menu, 0, ID_MENU_ROOM, wide("Tên phòng / Mã phòng").as_ptr());
-                    AppendMenuW(menu, 0, ID_MENU_FIREWALL, wide("Sửa tường lửa / Kiểm tra cổng điều khiển").as_ptr());
-                    AppendMenuW(menu, 0, ID_MENU_EXIT, wide("Thoát (dừng máy chủ phòng máy)").as_ptr());
-                    SetForegroundWindow(hwnd);
-                    TrackPopupMenu(menu, 0x0002, pt.x, pt.y, 0, hwnd, null());
-                    DestroyMenu(menu);
+                // Teacher machine: a plain click (left or right, no
+                // modifier keys) opens the menu. Ctrl+Shift gating is
+                // student-only.
+                if event == WM_LBUTTONUP || event == WM_RBUTTONUP {
+                    show_tray_menu(hwnd, event == WM_RBUTTONUP);
                 }
                 0
             }
@@ -318,8 +362,32 @@ mod win {
                 match wp & 0xFFFF {
                     ID_MENU_OPEN => open_ui(),
                     ID_MENU_ROOM => {
-                        let room = TRAY_ROOM.get().cloned().unwrap_or_default();
-                        message(hwnd, &format!("Tên phòng: {room}\nMã phòng: mã do thầy đã đặt khi thiết lập (không hiện lại vì bảo mật). Khi cài máy học sinh, chọn đúng tên phòng này rồi nhập mã phòng đó."), MB_ICONINFORMATION);
+                        let room = current_room_name();
+                        message(hwnd, &format!("Tên phòng đang dùng: {room}\nMã phòng: mã do thầy đã đặt cho phòng này (không hiện lại vì bảo mật). Khi cài máy học sinh, chọn đúng tên phòng này rồi nhập mã phòng đó.\n\nThầy dạy nhiều phòng: mở giao diện giám sát, mục Hồ sơ phòng, bấm tên phòng để chuyển phòng không cần khởi động lại."), MB_ICONINFORMATION);
+                    }
+                    ID_MENU_AUTOSTART => {
+                        match std::env::current_exe() {
+                            Ok(exe) => {
+                                let target = !crate::autostart::autostart_enabled(&exe);
+                                match crate::autostart::set_autostart(&exe, target) {
+                                    Ok(()) => message(
+                                        hwnd,
+                                        if target {
+                                            "Đã bật tự khởi động: QLPM-AI sẽ tự chạy ở khay hệ thống mỗi lần thầy đăng nhập Windows (không mở trình duyệt, không cần quyền quản trị)."
+                                        } else {
+                                            "Đã tắt tự khởi động. QLPM-AI chỉ chạy khi thầy nhấp đúp lối tắt 'QLPM-AI Máy giáo viên' trên Desktop / Start Menu. Bật lại ngay trong menu này."
+                                        },
+                                        MB_ICONINFORMATION,
+                                    ),
+                                    Err(e) => message(hwnd, &e, MB_ICONERROR),
+                                }
+                            }
+                            Err(e) => message(
+                                hwnd,
+                                &format!("Em chưa xác định được đường dẫn chương trình để đổi tự khởi động: {e}"),
+                                MB_ICONERROR,
+                            ),
+                        }
                     }
                     ID_MENU_FIREWALL => {
                         let tcp = *TRAY_TCP.get().unwrap_or(&45450);
@@ -345,8 +413,17 @@ mod win {
 
     /// Hide the console and run the tray icon message loop until the
     /// teacher chooses Thoát. Closing the browser does not stop the server.
-    pub fn run_tray(room_name: &str, http_port: u16, tcp_port: u16, udp_port: u16) {
-        let _ = TRAY_ROOM.set(room_name.to_string());
+    pub fn run_tray(
+        room_name: std::sync::Arc<std::sync::Mutex<String>>,
+        http_port: u16,
+        tcp_port: u16,
+        udp_port: u16,
+    ) {
+        let tip_room = room_name
+            .lock()
+            .map(|name| name.clone())
+            .unwrap_or_default();
+        let _ = TRAY_ROOM.set(room_name);
         let _ = TRAY_PORT.set(http_port);
         let _ = TRAY_TCP.set(tcp_port);
         let _ = TRAY_UDP.set(udp_port);
@@ -374,7 +451,7 @@ mod win {
             nid.u_flags = 0x01 | 0x02 | 0x04; // message | icon | tip
             nid.u_callback_message = WM_TRAY;
             nid.h_icon = LoadIconW(null_mut(), 32512usize as *const u16);
-            let tip = format!("QLPM-AI — {room_name} (nhấp chuột phải để mở menu)");
+            let tip = format!("QLPM-AI — {tip_room} (nhấp chuột để mở menu)");
             for (i, ch) in tip.encode_utf16().take(127).enumerate() { nid.sz_tip[i] = ch; }
             Shell_NotifyIconW(0, &mut nid); // NIM_ADD
             let mut msg = Msg::default();

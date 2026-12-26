@@ -2,28 +2,35 @@
 //! Hosts LAN UDP discovery beacon, manages RoomLayout & Wake-on-LAN, handles file push/collect,
 //! and writes automatic daily SafetyViolation logs.
 //!
-//! The room secret is read from the `QLPM_ROOM_SECRET` environment variable or
-//! from `teacher_config.conf` next to the executable (`room_secret=...`). If
-//! neither exists, a fresh 32-byte random secret is generated, written to that
-//! file and printed once so the teacher can enter it when installing student
-//! machines. Weak secrets and the old default are refused.
+//! Rooms are persistent profiles in `teacher_rooms.conf` next to the
+//! executable (name + PBKDF2-derived key; the teacher-chosen code itself
+//! is never stored). The legacy single room in `teacher_config.conf`
+//! migrates in as the first profile. `QLPM_ROOM_SECRET` still overrides
+//! for technician use (multi-room profiles then stay off). After the
+//! first setup/run on Windows the server registers per-user autostart
+//! (HKCU Run, no admin) and Desktop/Start Menu shortcuts; the tray menu
+//! toggles autostart. Admin rights are only for the one-time firewall
+//! setup.
 
+pub mod autostart;
 pub mod firewall;
 pub mod http_api;
 pub mod instance;
 pub mod lan_server;
 pub mod room_layout;
+pub mod rooms;
 pub mod violation_log;
 pub mod win_ui;
 
 use crate::firewall::{ensure_teacher_firewall, repair_teacher_firewall, teacher_firewall_status};
 #[cfg(windows)]
 use crate::firewall::setup_teacher_firewall;
-use crate::http_api::{start_http_bridge, FirewallHooks};
+use crate::http_api::{start_http_bridge, FirewallHooks, RoomHooks};
 use crate::lan_server::TeacherServer;
 use qlpm_common::crypto::{hex_encode, random_bytes};
 use qlpm_common::discovery::{DEFAULT_TCP_PORT, DEFAULT_UDP_DISCOVERY_PORT};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::Duration;
@@ -38,6 +45,9 @@ struct ServeConfig {
     data_dir: PathBuf,
     ui_html: PathBuf,
     open_browser: bool,
+    /// Run in the system tray (double-click / logon autostart) instead
+    /// of the foreground console loop.
+    tray_mode: bool,
 }
 
 impl Default for ServeConfig {
@@ -49,6 +59,7 @@ impl Default for ServeConfig {
             data_dir: PathBuf::from("./server_data"),
             ui_html: PathBuf::from("teacher-ui/dist/index.html"),
             open_browser: false,
+            tray_mode: false,
         }
     }
 }
@@ -61,6 +72,20 @@ fn parse_serve_args(args: &[String]) -> Result<Option<ServeConfig>, String> {
         // directory does not matter.
         let mut cfg = ServeConfig::default();
         cfg.open_browser = true;
+        cfg.tray_mode = true;
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                cfg.data_dir = dir.join("server_data");
+            }
+        }
+        return Ok(Some(cfg));
+    }
+    if args.iter().all(|a| a == autostart::AUTOSTART_ARG) {
+        // Logon autostart (HKCU Run): serve in the tray, no browser
+        // popup at every Windows logon. The teacher opens the UI from
+        // the tray icon or the Desktop/Start Menu shortcut.
+        let mut cfg = ServeConfig::default();
+        cfg.tray_mode = true;
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
                 cfg.data_dir = dir.join("server_data");
@@ -81,6 +106,10 @@ fn parse_serve_args(args: &[String]) -> Result<Option<ServeConfig>, String> {
             }
             "--open" => {
                 cfg.open_browser = true;
+                i += 1;
+            }
+            "--autostart" => {
+                cfg.tray_mode = true;
                 i += 1;
             }
             "--tcp-port" => {
@@ -231,54 +260,85 @@ fn parse_config_value(text: &str, wanted: &str) -> Option<String> {
     None
 }
 
-fn write_teacher_config(path: &Path, room_name: &str, derived_key: &str) -> Result<(), String> {
-    let content = format!(
-        "# QLPM-AI teacher configuration\n# Ten phong va khoa dan xuat tu ma phong do giao vien tu chon.\nroom_name={room_name}\nroom_secret={derived_key}\n"
-    );
-    std::fs::write(path, content).map_err(|e| format!("Không ghi được cấu hình phòng '{}': {e}", path.display()))
-}
-
-/// Resolve (room_name, derived room key). First double-click run shows the
-/// click-only setup window: teacher chooses room name + memorable code;
-/// only the PBKDF2-derived key is stored. Legacy configs (auto-generated
-/// secret, no name) get the setup window with the option to keep the old
-/// key so installed students keep working.
-fn resolve_room(config_path: &Path, click_only: bool) -> Result<(String, String), String> {
+/// Resolve the active room profile: `(room_name, derived_key, store)`.
+/// `store` is `None` only in `QLPM_ROOM_SECRET` technician mode.
+///
+/// First double-click run shows the click-only setup window: teacher
+/// chooses room name + memorable code; only the PBKDF2-derived key is
+/// stored, as the first profile in `teacher_rooms.conf`. An existing
+/// `teacher_config.conf` room (name + key) migrates in as that first
+/// profile; a legacy key without a name gets the setup window with the
+/// option to keep the old key so installed students keep working.
+fn resolve_rooms(
+    config_path: &Path,
+    rooms_path: &Path,
+    click_only: bool,
+) -> Result<(String, String, Option<Arc<Mutex<rooms::RoomStore>>>), String> {
     if let Ok(env_secret) = std::env::var("QLPM_ROOM_SECRET") {
         if !env_secret.trim().is_empty() {
             let name = std::fs::read_to_string(config_path).ok()
                 .and_then(|t| parse_config_value(&t, "room_name"))
                 .unwrap_or_else(|| "Phòng Tin học".to_string());
-            return Ok((name, validate_room_secret(&env_secret)?));
+            return Ok((name, validate_room_secret(&env_secret)?, None));
         }
     }
     let text = std::fs::read_to_string(config_path).unwrap_or_default();
     let existing_name = parse_config_value(&text, "room_name");
     let existing_key = parse_config_value(&text, "room_secret")
         .and_then(|v| validate_room_secret(&v).ok());
-    if let (Some(name), Some(key)) = (&existing_name, &existing_key) {
-        return Ok((name.clone(), key.clone()));
-    }
-    if click_only {
-        let legacy = existing_key.is_some();
-        if let Some((name, code)) = win_ui::room_setup_window(legacy) {
-            let key = if code.is_empty() {
-                existing_key.clone().unwrap_or_else(|| hex_encode(&random_bytes(32)))
-            } else {
-                qlpm_common::discovery::derive_room_key(&name, &code)
-            };
-            write_teacher_config(config_path, &name, &key)?;
-            return Ok((name, key));
+    let legacy = match (&existing_name, &existing_key) {
+        (Some(name), Some(key)) => Some((name.clone(), key.clone())),
+        _ => None,
+    };
+    let mut store = rooms::RoomStore::load_or_migrate(
+        rooms_path.to_path_buf(),
+        Some(config_path.to_path_buf()),
+        legacy,
+    )?;
+    if store.is_empty() {
+        if click_only {
+            let legacy_key = existing_key.clone();
+            match win_ui::room_setup_window(legacy_key.is_some()) {
+                Some((name, code)) => {
+                    if code.is_empty() {
+                        let key = legacy_key
+                            .unwrap_or_else(|| hex_encode(&random_bytes(32)));
+                        store.create_with_key(name, key)?;
+                    } else {
+                        store.create(&name, &code)?;
+                    }
+                }
+                None if legacy_key.is_some() => {
+                    // Teacher closed setup: keep old key, default name,
+                    // do not block (students keep connecting).
+                    store.create_with_key(
+                        "Phòng Tin học".to_string(),
+                        legacy_key.unwrap(),
+                    )?;
+                }
+                None => {
+                    return Err("Thầy chưa thiết lập tên phòng và mã phòng nên máy chủ chưa khởi động. Nhấp đúp lại chương trình để thiết lập.".to_string());
+                }
+            }
+        } else {
+            // Terminal/technician mode: keep previous behaviour
+            // (reuse or generate the legacy key), as the first profile.
+            let (key, _generated) = resolve_room_secret_from(None, config_path)?;
+            store.create_with_key(
+                existing_name.unwrap_or_else(|| "Phòng Tin học".to_string()),
+                key,
+            )?;
         }
-        if legacy {
-            // Teacher closed setup: keep old key, default name, do not block.
-            return Ok(("Phòng Tin học".to_string(), existing_key.unwrap()));
-        }
-        return Err("Thầy chưa thiết lập tên phòng và mã phòng nên máy chủ chưa khởi động. Nhấp đúp lại chương trình để thiết lập.".to_string());
     }
-    // Terminal/technician mode: keep previous behaviour.
-    let (key, _generated) = resolve_room_secret_from(None, config_path)?;
-    Ok((existing_name.unwrap_or_else(|| "Phòng Tin học".to_string()), key))
+    let active = store
+        .active()
+        .cloned()
+        .ok_or_else(|| "Chưa có hồ sơ phòng nào.".to_string())?;
+    Ok((
+        active.name,
+        active.derived_key,
+        Some(Arc::new(Mutex::new(store))),
+    ))
 }
 
 fn teacher_config_path() -> Result<PathBuf, String> {
@@ -293,10 +353,11 @@ fn teacher_config_path() -> Result<PathBuf, String> {
 fn print_banner() {
     println!("[QLPM-AI — Teacher Core Server]");
     println!(
-        "- LAN Discovery Beacon v2 (UDP {DEFAULT_UDP_DISCOVERY_PORT}): ký HMAC bằng room_secret, không phát bí mật dạng rõ."
+        "- LAN Discovery Beacon v2 (UDP {DEFAULT_UDP_DISCOVERY_PORT}): ký HMAC bằng khóa phòng, không phát bí mật dạng rõ."
     );
     println!("- Control & Stream Port (TCP {DEFAULT_TCP_PORT}): bắt tay challenge-response, mã hóa ChaCha20-Poly1305.");
-    println!("- Chạy với --serve để khởi động; room_secret lấy từ QLPM_ROOM_SECRET hoặc teacher_config.conf cạnh chương trình (tự sinh và in ra một lần nếu chưa có).");
+    println!("- Nhấp đúp để chạy ở khay hệ thống và mở giao diện; --autostart chạy khay khi đăng nhập Windows (không mở trình duyệt); --serve chạy dòng lệnh.");
+    println!("- Hồ sơ nhiều phòng: teacher_rooms.conf cạnh chương trình (chỉ lưu khóa dẫn xuất, không lưu mã phòng). QLPM_ROOM_SECRET ghi đè cho kỹ thuật viên.");
 }
 
 fn resolve_ui_html_path(requested: &PathBuf) -> PathBuf {
@@ -363,7 +424,22 @@ fn open_browser(url: &str) {
 fn run_serve(cfg: ServeConfig) -> Result<(), String> {
     ensure_teacher_firewall(cfg.tcp_port, cfg.udp_port);
     let config_path = teacher_config_path()?;
-    let (room_name, room_secret) = resolve_room(&config_path, cfg.open_browser)?;
+    let rooms_path = config_path
+        .parent()
+        .map(rooms::rooms_path_beside)
+        .unwrap_or_else(|| PathBuf::from(rooms::ROOMS_FILE_NAME));
+    let (room_name, room_secret, room_store) =
+        resolve_rooms(&config_path, &rooms_path, cfg.tray_mode)?;
+
+    if cfg.tray_mode {
+        // After first setup/run: per-user autostart + shortcuts, no
+        // admin. Best-effort — a failure here never blocks serving.
+        if let Ok(exe) = std::env::current_exe() {
+            for note in autostart::ensure_autostart_and_shortcuts(&exe) {
+                println!("[QLPM-AI] {note}");
+            }
+        }
+    }
 
     let server = TeacherServer::start_with_room_name(
         "0.0.0.0",
@@ -385,8 +461,36 @@ fn run_serve(cfg: ServeConfig) -> Result<(), String> {
         }),
         repair: std::sync::Arc::new(move || repair_teacher_firewall(fw_tcp, fw_udp)),
     };
-    let (bound_http, http_shutdown) =
-        start_http_bridge(&http_bind, server.clone(), ui_html.clone(), Some(hooks))?;
+    // Shared active-room label for the tray menu + instance registry,
+    // refreshed whenever the UI switches rooms.
+    let shared_room_name = Arc::new(Mutex::new(room_name.clone()));
+    let http_port_slot = Arc::new(Mutex::new(0u16));
+    let room_hooks = room_store.map(|store| {
+        let name_slot = Arc::clone(&shared_room_name);
+        let port_slot = Arc::clone(&http_port_slot);
+        RoomHooks {
+            store,
+            on_room_switched: Arc::new(move |name: &str| {
+                if let Ok(mut slot) = name_slot.lock() {
+                    *slot = name.to_string();
+                }
+                let port = port_slot.lock().map(|p| *p).unwrap_or(0);
+                if port > 0 {
+                    instance::write_registry(port, name);
+                }
+            }),
+        }
+    });
+    let (bound_http, http_shutdown) = start_http_bridge(
+        &http_bind,
+        server.clone(),
+        ui_html.clone(),
+        Some(hooks),
+        room_hooks,
+    )?;
+    if let Ok(mut slot) = http_port_slot.lock() {
+        *slot = bound_http;
+    }
     instance::write_registry(bound_http, &room_name);
 
     println!("[QLPM-AI — Teacher Core Server] Phòng: {room_name}");
@@ -399,11 +503,14 @@ fn run_serve(cfg: ServeConfig) -> Result<(), String> {
     println!("- HTTP Bridge / UI   : http://127.0.0.1:{bound_http}");
     println!("- Thư mục dữ liệu    : {}", cfg.data_dir.display());
     println!("- Giao diện HTML     : {}", ui_html.display());
-    if cfg.open_browser {
-        open_browser(&format!("http://127.0.0.1:{bound_http}"));
+    if cfg.tray_mode {
+        if cfg.open_browser {
+            open_browser(&format!("http://127.0.0.1:{bound_http}"));
+        }
         // Background tray mode: no console to keep open; closing the
         // browser does not stop the server, only Thoát in the tray does.
-        win_ui::run_tray(&room_name, bound_http, cfg.tcp_port, cfg.udp_port);
+        // Logon autostart reaches here with open_browser=false.
+        win_ui::run_tray(shared_room_name, bound_http, cfg.tcp_port, cfg.udp_port);
     } else {
         println!("- Chế độ dòng lệnh: nhấn Ctrl+C để dừng máy chủ.");
         while !http_shutdown.load(Ordering::SeqCst) {
@@ -420,13 +527,16 @@ fn run_serve(cfg: ServeConfig) -> Result<(), String> {
 /// Double-click single-instance handling. Returns true when this process
 /// should start serving; false when it already opened the existing UI or
 /// the teacher declined replacing the old instance.
-fn handle_existing_instance() -> bool {
+fn handle_existing_instance(autostart_run: bool) -> bool {
     let Ok(exe) = std::env::current_exe() else { return true };
     let exe = exe.to_string_lossy().into_owned();
     let existing = instance::read_registry();
     let alive = existing.as_ref().map(|i| instance::pid_alive(i.pid)).unwrap_or(false);
     match instance::decide(existing, &exe, alive) {
         instance::InstanceDecision::StartFresh => true,
+        // Logon autostart while a copy already runs: exit silently —
+        // no browser popup, no replace prompt at every logon.
+        _ if autostart_run => false,
         instance::InstanceDecision::OpenExisting(info) => {
             // Same build already running: still verify/repair firewall so
             // a blocked control port gets fixed on re-double-click.
@@ -467,12 +577,16 @@ fn main() {
         #[cfg(not(windows))]
         std::process::exit(0);
     }
-    if args.is_empty() && !handle_existing_instance() {
+    let autostart_run = !args.is_empty()
+        && args.iter().all(|a| a == autostart::AUTOSTART_ARG);
+    if (args.is_empty() || autostart_run) && !handle_existing_instance(autostart_run) {
         return;
     }
     match parse_serve_args(&args) {
         Ok(None) => print_banner(),
         Ok(Some(cfg)) => {
+            // Only the double-click run pops a message box on failure;
+            // logon autostart stays silent.
             let open_browser_on_error = cfg.open_browser;
             if let Err(err) = run_serve(cfg) {
                 if open_browser_on_error {
@@ -527,6 +641,14 @@ mod tests {
         assert_eq!(cfg.udp_port, 45501);
         assert_eq!(cfg.http_port, 9090);
         assert_eq!(cfg.data_dir, PathBuf::from("/tmp/qlpm_data"));
+
+        // Logon autostart: tray mode, no browser popup.
+        let autostart = parse_serve_args(&["--autostart".to_string()])
+            .unwrap()
+            .unwrap();
+        assert!(autostart.tray_mode);
+        assert!(!autostart.open_browser);
+        assert!(double_click.tray_mode);
 
         let room_args: Vec<String> = ["--serve", "--room", "phongmay"]
             .iter()

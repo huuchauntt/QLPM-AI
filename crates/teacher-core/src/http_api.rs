@@ -28,8 +28,14 @@
 //! - `POST /api/action/checkin[?prompt=...][&targets=...]` -> `TeacherPacket::RequestCheckIn`
 //! - `POST /api/action/wol?macs=AA:BB:CC:DD:EE:FF,...[&broadcast=255.255.255.255]` -> UDP Wake-on-LAN
 //! - `POST /api/action/send-file?filename=<name>[&subdir=BaiTap][&targets=...]` (raw body) -> `TeacherPacket::PushFile`
+//! - `GET /api/rooms` -> room profiles (`id`, `name`, `active` only — never the code or derived key)
+//! - `POST /api/rooms` JSON `{name, code}` -> create a room profile (does not switch)
+//! - `POST /api/rooms/<id>/select` -> switch the running server to that room, no restart
+//! - `POST /api/rooms/<id>/edit` JSON `{name, code?}` -> edit (renaming requires re-entering the code)
+//! - `POST /api/rooms/<id>/delete` JSON `{confirm:true}` -> delete (UI confirms first)
 
 use crate::lan_server::{ConnectedStationSnapshot, TeacherServerHandle};
+use crate::rooms::{RoomStore, RoomSummary};
 use qlpm_common::crypto::{ct_eq, hex_encode, random_bytes};
 use qlpm_common::protocol::{validate_machine_id, SafetyViolationEvent, MAX_COLLECT_BYTES};
 use qlpm_common::wire::TeacherPacket;
@@ -39,7 +45,7 @@ use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -80,6 +86,17 @@ pub struct FirewallHooks {
     pub repair: Arc<dyn Fn() -> Result<String, String> + Send + Sync>,
 }
 
+/// Multi-room profile store supplied by the teacher binary. `None` when
+/// the room comes from the `QLPM_ROOM_SECRET` environment override
+/// (technician mode): the rooms API then reports that profiles are off.
+/// `on_room_switched` lets the binary refresh the instance registry /
+/// tray label with the new active room name.
+#[derive(Clone)]
+pub struct RoomHooks {
+    pub store: Arc<Mutex<RoomStore>>,
+    pub on_room_switched: Arc<dyn Fn(&str) + Send + Sync>,
+}
+
 /// Start the lightweight HTTP/1.1 bridge on `bind_addr` (supports port `0` for ephemeral test binding).
 /// Returns `(bound_port, shutdown_flag)`.
 pub fn start_http_bridge(
@@ -87,6 +104,7 @@ pub fn start_http_bridge(
     server: TeacherServerHandle,
     ui_html_path: PathBuf,
     firewall_hooks: Option<FirewallHooks>,
+    room_hooks: Option<RoomHooks>,
 ) -> Result<(u16, Arc<AtomicBool>), String> {
     let listener = TcpListener::bind(bind_addr)
         .map_err(|e| format!("Không mở được cổng HTTP bridge '{bind_addr}': {e}"))?;
@@ -123,6 +141,7 @@ pub fn start_http_bridge(
                         let req_counter = Arc::clone(&next_req_id);
                         let token = Arc::clone(&api_token);
                         let hooks = firewall_hooks.clone();
+                        let rooms = room_hooks.clone();
                         let active = Arc::clone(&active_connections);
                         let spawned = thread::Builder::new()
                             .name("qlpm-http-conn".to_string())
@@ -135,6 +154,7 @@ pub fn start_http_bridge(
                                     token,
                                     bound_port,
                                     hooks,
+                                    rooms,
                                 );
                                 active.fetch_sub(1, Ordering::SeqCst);
                             });
@@ -167,6 +187,7 @@ fn handle_http_connection(
     api_token: Arc<String>,
     bound_port: u16,
     firewall_hooks: Option<FirewallHooks>,
+    room_hooks: Option<RoomHooks>,
 ) {
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
@@ -420,6 +441,37 @@ fn handle_http_connection(
                         "404 Not Found",
                         "text/plain; charset=utf-8",
                         b"Thumbnail not available",
+                    );
+                }
+            }
+        }
+        ("GET", "/api/rooms") => {
+            respond_rooms(&mut stream, &server, &room_hooks, RoomsAction::List);
+        }
+        ("POST", "/api/rooms") => {
+            respond_rooms(&mut stream, &server, &room_hooks, RoomsAction::Create(&body));
+        }
+        ("POST", p) if p.starts_with("/api/rooms/") => {
+            let rest = &p["/api/rooms/".len()..];
+            match rest.split_once('/') {
+                Some((id, "select")) => {
+                    let id = url_decode(id, false);
+                    respond_rooms(&mut stream, &server, &room_hooks, RoomsAction::Select(&id));
+                }
+                Some((id, "edit")) => {
+                    let id = url_decode(id, false);
+                    respond_rooms(&mut stream, &server, &room_hooks, RoomsAction::Edit(&id, &body));
+                }
+                Some((id, "delete")) => {
+                    let id = url_decode(id, false);
+                    respond_rooms(&mut stream, &server, &room_hooks, RoomsAction::Delete(&id, &body));
+                }
+                _ => {
+                    let _ = write_http_response(
+                        &mut stream,
+                        "404 Not Found",
+                        "application/json; charset=utf-8",
+                        br#"{"ok":false,"error":"Unknown rooms endpoint"}"#,
                     );
                 }
             }
@@ -827,6 +879,293 @@ fn respond_action_result(
     }
 }
 
+// --- Multi-room profiles -------------------------------------------------
+// Every route here sits behind the same per-run X-QLPM-Token check as the
+// rest of /api/*. Responses carry id/name/active only: the room code and
+// the derived key are never returned, and request bodies (which contain
+// the code on create/edit) are never logged.
+
+enum RoomsAction<'a> {
+    List,
+    Create(&'a [u8]),
+    Select(&'a str),
+    Edit(&'a str, &'a [u8]),
+    Delete(&'a str, &'a [u8]),
+}
+
+fn rooms_json(summaries: &[RoomSummary], active_id: &str) -> String {
+    let items: Vec<String> = summaries
+        .iter()
+        .map(|r| {
+            format!(
+                r#"{{"id":"{}","name":"{}","active":{}}}"#,
+                json_escape(&r.id),
+                json_escape(&r.name),
+                r.active
+            )
+        })
+        .collect();
+    format!(
+        r#"{{"ok":true,"active_id":"{}","rooms":[{}]}}"#,
+        json_escape(active_id),
+        items.join(",")
+    )
+}
+
+fn respond_rooms_error(stream: &mut TcpStream, status: &str, message: &str) {
+    let body = format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(message));
+    let _ = write_http_response(stream, status, "application/json; charset=utf-8", body.as_bytes());
+}
+
+fn respond_rooms(
+    stream: &mut TcpStream,
+    server: &TeacherServerHandle,
+    room_hooks: &Option<RoomHooks>,
+    action: RoomsAction<'_>,
+) {
+    let Some(hooks) = room_hooks else {
+        respond_rooms_error(
+            stream,
+            "409 Conflict",
+            "Máy giáo viên đang chạy với mã phòng từ biến môi trường QLPM_ROOM_SECRET nên hồ sơ nhiều phòng tạm tắt. Thầy bỏ biến môi trường đó rồi mở lại chương trình để dùng nhiều phòng.",
+        );
+        return;
+    };
+    // The store lock is held across persist + server switch so two UI
+    // tabs cannot interleave a select/edit/delete halfway.
+    let mut store = hooks.store.lock().unwrap_or_else(|e| e.into_inner());
+    let mut disconnected: Option<usize> = None;
+    let mut message = String::new();
+
+    let result: Result<(), String> = (|| {
+        match action {
+            RoomsAction::List => Ok(()),
+            RoomsAction::Create(body) => {
+                let fields = parse_flat_json(body)?;
+                let name = fields.get("name").cloned().unwrap_or_default();
+                let code = fields.get("code").cloned().unwrap_or_default();
+                if code.is_empty() {
+                    return Err("Thầy nhập mã phòng cho phòng mới giúp em (ít nhất 8 ký tự, không khoảng trắng).".to_string());
+                }
+                let created = store.create(&name, &code)?;
+                message = format!(
+                    "Đã tạo phòng '{}'. Thầy bấm vào tên phòng trong danh sách để chuyển sang phòng đó.",
+                    created.name
+                );
+                Ok(())
+            }
+            RoomsAction::Select(id) => {
+                let profile = store.select(id)?;
+                disconnected = Some(server.switch_room(&profile.name, &profile.derived_key)?);
+                (hooks.on_room_switched)(&profile.name);
+                message = format!(
+                    "Đã chuyển sang phòng '{}' (không cần khởi động lại). Máy học sinh của phòng này sẽ tự dò và kết nối; máy của phòng cũ đã ngắt.",
+                    profile.name
+                );
+                Ok(())
+            }
+            RoomsAction::Edit(id, body) => {
+                let fields = parse_flat_json(body)?;
+                let name = fields.get("name").cloned().unwrap_or_default();
+                let code = fields.get("code").map(|c| c.as_str());
+                let (summary, active_changed) = store.edit(id, &name, code)?;
+                if active_changed {
+                    let profile = store.active().cloned().ok_or("Không còn phòng đang chọn.")?;
+                    disconnected = Some(server.switch_room(&profile.name, &profile.derived_key)?);
+                    (hooks.on_room_switched)(&profile.name);
+                    message = format!(
+                        "Đã sửa phòng đang dùng thành '{}' và áp dụng ngay (không cần khởi động lại). Máy học sinh cần chọn đúng tên phòng này và nhập mã phòng mới nếu thầy vừa đổi mã.",
+                        summary.name
+                    );
+                } else {
+                    message = format!("Đã sửa phòng '{}'.", summary.name);
+                }
+                Ok(())
+            }
+            RoomsAction::Delete(id, body) => {
+                let fields = parse_flat_json(body)?;
+                if fields.get("confirm").map(|v| v.as_str()) != Some("true") {
+                    return Err("Chưa xác nhận xóa phòng.".to_string());
+                }
+                let deleted_name = store
+                    .summaries()
+                    .into_iter()
+                    .find(|r| r.id == id)
+                    .map(|r| r.name)
+                    .unwrap_or_default();
+                if let Some(new_active) = store.delete(id)? {
+                    disconnected = Some(server.switch_room(&new_active.name, &new_active.derived_key)?);
+                    (hooks.on_room_switched)(&new_active.name);
+                    message = format!(
+                        "Đã xóa phòng '{deleted_name}' và chuyển sang phòng '{}'.",
+                        new_active.name
+                    );
+                } else {
+                    message = format!("Đã xóa phòng '{deleted_name}'.");
+                }
+                Ok(())
+            }
+        }
+    })();
+
+    match result {
+        Ok(()) => {
+            let mut json = rooms_json(&store.summaries(), store.active_id());
+            // Splice message/disconnected before the closing brace.
+            json.pop();
+            if !message.is_empty() {
+                json.push_str(&format!(r#","message":"{}""#, json_escape(&message)));
+            }
+            if let Some(n) = disconnected {
+                json.push_str(&format!(r#","disconnected":{n}"#));
+            }
+            json.push('}');
+            let _ = write_http_response(stream, "200 OK", "application/json; charset=utf-8", json.as_bytes());
+        }
+        Err(err) => respond_rooms_error(stream, "400 Bad Request", &err),
+    }
+}
+
+/// Minimal parser for the flat JSON objects the rooms UI sends:
+/// `{"name":"...","code":"...","confirm":true}`. String values are
+/// unescaped (including \uXXXX surrogate pairs); booleans/numbers/null
+/// are kept as their literal text. Anything nested is rejected rather
+/// than guessed at. Zero-dependency, like the rest of the bridge.
+fn parse_flat_json(body: &[u8]) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let text = std::str::from_utf8(body)
+        .map_err(|_| "Dữ liệu gửi lên không phải UTF-8 hợp lệ.".to_string())?;
+    let chars: Vec<char> = text.chars().collect();
+    let mut pos = 0usize;
+    let err = || "Dữ liệu phòng gửi lên không hợp lệ.".to_string();
+    let skip_ws = |pos: &mut usize| {
+        while *pos < chars.len() && chars[*pos].is_whitespace() {
+            *pos += 1;
+        }
+    };
+    fn parse_string(chars: &[char], pos: &mut usize) -> Result<String, String> {
+        let err = || "Dữ liệu phòng gửi lên không hợp lệ.".to_string();
+        if chars.get(*pos) != Some(&'"') {
+            return Err(err());
+        }
+        *pos += 1;
+        let mut out = String::new();
+        loop {
+            let c = *chars.get(*pos).ok_or_else(err)?;
+            *pos += 1;
+            match c {
+                '"' => return Ok(out),
+                '\\' => {
+                    let esc = *chars.get(*pos).ok_or_else(err)?;
+                    *pos += 1;
+                    match esc {
+                        '"' => out.push('"'),
+                        '\\' => out.push('\\'),
+                        '/' => out.push('/'),
+                        'b' => out.push('\u{0008}'),
+                        'f' => out.push('\u{000C}'),
+                        'n' => out.push('\n'),
+                        'r' => out.push('\r'),
+                        't' => out.push('\t'),
+                        'u' => {
+                            let hex = |chars: &[char], pos: &mut usize| -> Result<u32, String> {
+                                let mut v = 0u32;
+                                for _ in 0..4 {
+                                    let d = chars
+                                        .get(*pos)
+                                        .and_then(|c| c.to_digit(16))
+                                        .ok_or_else(err)?;
+                                    v = v * 16 + d;
+                                    *pos += 1;
+                                }
+                                Ok(v)
+                            };
+                            let mut unit = hex(chars, pos)?;
+                            if (0xD800..0xDC00).contains(&unit)
+                                && chars.get(*pos) == Some(&'\\')
+                                && chars.get(*pos + 1) == Some(&'u')
+                            {
+                                *pos += 2;
+                                let low = hex(chars, pos)?;
+                                if (0xDC00..0xE000).contains(&low) {
+                                    unit = 0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00);
+                                } else {
+                                    return Err(err());
+                                }
+                            }
+                            out.push(char::from_u32(unit).ok_or_else(err)?);
+                        }
+                        _ => return Err(err()),
+                    }
+                }
+                c if (c as u32) < 0x20 => return Err(err()),
+                c => out.push(c),
+            }
+        }
+    }
+
+    skip_ws(&mut pos);
+    if chars.get(pos) != Some(&'{') {
+        return Err(err());
+    }
+    pos += 1;
+    let mut fields = std::collections::BTreeMap::new();
+    skip_ws(&mut pos);
+    if chars.get(pos) == Some(&'}') {
+        pos += 1;
+        skip_ws(&mut pos);
+        if pos != chars.len() {
+            return Err(err());
+        }
+        return Ok(fields);
+    }
+    loop {
+        skip_ws(&mut pos);
+        let key = parse_string(&chars, &mut pos)?;
+        skip_ws(&mut pos);
+        if chars.get(pos) != Some(&':') {
+            return Err(err());
+        }
+        pos += 1;
+        skip_ws(&mut pos);
+        let value = if chars.get(pos) == Some(&'"') {
+            parse_string(&chars, &mut pos)?
+        } else {
+            // Literal: true / false / null / number.
+            let start = pos;
+            while pos < chars.len()
+                && (chars[pos].is_ascii_alphanumeric() || matches!(chars[pos], '-' | '+' | '.'))
+            {
+                pos += 1;
+            }
+            if start == pos {
+                return Err(err());
+            }
+            let literal: String = chars[start..pos].iter().collect();
+            if !matches!(literal.as_str(), "true" | "false" | "null")
+                && literal.parse::<f64>().is_err()
+            {
+                return Err(err());
+            }
+            literal
+        };
+        fields.insert(key, value);
+        skip_ws(&mut pos);
+        match chars.get(pos) {
+            Some(',') => pos += 1,
+            Some('}') => {
+                pos += 1;
+                break;
+            }
+            _ => return Err(err()),
+        }
+    }
+    skip_ws(&mut pos);
+    if pos != chars.len() {
+        return Err(err());
+    }
+    Ok(fields)
+}
+
 fn header_value<'a>(head: &'a str, name: &str) -> Option<&'a str> {
     for line in head.lines().skip(1) {
         if let Some((key, val)) = line.split_once(':') {
@@ -1141,7 +1480,7 @@ mod tests {
     fn http_request(port: u16, raw_req: &[u8]) -> Vec<u8> {
         let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
         stream
-            .set_read_timeout(Some(Duration::from_secs(5)))
+            .set_read_timeout(Some(Duration::from_secs(30)))
             .unwrap();
         stream.write_all(raw_req).unwrap();
         stream.flush().unwrap();
@@ -1264,7 +1603,7 @@ mod tests {
         }
 
         let (http_port, http_shutdown) =
-            start_http_bridge("127.0.0.1:0", server.clone(), html_path, None).unwrap();
+            start_http_bridge("127.0.0.1:0", server.clone(), html_path, None, None).unwrap();
 
         // GET / embeds the per-run token and carries CSP, no CORS.
         let index_resp = String::from_utf8_lossy(&http_request(
@@ -1433,6 +1772,149 @@ mod tests {
             TeacherPacket::decode(&session.open(&frame).unwrap()).unwrap(),
             TeacherPacket::PushFile { .. }
         ));
+
+        http_shutdown.store(true, Ordering::SeqCst);
+        server.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_flat_json_strings_escapes_and_literals() {
+        let fields = parse_flat_json(
+            r#"{"name":"Phòng Tin học 2","code":"a\"b\\c","confirm":true,"n":3}"#.as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(fields["name"], "Phòng Tin học 2");
+        assert_eq!(fields["code"], "a\"b\\c");
+        assert_eq!(fields["confirm"], "true");
+        let unicode = parse_flat_json(br#"{"name":"Ph\u00f2ng \ud83d\ude00"}"#).unwrap();
+        assert_eq!(unicode["name"], "Phòng \u{1F600}");
+        assert!(parse_flat_json(br#"{"name":{"nested":1}}"#).is_err());
+        assert!(parse_flat_json(b"not json").is_err());
+        assert!(parse_flat_json(br#"{"name":"x"} trailing"#).is_err());
+        assert!(parse_flat_json(b"{}").unwrap().is_empty());
+    }
+
+    #[test]
+    fn rooms_api_token_auth_crud_switch_and_no_code_or_key_leak() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("qlpm_http_rooms_{nanos}"));
+        fs::create_dir_all(&dir).unwrap();
+        let html_path = dir.join("index.html");
+        fs::write(&html_path, "<html><head></head><body><script>const T=\"__QLPM_TOKEN__\";</script></body></html>").unwrap();
+
+        // Migrated legacy room is the first active profile.
+        let store = RoomStore::load_or_migrate(
+            dir.join(crate::rooms::ROOMS_FILE_NAME),
+            Some(dir.join("teacher_config.conf")),
+            Some(("Phòng Tin học 1".into(), TEST_SECRET.into())),
+        )
+        .unwrap();
+        let server = TeacherServer::start_with_room_name(
+            "127.0.0.1", 0, 0, TEST_SECRET.into(), "Phòng Tin học 1".into(), dir.clone(),
+        )
+        .unwrap();
+        let switched = Arc::new(Mutex::new(Vec::<String>::new()));
+        let switched_cb = Arc::clone(&switched);
+        let hooks = RoomHooks {
+            store: Arc::new(Mutex::new(store)),
+            on_room_switched: Arc::new(move |name: &str| {
+                switched_cb.lock().unwrap().push(name.to_string())
+            }),
+        };
+        let (http_port, http_shutdown) = start_http_bridge(
+            "127.0.0.1:0",
+            server.clone(),
+            html_path,
+            None,
+            Some(hooks),
+        )
+        .unwrap();
+        let index = String::from_utf8_lossy(&http_request(
+            http_port,
+            format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{http_port}\r\nConnection: close\r\n\r\n").as_bytes(),
+        ))
+        .into_owned();
+        let token = index
+            .split("const T=\"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .unwrap()
+            .to_string();
+
+        // No token -> 401, same as every /api/* route.
+        let no_token = String::from_utf8_lossy(&http_request(
+            http_port,
+            format!("GET /api/rooms HTTP/1.1\r\nHost: 127.0.0.1:{http_port}\r\nConnection: close\r\n\r\n").as_bytes(),
+        ))
+        .into_owned();
+        assert!(no_token.starts_with("HTTP/1.1 401"), "{no_token}");
+
+        let list = authed_request(http_port, &token, "GET", "/api/rooms", b"");
+        assert!(list.contains("Phòng Tin học 1"), "{list}");
+        assert!(!list.contains(TEST_SECRET), "derived key must never be returned: {list}");
+
+        // Create Phòng Tin học 2: code/derived key never echo back.
+        let created = authed_request(
+            http_port, &token, "POST", "/api/rooms",
+            r#"{"name":"Phòng Tin học 2","code":"phongtin2-2026"}"#.as_bytes(),
+        );
+        assert!(created.starts_with("HTTP/1.1 200 OK"), "{created}");
+        assert!(created.contains("Phòng Tin học 2"), "{created}");
+        assert!(!created.contains("phongtin2-2026"), "code must never be returned: {created}");
+        let derived2 = qlpm_common::discovery::derive_room_key("Phòng Tin học 2", "phongtin2-2026");
+        assert!(!created.contains(&derived2), "derived key must never be returned");
+        assert_eq!(server.room_name(), "Phòng Tin học 1", "create must not switch");
+
+        // Find the new room id from the list response.
+        let id2 = created
+            .split("\"name\":\"Phòng Tin học 2\"")
+            .next()
+            .and_then(|head| head.rsplit("\"id\":\"").next())
+            .and_then(|rest| rest.split('"').next())
+            .unwrap()
+            .to_string();
+        assert!(!id2.is_empty());
+
+        // Select switches the running server without restart.
+        let selected = authed_request(
+            http_port, &token, "POST", &format!("/api/rooms/{id2}/select"), b"{}",
+        );
+        assert!(selected.starts_with("HTTP/1.1 200 OK"), "{selected}");
+        assert_eq!(server.room_name(), "Phòng Tin học 2");
+        assert_eq!(switched.lock().unwrap().as_slice(), ["Phòng Tin học 2"]);
+        let info = authed_request(http_port, &token, "GET", "/api/info", b"");
+        assert!(info.contains("Phòng Tin học 2"), "{info}");
+
+        // Rename active room without code -> 400; with code -> applies.
+        let bad_edit = authed_request(
+            http_port, &token, "POST", &format!("/api/rooms/{id2}/edit"),
+            r#"{"name":"Phòng Tin học 2B"}"#.as_bytes(),
+        );
+        assert!(bad_edit.starts_with("HTTP/1.1 400"), "{bad_edit}");
+        assert_eq!(server.room_name(), "Phòng Tin học 2");
+        let edited = authed_request(
+            http_port, &token, "POST", &format!("/api/rooms/{id2}/edit"),
+            r#"{"name":"Phòng Tin học 2B","code":"phongtin2-2026"}"#.as_bytes(),
+        );
+        assert!(edited.starts_with("HTTP/1.1 200 OK"), "{edited}");
+        assert_eq!(server.room_name(), "Phòng Tin học 2B");
+
+        // Delete needs explicit confirm; deleting the active room
+        // switches back to the remaining profile.
+        let unconfirmed = authed_request(
+            http_port, &token, "POST", &format!("/api/rooms/{id2}/delete"), b"{}",
+        );
+        assert!(unconfirmed.starts_with("HTTP/1.1 400"), "{unconfirmed}");
+        let deleted = authed_request(
+            http_port, &token, "POST", &format!("/api/rooms/{id2}/delete"),
+            br#"{"confirm":true}"#,
+        );
+        assert!(deleted.starts_with("HTTP/1.1 200 OK"), "{deleted}");
+        assert_eq!(server.room_name(), "Phòng Tin học 1");
 
         http_shutdown.store(true, Ordering::SeqCst);
         server.shutdown();

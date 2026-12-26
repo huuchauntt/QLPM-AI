@@ -77,6 +77,59 @@
       opacity: 0.65;
       cursor: wait;
     }
+    /* Multi-room profiles panel (custom classes: offline CSS bundle
+       only contains utilities already in use). */
+    #rooms-panel {
+      background: #ffffff;
+      border: 1px solid #a6d9e5;
+      border-radius: 0.75rem;
+      padding: 0.75rem 1rem;
+      box-shadow: 0 2px 8px rgba(32, 159, 189, 0.08);
+      font-size: 0.8rem;
+      color: #1e293b;
+    }
+    #rooms-panel.hidden { display: none; }
+    .rooms-head { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: baseline; }
+    .rooms-head span { color: #475569; }
+    .rooms-list { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0.6rem 0; }
+    .room-chip {
+      display: inline-flex; align-items: center; gap: 0.35rem;
+      border: 1px solid #cde3e9; border-radius: 9999px; padding: 0.2rem 0.35rem 0.2rem 0.7rem;
+      background: #f8fbfc;
+    }
+    .room-chip.room-active { background: #209fbd; border-color: #209fbd; color: #ffffff; }
+    .room-chip .room-select {
+      font-weight: 700; cursor: pointer; color: inherit; background: transparent;
+    }
+    .room-chip .room-badge {
+      background: #ffd467; color: #1e293b; border-radius: 9999px;
+      padding: 0.05rem 0.45rem; font-size: 0.68rem; font-weight: 700;
+    }
+    .room-chip .room-tool {
+      cursor: pointer; border-radius: 9999px; padding: 0.12rem 0.5rem;
+      background: rgba(255, 255, 255, 0.85); color: #136c82; font-weight: 600;
+      border: 1px solid #cde3e9;
+    }
+    .room-chip .room-tool.room-delete { color: #b91c1c; }
+    .rooms-form {
+      display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: end;
+      border-top: 1px solid #e2eef1; padding-top: 0.6rem;
+    }
+    .rooms-form label { display: flex; flex-direction: column; gap: 0.2rem; font-weight: 600; color: #136c82; }
+    .rooms-form input[type="text"], .rooms-form input[type="password"] {
+      border: 1px solid #cde3e9; border-radius: 0.5rem; background: #f8fbfc;
+      padding: 0.45rem 0.6rem; color: #1e293b; min-width: 13rem; font-weight: 400;
+    }
+    .rooms-form .rooms-show { flex-direction: row; align-items: center; padding-bottom: 0.5rem; }
+    .rooms-actions { display: flex; gap: 0.4rem; }
+    .rooms-actions button {
+      cursor: pointer; border-radius: 0.5rem; padding: 0.5rem 0.85rem; font-weight: 700;
+      background: #209fbd; color: #ffffff;
+    }
+    .rooms-actions button#btn-room-cancel-edit { background: #e2eef1; color: #136c82; }
+    .rooms-actions button:disabled { opacity: 0.6; cursor: wait; }
+    #rooms-status { margin-top: 0.5rem; color: #475569; min-height: 1em; }
+    #rooms-status.rooms-error { color: #b91c1c; font-weight: 600; }
   </style>
 </head>
 <body class="min-h-screen antialiased m-0 p-0">
@@ -98,6 +151,9 @@
             </span>
             <button id="btn-room-secret" onclick="copyRoomSecret()" class="text-xs font-semibold px-2 py-0.5 rounded-full bg-[#ffffff] text-[#136c82] whitespace-nowrap cursor-pointer" title="Tên phòng và mã phòng do thầy tự chọn">
               🔑 Mã phòng
+            </button>
+            <button id="btn-rooms" onclick="toggleRoomsPanel()" class="text-xs font-semibold px-2 py-0.5 rounded-full bg-[#ffffff] text-[#136c82] whitespace-nowrap cursor-pointer" title="Hồ sơ nhiều phòng: bấm tên phòng để chuyển phòng không cần khởi động lại">
+              🏫 Hồ sơ phòng
             </button>
             <button id="btn-firewall-repair" onclick="repairFirewall()" class="text-xs font-semibold px-2 py-0.5 rounded-full bg-[#ffffff] text-[#136c82] whitespace-nowrap cursor-pointer" title="Mở cổng điều khiển trên tường lửa Windows của máy giáo viên (có thể hiện hộp thoại quyền UAC, hãy bấm Yes)">
               🛡️ Sửa tường lửa
@@ -154,6 +210,34 @@
         </button>
       </div>
     </header>
+
+    <!-- Multi-room profiles: click a room to switch without restarting -->
+    <section id="rooms-panel" class="hidden" aria-label="Hồ sơ phòng">
+      <div class="rooms-head">
+        <strong>🏫 Hồ sơ phòng</strong>
+        <span>Bấm tên phòng để chuyển phòng ngay, không cần khởi động lại. Máy học sinh của phòng cũ sẽ ngắt; máy của phòng mới tự dò và kết nối. Mã phòng không hiện lại vì bảo mật.</span>
+      </div>
+      <div id="rooms-list" class="rooms-list"></div>
+      <div class="rooms-form">
+        <label>Tên phòng
+          <input id="room-name-input" type="text" maxlength="80" placeholder="Ví dụ: Phòng Tin học 2" autocomplete="off" />
+        </label>
+        <label><span id="room-code-label">Mã phòng (ít nhất 8 ký tự, không khoảng trắng)</span>
+          <input id="room-code-input" type="password" placeholder="Mã do thầy tự chọn" autocomplete="new-password" />
+        </label>
+        <label>Nhập lại mã phòng
+          <input id="room-code-confirm-input" type="password" placeholder="Nhập lại để xác nhận" autocomplete="new-password" />
+        </label>
+        <label class="rooms-show">
+          <input id="room-code-show" type="checkbox" onchange="toggleRoomCodeVisibility(this)" /> Hiện mã phòng
+        </label>
+        <div class="rooms-actions">
+          <button id="btn-room-save" onclick="saveRoomProfile()">➕ Tạo phòng</button>
+          <button id="btn-room-cancel-edit" class="hidden" onclick="cancelRoomEdit()">Hủy sửa</button>
+        </div>
+      </div>
+      <p id="rooms-status" role="status"></p>
+    </section>
 
     <!-- 2. STICKY NETSUPPORT SCHOOL ACTION RIBBON (Always reachable when scrolling 30–40 PCs) -->
     <div class="sticky top-2 z-30 bg-[#ffffff] rounded-xl border border-[#d9ebf0] card-shadow px-3 py-2 flex flex-wrap items-center gap-1.5">
@@ -762,10 +846,260 @@
 
     async function copyRoomSecret() {
       const room = (serverInfo && serverInfo.room_name) || "Phòng Tin học";
-      alert(`Tên phòng: ${room}
+      alert(`Tên phòng đang dùng: ${room}
 
-Mã phòng là mã do thầy tự đặt khi thiết lập lần đầu. Khi cài máy học sinh: nhấp đúp CaiDat_QLPM_AI.exe, chọn đúng tên phòng "${room}" trong danh sách, rồi nhập mã phòng đó.`);
+Mã phòng là mã do thầy tự đặt cho phòng này (không hiện lại vì bảo mật). Khi cài máy học sinh: nhấp đúp CaiDat_QLPM_AI.exe, chọn đúng tên phòng "${room}" trong danh sách quét phòng, rồi nhập mã phòng đó.
+
+Thầy dạy nhiều phòng: bấm nút "🏫 Hồ sơ phòng" ở trên, tạo hồ sơ cho từng phòng rồi bấm tên phòng để chuyển, không cần khởi động lại.`);
       addLog("info", `Phòng hiện tại: ${room} — máy học sinh chọn đúng tên phòng rồi nhập mã phòng do thầy đặt`);
+    }
+
+
+    // === MULTI-ROOM PROFILES ===
+    // Click a room name to switch the running server to that lab without
+    // restarting. The API returns id/name/active only; the room code is
+    // typed here, sent once over the token-authenticated local API, and
+    // never shown again.
+    let roomsState = [];
+    let activeRoomId = null;
+    let editingRoomId = null;
+    let roomsBusy = false;
+
+    function setRoomsStatus(text, isError = false) {
+      const el = document.getElementById("rooms-status");
+      if (!el) return;
+      el.textContent = text || "";
+      el.classList.toggle("rooms-error", !!isError);
+    }
+
+    function toggleRoomsPanel() {
+      const panel = document.getElementById("rooms-panel");
+      if (!panel) return;
+      panel.classList.toggle("hidden");
+      if (!panel.classList.contains("hidden")) loadRooms();
+    }
+
+    function toggleRoomCodeVisibility(checkbox) {
+      const type = checkbox.checked ? "text" : "password";
+      document.getElementById("room-code-input").type = type;
+      document.getElementById("room-code-confirm-input").type = type;
+    }
+
+    async function roomsRequest(path, body = null) {
+      const opts = { cache: "no-store", headers: authHeaders() };
+      if (body !== null) {
+        opts.method = "POST";
+        opts.headers = authHeaders({ "Content-Type": "application/json" });
+        opts.body = JSON.stringify(body);
+      }
+      const res = await fetch(`${API_BASE}${path}`, opts);
+      let data = {};
+      try { data = await res.json(); } catch (e) { data = { ok: false, error: `HTTP ${res.status}` }; }
+      if (!res.ok || data.ok === false) {
+        throw new Error(data.error || `HTTP ${res.status}`);
+      }
+      return data;
+    }
+
+    function applyRoomsData(data) {
+      roomsState = Array.isArray(data.rooms) ? data.rooms : [];
+      activeRoomId = data.active_id || null;
+      const active = roomsState.find(r => r.active);
+      if (active && serverInfo) {
+        serverInfo.room_name = active.name;
+        updateConnectionBadge();
+      }
+      renderRooms();
+    }
+
+    async function loadRooms() {
+      if (!liveMode || forceDemoPreview) {
+        setRoomsStatus("Chưa kết nối Live Server nên chưa xem được hồ sơ phòng. Thầy mở QLPM_AI_Server trên máy giáo viên rồi bấm lại.", true);
+        return;
+      }
+      try {
+        applyRoomsData(await roomsRequest("/api/rooms"));
+      } catch (err) {
+        setRoomsStatus(String(err && err.message ? err.message : err), true);
+      }
+    }
+
+    function renderRooms() {
+      const list = document.getElementById("rooms-list");
+      if (!list) return;
+      list.textContent = "";
+      if (!roomsState.length) {
+        const span = document.createElement("span");
+        span.textContent = "Chưa có hồ sơ phòng nào.";
+        list.appendChild(span);
+        return;
+      }
+      roomsState.forEach(room => {
+        const chip = document.createElement("span");
+        chip.className = "room-chip" + (room.active ? " room-active" : "");
+        const selectBtn = document.createElement("button");
+        selectBtn.className = "room-select";
+        selectBtn.textContent = room.name;
+        selectBtn.title = room.active
+          ? "Phòng đang dùng"
+          : `Bấm để chuyển sang phòng "${room.name}" (không cần khởi động lại)`;
+        selectBtn.onclick = () => selectRoomProfile(room);
+        chip.appendChild(selectBtn);
+        if (room.active) {
+          const badge = document.createElement("span");
+          badge.className = "room-badge";
+          badge.textContent = "Đang dùng";
+          chip.appendChild(badge);
+        }
+        const editBtn = document.createElement("button");
+        editBtn.className = "room-tool";
+        editBtn.textContent = "Sửa";
+        editBtn.onclick = () => startRoomEdit(room);
+        chip.appendChild(editBtn);
+        const deleteBtn = document.createElement("button");
+        deleteBtn.className = "room-tool room-delete";
+        deleteBtn.textContent = "Xóa";
+        deleteBtn.onclick = () => deleteRoomProfile(room);
+        chip.appendChild(deleteBtn);
+        list.appendChild(chip);
+      });
+    }
+
+    async function selectRoomProfile(room) {
+      if (roomsBusy || room.active) return;
+      const current = roomsState.find(r => r.active);
+      const ok = confirm(
+        `Chuyển sang phòng "${room.name}" ngay bây giờ?\n\n` +
+        `Máy học sinh của phòng hiện tại${current ? ` "${current.name}"` : ""} sẽ ngắt kết nối. ` +
+        `Máy học sinh của phòng "${room.name}" (đã cài đúng tên phòng + mã phòng này) sẽ tự dò và kết nối, không cần khởi động lại chương trình.`
+      );
+      if (!ok) return;
+      roomsBusy = true;
+      setRoomsStatus(`Đang chuyển sang phòng "${room.name}"…`);
+      try {
+        const data = await roomsRequest(`/api/rooms/${encodeURIComponent(room.id)}/select`, {});
+        applyRoomsData(data);
+        setRoomsStatus(data.message || `Đã chuyển sang phòng "${room.name}".`);
+        addLog("info", `🏫 Đã chuyển sang phòng "${room.name}" (không cần khởi động lại)`);
+        pollLiveServer();
+      } catch (err) {
+        setRoomsStatus(String(err && err.message ? err.message : err), true);
+      } finally {
+        roomsBusy = false;
+      }
+    }
+
+    function startRoomEdit(room) {
+      editingRoomId = room.id;
+      document.getElementById("room-name-input").value = room.name;
+      document.getElementById("room-code-input").value = "";
+      document.getElementById("room-code-confirm-input").value = "";
+      document.getElementById("room-code-label").textContent =
+        "Mã phòng mới (để trống nếu giữ mã cũ và không đổi tên; đổi tên thì nhập lại mã)";
+      document.getElementById("btn-room-save").textContent = "💾 Lưu sửa phòng";
+      document.getElementById("btn-room-cancel-edit").classList.remove("hidden");
+      setRoomsStatus(`Đang sửa phòng "${room.name}". Mã phòng cũ không hiện lại; để trống ô mã nếu giữ nguyên mã và tên.`);
+      document.getElementById("room-name-input").focus();
+    }
+
+    function cancelRoomEdit() {
+      editingRoomId = null;
+      document.getElementById("room-name-input").value = "";
+      document.getElementById("room-code-input").value = "";
+      document.getElementById("room-code-confirm-input").value = "";
+      document.getElementById("room-code-label").textContent =
+        "Mã phòng (ít nhất 8 ký tự, không khoảng trắng)";
+      document.getElementById("btn-room-save").textContent = "➕ Tạo phòng";
+      document.getElementById("btn-room-cancel-edit").classList.add("hidden");
+      setRoomsStatus("");
+    }
+
+    async function saveRoomProfile() {
+      if (roomsBusy) return;
+      if (!liveMode || forceDemoPreview) {
+        setRoomsStatus("Chưa kết nối Live Server nên chưa lưu được hồ sơ phòng.", true);
+        return;
+      }
+      const name = document.getElementById("room-name-input").value.trim();
+      const code = document.getElementById("room-code-input").value;
+      const confirmCode = document.getElementById("room-code-confirm-input").value;
+      if (!name) {
+        setRoomsStatus("Thầy nhập Tên phòng giúp em, ví dụ: Phòng Tin học 2.", true);
+        return;
+      }
+      if (name.includes("|")) {
+        setRoomsStatus("Tên phòng không được chứa ký tự '|'.", true);
+        return;
+      }
+      const editing = editingRoomId
+        ? roomsState.find(r => r.id === editingRoomId)
+        : null;
+      if (!editing && !code) {
+        setRoomsStatus("Thầy nhập mã phòng cho phòng mới giúp em (ít nhất 8 ký tự, không khoảng trắng).", true);
+        return;
+      }
+      if (editing && name !== editing.name && !code) {
+        setRoomsStatus("Đổi tên phòng cần nhập lại mã phòng (kèm xác nhận) vì khóa phòng gắn với tên phòng.", true);
+        return;
+      }
+      if (code) {
+        if (code.length < 8 || /\s/.test(code)) {
+          setRoomsStatus("Mã phòng cần dài ít nhất 8 ký tự và không chứa khoảng trắng (ví dụ: phongtin2-2026).", true);
+          return;
+        }
+        if (code !== confirmCode) {
+          setRoomsStatus("Hai ô mã phòng chưa giống nhau. Thầy nhập lại cho khớp giúp em.", true);
+          return;
+        }
+      }
+      roomsBusy = true;
+      const saveBtn = document.getElementById("btn-room-save");
+      saveBtn.disabled = true;
+      setRoomsStatus(editing ? "Đang lưu sửa phòng…" : "Đang tạo phòng…");
+      try {
+        const data = editing
+          ? await roomsRequest(`/api/rooms/${encodeURIComponent(editing.id)}/edit`, { name, code })
+          : await roomsRequest("/api/rooms", { name, code });
+        applyRoomsData(data);
+        setRoomsStatus(data.message || "Đã lưu hồ sơ phòng.");
+        addLog("info", `🏫 ${data.message || "Đã lưu hồ sơ phòng"}`);
+        cancelRoomEdit();
+        setRoomsStatus(data.message || "Đã lưu hồ sơ phòng.");
+        pollLiveServer();
+      } catch (err) {
+        setRoomsStatus(String(err && err.message ? err.message : err), true);
+      } finally {
+        roomsBusy = false;
+        saveBtn.disabled = false;
+      }
+    }
+
+    async function deleteRoomProfile(room) {
+      if (roomsBusy) return;
+      const ok = confirm(
+        `Xóa hồ sơ phòng "${room.name}"?\n\n` +
+        (room.active
+          ? "Đây là phòng đang dùng: chương trình sẽ chuyển sang phòng còn lại và máy học sinh của phòng này sẽ ngắt.\n"
+          : "") +
+        "Máy học sinh đã cài theo phòng này sẽ không kết nối được nữa cho đến khi thầy tạo lại đúng tên phòng + mã phòng. Thầy chắc chắn muốn xóa không?"
+      );
+      if (!ok) return;
+      roomsBusy = true;
+      try {
+        const data = await roomsRequest(
+          `/api/rooms/${encodeURIComponent(room.id)}/delete`,
+          { confirm: true }
+        );
+        if (editingRoomId === room.id) cancelRoomEdit();
+        applyRoomsData(data);
+        setRoomsStatus(data.message || `Đã xóa phòng "${room.name}".`);
+        addLog("info", `🏫 ${data.message || `Đã xóa phòng "${room.name}"`}`);
+        pollLiveServer();
+      } catch (err) {
+        setRoomsStatus(String(err && err.message ? err.message : err), true);
+      } finally {
+        roomsBusy = false;
+      }
     }
 
     // === FIREWALL / CONTROL-PORT STATUS ===
@@ -917,6 +1251,7 @@ Mã phòng là mã do thầy tự đặt khi thiết lập lần đầu. Khi cà
         rows = liveMeta.rows.length ? [...liveMeta.rows] : [...DEFAULT_ROWS];
         syncRowControls();
         updateConnectionBadge();
+        await loadRooms();
         await pollLiveServer();
         addLog("info", "Đã chuyển về chế độ Live Server thật");
         if (serverInfo) updateFirewallBadge(serverInfo.firewall_state, serverInfo.firewall_message);
