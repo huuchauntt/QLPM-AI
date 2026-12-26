@@ -2,7 +2,7 @@
   <Package
     Name="QLPM-AI Student Agent"
     Manufacturer="QLPM-AI"
-    Version="1.1.0.0"
+    Version="1.1.1.0"
     UpgradeCode="B7C2A9E4-4D1F-4B8E-9C3A-2E7F5A1C8D01"
     Scope="perMachine"
     Language="1033">
@@ -10,10 +10,40 @@
     <MajorUpgrade DowngradeErrorMessage="A newer version of QLPM-AI Student Agent is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
-    <!-- Tham số cài im lặng qua msiexec: ROOM=phongmay SERVER=AUTO PASSWORD=... -->
-    <Property Id="ROOM" Value="phongmay" Secure="yes" />
-    <Property Id="SERVER" Value="AUTO" Secure="yes" />
-    <Property Id="PASSWORD" Value="QLPM@2026" Hidden="yes" Secure="yes" />
+    <!--
+      Tham số cài đặt. KHÔNG có giá trị mặc định cho ROOM/PASSWORD:
+      - ROOM: secret phòng dài >= 24 ký tự do server giáo viên sinh.
+      - PASSWORD: mật khẩu giáo viên >= 10 ký tự.
+      Cách khuyến nghị (bí mật không nằm trên dòng lệnh msiexec hay bộ cài):
+        1) Script triển khai ghi file tham số key=value (room/server/password)
+           vào thư mục chỉ quản trị viên đọc được.
+        2) msiexec /i QLPM-AI-Student-v1.1.1.msi /qn PARAMSFILE=C:\DuongDan\params.txt
+        Bộ cài đọc rồi xóa file tham số ngay.
+      Cách tương thích cũ: msiexec /i ... /qn ROOM=<secret> PASSWORD=<mk> SERVER=AUTO
+      (ROOM/PASSWORD khi đó nằm trên dòng lệnh msiexec; HideTarget chỉ giấu
+      khỏi log MSI, không giấu khỏi danh sách tiến trình — xem README.)
+      Gỡ cài đặt:
+        msiexec /x QLPM-AI-Student-v1.1.1.msi /qn PARAMSFILE=<file chứa password>
+        msiexec /x QLPM-AI-Student-v1.1.1.msi /qn PASSWORD=<mk>
+        hoặc chạy CaiDat_QLPM_AI.exe -uninstall (hỏi mật khẩu) trước.
+      Gỡ không mật khẩu bị chặn, trừ cờ quản trị tường minh
+      QLPM_ADMIN_FORCE_UNINSTALL=1. PURGEARCHIVE=1 xóa cả thư mục Archive.
+      Nâng cấp/repair không truyền ROOM/PASSWORD sẽ giữ nguyên secret và
+      mật khẩu cũ (SERVER mới vẫn áp dụng nếu được truyền).
+    -->
+    <Property Id="ROOM" Secure="yes" />
+    <Property Id="SERVER" Secure="yes" />
+    <Property Id="PASSWORD" Hidden="yes" Secure="yes" />
+    <Property Id="PARAMSFILE" Secure="yes" />
+    <Property Id="PURGEARCHIVE" Secure="yes" />
+    <Property Id="QLPM_ADMIN_FORCE_UNINSTALL" Secure="yes" />
+
+    <!-- Cài mới bắt buộc có PARAMSFILE hoặc cả ROOM lẫn PASSWORD.
+         Kiểm tra độ dài/độ mạnh do CustomAction của bộ cài thực thi và
+         làm cài đặt thất bại nếu ROOM < 24 hoặc PASSWORD < 10 ký tự. -->
+    <LaunchCondition
+      Message="QLPM-AI: cài mới phải truyền PARAMSFILE (khuyến nghị) hoặc cả ROOM (secret phong >= 24 ky tu tu server giao vien) va PASSWORD (>= 10 ky tu). Khong co gia tri mac dinh."
+      Condition="Installed OR WIX_UPGRADE_DETECTED OR PARAMSFILE OR (ROOM AND PASSWORD)" />
 
     <StandardDirectory Id="CommonAppDataFolder">
       <Directory Id="INSTALLFOLDER" Name="QLPM-AI">
@@ -22,6 +52,7 @@
         </Component>
         <Component Id="CaiDatComponent" Guid="1A2B3C4D-5E6F-4A8B-9C0D-112233445502">
           <File Id="CaiDatExe" Source="$(var.BinDir)\CaiDat_QLPM_AI.exe" KeyPath="yes" />
+          <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
         </Component>
       </Directory>
     </StandardDirectory>
@@ -31,17 +62,111 @@
       <ComponentRef Id="CaiDatComponent" />
     </Feature>
 
+    <!-- Dừng agent đang chạy trước khi thay file (nâng cấp/repair, kể cả
+         bản cài bằng .exe trước đó) để tránh file bị khóa và hai watchdog.
+         Return=ignore vì "không có tiến trình" là trạng thái bình thường. -->
     <CustomAction
-      Id="ProvisionStudentAgent"
+      Id="StopAgentBeforeInstallFiles"
+      Directory="SystemFolder"
+      ExeCommand='"[SystemFolder]taskkill.exe" /F /T /IM MayTram.exe'
+      Execute="immediate"
+      HideTarget="yes"
+      Return="ignore" />
+
+    <!-- Provisioning sau InstallFiles, chạy SYSTEM (deferred, không
+         impersonate). Ba biến thể loại trừ lẫn nhau theo cách truyền
+         tham số; Return=check để tham số yếu/thiếu hoặc bước bắt buộc
+         thất bại làm cả MSI thất bại và rollback. -->
+    <CustomAction
+      Id="ProvisionWithParamsFile"
+      FileRef="CaiDatExe"
+      ExeCommand='--install-student --quiet --dir "[INSTALLFOLDER]." --server "[SERVER]" --params-file "[PARAMSFILE]"'
+      Execute="deferred"
+      Impersonate="no"
+      HideTarget="yes"
+      Return="check" />
+    <CustomAction
+      Id="ProvisionWithRoomPassword"
       FileRef="CaiDatExe"
       ExeCommand='--install-student --quiet --dir "[INSTALLFOLDER]." --room "[ROOM]" --server "[SERVER]" --password "[PASSWORD]"'
       Execute="deferred"
       Impersonate="no"
       HideTarget="yes"
       Return="check" />
+    <CustomAction
+      Id="ProvisionRepairKeepExisting"
+      FileRef="CaiDatExe"
+      ExeCommand='--install-student --quiet --dir "[INSTALLFOLDER]." --server "[SERVER]"'
+      Execute="deferred"
+      Impersonate="no"
+      HideTarget="yes"
+      Return="check" />
+
+    <!-- Truyền thiếu một trong ROOM/PASSWORD khi nâng cấp: để bộ cài báo
+         lỗi tường minh thay vì lặng lẽ bỏ qua tham số mới. -->
+    <CustomAction
+      Id="ProvisionPartialParamsRejected"
+      FileRef="CaiDatExe"
+      ExeCommand='--install-student --quiet --dir "[INSTALLFOLDER]." --room "[ROOM]" --password "[PASSWORD]"'
+      Execute="deferred"
+      Impersonate="no"
+      HideTarget="yes"
+      Return="check" />
+
+    <!-- Gỡ cài đặt: xác thực mật khẩu + hoàn nguyên đầy đủ (task, Run key,
+         firewall, policy, Fast Startup/hibernate/WOL từ bản sao lưu,
+         config/secret) TRƯỚC khi MSI xóa file. Không mật khẩu và không cờ
+         quản trị tường minh thì CustomAction cuối chạy và thất bại,
+         chặn gỡ qua Apps and Features. UPGRADINGPRODUCTCODE loại trừ
+         trường hợp gỡ bản cũ trong nâng cấp lớn. -->
+    <CustomAction
+      Id="UninstallWithParamsFile"
+      Directory="INSTALLFOLDER"
+      ExeCommand='"[INSTALLFOLDER]CaiDat_QLPM_AI.exe" --uninstall --quiet --dir "[INSTALLFOLDER]." --purge-archive "[PURGEARCHIVE]" --params-file "[PARAMSFILE]"'
+      Execute="immediate"
+      HideTarget="yes"
+      Return="check" />
+    <CustomAction
+      Id="UninstallWithPassword"
+      Directory="INSTALLFOLDER"
+      ExeCommand='"[INSTALLFOLDER]CaiDat_QLPM_AI.exe" --uninstall --quiet --dir "[INSTALLFOLDER]." --purge-archive "[PURGEARCHIVE]" --password "[PASSWORD]"'
+      Execute="immediate"
+      HideTarget="yes"
+      Return="check" />
+    <CustomAction
+      Id="UninstallAdminForce"
+      Directory="INSTALLFOLDER"
+      ExeCommand='"[INSTALLFOLDER]CaiDat_QLPM_AI.exe" --uninstall --quiet --dir "[INSTALLFOLDER]." --purge-archive "[PURGEARCHIVE]" --admin-force-uninstall'
+      Execute="immediate"
+      HideTarget="yes"
+      Return="check" />
+    <CustomAction
+      Id="UninstallWithoutPasswordBlocked"
+      Directory="INSTALLFOLDER"
+      ExeCommand='"[INSTALLFOLDER]CaiDat_QLPM_AI.exe" --uninstall --quiet --dir "[INSTALLFOLDER]."'
+      Execute="immediate"
+      HideTarget="yes"
+      Return="check" />
 
     <InstallExecuteSequence>
-      <Custom Action="ProvisionStudentAgent" After="InstallFiles" Condition="NOT Installed" />
+      <Custom Action="StopAgentBeforeInstallFiles" Before="InstallFiles"
+              Condition="NOT (REMOVE=&quot;ALL&quot;)" />
+      <Custom Action="ProvisionWithParamsFile" After="InstallFiles"
+              Condition="NOT (REMOVE=&quot;ALL&quot;) AND PARAMSFILE" />
+      <Custom Action="ProvisionWithRoomPassword" After="InstallFiles"
+              Condition="NOT (REMOVE=&quot;ALL&quot;) AND NOT PARAMSFILE AND ROOM AND PASSWORD" />
+      <Custom Action="ProvisionRepairKeepExisting" After="InstallFiles"
+              Condition="NOT (REMOVE=&quot;ALL&quot;) AND NOT PARAMSFILE AND NOT ROOM AND NOT PASSWORD" />
+      <Custom Action="ProvisionPartialParamsRejected" After="InstallFiles"
+              Condition="NOT (REMOVE=&quot;ALL&quot;) AND NOT PARAMSFILE AND ((ROOM AND NOT PASSWORD) OR (PASSWORD AND NOT ROOM))" />
+      <Custom Action="UninstallWithParamsFile" Before="RemoveFiles"
+              Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND PARAMSFILE" />
+      <Custom Action="UninstallWithPassword" Before="RemoveFiles"
+              Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND NOT PARAMSFILE AND PASSWORD" />
+      <Custom Action="UninstallAdminForce" Before="RemoveFiles"
+              Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND NOT PARAMSFILE AND NOT PASSWORD AND QLPM_ADMIN_FORCE_UNINSTALL=&quot;1&quot;" />
+      <Custom Action="UninstallWithoutPasswordBlocked" Before="RemoveFiles"
+              Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND NOT PARAMSFILE AND NOT PASSWORD AND NOT (QLPM_ADMIN_FORCE_UNINSTALL=&quot;1&quot;)" />
     </InstallExecuteSequence>
   </Package>
 </Wix>
