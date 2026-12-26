@@ -1,24 +1,44 @@
-//! Student Agent LAN Auto-Discovery (UDP) & Multi-threaded TCP Session Client (QLPM-AI v1.1).
-//! Zero external dependencies (pure Rust `std` + `qlpm-common`).
+//! Student Agent LAN auto-discovery (UDP, signed beacon v2) & multi-threaded
+//! TCP session client (QLPM-AI).
+//!
+//! C1/C12 session security & liveness:
+//! - Discovery only trusts beacons that pass `TeacherBeacon::decode_and_verify`
+//!   with the room secret; beacon nonces already used in this process are
+//!   rejected (anti-replay). A fixed `server_ip` gets no shortcut: the TCP
+//!   handshake below authenticates the teacher either way.
+//! - Handshake: teacher sends `Challenge{server_nonce}`, agent replies
+//!   `Hello{..., agent_nonce, proof}`, teacher answers `Welcome{..., proof}`.
+//!   The agent verifies `teacher_proof` (constant-time) before trusting the
+//!   server; a bad proof disconnects immediately.
+//! - After Welcome every frame is sealed/opened with `SecureSession`
+//!   (ChaCha20-Poly1305, strict counter — replays/reordering are rejected).
+//! - Timeouts everywhere: connect 5 s, handshake read 10 s, session read
+//!   deadline 30 s without a frame = dead session, write 10 s. `std` has no
+//!   TCP keepalive option; the 30 s read deadline is the liveness check.
+//! - Writes go through a dedicated writer thread fed by a bounded queue.
+//!   Sealing + enqueueing happen under one brief mutex (so seal-counter order
+//!   always matches wire order) but no mutex is ever held during socket IO,
+//!   so a hung write cannot block heartbeat/commands (C12).
 
 use crate::actions;
 use crate::capture::{capture_screen_jpeg, capture_state_jpeg};
 use crate::coccoc_lock::{
     apply_lock_plan, build_coccoc_lock_plan, derive_lan_subnet_from_ip, rollback_firewall_lock,
 };
-use crate::safeguard::SafeGuardEngine;
-use crate::screen_lock::ScreenLockController;
+use crate::safeguard::{ForgivenRules, GuardAction, SafeGuardEngine, ViolationCooldowns};
+use crate::screen_lock::{shared_controller, ScreenLockController};
 use crate::win_os::{self, StudentPaths};
+use qlpm_common::crypto::{ct_eq, hex_encode, random_bytes};
 use qlpm_common::discovery::TeacherBeacon;
-use qlpm_common::protocol::{ClearDesktopOptions, PowerAction, ViolationCategory};
-use qlpm_common::wire::{AgentPacket, TeacherPacket};
-use std::collections::HashMap;
+use qlpm_common::protocol::{read_frame, write_frame, ClearDesktopOptions, PowerAction, ViolationCategory};
+use qlpm_common::wire::{agent_proof, teacher_proof, AgentPacket, SecureSession, TeacherPacket};
+use std::collections::HashSet;
 use std::fs;
 use std::io::{ErrorKind, Write};
-use std::net::{TcpStream, UdpSocket};
+use std::net::{TcpStream, ToSocketAddrs, UdpSocket};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -26,6 +46,15 @@ pub const DEFAULT_THUMB_WIDTH: u16 = 320;
 pub const DEFAULT_THUMB_HEIGHT: u16 = 180;
 pub const DEFAULT_THUMB_QUALITY: u8 = 60;
 pub const DEFAULT_THUMB_INTERVAL_MS: u32 = 2500;
+
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// No frame from the teacher for this long => session is dead (C12).
+pub const SESSION_READ_DEADLINE: Duration = Duration::from_secs(30);
+pub const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+const WRITER_QUEUE_CAPACITY: usize = 64;
+const MAX_LOG_LINES: usize = 500;
+const MAX_SEEN_BEACON_NONCES: usize = 8192;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentSessionResult {
@@ -46,6 +75,9 @@ pub struct AgentSessionOptions {
     pub initial_tamper_count: u32,
     pub always_on_safeguard: bool,
     pub auto_lock_on_violation: bool,
+    /// Shared process-wide screen-lock controller (C6). `None` uses the lazy
+    /// global shared controller; tests inject a fresh one for isolation.
+    pub screen_lock: Option<Arc<ScreenLockController>>,
 }
 
 impl Default for AgentSessionOptions {
@@ -58,6 +90,7 @@ impl Default for AgentSessionOptions {
             initial_tamper_count: 0,
             always_on_safeguard: true,
             auto_lock_on_violation: true,
+            screen_lock: None,
         }
     }
 }
@@ -91,13 +124,16 @@ struct SharedSessionState {
     stream_cfg: StreamConfig,
 }
 
-/// Listen on UDP `udp_port` for a Teacher LAN auto-discovery beacon matching `room_key`.
-/// Returns `(teacher_ip, teacher_tcp_port)` on success.
+/// Listen on UDP `udp_port` for a signed Teacher beacon (v2). Only beacons
+/// passing `decode_and_verify` with the room `secret` are trusted, and a
+/// beacon nonce already used in this process is rejected (anti-replay, C1).
+/// Returns `(teacher_ip, teacher_tcp_port, teacher_label)`.
 pub fn discover_teacher_lan(
-    room_key: &str,
+    secret: &str,
     udp_port: u16,
     timeout: Duration,
-) -> Result<(String, u16), String> {
+    seen_nonces: &mut HashSet<String>,
+) -> Result<(String, u16, String), String> {
     let socket = UdpSocket::bind(("0.0.0.0", udp_port))
         .map_err(|e| format!("Không thể mở cổng UDP {udp_port} để tìm máy chủ giáo viên: {e}"))?;
 
@@ -108,11 +144,10 @@ pub fn discover_teacher_lan(
         let now = Instant::now();
         if now >= deadline {
             return Err(format!(
-                "Hết thời gian chờ ({} ms) tìm máy chủ giáo viên cho phòng '{room_key}' trên UDP {udp_port}.",
+                "Hết thời gian chờ ({} ms) tìm máy chủ giáo viên trên UDP {udp_port}.",
                 timeout.as_millis()
             ));
         }
-
         let remaining = deadline.saturating_duration_since(now);
         socket
             .set_read_timeout(Some(remaining))
@@ -120,17 +155,28 @@ pub fn discover_teacher_lan(
 
         match socket.recv_from(&mut buf) {
             Ok((n, src)) => {
-                if let Ok(text) = std::str::from_utf8(&buf[..n]) {
-                    if let Some(beacon) = TeacherBeacon::decode(text) {
-                        if beacon.room_key == room_key {
-                            return Ok((src.ip().to_string(), beacon.tcp_port));
-                        }
-                    }
+                let Ok(text) = std::str::from_utf8(&buf[..n]) else {
+                    continue;
+                };
+                // Unsigned, wrong-secret, stale or replayed beacons are ignored:
+                // a random LAN machine can no longer impersonate the teacher.
+                let Some(beacon) = TeacherBeacon::decode_and_verify(text, secret) else {
+                    continue;
+                };
+                if seen_nonces.contains(&beacon.nonce_hex) {
+                    continue;
                 }
+                if seen_nonces.len() >= MAX_SEEN_BEACON_NONCES {
+                    // Timestamp freshness (180 s in decode_and_verify) still
+                    // bounds replay after this reset.
+                    seen_nonces.clear();
+                }
+                seen_nonces.insert(beacon.nonce_hex.clone());
+                return Ok((src.ip().to_string(), beacon.tcp_port, beacon.teacher_label));
             }
             Err(e) if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::TimedOut => {
                 return Err(format!(
-                    "Hết thời gian chờ ({} ms) tìm máy chủ giáo viên cho phòng '{room_key}' trên UDP {udp_port}.",
+                    "Hết thời gian chờ ({} ms) tìm máy chủ giáo viên trên UDP {udp_port}.",
                     timeout.as_millis()
                 ));
             }
@@ -190,17 +236,62 @@ fn violation_code(cat: &ViolationCategory) -> u8 {
     }
 }
 
-fn write_packet(writer: &Arc<Mutex<TcpStream>>, packet: &AgentPacket) -> Result<(), String> {
-    let mut stream = writer
-        .lock()
-        .map_err(|_| "Khóa luồng ghi TCP bị lỗi (poisoned)".to_string())?;
-    packet.write_to(&mut *stream)?;
-    let _ = stream.flush();
-    Ok(())
+/// Sealed-frame writer: seal + enqueue under one brief mutex (counter order ==
+/// wire order), socket IO on a dedicated thread with a write timeout. No lock
+/// is held during IO, so a hung write cannot stall the session (C12).
+struct SessionWriter {
+    inner: Mutex<(SecureSession, mpsc::SyncSender<Vec<u8>>)>,
+}
+
+impl SessionWriter {
+    fn write_packet(&self, packet: &AgentPacket) -> Result<(), String> {
+        let plaintext = packet.encode();
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| "Khóa luồng ghi TCP bị lỗi (poisoned)".to_string())?;
+        let sealed = guard.0.seal(&plaintext);
+        guard
+            .1
+            .try_send(sealed)
+            .map_err(|_| "Hàng đợi ghi TCP đầy hoặc đã đóng (mất phiên)".to_string())
+    }
+}
+
+/// Spawn the writer thread owning the write half of the socket. On write
+/// error it shuts the socket down so the reader wakes up immediately.
+fn spawn_writer(
+    mut write_stream: TcpStream,
+    session: SecureSession,
+) -> (Arc<SessionWriter>, thread::JoinHandle<()>) {
+    let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(WRITER_QUEUE_CAPACITY);
+    let handle = thread::Builder::new()
+        .name("qlpm-agent-writer".to_string())
+        .spawn(move || {
+            while let Ok(sealed) = rx.recv() {
+                if write_frame(&mut write_stream, &sealed).is_err()
+                    || write_stream.flush().is_err()
+                {
+                    let _ = write_stream.shutdown(std::net::Shutdown::Both);
+                    break;
+                }
+            }
+        })
+        .expect("spawn writer thread");
+    (
+        Arc::new(SessionWriter {
+            inner: Mutex::new((session, tx)),
+        }),
+        handle,
+    )
+}
+
+fn write_packet(writer: &Arc<SessionWriter>, packet: &AgentPacket) -> Result<(), String> {
+    writer.write_packet(packet)
 }
 
 fn send_heartbeat(
-    writer: &Arc<Mutex<TcpStream>>,
+    writer: &Arc<SessionWriter>,
     active_app: &str,
     window_title: &str,
     locked: bool,
@@ -232,7 +323,7 @@ fn send_heartbeat(
 }
 
 fn send_screen_jpeg(
-    writer: &Arc<Mutex<TcpStream>>,
+    writer: &Arc<SessionWriter>,
     active_app: &str,
     locked: bool,
     stream_cfg: &StreamConfig,
@@ -305,6 +396,10 @@ pub fn run_agent_session(
         execute_os_actions: false,
         enable_background_loop: false,
         workdir_override: Some(workdir.to_path_buf()),
+        screen_lock: Some(Arc::new(ScreenLockController::new(
+            "dry-run-hash".to_string(),
+            false,
+        ))),
         ..AgentSessionOptions::default()
     };
     run_agent_session_with_options(
@@ -318,66 +413,142 @@ pub fn run_agent_session(
     )
 }
 
-/// Connect to the Teacher LAN TCP server, perform the `Hello`/`Welcome` handshake,
-/// initialize student Desktop folders, optionally start background JPEG streaming & SafeGuard scanner,
-/// and handle incoming [`TeacherPacket`] commands.
+fn push_log(log_lines: &mut Vec<String>, line: String) {
+    if log_lines.len() >= MAX_LOG_LINES {
+        log_lines.remove(0);
+    }
+    log_lines.push(line);
+}
+
+/// Connect with a bounded timeout to the first resolvable address (C12).
+fn connect_with_timeout(server_addr: &str) -> Result<TcpStream, String> {
+    let addrs: Vec<std::net::SocketAddr> = server_addr
+        .to_socket_addrs()
+        .map_err(|e| format!("Không phân giải được địa chỉ máy chủ '{server_addr}': {e}"))?
+        .collect();
+    if addrs.is_empty() {
+        return Err(format!("Không phân giải được địa chỉ máy chủ '{server_addr}'."));
+    }
+    let mut last_err = String::new();
+    for addr in addrs {
+        match TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) {
+            Ok(stream) => return Ok(stream),
+            Err(e) => last_err = format!("{addr}: {e}"),
+        }
+    }
+    Err(format!(
+        "Không thể kết nối TCP tới máy chủ '{server_addr}' trong {} giây: {last_err}",
+        CONNECT_TIMEOUT.as_secs()
+    ))
+}
+
+/// Connect to the Teacher LAN TCP server and run the authenticated handshake
+/// (Challenge -> Hello+proof -> Welcome+teacher proof, C1). Works identically
+/// for a discovered teacher and a fixed `server_ip`. After Welcome, every
+/// frame is sealed/opened with [`SecureSession`].
 pub fn run_agent_session_with_options(
     server_addr: &str,
-    room_key: &str,
+    room_secret: &str,
     machine_id: &str,
     student_name: &str,
     mac_address: &str,
     options: &AgentSessionOptions,
     max_commands: Option<usize>,
 ) -> Result<AgentSessionResult, String> {
-    let mut read_stream = TcpStream::connect(server_addr)
-        .map_err(|e| format!("Không thể kết nối TCP tới máy chủ '{server_addr}': {e}"))?;
+    let mut read_stream = connect_with_timeout(server_addr)?;
     let _ = read_stream.set_nodelay(true);
+    read_stream
+        .set_read_timeout(Some(HANDSHAKE_TIMEOUT))
+        .map_err(|e| format!("Không đặt được read timeout: {e}"))?;
+    read_stream
+        .set_write_timeout(Some(WRITE_TIMEOUT))
+        .map_err(|e| format!("Không đặt được write timeout: {e}"))?;
+    // Note: std TcpStream exposes no TCP keepalive switch; the session read
+    // deadline below is the liveness mechanism (C12).
     let peer_ip = read_stream
         .peer_addr()
         .map(|a| a.ip().to_string())
         .unwrap_or_else(|_| server_addr.to_string());
     let derived_subnet = derive_lan_subnet_from_ip(&peer_ip);
-
-    let write_stream = read_stream
-        .try_clone()
-        .map_err(|e| format!("Không sao chép được socket TCP: {e}"))?;
-    let writer = Arc::new(Mutex::new(write_stream));
     let mut log_lines = Vec::new();
 
-    // 1. Handshake: send Hello, read Welcome
-    let hostname = win_os::detect_machine_id();
-    write_packet(
-        &writer,
-        &AgentPacket::Hello {
-            room_key: room_key.to_string(),
-            machine_id: machine_id.to_string(),
-            hostname,
-            student_name: student_name.to_string(),
-            mac_address: mac_address.to_string(),
-        },
-    )?;
+    // 1a. Teacher challenge first: proves nothing yet, binds our proof to a
+    //     fresh server nonce.
+    let server_nonce = match TeacherPacket::read_from(&mut read_stream)? {
+        TeacherPacket::Challenge { server_nonce } => {
+            if server_nonce.trim().is_empty() || server_nonce.len() > 256 {
+                return Err("Máy chủ gửi Challenge không hợp lệ.".to_string());
+            }
+            server_nonce
+        }
+        other => {
+            return Err(format!(
+                "Gói tin đầu tiên từ máy chủ không phải Challenge: {other:?}"
+            ));
+        }
+    };
 
+    // 1b. Hello with our proof of the room secret (the secret itself is
+    //     never sent).
+    let agent_nonce = hex_encode(&random_bytes(16));
+    let hostname = win_os::detect_machine_id();
+    AgentPacket::Hello {
+        machine_id: machine_id.to_string(),
+        hostname,
+        student_name: student_name.to_string(),
+        mac_address: mac_address.to_string(),
+        proof: agent_proof(room_secret, &agent_nonce, &server_nonce, machine_id),
+        agent_nonce: agent_nonce.clone(),
+    }
+    .write_to(&mut read_stream)?;
+    read_stream
+        .flush()
+        .map_err(|e| format!("Lỗi gửi Hello: {e}"))?;
+
+    // 1c. Welcome: verify the teacher proof BEFORE trusting anything in it.
     let server_thumb_interval_ms = match TeacherPacket::read_from(&mut read_stream)? {
         TeacherPacket::Welcome {
             accepted,
             message,
             thumb_interval_ms,
+            server_nonce: welcome_nonce,
+            proof,
         } => {
+            let expected = teacher_proof(room_secret, &agent_nonce, &welcome_nonce, machine_id);
+            if welcome_nonce != server_nonce || !ct_eq(proof.as_bytes(), expected.as_bytes()) {
+                return Err(
+                    "Xác thực máy giáo viên thất bại (teacher proof không đúng) — ngắt kết nối."
+                        .to_string(),
+                );
+            }
             if !accepted {
                 return Err(format!("Máy chủ giáo viên từ chối kết nối: {message}"));
             }
-            log_lines.push(format!(
-                "Đã kết nối phòng '{room_key}' tại {server_addr}: {message} (chu kỳ ảnh {thumb_interval_ms} ms)"
-            ));
+            push_log(
+                &mut log_lines,
+                format!(
+                    "Đã kết nối và xác thực máy giáo viên tại {server_addr}: {message} (chu kỳ ảnh {thumb_interval_ms} ms)"
+                ),
+            );
             thumb_interval_ms.clamp(1000, 10_000)
         }
         other => {
             return Err(format!(
-                "Gói tin đầu tiên từ máy chủ không phải Welcome: {other:?}"
+                "Gói tin bắt tay từ máy chủ không phải Welcome: {other:?}"
             ));
         }
     };
+
+    // 1d. Encrypted session from here on; writer thread + read deadline.
+    let session = SecureSession::new(room_secret, &agent_nonce, &server_nonce, false);
+    let mut recv_session = session.clone();
+    let write_stream = read_stream
+        .try_clone()
+        .map_err(|e| format!("Không sao chép được socket TCP: {e}"))?;
+    let (writer, writer_handle) = spawn_writer(write_stream, session);
+    read_stream
+        .set_read_timeout(Some(SESSION_READ_DEADLINE))
+        .map_err(|e| format!("Không đặt được read timeout phiên: {e}"))?;
 
     // 2. Initialize real student paths (`Desktop`, `Desktop\BaiTap`, `Desktop\NopBai`, `Archive`).
     let paths = StudentPaths::resolve(options.workdir_override.as_deref());
@@ -399,15 +570,42 @@ pub fn run_agent_session_with_options(
                 auto_locked: false,
             },
         )?;
-        log_lines.push(format!(
+        push_log(&mut log_lines, format!(
             "Đã gửi cảnh báo TamperAttempt (lần {}) về máy chủ giáo viên.",
             options.initial_tamper_count
         ));
     }
 
-    // 4. Shared state & ScreenLock controller
-    let screen_lock =
-        ScreenLockController::new(options.password_hash.clone(), options.execute_os_actions);
+    // 4. Shared state & the ONE process-wide ScreenLock controller (C6):
+    //    the same overlay/hook survives reconnects, so unlock always works
+    //    and the first heartbeat of a new session reports the real state.
+    let screen_lock = match &options.screen_lock {
+        Some(ctrl) => {
+            ctrl.configure(&options.password_hash, options.execute_os_actions);
+            Arc::clone(ctrl)
+        }
+        None => shared_controller(&options.password_hash, options.execute_os_actions),
+    };
+    screen_lock.sync_to_ui();
+    // SafeGuard "đã tha" bookkeeping shared by bg scanner, unlock command and
+    // the emergency-unlock callback (C7).
+    let forgiven = Arc::new(Mutex::new(ForgivenRules::new()));
+    let recent_violations: Arc<Mutex<Vec<(String, String)>>> =
+        Arc::new(Mutex::new(Vec::new()));
+    let forgive_recent: Arc<dyn Fn() + Send + Sync> = {
+        let forgiven = Arc::clone(&forgiven);
+        let recent_violations = Arc::clone(&recent_violations);
+        Arc::new(move || {
+            let now = Instant::now();
+            if let (Ok(mut forgiven), Ok(recent)) =
+                (forgiven.lock(), recent_violations.lock())
+            {
+                for (rule, title) in recent.iter() {
+                    forgiven.forgive(rule, title, now);
+                }
+            }
+        })
+    };
     let init_cfg = StreamConfig {
         hd: false,
         width: DEFAULT_THUMB_WIDTH,
@@ -431,8 +629,10 @@ pub fn run_agent_session_with_options(
     {
         let writer_cb = Arc::clone(&writer);
         let shared_cb = Arc::clone(&shared);
+        let forgive_cb = Arc::clone(&forgive_recent);
         let use_real = options.execute_os_actions;
         screen_lock.set_on_emergency_unlock(move || {
+            forgive_cb();
             let (app, title, apps, cfg) = if let Ok(st) = shared_cb.lock() {
                 (
                     st.active_app.clone(),
@@ -472,7 +672,7 @@ pub fn run_agent_session_with_options(
         &init_cfg,
         options.execute_os_actions,
     )?;
-    log_lines.push(format!(
+    push_log(&mut log_lines, format!(
         "Đã gửi Heartbeat và ảnh màn hình JPEG ban đầu ({}x{}, {} bytes)",
         init_cfg.width, init_cfg.height, init_bytes
     ));
@@ -483,7 +683,9 @@ pub fn run_agent_session_with_options(
         let stop_flag = Arc::clone(&stop_bg);
         let bg_writer = Arc::clone(&writer);
         let bg_shared = Arc::clone(&shared);
-        let bg_lock = screen_lock.clone();
+        let bg_lock = Arc::clone(&screen_lock);
+        let bg_forgiven = Arc::clone(&forgiven);
+        let bg_recent = Arc::clone(&recent_violations);
         let bg_machine_id = machine_id.to_string();
         let execute_os = options.execute_os_actions;
         let run_safeguard = options.always_on_safeguard;
@@ -496,7 +698,7 @@ pub fn run_agent_session_with_options(
                     let sg = SafeGuardEngine::default();
                     let mut last_scan = Instant::now() - Duration::from_secs(5);
                     let mut last_stream = Instant::now();
-                    let mut cooldowns: HashMap<String, Instant> = HashMap::new();
+                    let mut cooldowns = ViolationCooldowns::new();
 
                     while !stop_flag.load(Ordering::SeqCst) {
                         thread::sleep(Duration::from_millis(200));
@@ -504,7 +706,10 @@ pub fn run_agent_session_with_options(
                             break;
                         }
 
-                        // A. Periodic SafeGuard scan of live Windows processes & window titles
+                        // A. SafeGuard scan (C7): title/keyword rules judge only
+                        //    the foreground window; learning apps warn only;
+                        //    forgiven rule+title and cooldown suppress repeats;
+                        //    only the single offending process is terminated.
                         if execute_os
                             && run_safeguard
                             && last_scan.elapsed() >= Duration::from_millis(1200)
@@ -513,11 +718,13 @@ pub fn run_agent_session_with_options(
                             let procs = win_os::enumerate_live_processes();
                             if !procs.is_empty() {
                                 let visible_apps = extract_visible_app_names(&procs);
+                                let foreground = win_os::get_foreground_app();
+                                let foreground_pid = win_os::get_foreground_pid();
                                 let student_now = if let Ok(mut st) = bg_shared.lock() {
                                     st.running_apps = visible_apps;
-                                    if let Some((exe, title)) = win_os::get_foreground_app() {
-                                        st.active_app = exe;
-                                        st.window_title = title;
+                                    if let Some((exe, title)) = &foreground {
+                                        st.active_app = exe.clone();
+                                        st.window_title = title.clone();
                                     }
                                     st.student_name.clone()
                                 } else {
@@ -527,43 +734,97 @@ pub fn run_agent_session_with_options(
                                 for proc_info in &procs {
                                     if proc_info.pid == own_pid
                                         || proc_info.exe_name.eq_ignore_ascii_case("maytram.exe")
+                                        || actions::is_protected_process(&proc_info.exe_name)
                                     {
                                         continue;
                                     }
-                                    if actions::PROTECTED_SYSTEM_PROCESSES
-                                        .iter()
-                                        .any(|p| proc_info.exe_name.eq_ignore_ascii_case(p))
-                                    {
-                                        continue;
-                                    }
-                                    if let Some(ev) = sg.inspect_process(
-                                        proc_info,
+                                    let is_foreground = foreground_pid == Some(proc_info.pid);
+                                    // For the foreground process judge its real
+                                    // foreground title, not the concatenation of
+                                    // every window/tab title of that PID.
+                                    let snapshot;
+                                    let proc_ref = if is_foreground {
+                                        if let Some((_, title)) = &foreground {
+                                            snapshot = crate::safeguard::ProcessSnapshot {
+                                                window_title: title.clone(),
+                                                ..proc_info.clone()
+                                            };
+                                            &snapshot
+                                        } else {
+                                            proc_info
+                                        }
+                                    } else {
+                                        proc_info
+                                    };
+                                    let Some(finding) = sg.inspect_process_classified(
+                                        proc_ref,
+                                        is_foreground,
                                         &bg_machine_id,
                                         &student_now,
                                         &win_os::current_unix_secs().to_string(),
-                                    ) {
-                                        let key = ev.matched_rule.to_ascii_lowercase();
-                                        let on_cooldown = cooldowns
-                                            .get(&key)
-                                            .is_some_and(|t| t.elapsed() < Duration::from_secs(10));
-                                        if on_cooldown {
-                                            continue;
-                                        }
-                                        cooldowns.insert(key, Instant::now());
-                                        let _ = win_os::kill_pid(proc_info.pid);
-                                        if auto_lock {
-                                            bg_lock.set_locked(true, &ev.detail);
-                                        }
-                                        let _ = write_packet(
-                                            &bg_writer,
-                                            &AgentPacket::SafetyViolation {
-                                                category_code: violation_code(&ev.category),
-                                                matched_rule: ev.matched_rule,
-                                                detail: ev.detail,
-                                                auto_locked: auto_lock,
-                                            },
-                                        );
+                                    ) else {
+                                        continue;
+                                    };
+                                    let now = Instant::now();
+                                    if bg_forgiven
+                                        .lock()
+                                        .map(|mut f| {
+                                            f.is_forgiven(&finding.rule_key, &finding.title_key, now)
+                                        })
+                                        .unwrap_or(false)
+                                    {
+                                        continue; // teacher already forgave this
                                     }
+                                    if !cooldowns.check_and_mark(
+                                        &finding.rule_key,
+                                        &finding.title_key,
+                                        now,
+                                    ) {
+                                        continue; // anti-spam cooldown (180 s)
+                                    }
+                                    if let Ok(mut recent) = bg_recent.lock() {
+                                        recent.push((
+                                            finding.rule_key.clone(),
+                                            finding.title_key.clone(),
+                                        ));
+                                        if recent.len() > 32 {
+                                            recent.remove(0);
+                                        }
+                                    }
+
+                                    let mut ev = finding.event;
+                                    match finding.action {
+                                        GuardAction::WarnOnly => {
+                                            // Learning app / browser title:
+                                            // report only, never kill or lock.
+                                            ev.auto_locked = false;
+                                            ev.process_terminated = false;
+                                        }
+                                        GuardAction::Block => {
+                                            ev.process_terminated =
+                                                win_os::kill_pid(proc_info.pid).is_ok();
+                                            ev.auto_locked = if auto_lock
+                                                && !bg_lock.desired_locked()
+                                            {
+                                                // Refused when no emergency
+                                                // password is configured (C12).
+                                                bg_lock
+                                                    .set_locked(true, &ev.detail)
+                                                    .is_ok()
+                                            } else {
+                                                bg_lock.desired_locked()
+                                            };
+                                        }
+                                    }
+                                    let _ = write_packet(
+                                        &bg_writer,
+                                        &AgentPacket::SafetyViolation {
+                                            category_code: violation_code(&ev.category),
+                                            matched_rule: ev.matched_rule,
+                                            detail: ev.detail,
+                                            auto_locked: ev.auto_locked,
+                                        },
+                                    );
                                 }
                             }
                         }
@@ -601,56 +862,57 @@ pub fn run_agent_session_with_options(
         None
     };
 
-    // 7. Command loop
+    // 7. Command loop: every frame is opened (authenticated + decrypted);
+    //    a 30 s silence, EOF, or an unauthentic frame ends the session and
+    //    the worker returns to discovery with backoff (C12).
     let mut commands_handled = 0usize;
     let safeguard = SafeGuardEngine::default();
 
-    loop {
+    'command_loop: loop {
         if let Some(limit) = max_commands {
             if commands_handled >= limit {
                 break;
             }
         }
 
-        let mut peek_buf = [0u8; 1];
-        match read_stream.peek(&mut peek_buf) {
-            Ok(0) => {
-                log_lines.push("Máy chủ giáo viên đã đóng phiên kết nối (EOF).".to_string());
-                break;
-            }
-            Ok(_) => {}
-            Err(e)
-                if e.kind() == ErrorKind::UnexpectedEof
-                    || e.kind() == ErrorKind::ConnectionReset
-                    || e.kind() == ErrorKind::ConnectionAborted =>
-            {
-                log_lines.push(format!("Phiên kết nối TCP đã kết thúc: {e}"));
-                break;
-            }
-            Err(e) => {
-                stop_bg.store(true, Ordering::SeqCst);
-                if let Some(h) = bg_handle {
-                    let _ = h.join();
+        let packet = match read_frame(&mut read_stream) {
+            Ok(sealed) => match recv_session.open(&sealed) {
+                Ok(plaintext) => match TeacherPacket::decode(&plaintext) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        push_log(
+                            &mut log_lines,
+                            format!("Dừng phiên do gói tin không hợp lệ: {e}"),
+                        );
+                        break 'command_loop;
+                    }
+                },
+                Err(e) => {
+                    push_log(
+                        &mut log_lines,
+                        format!("Dừng phiên do khung không xác thực được: {e}"),
+                    );
+                    break 'command_loop;
                 }
-                return Err(format!("Lỗi kiểm tra luồng TCP từ máy chủ: {e}"));
-            }
-        }
-
-        let packet = match TeacherPacket::read_from(&mut read_stream) {
-            Ok(p) => p,
+            },
             Err(e) => {
-                log_lines.push(format!("Dừng phiên do lỗi đọc gói tin: {e}"));
-                break;
+                push_log(
+                    &mut log_lines,
+                    format!(
+                        "Phiên kết nối đã kết thúc hoặc quá {} giây không nhận khung nào: {e}",
+                        SESSION_READ_DEADLINE.as_secs()
+                    ),
+                );
+                break 'command_loop;
             }
         };
 
         match packet {
-            TeacherPacket::Welcome {
-                accepted, message, ..
-            } => {
-                log_lines.push(format!(
-                    "Nhận gói Welcome bổ sung (accepted={accepted}): {message}"
-                ));
+            TeacherPacket::Challenge { .. } | TeacherPacket::Welcome { .. } => {
+                push_log(
+                    &mut log_lines,
+                    "Bỏ qua gói Challenge/Welcome bất ngờ giữa phiên.".to_string(),
+                );
             }
 
             TeacherPacket::RequestThumb { request_id } => {
@@ -677,7 +939,7 @@ pub fn run_agent_session_with_options(
                         summary: summary.clone(),
                     },
                 )?;
-                log_lines.push(format!("[#{request_id}] RequestThumb -> {summary}"));
+                push_log(&mut log_lines, format!("[#{request_id}] RequestThumb -> {summary}"));
                 commands_handled += 1;
             }
 
@@ -721,7 +983,7 @@ pub fn run_agent_session_with_options(
                         summary: summary.clone(),
                     },
                 )?;
-                log_lines.push(format!("[#{request_id}] SetStreamMode -> {summary}"));
+                push_log(&mut log_lines, format!("[#{request_id}] SetStreamMode -> {summary}"));
                 commands_handled += 1;
             }
 
@@ -769,7 +1031,7 @@ pub fn run_agent_session_with_options(
                         summary: summary.clone(),
                     },
                 )?;
-                log_lines.push(format!("[#{request_id}] RequestCheckIn -> {summary}"));
+                push_log(&mut log_lines, format!("[#{request_id}] RequestCheckIn -> {summary}"));
                 commands_handled += 1;
             }
 
@@ -779,76 +1041,63 @@ pub fn run_agent_session_with_options(
                 args,
                 maximize,
             } => {
-                match actions::build_launch_app_command(&program, &args, maximize) {
-                    Ok(cmd) => {
-                        let resolved = actions::resolve_teaching_app_alias(&program);
-                        let exec_res = if options.execute_os_actions {
-                            win_os::spawn_detached_hidden(&cmd[0], &cmd[1..])
+                // C8: allowlist validation, absolute existing path, direct
+                // ShellExecuteW — no cmd /C start, no shell anywhere.
+                let launch_res = actions::validate_launch_request(&program, &args, maximize)
+                    .and_then(|spec| {
+                        if options.execute_os_actions {
+                            let path = actions::resolve_launch_path(&spec)?;
+                            win_os::launch_app_direct(&path, &spec.args, spec.maximize)?;
+                            Ok((spec.exe_name.clone(), path.display().to_string()))
                         } else {
-                            Ok(())
-                        };
-                        match exec_res {
-                            Ok(()) => {
-                                let (app, title, apps, cfg) = {
-                                    let mut st = shared.lock().unwrap_or_else(|e| e.into_inner());
-                                    if !st
-                                        .running_apps
-                                        .iter()
-                                        .any(|p| p.eq_ignore_ascii_case(&resolved))
-                                    {
-                                        st.running_apps.push(resolved.clone());
-                                    }
-                                    st.active_app = resolved.clone();
-                                    st.window_title = format!("{} — {}", resolved, st.student_name);
-                                    (
-                                        st.active_app.clone(),
-                                        st.window_title.clone(),
-                                        st.running_apps.clone(),
-                                        st.stream_cfg.clone(),
-                                    )
-                                };
-
-                                send_heartbeat(
-                                    &writer,
-                                    &app,
-                                    &title,
-                                    screen_lock.is_locked(),
-                                    &apps,
-                                    options.execute_os_actions,
-                                )?;
-                                let _ = send_screen_jpeg(
-                                    &writer,
-                                    &app,
-                                    screen_lock.is_locked(),
-                                    &cfg,
-                                    options.execute_os_actions,
-                                )?;
-
-                                let summary =
-                                    format!("Đã mở ứng dụng '{}' ({})", resolved, cmd.join(" "));
-                                write_packet(
-                                    &writer,
-                                    &AgentPacket::ActionAck {
-                                        request_id,
-                                        ok: true,
-                                        summary: summary.clone(),
-                                    },
-                                )?;
-                                log_lines.push(format!("[#{request_id}] LaunchApp -> {summary}"));
-                            }
-                            Err(err) => {
-                                write_packet(
-                                    &writer,
-                                    &AgentPacket::ActionAck {
-                                        request_id,
-                                        ok: false,
-                                        summary: err.clone(),
-                                    },
-                                )?;
-                                log_lines
-                                    .push(format!("[#{request_id}] LaunchApp FAILED -> {err}"));
-                            }
+                            Ok((spec.exe_name.clone(), spec.exe_name.clone()))
                         }
+                    });
+                match launch_res {
+                    Ok((resolved, launched)) => {
+                        let (app, title, apps, cfg) = {
+                            let mut st = shared.lock().unwrap_or_else(|e| e.into_inner());
+                            if !st
+                                .running_apps
+                                .iter()
+                                .any(|p| p.eq_ignore_ascii_case(&resolved))
+                            {
+                                st.running_apps.push(resolved.clone());
+                            }
+                            st.active_app = resolved.clone();
+                            st.window_title = format!("{} — {}", resolved, st.student_name);
+                            (
+                                st.active_app.clone(),
+                                st.window_title.clone(),
+                                st.running_apps.clone(),
+                                st.stream_cfg.clone(),
+                            )
+                        };
+                        send_heartbeat(
+                            &writer,
+                            &app,
+                            &title,
+                            screen_lock.is_locked(),
+                            &apps,
+                            options.execute_os_actions,
+                        )?;
+                        let _ = send_screen_jpeg(
+                            &writer,
+                            &app,
+                            screen_lock.is_locked(),
+                            &cfg,
+                            options.execute_os_actions,
+                        )?;
+                        let summary = format!("Đã mở ứng dụng '{resolved}' ({launched})");
+                        write_packet(
+                            &writer,
+                            &AgentPacket::ActionAck {
+                                request_id,
+                                ok: true,
+                                summary: summary.clone(),
+                            },
+                        )?;
+                        push_log(&mut log_lines, format!("[#{request_id}] LaunchApp -> {summary}"));
                     }
                     Err(err) => {
                         write_packet(
@@ -859,7 +1108,10 @@ pub fn run_agent_session_with_options(
                                 summary: err.clone(),
                             },
                         )?;
-                        log_lines.push(format!("[#{request_id}] LaunchApp FAILED -> {err}"));
+                        push_log(
+                            &mut log_lines,
+                            format!("[#{request_id}] LaunchApp FAILED -> {err}"),
+                        );
                     }
                 }
                 commands_handled += 1;
@@ -870,68 +1122,84 @@ pub fn run_agent_session_with_options(
                 process_name,
                 force,
             } => {
-                let cmd = actions::build_close_app_command(&process_name, force);
-                if options.execute_os_actions {
-                    let _ = win_os::run_hidden_command(&cmd[0], &cmd[1..]);
-                }
-                let target_low = process_name.trim().to_ascii_lowercase();
-                let alias_low =
-                    actions::resolve_teaching_app_alias(&process_name).to_ascii_lowercase();
-
-                let (removed, app, title, apps) = {
-                    let mut st = shared.lock().unwrap_or_else(|e| e.into_inner());
-                    let before = st.running_apps.len();
-                    st.running_apps.retain(|p| {
-                        let pl = p.to_ascii_lowercase();
-                        pl != target_low && pl != alias_low
+                // C8: alias or plain .exe name only; protected/MayTram refused;
+                // taskkill exit code is checked and reported honestly.
+                let alias_resolved = actions::resolve_teaching_app_alias(&process_name);
+                let close_res = actions::build_close_app_command(&alias_resolved, force)
+                    .and_then(|cmd| {
+                        if options.execute_os_actions {
+                            win_os::run_hidden_command(&cmd[0], &cmd[1..])
+                                .map(|_| cmd.join(" "))
+                        } else {
+                            Ok(cmd.join(" "))
+                        }
                     });
-                    let removed = before.saturating_sub(st.running_apps.len());
-                    if st.active_app.to_ascii_lowercase() == target_low
-                        || st.active_app.to_ascii_lowercase() == alias_low
-                    {
-                        st.active_app = st
-                            .running_apps
-                            .iter()
-                            .rev()
-                            .find(|p| {
-                                !p.eq_ignore_ascii_case("maytram.exe")
-                                    && !p.eq_ignore_ascii_case("explorer.exe")
-                            })
-                            .cloned()
-                            .unwrap_or_else(|| "Desktop sạch".to_string());
-                        st.window_title = format!("{} — {}", st.active_app, st.student_name);
+                match close_res {
+                    Ok(cmd_text) => {
+                        let alias_low = alias_resolved.to_ascii_lowercase();
+                        let (removed, app, title, apps) = {
+                            let mut st = shared.lock().unwrap_or_else(|e| e.into_inner());
+                            let before = st.running_apps.len();
+                            st.running_apps
+                                .retain(|p| p.to_ascii_lowercase() != alias_low);
+                            let removed = before.saturating_sub(st.running_apps.len());
+                            if st.active_app.to_ascii_lowercase() == alias_low {
+                                st.active_app = st
+                                    .running_apps
+                                    .iter()
+                                    .rev()
+                                    .find(|p| {
+                                        !p.eq_ignore_ascii_case("maytram.exe")
+                                            && !p.eq_ignore_ascii_case("explorer.exe")
+                                    })
+                                    .cloned()
+                                    .unwrap_or_else(|| "Desktop sạch".to_string());
+                                st.window_title =
+                                    format!("{} — {}", st.active_app, st.student_name);
+                            }
+                            (
+                                removed,
+                                st.active_app.clone(),
+                                st.window_title.clone(),
+                                st.running_apps.clone(),
+                            )
+                        };
+                        send_heartbeat(
+                            &writer,
+                            &app,
+                            &title,
+                            screen_lock.is_locked(),
+                            &apps,
+                            options.execute_os_actions,
+                        )?;
+                        let summary = format!(
+                            "Đã đóng '{alias_resolved}' (gỡ {removed} mục đang chạy; lệnh: {cmd_text})"
+                        );
+                        write_packet(
+                            &writer,
+                            &AgentPacket::ActionAck {
+                                request_id,
+                                ok: true,
+                                summary: summary.clone(),
+                            },
+                        )?;
+                        push_log(&mut log_lines, format!("[#{request_id}] CloseApp -> {summary}"));
                     }
-                    (
-                        removed,
-                        st.active_app.clone(),
-                        st.window_title.clone(),
-                        st.running_apps.clone(),
-                    )
-                };
-
-                send_heartbeat(
-                    &writer,
-                    &app,
-                    &title,
-                    screen_lock.is_locked(),
-                    &apps,
-                    options.execute_os_actions,
-                )?;
-                let summary = format!(
-                    "Đã xử lý đóng '{}' (đã gỡ {} tiến trình đang chạy; lệnh: {})",
-                    process_name,
-                    removed,
-                    cmd.join(" ")
-                );
-                write_packet(
-                    &writer,
-                    &AgentPacket::ActionAck {
-                        request_id,
-                        ok: true,
-                        summary: summary.clone(),
-                    },
-                )?;
-                log_lines.push(format!("[#{request_id}] CloseApp -> {summary}"));
+                    Err(err) => {
+                        write_packet(
+                            &writer,
+                            &AgentPacket::ActionAck {
+                                request_id,
+                                ok: false,
+                                summary: err.clone(),
+                            },
+                        )?;
+                        push_log(
+                            &mut log_lines,
+                            format!("[#{request_id}] CloseApp FAILED -> {err}"),
+                        );
+                    }
+                }
                 commands_handled += 1;
             }
 
@@ -966,9 +1234,15 @@ pub fn run_agent_session_with_options(
                     actions::plan_close_all_student_apps(&candidate_procs, &extra_preserve, force);
                 let closed_count = plan.processes_to_close.len();
 
+                let mut close_failures: Vec<String> = Vec::new();
                 if options.execute_os_actions {
                     for cmd in &plan.commands {
-                        let _ = win_os::run_hidden_command(&cmd[0], &cmd[1..]);
+                        if let Err(e) = win_os::run_hidden_command(&cmd[0], &cmd[1..]) {
+                            // taskkill 128 = process already gone: not a failure.
+                            if !e.contains("128") {
+                                close_failures.push(e);
+                            }
+                        }
                     }
                 }
 
@@ -1005,21 +1279,30 @@ pub fn run_agent_session_with_options(
                     options.execute_os_actions,
                 )?;
 
-                let summary = format!(
-                    "Đã đóng {} ứng dụng học sinh, giữ lại {} tiến trình hệ thống ({})",
-                    closed_count,
-                    apps.len(),
-                    apps.join(", ")
-                );
+                let summary = if close_failures.is_empty() {
+                    format!(
+                        "Đã đóng {} ứng dụng học sinh, giữ lại {} tiến trình hệ thống ({})",
+                        closed_count,
+                        apps.len(),
+                        apps.join(", ")
+                    )
+                } else {
+                    format!(
+                        "Đóng ứng dụng học sinh một phần: {} lệnh, {} lỗi: {}",
+                        closed_count,
+                        close_failures.len(),
+                        close_failures.join("; ")
+                    )
+                };
                 write_packet(
                     &writer,
                     &AgentPacket::ActionAck {
                         request_id,
-                        ok: true,
+                        ok: close_failures.is_empty(),
                         summary: summary.clone(),
                     },
                 )?;
-                log_lines.push(format!("[#{request_id}] CloseAllStudentApps -> {summary}"));
+                push_log(&mut log_lines, format!("[#{request_id}] CloseAllStudentApps -> {summary}"));
                 commands_handled += 1;
             }
 
@@ -1054,7 +1337,7 @@ pub fn run_agent_session_with_options(
                                 summary: summary.clone(),
                             },
                         )?;
-                        log_lines.push(format!("[#{request_id}] ClearDesktop -> {summary}"));
+                        push_log(&mut log_lines, format!("[#{request_id}] ClearDesktop -> {summary}"));
                     }
                     Err(err) => {
                         write_packet(
@@ -1065,7 +1348,7 @@ pub fn run_agent_session_with_options(
                                 summary: err.clone(),
                             },
                         )?;
-                        log_lines.push(format!("[#{request_id}] ClearDesktop FAILED -> {err}"));
+                        push_log(&mut log_lines, format!("[#{request_id}] ClearDesktop FAILED -> {err}"));
                     }
                 }
                 commands_handled += 1;
@@ -1096,7 +1379,7 @@ pub fn run_agent_session_with_options(
                                 summary: summary.clone(),
                             },
                         )?;
-                        log_lines.push(format!("[#{request_id}] PushFile -> {summary}"));
+                        push_log(&mut log_lines, format!("[#{request_id}] PushFile -> {summary}"));
                     }
                     Err(err) => {
                         write_packet(
@@ -1107,7 +1390,7 @@ pub fn run_agent_session_with_options(
                                 summary: err.clone(),
                             },
                         )?;
-                        log_lines.push(format!("[#{request_id}] PushFile FAILED -> {err}"));
+                        push_log(&mut log_lines, format!("[#{request_id}] PushFile FAILED -> {err}"));
                     }
                 }
                 commands_handled += 1;
@@ -1167,7 +1450,7 @@ pub fn run_agent_session_with_options(
                                     summary: err.clone(),
                                 },
                             )?;
-                            log_lines.push(format!("[#{request_id}] CollectFiles FAILED -> {err}"));
+                            push_log(&mut log_lines, format!("[#{request_id}] CollectFiles FAILED -> {err}"));
                         } else {
                             let summary = format!(
                                 "Đã thu {} tệp ({} bytes) từ '{}'",
@@ -1181,7 +1464,7 @@ pub fn run_agent_session_with_options(
                                     summary: summary.clone(),
                                 },
                             )?;
-                            log_lines.push(format!("[#{request_id}] CollectFiles -> {summary}"));
+                            push_log(&mut log_lines, format!("[#{request_id}] CollectFiles -> {summary}"));
                         }
                     }
                     Err(err) => {
@@ -1193,7 +1476,7 @@ pub fn run_agent_session_with_options(
                                 summary: err.clone(),
                             },
                         )?;
-                        log_lines.push(format!("[#{request_id}] CollectFiles FAILED -> {err}"));
+                        push_log(&mut log_lines, format!("[#{request_id}] CollectFiles FAILED -> {err}"));
                     }
                 }
                 commands_handled += 1;
@@ -1230,7 +1513,7 @@ pub fn run_agent_session_with_options(
                                         summary: summary.clone(),
                                     },
                                 )?;
-                                log_lines.push(format!("[#{request_id}] Power -> {summary}"));
+                                push_log(&mut log_lines, format!("[#{request_id}] Power -> {summary}"));
                             }
                             Err(err) => {
                                 write_packet(
@@ -1241,7 +1524,7 @@ pub fn run_agent_session_with_options(
                                         summary: err.clone(),
                                     },
                                 )?;
-                                log_lines.push(format!("[#{request_id}] Power FAILED -> {err}"));
+                                push_log(&mut log_lines, format!("[#{request_id}] Power FAILED -> {err}"));
                             }
                         }
                     }
@@ -1254,7 +1537,7 @@ pub fn run_agent_session_with_options(
                                 summary: err.clone(),
                             },
                         )?;
-                        log_lines.push(format!("[#{request_id}] Power FAILED -> {err}"));
+                        push_log(&mut log_lines, format!("[#{request_id}] Power FAILED -> {err}"));
                     }
                 }
                 commands_handled += 1;
@@ -1272,26 +1555,31 @@ pub fn run_agent_session_with_options(
                 } else {
                     teacher_lan_subnet
                 };
-                let plan = build_coccoc_lock_plan(&safeguard.blocked_domains, &subnet, enabled);
-                let result = if options.execute_os_actions {
-                    if enabled {
-                        apply_lock_plan(&plan)
-                    } else {
-                        rollback_firewall_lock(&plan)
-                    }
-                } else if enabled {
-                    Ok(format!(
-                        "[Dry-run] Sẵn sàng áp dụng khóa Cốc Cốc 4 lớp ({} policy, {} rule firewall, {} lệnh diệt cây tiến trình).",
-                        plan.registry_policies.len(),
-                        plan.firewall_commands.len(),
-                        plan.kill_tree_commands.len()
-                    ))
-                } else {
-                    Ok(format!(
-                        "[Dry-run] Sẵn sàng gỡ {} rule Firewall khóa cứng (giữ nguyên SafeGuard chạy nền).",
-                        plan.firewall_rollback_commands.len()
-                    ))
-                };
+                // C8/C9: subnet strictly validated; apply/rollback check every
+                // netsh/reg exit code and report real failures.
+                let result = build_coccoc_lock_plan(&safeguard.blocked_domains, &subnet, enabled)
+                    .and_then(|plan| {
+                        if options.execute_os_actions {
+                            if enabled {
+                                apply_lock_plan(&plan)
+                            } else {
+                                rollback_firewall_lock(&plan)
+                            }
+                        } else if enabled {
+                            Ok(format!(
+                                "[Dry-run] Sẵn sàng áp dụng khóa Internet cứng ({} policy kèm sao lưu, {} rule firewall chặn ngoài subnet {}, đóng {} trình duyệt).",
+                                plan.registry_policies.len(),
+                                plan.firewall_add_commands.len(),
+                                plan.teacher_lan_subnet,
+                                plan.kill_image_names.len()
+                            ))
+                        } else {
+                            Ok(format!(
+                                "[Dry-run] Sẵn sàng gỡ {} rule firewall và khôi phục policy registry từ bản sao lưu.",
+                                plan.firewall_delete_commands.len()
+                            ))
+                        }
+                    });
                 match result {
                     Ok(msg) => {
                         let summary =
@@ -1304,7 +1592,7 @@ pub fn run_agent_session_with_options(
                                 summary: summary.clone(),
                             },
                         )?;
-                        log_lines.push(format!("[#{request_id}] SetHardInternetLock -> {summary}"));
+                        push_log(&mut log_lines, format!("[#{request_id}] SetHardInternetLock -> {summary}"));
                     }
                     Err(err) => {
                         write_packet(
@@ -1315,7 +1603,7 @@ pub fn run_agent_session_with_options(
                                 summary: err.clone(),
                             },
                         )?;
-                        log_lines.push(format!(
+                        push_log(&mut log_lines, format!(
                             "[#{request_id}] SetHardInternetLock FAILED -> {err}"
                         ));
                     }
@@ -1328,10 +1616,17 @@ pub fn run_agent_session_with_options(
                 locked: new_locked,
                 message,
             } => {
-                screen_lock.set_locked(new_locked, &message);
+                // C12: locking without an emergency password hash is refused
+                // with an error ACK. C7: a teacher unlock forgives recent
+                // SafeGuard rule+title pairs for 10 minutes.
+                let lock_res = screen_lock.set_locked(new_locked, &message);
+                if lock_res.is_ok() && !new_locked {
+                    forgive_recent();
+                }
+                let actual_locked = screen_lock.is_locked();
                 let (app, title, apps, cfg) = {
                     let mut st = shared.lock().unwrap_or_else(|e| e.into_inner());
-                    st.window_title = if new_locked && !message.trim().is_empty() {
+                    st.window_title = if actual_locked && !message.trim().is_empty() {
                         format!("[ĐÃ KHÓA] {}", message.trim())
                     } else {
                         format!("{} — {}", st.active_app, st.student_name)
@@ -1348,32 +1643,38 @@ pub fn run_agent_session_with_options(
                     &writer,
                     &app,
                     &title,
-                    new_locked,
+                    actual_locked,
                     &apps,
                     options.execute_os_actions,
                 )?;
                 let _ = send_screen_jpeg(
                     &writer,
                     &app,
-                    new_locked,
+                    actual_locked,
                     &cfg,
                     options.execute_os_actions,
                 )?;
 
-                let summary = if new_locked {
-                    format!("Đã khóa màn hình máy trạm: {message}")
-                } else {
-                    format!("Đã mở khóa màn hình máy trạm: {message}")
+                let (ok, summary) = match lock_res {
+                    Ok(()) => (
+                        true,
+                        if new_locked {
+                            format!("Đã khóa màn hình máy trạm: {message}")
+                        } else {
+                            format!("Đã mở khóa màn hình máy trạm: {message}")
+                        },
+                    ),
+                    Err(err) => (false, err),
                 };
                 write_packet(
                     &writer,
                     &AgentPacket::ActionAck {
                         request_id,
-                        ok: true,
+                        ok,
                         summary: summary.clone(),
                     },
                 )?;
-                log_lines.push(format!("[#{request_id}] SetScreenLock -> {summary}"));
+                push_log(&mut log_lines, format!("[#{request_id}] SetScreenLock -> {summary}"));
                 commands_handled += 1;
             }
         }
@@ -1383,6 +1684,13 @@ pub fn run_agent_session_with_options(
     if let Some(h) = bg_handle {
         let _ = h.join();
     }
+    // Detach the emergency-unlock callback and close the writer queue so the
+    // writer thread exits; shutdown wakes it even mid-write (bounded by the
+    // 10 s write timeout regardless).
+    screen_lock.clear_on_emergency_unlock();
+    let _ = read_stream.shutdown(std::net::Shutdown::Both);
+    drop(writer);
+    let _ = writer_handle.join();
 
     Ok(AgentSessionResult {
         commands_handled,
@@ -1405,39 +1713,134 @@ mod tests {
         dir
     }
 
+    const TEST_SECRET: &str = "test-room-secret-0123456789abcdef";
+
+    /// Minimal authenticated teacher stub: Challenge -> verify Hello proof ->
+    /// Welcome with teacher proof -> sealed frames both ways.
+    struct StubTeacher {
+        conn: TcpStream,
+        session: SecureSession,
+    }
+
+    impl StubTeacher {
+        fn handshake(mut conn: TcpStream, accepted: bool) -> Self {
+            let server_nonce = hex_encode(&random_bytes(16));
+            TeacherPacket::Challenge {
+                server_nonce: server_nonce.clone(),
+            }
+            .write_to(&mut conn)
+            .unwrap();
+            let (machine_id, agent_nonce) = match AgentPacket::read_from(&mut conn).unwrap() {
+                AgentPacket::Hello {
+                    machine_id,
+                    agent_nonce,
+                    proof,
+                    ..
+                } => {
+                    assert_eq!(
+                        proof,
+                        agent_proof(TEST_SECRET, &agent_nonce, &server_nonce, &machine_id),
+                        "agent proof must verify"
+                    );
+                    (machine_id, agent_nonce)
+                }
+                other => panic!("Expected Hello, got {other:?}"),
+            };
+            TeacherPacket::Welcome {
+                accepted,
+                message: if accepted {
+                    "Chào mừng vào phòng máy".to_string()
+                } else {
+                    "Sai mã phòng".to_string()
+                },
+                thumb_interval_ms: 2500,
+                proof: teacher_proof(TEST_SECRET, &agent_nonce, &server_nonce, &machine_id),
+                server_nonce: server_nonce.clone(),
+            }
+            .write_to(&mut conn)
+            .unwrap();
+            let session = SecureSession::new(TEST_SECRET, &agent_nonce, &server_nonce, true);
+            Self { conn, session }
+        }
+
+        fn send(&mut self, packet: TeacherPacket) {
+            let sealed = self.session.seal(&packet.encode());
+            write_frame(&mut self.conn, &sealed).unwrap();
+            self.conn.flush().unwrap();
+        }
+
+        fn read(&mut self) -> AgentPacket {
+            let sealed = read_frame(&mut self.conn).unwrap();
+            let plaintext = self.session.open(&sealed).unwrap();
+            AgentPacket::decode(&plaintext).unwrap()
+        }
+    }
+
+    fn fresh_beacon(nonce_byte: u8) -> TeacherBeacon {
+        TeacherBeacon {
+            tcp_port: 45450,
+            teacher_label: "Phòng Tin học A1".to_string(),
+            timestamp: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs(),
+            nonce_hex: hex_encode(&[nonce_byte; 16]),
+        }
+    }
+
     #[test]
-    fn discover_teacher_lan_receives_matching_room_beacon_on_loopback() {
+    fn discover_only_trusts_signed_fresh_non_replayed_beacons() {
+        // Some sandboxes forbid UDP sends entirely; skip there (the test
+        // still runs on Windows/CI where discovery actually operates).
+        {
+            let probe_rx = UdpSocket::bind("127.0.0.1:0").unwrap();
+            let probe_port = probe_rx.local_addr().unwrap().port();
+            let probe_tx = UdpSocket::bind("127.0.0.1:0").unwrap();
+            if probe_tx.send_to(b"probe", ("127.0.0.1", probe_port)).is_err() {
+                eprintln!("skipping discovery test: UDP send not permitted here");
+                return;
+            }
+        }
         let probe = UdpSocket::bind("127.0.0.1:0").unwrap();
         let udp_port = probe.local_addr().unwrap().port();
         drop(probe);
 
+        // Phase 1: unsigned/wrong-secret noise, then the real signed beacon.
         let sender_handle = thread::spawn(move || {
             let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
-            let wrong = TeacherBeacon {
-                room_key: "other_room".to_string(),
-                tcp_port: 49999,
-                teacher_label: "Phòng khác".to_string(),
-            }
-            .encode();
-            let target = TeacherBeacon {
-                room_key: "phongmay_a1".to_string(),
-                tcp_port: 45450,
-                teacher_label: "Phòng Tin học A1".to_string(),
-            }
-            .encode();
-
-            for _ in 0..20 {
+            let wrong_secret =
+                fresh_beacon(1).encode_with_secret("another-secret-0123456789abcdef");
+            let target = fresh_beacon(2).encode_with_secret(TEST_SECRET);
+            for _ in 0..300 {
                 thread::sleep(Duration::from_millis(15));
-                let _ = sender.send_to(b"INVALID_PACKET", ("127.0.0.1", udp_port));
-                let _ = sender.send_to(wrong.as_bytes(), ("127.0.0.1", udp_port));
+                let _ = sender.send_to(b"QLPM-AI-TEACHER-V1|phongmay|45450|Fake", ("127.0.0.1", udp_port));
+                let _ = sender.send_to(wrong_secret.as_bytes(), ("127.0.0.1", udp_port));
                 let _ = sender.send_to(target.as_bytes(), ("127.0.0.1", udp_port));
             }
         });
 
+        let mut seen = HashSet::new();
         let discovered =
-            discover_teacher_lan("phongmay_a1", udp_port, Duration::from_secs(2)).unwrap();
-        assert_eq!(discovered, ("127.0.0.1".to_string(), 45450));
+            discover_teacher_lan(TEST_SECRET, udp_port, Duration::from_secs(5), &mut seen)
+                .unwrap();
+        assert_eq!(discovered.0, "127.0.0.1");
+        assert_eq!(discovered.1, 45450);
+        assert_eq!(seen.len(), 1);
         let _ = sender_handle.join();
+
+        // Phase 2: replaying the exact same beacon (same nonce) is rejected.
+        let replay_handle = thread::spawn(move || {
+            let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
+            let replay = fresh_beacon(2).encode_with_secret(TEST_SECRET);
+            for _ in 0..60 {
+                thread::sleep(Duration::from_millis(15));
+                let _ = sender.send_to(replay.as_bytes(), ("127.0.0.1", udp_port));
+            }
+        });
+        let replayed =
+            discover_teacher_lan(TEST_SECRET, udp_port, Duration::from_millis(400), &mut seen);
+        assert!(replayed.is_err(), "replayed beacon nonce must be rejected");
+        let _ = replay_handle.join();
     }
 
     #[test]
@@ -1447,21 +1850,13 @@ mod tests {
         let workdir = temp_session_dir("reject");
 
         let server = thread::spawn(move || {
-            let (mut conn, _) = listener.accept().unwrap();
-            let hello = AgentPacket::read_from(&mut conn).unwrap();
-            assert!(matches!(hello, AgentPacket::Hello { .. }));
-            TeacherPacket::Welcome {
-                accepted: false,
-                message: "Sai mã phòng".to_string(),
-                thumb_interval_ms: 2000,
-            }
-            .write_to(&mut conn)
-            .unwrap();
+            let (conn, _) = listener.accept().unwrap();
+            let _teacher = StubTeacher::handshake(conn, false);
         });
 
         let err = run_agent_session(
             &addr,
-            "sai_phong",
+            TEST_SECRET,
             "MAY-09",
             "Học Sinh Test",
             "AA:BB:CC:DD:EE:09",
@@ -1469,7 +1864,50 @@ mod tests {
             None,
         )
         .unwrap_err();
-        assert!(err.contains("Sai mã phòng"));
+        assert!(err.contains("Sai mã phòng"), "unexpected error: {err}");
+
+        server.join().unwrap();
+        let _ = fs::remove_dir_all(&workdir);
+    }
+
+    #[test]
+    fn run_agent_session_rejects_fake_teacher_with_bad_proof() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let workdir = temp_session_dir("fake_teacher");
+
+        let server = thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            let server_nonce = hex_encode(&random_bytes(16));
+            TeacherPacket::Challenge {
+                server_nonce: server_nonce.clone(),
+            }
+            .write_to(&mut conn)
+            .unwrap();
+            let _hello = AgentPacket::read_from(&mut conn).unwrap();
+            // Impostor does not know the secret: proof is garbage.
+            TeacherPacket::Welcome {
+                accepted: true,
+                message: "Tin tôi đi".to_string(),
+                thumb_interval_ms: 2500,
+                server_nonce,
+                proof: "00".repeat(32),
+            }
+            .write_to(&mut conn)
+            .unwrap();
+        });
+
+        let err = run_agent_session(
+            &addr,
+            TEST_SECRET,
+            "MAY-09",
+            "Học Sinh Test",
+            "AA:BB:CC:DD:EE:09",
+            &workdir,
+            None,
+        )
+        .unwrap_err();
+        assert!(err.contains("Xác thực máy giáo viên thất bại"), "unexpected: {err}");
 
         server.join().unwrap();
         let _ = fs::remove_dir_all(&workdir);
@@ -1488,39 +1926,17 @@ mod tests {
         fs::write(workdir.join("NopBai").join("bai_lam.py"), b"print('xin chao')").unwrap();
 
         let server = thread::spawn(move || {
-            let (mut conn, _) = listener.accept().unwrap();
-
-            // 1. Handshake
-            match AgentPacket::read_from(&mut conn).unwrap() {
-                AgentPacket::Hello {
-                    room_key,
-                    machine_id,
-                    student_name,
-                    mac_address,
-                    ..
-                } => {
-                    assert_eq!(room_key, "phongmay");
-                    assert_eq!(machine_id, "MAY-01");
-                    assert_eq!(student_name, "Nguyễn Minh Anh");
-                    assert_eq!(mac_address, "AA:BB:CC:DD:EE:01");
-                }
-                other => panic!("Expected Hello, got {other:?}"),
-            }
-
-            TeacherPacket::Welcome {
-                accepted: true,
-                message: "Chào mừng vào phòng máy".to_string(),
-                thumb_interval_ms: 2500,
-            }
-            .write_to(&mut conn)
-            .unwrap();
+            let (conn, _) = listener.accept().unwrap();
+            // 1. Authenticated handshake (Challenge/Hello/Welcome + proofs),
+            //    then every frame is sealed.
+            let mut teacher = StubTeacher::handshake(conn, true);
 
             // 2. Initial Heartbeat + JPEG ScreenThumb (320x180)
             assert!(matches!(
-                AgentPacket::read_from(&mut conn).unwrap(),
+                teacher.read(),
                 AgentPacket::Heartbeat { locked: false, .. }
             ));
-            let initial_thumb = match AgentPacket::read_from(&mut conn).unwrap() {
+            let initial_thumb = match teacher.read() {
                 AgentPacket::ScreenThumb {
                     width,
                     height,
@@ -1536,28 +1952,24 @@ mod tests {
             };
 
             // 3. RequestThumb
-            TeacherPacket::RequestThumb { request_id: 1 }
-                .write_to(&mut conn)
-                .unwrap();
+            teacher.send(TeacherPacket::RequestThumb { request_id: 1 });
             assert!(matches!(
-                AgentPacket::read_from(&mut conn).unwrap(),
+                teacher.read(),
                 AgentPacket::ScreenThumb { .. }
             ));
             assert!(matches!(
-                AgentPacket::read_from(&mut conn).unwrap(),
+                teacher.read(),
                 AgentPacket::ActionAck { request_id: 1, ok: true, .. }
             ));
 
             // 4. LaunchApp (Scratch)
-            TeacherPacket::LaunchApp {
+            teacher.send(TeacherPacket::LaunchApp {
                 request_id: 2,
                 program: "scratch".to_string(),
                 args: vec![],
                 maximize: true,
-            }
-            .write_to(&mut conn)
-            .unwrap();
-            match AgentPacket::read_from(&mut conn).unwrap() {
+            });
+            match teacher.read() {
                 AgentPacket::Heartbeat {
                     active_app,
                     running_apps,
@@ -1568,7 +1980,7 @@ mod tests {
                 }
                 other => panic!("Expected Heartbeat after LaunchApp, got {other:?}"),
             }
-            let scratch_thumb = match AgentPacket::read_from(&mut conn).unwrap() {
+            let scratch_thumb = match teacher.read() {
                 AgentPacket::ScreenThumb { image_bytes, .. } => image_bytes,
                 other => panic!("Expected ScreenThumb after LaunchApp, got {other:?}"),
             };
@@ -1577,53 +1989,47 @@ mod tests {
                 "Scratch thumbnail should differ from initial desktop thumbnail"
             );
             assert!(matches!(
-                AgentPacket::read_from(&mut conn).unwrap(),
+                teacher.read(),
                 AgentPacket::ActionAck { request_id: 2, ok: true, .. }
             ));
 
             // 5. LaunchApp (Word) + CloseApp (winword.exe)
-            TeacherPacket::LaunchApp {
+            teacher.send(TeacherPacket::LaunchApp {
                 request_id: 3,
                 program: "word".to_string(),
                 args: vec![],
                 maximize: false,
-            }
-            .write_to(&mut conn)
-            .unwrap();
-            let _ = AgentPacket::read_from(&mut conn).unwrap();
-            let _ = AgentPacket::read_from(&mut conn).unwrap();
+            });
+            let _ = teacher.read();
+            let _ = teacher.read();
             assert!(matches!(
-                AgentPacket::read_from(&mut conn).unwrap(),
+                teacher.read(),
                 AgentPacket::ActionAck { request_id: 3, ok: true, .. }
             ));
 
-            TeacherPacket::CloseApp {
+            teacher.send(TeacherPacket::CloseApp {
                 request_id: 4,
                 process_name: "winword.exe".to_string(),
                 force: true,
-            }
-            .write_to(&mut conn)
-            .unwrap();
-            match AgentPacket::read_from(&mut conn).unwrap() {
+            });
+            match teacher.read() {
                 AgentPacket::Heartbeat { running_apps, .. } => {
                     assert!(!running_apps.iter().any(|p| p.eq_ignore_ascii_case("winword.exe")));
                 }
                 other => panic!("Expected Heartbeat after CloseApp, got {other:?}"),
             }
             assert!(matches!(
-                AgentPacket::read_from(&mut conn).unwrap(),
+                teacher.read(),
                 AgentPacket::ActionAck { request_id: 4, ok: true, .. }
             ));
 
             // 6. CloseAllStudentApps
-            TeacherPacket::CloseAllStudentApps {
+            teacher.send(TeacherPacket::CloseAllStudentApps {
                 request_id: 5,
                 extra_preserve: vec![],
                 force: true,
-            }
-            .write_to(&mut conn)
-            .unwrap();
-            match AgentPacket::read_from(&mut conn).unwrap() {
+            });
+            match teacher.read() {
                 AgentPacket::Heartbeat {
                     active_app,
                     running_apps,
@@ -1635,23 +2041,21 @@ mod tests {
                 other => panic!("Expected Heartbeat after CloseAllStudentApps, got {other:?}"),
             }
             assert!(matches!(
-                AgentPacket::read_from(&mut conn).unwrap(),
+                teacher.read(),
                 AgentPacket::ScreenThumb { .. }
             ));
             assert!(matches!(
-                AgentPacket::read_from(&mut conn).unwrap(),
+                teacher.read(),
                 AgentPacket::ActionAck { request_id: 5, ok: true, .. }
             ));
 
             // 7. ClearDesktop
-            TeacherPacket::ClearDesktop {
+            teacher.send(TeacherPacket::ClearDesktop {
                 request_id: 6,
                 archive_first: true,
                 preserve_shortcuts: true,
-            }
-            .write_to(&mut conn)
-            .unwrap();
-            match AgentPacket::read_from(&mut conn).unwrap() {
+            });
+            match teacher.read() {
                 AgentPacket::ActionAck {
                     request_id: 6,
                     ok: true,
@@ -1664,28 +2068,24 @@ mod tests {
             }
 
             // 8. PushFile
-            TeacherPacket::PushFile {
+            teacher.send(TeacherPacket::PushFile {
                 request_id: 7,
                 dest_subdir: "BaiTap".to_string(),
                 filename: "De_Thi.txt".to_string(),
                 data: b"Cau 1: Lap trinh Rust".to_vec(),
-            }
-            .write_to(&mut conn)
-            .unwrap();
+            });
             assert!(matches!(
-                AgentPacket::read_from(&mut conn).unwrap(),
+                teacher.read(),
                 AgentPacket::ActionAck { request_id: 7, ok: true, .. }
             ));
 
             // 9. CollectFiles
-            TeacherPacket::CollectFiles {
+            teacher.send(TeacherPacket::CollectFiles {
                 request_id: 8,
                 source_dir: "NopBai".to_string(),
                 max_bytes: 1024 * 1024,
-            }
-            .write_to(&mut conn)
-            .unwrap();
-            match AgentPacket::read_from(&mut conn).unwrap() {
+            });
+            match teacher.read() {
                 AgentPacket::FileCollected {
                     request_id: 8,
                     relative_path,
@@ -1696,7 +2096,7 @@ mod tests {
                 }
                 other => panic!("Expected FileCollected, got {other:?}"),
             }
-            match AgentPacket::read_from(&mut conn).unwrap() {
+            match teacher.read() {
                 AgentPacket::ActionAck {
                     request_id: 8,
                     ok: true,
@@ -1709,15 +2109,13 @@ mod tests {
             }
 
             // 10. Power
-            TeacherPacket::Power {
+            teacher.send(TeacherPacket::Power {
                 request_id: 9,
                 mode: 1,
                 delay_secs: 30,
                 reason: "Hết giờ thực hành".to_string(),
-            }
-            .write_to(&mut conn)
-            .unwrap();
-            match AgentPacket::read_from(&mut conn).unwrap() {
+            });
+            match teacher.read() {
                 AgentPacket::ActionAck {
                     request_id: 9,
                     ok: true,
@@ -1729,26 +2127,22 @@ mod tests {
             }
 
             // 11. SetHardInternetLock (enable + disable rollback)
-            TeacherPacket::SetHardInternetLock {
+            teacher.send(TeacherPacket::SetHardInternetLock {
                 request_id: 10,
                 enabled: true,
                 teacher_lan_subnet: "AUTO".to_string(),
-            }
-            .write_to(&mut conn)
-            .unwrap();
+            });
             assert!(matches!(
-                AgentPacket::read_from(&mut conn).unwrap(),
+                teacher.read(),
                 AgentPacket::ActionAck { request_id: 10, ok: true, .. }
             ));
 
-            TeacherPacket::SetHardInternetLock {
+            teacher.send(TeacherPacket::SetHardInternetLock {
                 request_id: 11,
                 enabled: false,
                 teacher_lan_subnet: "AUTO".to_string(),
-            }
-            .write_to(&mut conn)
-            .unwrap();
-            match AgentPacket::read_from(&mut conn).unwrap() {
+            });
+            match teacher.read() {
                 AgentPacket::ActionAck {
                     request_id: 11,
                     ok: true,
@@ -1760,18 +2154,16 @@ mod tests {
             }
 
             // 12. SetScreenLock
-            TeacherPacket::SetScreenLock {
+            teacher.send(TeacherPacket::SetScreenLock {
                 request_id: 12,
                 locked: true,
                 message: "Tập trung nghe giảng".to_string(),
-            }
-            .write_to(&mut conn)
-            .unwrap();
+            });
             assert!(matches!(
-                AgentPacket::read_from(&mut conn).unwrap(),
+                teacher.read(),
                 AgentPacket::Heartbeat { locked: true, .. }
             ));
-            let locked_thumb = match AgentPacket::read_from(&mut conn).unwrap() {
+            let locked_thumb = match teacher.read() {
                 AgentPacket::ScreenThumb { image_bytes, .. } => image_bytes,
                 other => panic!("Expected ScreenThumb after SetScreenLock, got {other:?}"),
             };
@@ -1780,22 +2172,20 @@ mod tests {
                 "Locked thumbnail should differ from initial desktop thumbnail"
             );
             assert!(matches!(
-                AgentPacket::read_from(&mut conn).unwrap(),
+                teacher.read(),
                 AgentPacket::ActionAck { request_id: 12, ok: true, .. }
             ));
 
             // 13. SetStreamMode -> HD 1280x720
-            TeacherPacket::SetStreamMode {
+            teacher.send(TeacherPacket::SetStreamMode {
                 request_id: 13,
                 hd: true,
                 width: 1280,
                 height: 720,
                 interval_ms: 700,
                 quality: 72,
-            }
-            .write_to(&mut conn)
-            .unwrap();
-            match AgentPacket::read_from(&mut conn).unwrap() {
+            });
+            match teacher.read() {
                 AgentPacket::ScreenThumb {
                     width,
                     height,
@@ -1809,28 +2199,26 @@ mod tests {
                 other => panic!("Expected HD ScreenThumb, got {other:?}"),
             }
             assert!(matches!(
-                AgentPacket::read_from(&mut conn).unwrap(),
+                teacher.read(),
                 AgentPacket::ActionAck { request_id: 13, ok: true, .. }
             ));
 
             // 14. RequestCheckIn
-            TeacherPacket::RequestCheckIn {
+            teacher.send(TeacherPacket::RequestCheckIn {
                 request_id: 14,
                 prompt: "Nhập tên học sinh".to_string(),
-            }
-            .write_to(&mut conn)
-            .unwrap();
+            });
             assert!(matches!(
-                AgentPacket::read_from(&mut conn).unwrap(),
+                teacher.read(),
                 AgentPacket::ActionAck { request_id: 14, ok: true, .. }
             ));
 
-            drop(conn);
+            drop(teacher);
         });
 
         let result = run_agent_session(
             &addr,
-            "phongmay",
+            TEST_SECRET,
             "MAY-01",
             "Nguyễn Minh Anh",
             "AA:BB:CC:DD:EE:01",
