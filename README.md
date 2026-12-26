@@ -2,6 +2,17 @@
 
 Mã nguồn **QLPM-AI (v1.1.1)** xây dựng trên nền **Rust thuần (không phụ thuộc crate ngoài)** + giao diện **NetSupport School Monitor-First** 100% offline (nhúng CSS nội tuyến, không CDN) kết hợp bảng màu Dashboard 5 màu (`#ffffff`, `#a6d9e5`, `#209fbd`, `#ffd467`, `#fdb666`).
 
+## Cài đặt nhanh chỉ bằng nhấp chuột (khuyến nghị)
+
+1. **Máy giáo viên:** giải nén gói, nhấp đúp **`QLPM_AI_Server.exe`**. Chương trình tự chạy máy chủ và tự mở trình duyệt tới giao diện giám sát. Không đóng cửa sổ chương trình khi đang dạy.
+2. Trên giao diện máy giáo viên, bấm nút **🔑 Mã phòng** để sao chép mã bí mật phòng.
+3. **Máy học sinh:** sao chép cả thư mục gói sang máy học sinh (cùng mạng LAN), nhấp đúp **`CaiDat_QLPM_AI.exe`**, bấm **Yes** khi Windows hỏi quyền quản trị.
+4. Dán mã bí mật phòng vào ô đầu tiên, nhập mật khẩu giáo viên (từ 10 ký tự, hiện dấu *) hai lần cho khớp, rồi bấm **Cài đặt**.
+5. Chờ thông báo **Cài đặt thành công**, quay lại máy giáo viên kiểm tra máy học sinh đã hiện trong lưới màn hình.
+6. **Gỡ cài đặt:** nhấp đúp `CaiDat_QLPM_AI.exe`, nhập mật khẩu giáo viên, bấm **Gỡ cài đặt**.
+
+PowerShell/dòng lệnh và MSI im lặng chỉ dành cho triển khai hàng loạt nâng cao, xem hướng dẫn cài đặt.
+
 ## Thay đổi bảo mật cài đặt ở v1.1.1
 - **Không còn bí mật mặc định:** `ROOM` là secret phòng dài **>= 24 ký tự do server giáo viên sinh**, mật khẩu gỡ/khóa **>= 10 ký tự**; bộ cài và MSI **thất bại** nếu thiếu/yếu. Cách truyền khuyến nghị là file tham số `PARAMSFILE`/`--params-file` (bộ cài đọc rồi xóa, bí mật không nằm trên dòng lệnh); truyền `ROOM=`/`PASSWORD=` qua dòng lệnh vẫn chạy nhưng lộ trong danh sách tiến trình lúc cài.
 - **Hash mật khẩu PBKDF2-HMAC-SHA256 600.000 vòng**, muối ngẫu nhiên mật mã 16 byte (BCryptGenRandom), định dạng có phiên bản; hash cũ vẫn xác thực được để nâng cấp dần.

@@ -197,6 +197,13 @@ impl TeacherServerHandle {
         self.shared.bound_tcp_port
     }
 
+    /// Room secret for the token-authenticated local teacher UI only
+    /// (the "Mã phòng" copy button). Never exposed on the LAN or in
+    /// /api/info.
+    pub fn room_secret_for_local_ui(&self) -> String {
+        self.shared.room_secret.clone()
+    }
+
     pub fn connected_stations(&self) -> Vec<ConnectedStationSnapshot> {
         let guard = self.shared.stations.lock().unwrap_or_else(|e| e.into_inner());
         guard

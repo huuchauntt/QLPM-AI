@@ -60,6 +60,9 @@
             <span id="exam-pill" class="text-xs font-semibold px-2 py-0.5 rounded-full bg-[#ffffff]/20 text-[#ffffff] whitespace-nowrap">
               Giảng dạy thường
             </span>
+            <button id="btn-room-secret" onclick="copyRoomSecret()" class="text-xs font-semibold px-2 py-0.5 rounded-full bg-[#ffffff] text-[#136c82] whitespace-nowrap cursor-pointer" title="Sao chép mã bí mật phòng để dán vào bộ cài máy học sinh">
+              🔑 Mã phòng
+            </button>
             <button id="conn-badge" onclick="probeServerConnection(true)" class="text-xs font-semibold px-2 py-0.5 rounded-full bg-[#ffd467] text-[#1e293b] whitespace-nowrap cursor-pointer" title="Bấm để kiểm tra / kết nối lại Server LAN">
               ⏳ Đang kết nối Server...
             </button>
@@ -453,7 +456,7 @@
     // Per-run API token embedded by the teacher server when it serves this page.
     const QLPM_TOKEN = (() => {
       const embedded = "__QLPM_TOKEN__";
-      return embedded.startsWith("__QLPM") ? (window.__QLPM_TOKEN__ || "") : embedded;
+      return embedded.startsWith("__QLPM") ? (window.QLPM_API_TOKEN || "") : embedded;
     })();
     function authHeaders(extra = {}) {
       return { ...extra, "X-QLPM-Token": QLPM_TOKEN };
@@ -479,6 +482,7 @@
     let forceDemoPreview = false;
     let serverInfo = null;
     let pollTimer = null;
+    let reconnectTimer = null;
     let remotePollTimer = null;
     let remoteMachineId = null;
     let layoutSaveTimer = null;
@@ -695,6 +699,31 @@
       }
     }
 
+    function scheduleReconnect() {
+      if (reconnectTimer) return;
+      reconnectTimer = setInterval(() => { probeServerConnection(false); }, 3000);
+    }
+    function stopReconnect() {
+      if (reconnectTimer) { clearInterval(reconnectTimer); reconnectTimer = null; }
+    }
+
+    async function copyRoomSecret() {
+      try {
+        const data = await fetchJsonWithTimeout(`${API_BASE}/api/room-secret`, 2500);
+        const secret = data && data.room_secret ? String(data.room_secret) : "";
+        if (!secret) throw new Error("empty");
+        try {
+          await navigator.clipboard.writeText(secret);
+          addLog("info", "Đã sao chép mã bí mật phòng — dán vào cửa sổ cài đặt trên máy học sinh");
+          alert("Đã sao chép mã bí mật phòng.\n\nThầy sang máy học sinh, nhấp đúp CaiDat_QLPM_AI.exe rồi dán mã vào ô đầu tiên.");
+        } catch (e) {
+          prompt("Sao chép mã bí mật phòng này rồi dán vào bộ cài máy học sinh:", secret);
+        }
+      } catch (err) {
+        alert("Chưa lấy được mã phòng. Hãy chắc chắn giao diện đang ở trạng thái Live Server rồi bấm lại nút Mã phòng.");
+      }
+    }
+
     async function probeServerConnection(manual = false) {
       if (manual && liveMode && forceDemoPreview) {
         forceDemoPreview = false;
@@ -707,6 +736,7 @@
       }
       try {
         const info = await fetchJsonWithTimeout(`${API_BASE}/api/info`, 1800);
+        stopReconnect();
         const wasOffline = !liveMode;
         liveMode = true;
         forceDemoPreview = false;
@@ -734,8 +764,9 @@
           pollTimer = null;
         }
         updateConnectionBadge();
+        scheduleReconnect();
         if (manual) {
-          addLog("alert", "Chưa tìm thấy QLPM_AI_Server đang chạy — Tiếp tục ở chế độ Demo");
+          addLog("alert", "Chưa tìm thấy QLPM_AI_Server đang chạy — Tiếp tục ở chế độ Demo, giao diện sẽ tự kết nối lại mỗi 3 giây");
         }
         syncRowControls();
         renderGrid();
@@ -902,7 +933,14 @@
         renderGrid();
         refreshOpenRemoteModal();
       } catch (err) {
-        // Keep current view; user can click badge to reconnect
+        // Server may have restarted (new token): drop to offline state and
+        // keep probing; a page reload is still needed for the new token,
+        // so tell the teacher instead of silently freezing the grid.
+        liveMode = false;
+        serverInfo = null;
+        if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+        updateConnectionBadge();
+        scheduleReconnect();
       }
     }
 

@@ -310,6 +310,21 @@ fn setup_commands(spec: &StudentInstallSpec, plan_paths: &PlanPaths) -> Vec<OsCo
             &["advfirewall", "firewall", "delete", "rule", "name=QLPM_Allow_LAN_TCP"], false),
         OsCommand::new("Xóa rule Firewall UDP cũ trước khi tạo lại", "netsh.exe",
             &["advfirewall", "firewall", "delete", "rule", "name=QLPM_Allow_LAN_UDP"], false),
+        // The single auto-start mechanism.
+        OsCommand::new("Đăng ký Scheduled Task tự khởi động khi đăng nhập", "schtasks.exe",
+            &["/Create", "/TN", TASK_NAME, "/XML", &task_xml, "/F"], true),
+        // UDP discovery only, from the local subnet, Private/Domain only.
+        // No inbound TCP: the agent connects out to the teacher server.
+        OsCommand::new("Firewall: UDP discovery từ mạng con cục bộ", "netsh.exe",
+            &["advfirewall", "firewall", "add", "rule",
+              "name=QLPM_Allow_LAN_UDP", "dir=in", "action=allow",
+              "protocol=UDP", &format!("localport={udp_port}"),
+              "remoteip=LocalSubnet", "profile=private,domain", "enable=yes"], true),
+        // ACLs run AFTER task/firewall registration: if a required step
+        // fails on a fresh install, rollback must still be able to delete
+        // the config files it just wrote (read-only ACLs applied first
+        // made rollback fail and left a half-written config + password
+        // behind — found in real testing 26/12/2026).
         // ACLs: folder SYSTEM/Admins full, Users read+execute. Config files
         // get explicit ACLs without inheritance so Users can read but never
         // modify/delete them (see module docs for the residual risk).
@@ -332,16 +347,6 @@ fn setup_commands(spec: &StudentInstallSpec, plan_paths: &PlanPaths) -> Vec<OsCo
             &[&backup, "/inheritance:r",
               "/grant:r", "SYSTEM:F",
               "/grant:r", "Administrators:F"], false),
-        // The single auto-start mechanism.
-        OsCommand::new("Đăng ký Scheduled Task tự khởi động khi đăng nhập", "schtasks.exe",
-            &["/Create", "/TN", TASK_NAME, "/XML", &task_xml, "/F"], true),
-        // UDP discovery only, from the local subnet, Private/Domain only.
-        // No inbound TCP: the agent connects out to the teacher server.
-        OsCommand::new("Firewall: UDP discovery từ mạng con cục bộ", "netsh.exe",
-            &["advfirewall", "firewall", "add", "rule",
-              "name=QLPM_Allow_LAN_UDP", "dir=in", "action=allow",
-              "protocol=UDP", &format!("localport={udp_port}"),
-              "remoteip=LocalSubnet", "profile=private,domain", "enable=yes"], true),
     ];
 
     if spec.enable_remote_power_wol {
@@ -1145,8 +1150,19 @@ pub fn execute_setup_plan(
                     for cmd in uninstall_commands() {
                         let _ = run_command(&cmd);
                     }
-                    let _ = fs::remove_file(&plan.config_path);
-                    let _ = fs::remove_file(&plan.secret_config_path);
+                    // ACL steps may already have made the config files
+                    // read-only for Users; take back delete rights first
+                    // so a failed fresh install leaves no config/password.
+                    for path in [&plan.config_path, &plan.secret_config_path] {
+                        let p = path.to_string_lossy().into_owned();
+                        let _ = run_command(&OsCommand::new(
+                            "Hoàn nguyên quyền xóa file cấu hình",
+                            "icacls.exe",
+                            &[&p, "/grant:r", "Users:F"],
+                            false,
+                        ));
+                        let _ = fs::remove_file(path);
+                    }
                 }
                 append_log(&spec.install_dir, &logs);
                 return Err(format!(

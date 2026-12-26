@@ -42,6 +42,18 @@ Tài liệu dành cho **giáo viên Tin học** và **kỹ thuật viên quản 
 
 ---
 
+## 1.5. Cài đặt nhanh chỉ bằng nhấp chuột (khuyến nghị)
+
+1. **Máy giáo viên:** giải nén gói, nhấp đúp **`QLPM_AI_Server.exe`**. Chương trình tự chạy máy chủ và tự mở trình duyệt tới giao diện giám sát. Không đóng cửa sổ chương trình khi đang dạy.
+2. Trên giao diện máy giáo viên, bấm nút **🔑 Mã phòng** để sao chép mã bí mật phòng.
+3. **Máy học sinh:** sao chép cả thư mục gói sang máy học sinh (cùng mạng LAN), nhấp đúp **`CaiDat_QLPM_AI.exe`**, bấm **Yes** khi Windows hỏi quyền quản trị.
+4. Dán mã bí mật phòng vào ô đầu tiên, nhập mật khẩu giáo viên (từ 10 ký tự, hiện dấu *) hai lần cho khớp, rồi bấm **Cài đặt**.
+5. Chờ thông báo **Cài đặt thành công**, quay lại máy giáo viên kiểm tra máy học sinh đã hiện trong lưới màn hình.
+6. **Gỡ cài đặt:** nhấp đúp `CaiDat_QLPM_AI.exe`, nhập mật khẩu giáo viên, bấm **Gỡ cài đặt**.
+
+PowerShell/dòng lệnh và MSI im lặng chỉ dành cho triển khai hàng loạt nâng cao, xem hướng dẫn cài đặt.
+
+
 ## 2. Hướng dẫn Cài đặt
 
 ### 2.1. Cài đặt trên **Máy Giáo viên**

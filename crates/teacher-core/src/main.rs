@@ -31,6 +31,7 @@ struct ServeConfig {
     http_port: u16,
     data_dir: PathBuf,
     ui_html: PathBuf,
+    open_browser: bool,
 }
 
 impl Default for ServeConfig {
@@ -41,11 +42,26 @@ impl Default for ServeConfig {
             http_port: DEFAULT_HTTP_PORT,
             data_dir: PathBuf::from("./server_data"),
             ui_html: PathBuf::from("teacher-ui/dist/index.html"),
+            open_browser: false,
         }
     }
 }
 
 fn parse_serve_args(args: &[String]) -> Result<Option<ServeConfig>, String> {
+    if args.is_empty() {
+        // Double-click: serve immediately and open the monitoring UI in
+        // the browser — no PowerShell, no flags (teacher feedback
+        // 26/12/2026). Data lives next to the executable so the working
+        // directory does not matter.
+        let mut cfg = ServeConfig::default();
+        cfg.open_browser = true;
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                cfg.data_dir = dir.join("server_data");
+            }
+        }
+        return Ok(Some(cfg));
+    }
     if !args.iter().any(|a| a == "--serve") {
         return Ok(None);
     }
@@ -55,6 +71,10 @@ fn parse_serve_args(args: &[String]) -> Result<Option<ServeConfig>, String> {
     while i < args.len() {
         match args[i].as_str() {
             "--serve" => {
+                i += 1;
+            }
+            "--open" => {
+                cfg.open_browser = true;
                 i += 1;
             }
             "--tcp-port" => {
@@ -233,6 +253,45 @@ fn resolve_ui_html_path(requested: &PathBuf) -> PathBuf {
     requested.clone()
 }
 
+fn open_browser(url: &str) {
+    #[cfg(windows)]
+    {
+        #[link(name = "shell32")]
+        extern "system" {
+            fn ShellExecuteW(
+                hwnd: *mut std::ffi::c_void,
+                lp_operation: *const u16,
+                lp_file: *const u16,
+                lp_parameters: *const u16,
+                lp_directory: *const u16,
+                n_show_cmd: i32,
+            ) -> isize;
+        }
+        let wide = |s: &str| -> Vec<u16> {
+            s.encode_utf16().chain(std::iter::once(0)).collect()
+        };
+        // SAFETY: opening the local UI URL in the default browser.
+        unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                wide("open").as_ptr(),
+                wide(url).as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                1,
+            );
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(url).spawn();
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    }
+}
+
 fn run_serve(cfg: ServeConfig) -> Result<(), String> {
     let config_path = teacher_config_path()?;
     let (room_secret, generated) = resolve_room_secret_from(
@@ -272,6 +331,10 @@ fn run_serve(cfg: ServeConfig) -> Result<(), String> {
     println!("- HTTP Bridge / UI   : http://127.0.0.1:{bound_http}");
     println!("- Thư mục dữ liệu    : {}", cfg.data_dir.display());
     println!("- Giao diện HTML     : {}", ui_html.display());
+    println!("- Đừng đóng cửa sổ này khi đang dạy: đóng cửa sổ là dừng máy chủ phòng máy.");
+    if cfg.open_browser {
+        open_browser(&format!("http://127.0.0.1:{bound_http}"));
+    }
 
     while !http_shutdown.load(Ordering::SeqCst) {
         thread::sleep(Duration::from_millis(250));
@@ -286,9 +349,19 @@ fn main() {
     match parse_serve_args(&args) {
         Ok(None) => print_banner(),
         Ok(Some(cfg)) => {
+            let open_browser_on_error = cfg.open_browser;
+            let http_port = cfg.http_port;
             if let Err(err) = run_serve(cfg) {
-                eprintln!("[QLPM-AI Server Lỗi] {err}");
-                std::process::exit(1);
+                if open_browser_on_error {
+                    // Likely already running from an earlier double-click:
+                    // just open the UI instead of flashing an error.
+                    println!("[QLPM-AI] Máy chủ có thể đã đang chạy ({err}). Đang mở giao diện giám sát...");
+                    open_browser(&format!("http://127.0.0.1:{http_port}"));
+                    std::thread::sleep(Duration::from_secs(2));
+                } else {
+                    eprintln!("[QLPM-AI Server Lỗi] {err}");
+                    std::process::exit(1);
+                }
             }
         }
         Err(err) => {
@@ -306,7 +379,9 @@ mod tests {
 
     #[test]
     fn parses_serve_cli_options_and_rejects_room_flag() {
-        assert_eq!(parse_serve_args(&[]).unwrap(), None);
+        let double_click = parse_serve_args(&[]).unwrap().unwrap();
+        assert!(double_click.open_browser);
+        assert_eq!(double_click.http_port, 8787);
 
         let args: Vec<String> = [
             "--serve",

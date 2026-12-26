@@ -18,6 +18,7 @@
 //! Exit codes: 0 success, 1 execution failure, 2 usage/validation error,
 //! 3 uninstall authentication failure.
 
+pub mod gui;
 pub mod provisioning;
 
 use provisioning::{
@@ -31,6 +32,7 @@ use std::path::PathBuf;
 
 #[derive(Default)]
 struct Cli {
+    gui: bool,
     install: bool,
     uninstall: bool,
     quiet: bool,
@@ -73,6 +75,7 @@ fn parse_cli(args: &[String]) -> Result<Cli, String> {
                 .ok_or_else(|| format!("Thiếu giá trị cho {cli_name}."))
         };
         match flag.as_str() {
+            "--gui" => cli.gui = true,
             "--install-student" => cli.install = true,
             "--uninstall" => cli.uninstall = true,
             "--quiet" | "-q" => cli.quiet = true,
@@ -118,6 +121,7 @@ fn parse_cli(args: &[String]) -> Result<Cli, String> {
 
 fn print_help() {
     println!("QLPM-AI Installer (v1.1.1) — bộ cài máy học sinh");
+    println!("Nhấp đúp file này (không tham số) để mở cửa sổ cài đặt bằng chuột.");
     println!();
     println!("Cài mới / cập nhật ROOM-SERVER-PASSWORD (khuyến nghị dùng file tham số để bí mật không nằm trên dòng lệnh):");
     println!("  CaiDat_QLPM_AI --install-student --params-file <file> [--dir <path>] [--quiet] [--dry-run] [--start-now]");
@@ -175,55 +179,123 @@ fn is_interactive() -> bool {
     }
 }
 
-/// Prompt on the console. Password prompts disable echo on Windows.
+/// One keystroke applied to a masked password buffer. Pure logic so the
+/// '*' feedback behaviour is unit-testable without a console.
+#[derive(Debug, PartialEq, Eq)]
+enum MaskKey {
+    Push(char),
+    Backspace,
+    Submit,
+    Cancel,
+    Ignore,
+}
+
+fn classify_mask_key(ch: char) -> MaskKey {
+    match ch {
+        '\r' | '\n' => MaskKey::Submit,
+        '\u{3}' => MaskKey::Cancel, // Ctrl+C
+        '\u{8}' | '\u{7f}' => MaskKey::Backspace,
+        c if c.is_control() => MaskKey::Ignore,
+        c => MaskKey::Push(c),
+    }
+}
+
+/// Prompt on the console. Password prompts echo one '*' per typed
+/// character (teacher feedback 26/12/2026: fully hidden input made it
+/// look like the keyboard was not working).
 fn prompt(label: &str, secret: bool) -> Option<String> {
-    #[cfg(not(windows))]
-    let _ = secret; // echo disabling is Windows-only; see docs
     print!("{label}");
     let _ = std::io::stdout().flush();
-
-    #[cfg(windows)]
-    let restore_mode = if secret {
-        extern "system" {
-            fn GetStdHandle(n_std_handle: i32) -> *mut core::ffi::c_void;
-            fn GetConsoleMode(h: *mut core::ffi::c_void, lp_mode: *mut u32) -> i32;
-            fn SetConsoleMode(h: *mut core::ffi::c_void, dw_mode: u32) -> i32;
-        }
-        const STD_INPUT_HANDLE: i32 = -10;
-        const ENABLE_ECHO_INPUT: u32 = 0x0004;
-        // SAFETY: toggling echo on the stdin console handle; restored below.
-        unsafe {
-            let handle = GetStdHandle(STD_INPUT_HANDLE);
-            let mut mode = 0u32;
-            if !handle.is_null() && GetConsoleMode(handle, &mut mode) != 0 {
-                SetConsoleMode(handle, mode & !ENABLE_ECHO_INPUT);
-                Some((handle, mode))
-            } else {
-                None
+    if secret {
+        #[cfg(windows)]
+        {
+            if let Some(v) = prompt_masked_windows() {
+                return v;
             }
         }
-    } else {
-        None
-    };
-
-    let mut line = String::new();
-    let read = std::io::stdin().lock().read_line(&mut line);
-
-    #[cfg(windows)]
-    if let Some((handle, mode)) = restore_mode {
-        extern "system" {
-            fn SetConsoleMode(h: *mut core::ffi::c_void, dw_mode: u32) -> i32;
-        }
-        // SAFETY: restoring the mode saved above.
-        unsafe {
-            SetConsoleMode(handle, mode);
-        }
-        println!();
     }
-
-    match read {
+    let mut line = String::new();
+    match std::io::stdin().lock().read_line(&mut line) {
         Ok(0) | Err(_) => None,
         Ok(_) => Some(line.trim_end_matches(['\r', '\n']).to_string()),
+    }
+}
+
+/// Windows masked read: raw console mode (no echo, no line input),
+/// ReadConsoleW one UTF-16 unit at a time, print '*' per character and
+/// erase on Backspace. Returns None outer when the console is not
+/// usable (caller falls back to line input); Some(None) on cancel/EOF.
+#[cfg(windows)]
+fn prompt_masked_windows() -> Option<Option<String>> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetStdHandle(n_std_handle: i32) -> *mut core::ffi::c_void;
+        fn GetConsoleMode(h: *mut core::ffi::c_void, lp_mode: *mut u32) -> i32;
+        fn SetConsoleMode(h: *mut core::ffi::c_void, dw_mode: u32) -> i32;
+        fn ReadConsoleW(
+            h: *mut core::ffi::c_void,
+            lp_buffer: *mut u16,
+            n_number_of_chars_to_read: u32,
+            lp_number_of_chars_read: *mut u32,
+            lp_input_control: *mut core::ffi::c_void,
+        ) -> i32;
+    }
+    const STD_INPUT_HANDLE: i32 = -10;
+    const ENABLE_PROCESSED_INPUT: u32 = 0x0001;
+    const ENABLE_LINE_INPUT: u32 = 0x0002;
+    const ENABLE_ECHO_INPUT: u32 = 0x0004;
+    // SAFETY: console mode toggled on stdin and always restored below.
+    unsafe {
+        let handle = GetStdHandle(STD_INPUT_HANDLE);
+        let mut mode = 0u32;
+        if handle.is_null() || GetConsoleMode(handle, &mut mode) == 0 {
+            return None;
+        }
+        if SetConsoleMode(
+            handle,
+            mode & !(ENABLE_ECHO_INPUT | ENABLE_LINE_INPUT | ENABLE_PROCESSED_INPUT),
+        ) == 0
+        {
+            return None;
+        }
+        let mut value = String::new();
+        let mut result: Option<String> = None;
+        loop {
+            let mut unit: u16 = 0;
+            let mut read: u32 = 0;
+            if ReadConsoleW(handle, &mut unit, 1, &mut read, core::ptr::null_mut()) == 0
+                || read == 0
+            {
+                break;
+            }
+            // Decode a single UTF-16 unit; surrogate pairs arrive as two
+            // units and are reassembled by collecting then lossy-decoding
+            // only complete chars is overkill for passwords — collect
+            // units and decode at submit.
+            let ch = char::from_u32(unit as u32).unwrap_or('\u{fffd}');
+            match classify_mask_key(ch) {
+                MaskKey::Submit => {
+                    result = Some(value.clone());
+                    break;
+                }
+                MaskKey::Cancel => break,
+                MaskKey::Backspace => {
+                    if value.pop().is_some() {
+                        print!("\u{8} \u{8}");
+                        let _ = std::io::stdout().flush();
+                    }
+                }
+                MaskKey::Push(c) => {
+                    value.push(c);
+                    print!("*");
+                    let _ = std::io::stdout().flush();
+                }
+                MaskKey::Ignore => {}
+            }
+        }
+        SetConsoleMode(handle, mode);
+        println!();
+        Some(result)
     }
 }
 
@@ -296,7 +368,28 @@ fn load_params(cli: &Cli) -> Result<ParamsFile, String> {
     }
 }
 
+fn require_elevation(cli: &Cli, action: &str) -> Result<(), i32> {
+    #[cfg(windows)]
+    if !cli.dry_run && !is_elevated() {
+        if !cli.quiet {
+            eprintln!(
+                "[CẦN QUYỀN QUẢN TRỊ] {action} cần quyền quản trị viên. Hãy đóng cửa sổ này, bấm chuột phải vào CaiDat_QLPM_AI.exe và chọn 'Run as administrator' (hoặc nhấp đúp để mở cửa sổ cài đặt, chương trình sẽ tự xin quyền). Chưa có thay đổi nào được thực hiện."
+            );
+        }
+        return Err(3);
+    }
+    #[cfg(not(windows))]
+    let _ = (cli, action);
+    Ok(())
+}
+
 fn run_install(cli: &Cli, dir: PathBuf) -> i32 {
+    // Check elevation BEFORE prompting for secrets or consuming a params
+    // file (teacher feedback: Access is denied only surfaced after typing
+    // the room secret and password, leaving a half-written config).
+    if let Err(code) = require_elevation(cli, "Cài đặt máy học sinh") {
+        return code;
+    }
     let params = match load_params(cli) {
         Ok(p) => p,
         Err(e) => {
@@ -351,6 +444,11 @@ fn run_install(cli: &Cli, dir: PathBuf) -> i32 {
         (None, None) => {
             // Repair/upgrade: keep existing secret + password hash, apply a
             // new SERVER only when one was supplied.
+            if !cli.quiet {
+                println!(
+                    "Máy này đã có cấu hình QLPM-AI: đang sửa chữa/nâng cấp, GIỮ NGUYÊN mã bí mật phòng và mật khẩu giáo viên cũ (không hỏi lại). Muốn đặt lại mật khẩu, hãy nhấp đúp CaiDat_QLPM_AI.exe để mở cửa sổ cài đặt và nhập mật khẩu mới, hoặc dùng --params-file."
+                );
+            }
             match build_reprovision_plan(&dir, server.as_deref(), true) {
                 Ok(pair) => pair,
                 Err(e) => {
@@ -432,6 +530,9 @@ fn run_install(cli: &Cli, dir: PathBuf) -> i32 {
 }
 
 fn run_uninstall(cli: &Cli, dir: PathBuf) -> i32 {
+    if let Err(code) = require_elevation(cli, "Gỡ cài đặt máy học sinh") {
+        return code;
+    }
     let params = match load_params(cli) {
         Ok(p) => p,
         Err(e) => {
@@ -535,7 +636,11 @@ fn main() {
         .map(|p| normalize_dir(&p.to_string_lossy()))
         .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData\QLPM-AI"));
 
-    let code = if cli.install {
+    // Double-click (no arguments) or explicit --gui: click-only window.
+    // CLI modes below remain for bulk/MSI deployment.
+    let code = if cli.gui || (!cli.install && !cli.uninstall && args.len() <= 1) {
+        gui::run_gui(dir)
+    } else if cli.install {
         run_install(&cli, dir)
     } else if cli.uninstall {
         run_uninstall(&cli, dir)
@@ -544,4 +649,21 @@ fn main() {
         0
     };
     std::process::exit(code);
+}
+
+#[cfg(test)]
+mod prompt_tests {
+    use super::*;
+
+    #[test]
+    fn masked_prompt_key_classification() {
+        assert_eq!(classify_mask_key('a'), MaskKey::Push('a'));
+        assert_eq!(classify_mask_key('1'), MaskKey::Push('1'));
+        assert_eq!(classify_mask_key('\r'), MaskKey::Submit);
+        assert_eq!(classify_mask_key('\n'), MaskKey::Submit);
+        assert_eq!(classify_mask_key('\u{8}'), MaskKey::Backspace);
+        assert_eq!(classify_mask_key('\u{7f}'), MaskKey::Backspace);
+        assert_eq!(classify_mask_key('\u{3}'), MaskKey::Cancel);
+        assert_eq!(classify_mask_key('\u{1b}'), MaskKey::Ignore);
+    }
 }

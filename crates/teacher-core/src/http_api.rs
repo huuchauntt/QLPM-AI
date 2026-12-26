@@ -48,6 +48,30 @@ const MAX_HTTP_BODY_BYTES: usize = 16 * 1024 * 1024;
 const MAX_HTTP_CONNECTIONS: usize = 64;
 const TOKEN_PLACEHOLDER: &str = "__QLPM_TOKEN__";
 
+/// Embed the per-run API token into the UI HTML.
+///
+/// Only the quoted placeholder `"__QLPM_TOKEN__"` is replaced. Replacing
+/// every bare occurrence also rewrote the `window.__QLPM_TOKEN__` fallback
+/// identifier into `window.<hex token>`, which is a JavaScript syntax
+/// error whenever the random token starts with a digit — the whole UI
+/// script died, leaving a dead "Đang kết nối Server..." page with
+/// unresponsive buttons (found in real classroom testing 26/12/2026).
+fn inject_api_token(html: &str, api_token: &str) -> String {
+    let quoted = format!("\"{TOKEN_PLACEHOLDER}\"");
+    if html.contains(&quoted) {
+        html.replace(&quoted, &format!("\"{api_token}\""))
+    } else if let Some(pos) = html.find("</head>") {
+        let mut injected = html.to_string();
+        injected.insert_str(
+            pos,
+            &format!("<script>window.QLPM_API_TOKEN=\"{api_token}\";</script>"),
+        );
+        injected
+    } else {
+        format!("<script>window.QLPM_API_TOKEN=\"{api_token}\";</script>{html}")
+    }
+}
+
 /// Start the lightweight HTTP/1.1 bridge on `bind_addr` (supports port `0` for ephemeral test binding).
 /// Returns `(bound_port, shutdown_flag)`.
 pub fn start_http_bridge(
@@ -139,6 +163,12 @@ fn handle_http_connection(
     let (request_head, body) = match read_http_request(&mut stream) {
         Ok(req) => req,
         Err((status, message)) => {
+            // Idle browser preconnect sockets time out with zero bytes
+            // read; answering them surfaces a raw JSON error page in the
+            // browser. Close silently instead.
+            if status == "0" {
+                return;
+            }
             let body = format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&message));
             let _ = write_http_response(
                 &mut stream,
@@ -234,18 +264,7 @@ fn handle_http_connection(
         ("GET", "/") => match fs::read(&ui_html_path) {
             Ok(bytes) => {
                 let html = String::from_utf8_lossy(&bytes).into_owned();
-                let html = if html.contains(TOKEN_PLACEHOLDER) {
-                    html.replace(TOKEN_PLACEHOLDER, &api_token)
-                } else if let Some(pos) = html.find("</head>") {
-                    let mut injected = html.clone();
-                    injected.insert_str(
-                        pos,
-                        &format!("<script>window.__QLPM_TOKEN__=\"{}\";</script>", api_token),
-                    );
-                    injected
-                } else {
-                    format!("<script>window.__QLPM_TOKEN__=\"{}\";</script>{}", api_token, html)
-                };
+                let html = inject_api_token(&html, &api_token);
                 let _ = write_http_response(
                     &mut stream,
                     "200 OK",
@@ -266,6 +285,21 @@ fn handle_http_connection(
                 );
             }
         },
+        ("GET", "/api/room-secret") => {
+            // Token-authenticated local UI only (checked above): lets the
+            // teacher copy the room secret with one click instead of
+            // hunting through teacher_config.conf.
+            let json = format!(
+                r#"{{"room_secret":"{}"}}"#,
+                json_escape(&server.room_secret_for_local_ui())
+            );
+            let _ = write_http_response(
+                &mut stream,
+                "200 OK",
+                "application/json; charset=utf-8",
+                json.as_bytes(),
+            );
+        }
         ("GET", "/api/info") => {
             let online_count = server.connected_stations().len();
             let json = format!(
@@ -792,9 +826,18 @@ fn read_http_request(
                 "HTTP header vượt quá giới hạn".to_string(),
             ));
         }
-        let n = stream
-            .read(&mut chunk)
-            .map_err(|e| ("400 Bad Request", format!("Lỗi đọc HTTP request: {e}")))?;
+        let n = match stream.read(&mut chunk) {
+            Ok(n) => n,
+            Err(e) if buf.is_empty() => {
+                // Nothing received (idle preconnect / peer went away):
+                // signal the caller to close without a response.
+                let _ = e;
+                return Err(("0", String::new()));
+            }
+            Err(e) => {
+                return Err(("400 Bad Request", format!("Lỗi đọc HTTP request: {e}")));
+            }
+        };
         if n == 0 {
             break;
         }
@@ -1068,6 +1111,21 @@ mod tests {
         .into_bytes();
         req.extend_from_slice(body);
         String::from_utf8_lossy(&http_request(port, &req)).into_owned()
+    }
+
+    #[test]
+    fn inject_api_token_never_corrupts_js_identifiers() {
+        // Regression: token starting with a digit used to turn
+        // `window.__QLPM_TOKEN__` into `window.5073...`, a JS syntax
+        // error that killed the whole UI script.
+        let html = "<script>const embedded = \"__QLPM_TOKEN__\";\nconst t = window.QLPM_API_TOKEN || embedded;</script>";
+        let out = inject_api_token(html, "5073d66cdeadbeef");
+        assert!(out.contains("const embedded = \"5073d66cdeadbeef\";"), "{out}");
+        assert!(out.contains("window.QLPM_API_TOKEN"), "{out}");
+        assert!(!out.contains("window.5073"), "{out}");
+        // Fallback injection when the placeholder is absent.
+        let out2 = inject_api_token("<head></head><body>x</body>", "abc123");
+        assert!(out2.contains("window.QLPM_API_TOKEN=\"abc123\";"), "{out2}");
     }
 
     #[test]
