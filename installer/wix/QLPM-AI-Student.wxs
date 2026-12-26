@@ -41,7 +41,7 @@
     <!-- Cài mới bắt buộc có PARAMSFILE hoặc cả ROOM lẫn PASSWORD.
          Kiểm tra độ dài/độ mạnh do CustomAction của bộ cài thực thi và
          làm cài đặt thất bại nếu ROOM < 24 hoặc PASSWORD < 10 ký tự. -->
-    <LaunchCondition
+    <Launch
       Message="QLPM-AI: cài mới phải truyền PARAMSFILE (khuyến nghị) hoặc cả ROOM (secret phong >= 24 ky tu tu server giao vien) va PASSWORD (>= 10 ky tu). Khong co gia tri mac dinh."
       Condition="Installed OR WIX_UPGRADE_DETECTED OR PARAMSFILE OR (ROOM AND PASSWORD)" />
 
