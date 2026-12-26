@@ -35,6 +35,7 @@ pub const SECRET_CONFIG_FILE_NAME: &str = "agent_secret.conf";
 pub struct AgentConfig {
     pub room_key: String,
     pub server_ip: String, // "AUTO" for LAN broadcast discovery, or fixed IP/hostname
+    pub last_teacher_ip: String, // selected teacher IP saved by installer as fallback
     pub tcp_port: u16,
     pub udp_port: u16,
     pub uninstall_password_hash: String,
@@ -49,6 +50,7 @@ impl fmt::Debug for AgentConfig {
         f.debug_struct("AgentConfig")
             .field("room_key", &"<redacted>")
             .field("server_ip", &self.server_ip)
+            .field("last_teacher_ip", &self.last_teacher_ip)
             .field("tcp_port", &self.tcp_port)
             .field("udp_port", &self.udp_port)
             .field(
@@ -125,6 +127,12 @@ impl AgentConfig {
     pub fn validate(&self) -> Result<(), String> {
         validate_room_key(&self.room_key)?;
         validate_server_ip(&self.server_ip)?;
+        if !self.last_teacher_ip.trim().is_empty() {
+            validate_server_ip(self.last_teacher_ip.trim())?;
+            if self.last_teacher_ip.trim().eq_ignore_ascii_case("AUTO") {
+                return Err("last_teacher_ip phải là địa chỉ IP/tên máy giáo viên cụ thể.".to_string());
+            }
+        }
         if self.tcp_port == 0 || self.udp_port == 0 {
             return Err("tcp_port/udp_port không được bằng 0.".to_string());
         }
@@ -173,8 +181,9 @@ impl AgentConfig {
             }
         }
         let public_body = format!(
-            "server_ip={}\ntcp_port={}\nudp_port={}\nwatchdog_enabled={}\nalways_on_safeguard={}\nauto_lock_on_violation={}\nmac_address={}\n",
+            "server_ip={}\nlast_teacher_ip={}\ntcp_port={}\nudp_port={}\nwatchdog_enabled={}\nalways_on_safeguard={}\nauto_lock_on_violation={}\nmac_address={}\n",
             self.server_ip,
+            self.last_teacher_ip,
             self.tcp_port,
             self.udp_port,
             self.watchdog_enabled,
@@ -202,6 +211,7 @@ impl AgentConfig {
             // instead of silently joining a public default room.
             room_key: String::new(),
             server_ip: "AUTO".to_string(),
+            last_teacher_ip: String::new(),
             tcp_port: 45450,
             udp_port: 45451,
             uninstall_password_hash: String::new(),
@@ -267,6 +277,7 @@ fn apply_key_values(cfg: &mut AgentConfig, raw: &str, path: &Path) -> Result<(),
         match k.trim() {
             "room_key" => cfg.room_key = v.to_string(),
             "server_ip" => cfg.server_ip = v.to_string(),
+            "last_teacher_ip" => cfg.last_teacher_ip = v.to_string(),
             "tcp_port" => {
                 cfg.tcp_port = v.parse().map_err(|_| {
                     format!("tcp_port trong '{}' không phải số cổng hợp lệ.", path.display())
@@ -312,6 +323,7 @@ mod tests {
         AgentConfig {
             room_key: TEST_ROOM.to_string(),
             server_ip: "AUTO".to_string(),
+            last_teacher_ip: String::new(),
             tcp_port: 45450,
             udp_port: 45451,
             uninstall_password_hash: hash_password("MatKhauGV#2026").unwrap(),

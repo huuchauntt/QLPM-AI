@@ -239,6 +239,20 @@ mod win {
         String::from_utf16_lossy(&buf[..len])
     }
 
+    unsafe fn selected_teacher_ip(parent: Hwnd) -> Option<String> {
+        let list = GetDlgItem(parent, ID_ROOMLIST as i32);
+        if list.is_null() { return None; }
+        let sel = SendMessageW(list, 0x0188, 0, 0); // LB_GETCURSEL
+        if sel < 0 { return None; }
+        let mut buf = [0u16; 512];
+        let len = SendMessageW(list, 0x0189, sel as usize, buf.as_mut_ptr() as isize).max(0) as usize;
+        let text = String::from_utf16_lossy(&buf[..len.min(511)]);
+        text.rsplit_once(" (")
+            .and_then(|(_, rest)| rest.strip_suffix(')'))
+            .map(|ip| ip.trim().to_string())
+            .filter(|ip| !ip.is_empty())
+    }
+
     unsafe fn set_status(parent: Hwnd, text: &str) {
         let status = GetDlgItem(parent, ID_STATUS as i32);
         if !status.is_null() {
@@ -304,7 +318,20 @@ mod win {
         }
         set_busy(hwnd, true);
         set_status(hwnd, "Đang kiểm tra kết nối tới máy giáo viên, thầy chờ vài giây...");
-        let (ok, lines) = diagnostics::check_connection(&room_name, &code);
+        let check = diagnostics::check_connection_detailed(&room_name, &code);
+        let mut lines = check.lines;
+        let dir = INSTALL_DIR.get().cloned().unwrap_or_else(|| PathBuf::from(r"C:\ProgramData\QLPM-AI"));
+        let since = qlpm_common::agent_status::now_secs().saturating_sub(180);
+        let agent_ok = qlpm_common::agent_status::read_agent_status(&dir)
+            .map(|st| st.is_connected_fresh(since, qlpm_common::agent_status::active_console_session_id()))
+            .unwrap_or(false);
+        if agent_ok {
+            lines.push("✓ Bước 4: Agent MayTram thật đang kết nối tới máy giáo viên.".to_string());
+        } else {
+            lines.push("✗ Bước 4: Agent MayTram thật chưa kết nối/hiện trên máy giáo viên. Kiểm tra chẩn đoán ở trên không thay thế agent thật.".to_string());
+            lines.push(format!("Cách sửa: bấm Cài đặt để cập nhật cấu hình và khởi chạy lại agent; bộ cài chỉ báo thành công khi agent thật kết nối. {}", provisioning::agent_status_summary(&dir)));
+        }
+        let ok = check.ok && agent_ok;
         set_busy(hwnd, false);
         let text = lines.join("\r\n");
         set_status(hwnd, &text);
@@ -323,18 +350,25 @@ mod win {
         }
         let dir = INSTALL_DIR.get().cloned().unwrap_or_else(|| PathBuf::from(r"C:\ProgramData\QLPM-AI"));
         set_busy(hwnd, true);
-        set_status(hwnd, "Đang cài đặt máy học sinh, thầy chờ vài giây...");
+        set_status(hwnd, "Đang dò máy giáo viên đã chọn và cài đặt máy học sinh, thầy chờ vài giây...");
+        // Resolve the selected teacher address BEFORE writing config so the
+        // agent can fall back to it when UDP discovery later fails. The
+        // diagnostic identity itself never counts as the real agent.
+        let pre_check = diagnostics::check_connection_detailed(&room_name, &code);
         let mut cli = base_cli(&dir);
         cli.install = true;
-        cli.start_now = true;
+        // GUI verifies the real agent itself below; CLI --start-now would
+        // duplicate the wait and hide the step-by-step result.
+        cli.start_now = false;
         cli.room = Some(diagnostics::room_key_from_input(&room_name, &code));
         cli.password = Some(password);
         cli.server = Some("AUTO".to_string());
+        cli.last_teacher_ip = pre_check.teacher_ip.clone().or_else(|| selected_teacher_ip(hwnd));
         let install_started_at = qlpm_common::agent_status::now_secs().saturating_sub(1);
         let code_rc = run_install(&cli, dir.clone());
         if code_rc == 0 {
-            set_status(hwnd, "Đã cài đặt, đang kiểm tra kết nối tới máy giáo viên...");
-            let (ok, lines) = diagnostics::check_connection(&room_name, &code);
+            let _diag_ok = pre_check.ok;
+            let lines = pre_check.lines;
             // check_connection proves the room code + network path with a
             // throwaway DIAG identity; it does not prove the installed
             // agent itself is running. run_install only warns when the
@@ -346,20 +380,14 @@ mod win {
             // existing (watchdog parent, wrong session, worker looping on
             // discovery) previously produced a false "kết nối tốt" while
             // the teacher grid stayed 0/0.
-            let agent_result = if ok {
-                set_status(hwnd, "Đã cài đặt, đang chờ chương trình máy học sinh kết nối thật tới máy giáo viên...");
-                provisioning::ensure_agent_connected(&dir, install_started_at)
-            } else {
-                Err(provisioning::agent_status_summary(&dir))
-            };
+            set_status(hwnd, "Đã cài đặt, đang chờ chương trình máy học sinh kết nối thật tới máy giáo viên...");
+            let agent_result = provisioning::ensure_agent_connected(&dir, install_started_at);
             set_busy(hwnd, false);
-            let text = if ok && agent_result.is_ok() {
+            let text = if agent_result.is_ok() {
                 let st = agent_result.unwrap();
                 format!("Cài đặt thành công và kết nối tốt!\r\n\r\n{}\r\n✓ Bước 4: Chương trình máy học sinh ({}) đã kết nối thật tới máy giáo viên {}.\r\n\r\nMáy học sinh phải hiện trên giao diện máy giáo viên. Hãy ghi nhớ mật khẩu giáo viên vừa đặt.", lines.join("\r\n"), st.machine_id, st.teacher_addr)
-            } else if ok {
-                format!("Đã cài đặt và kiểm tra mã phòng đạt, nhưng chương trình máy học sinh chưa kết nối thật nên máy chưa hiện trên giao diện máy giáo viên:\r\n\r\n{}\r\n\r\n{}", lines.join("\r\n"), agent_result.unwrap_err())
             } else {
-                format!("Đã cài đặt nhưng chưa kết nối được tới máy giáo viên:\r\n\r\n{}\r\n\r\nThầy làm theo cách sửa ở trên rồi bấm Kiểm tra kết nối lại.", lines.join("\r\n"))
+                format!("Đã ghi cấu hình nhưng chương trình máy học sinh chưa kết nối thật nên máy chưa hiện trên giao diện máy giáo viên:\r\n\r\n{}\r\n\r\n{}", lines.join("\r\n"), agent_result.unwrap_err())
             };
             set_status(hwnd, &text);
             message(hwnd, &text, if text.starts_with("Cài đặt thành công") { MB_ICONINFORMATION } else { MB_ICONERROR });

@@ -74,6 +74,7 @@ fn load_agent_config_optional(path: &PathBuf) -> AgentConfig {
     AgentConfig::load_from_file(path).unwrap_or(AgentConfig {
         room_key: String::new(),
         server_ip: "AUTO".to_string(),
+        last_teacher_ip: String::new(),
         tcp_port: 45450,
         udp_port: DEFAULT_UDP_DISCOVERY_PORT,
         uninstall_password_hash: String::new(),
@@ -119,16 +120,20 @@ fn acquire_watchdog_mutex() -> Option<*mut core::ffi::c_void> {
 
 fn run_watchdog(args: &[String]) {
     win_os::hide_console_if_windows();
+    let cfg_path = default_config_path(args);
     #[cfg(windows)]
     let _watchdog_mutex = match acquire_watchdog_mutex() {
         Some(handle) => handle,
-        None => return,
+        None => {
+            agent_log(&cfg_path, "Một watchdog QLPM-AI khác đã chạy trong phiên đăng nhập này; bản vừa mở tự dừng để tránh trùng máy.");
+            return;
+        }
     };
-    let cfg_path = default_config_path(args);
     {
         let dir = cfg_path.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from(r"C:\ProgramData\QLPM-AI"));
         std::thread::spawn(move || tray::run_tray(dir));
     }
+    agent_log(&cfg_path, &format!("Watchdog QLPM-AI khởi chạy: pid={}, session={:?}; đang tạo biểu tượng khay hệ thống và worker.", std::process::id(), qlpm_common::agent_status::current_session_id()));
     let exe_path = match std::env::current_exe() {
         Ok(p) => p,
         Err(_) => return,
@@ -141,7 +146,8 @@ fn run_watchdog(args: &[String]) {
         child_cmd
             .arg("--worker")
             .arg("--config")
-            .arg(&cfg_path);
+            .arg(&cfg_path)
+            .env("QLPM_TRAY_OWNED", "1");
         if tamper_count > 0 {
             child_cmd.arg("--tamper-alert").arg(tamper_count.to_string());
         }
@@ -190,9 +196,40 @@ fn write_status(cfg_path: &PathBuf, state: &str, machine_id: &str, teacher_addr:
     write_agent_status(cfg_path, &AgentStatus::new(state, machine_id, teacher_addr, detail));
 }
 
+fn fallback_teacher_addr(last_teacher_ip: &str, tcp_port: u16) -> Option<String> {
+    let ip = last_teacher_ip.trim();
+    if ip.is_empty() || ip.eq_ignore_ascii_case("AUTO") {
+        None
+    } else {
+        Some(format!("{ip}:{tcp_port}"))
+    }
+}
+
+fn remembered_teacher_ip(cfg: &AgentConfig, cfg_path: &PathBuf) -> String {
+    if !cfg.last_teacher_ip.trim().is_empty() {
+        return cfg.last_teacher_ip.trim().to_string();
+    }
+    // The public config is read-only for Users, so a successful session
+    // cannot rewrite it. The status record in logs/ is writable and keeps
+    // the last authenticated teacher address across reboots.
+    let status_path = qlpm_common::agent_status::status_path_for_config(cfg_path);
+    std::fs::read_to_string(status_path)
+        .ok()
+        .and_then(|raw| qlpm_common::agent_status::AgentStatus::decode(&raw))
+        .and_then(|st| st.teacher_addr.rsplit_once(':').map(|(ip, _)| ip.trim().to_string()))
+        .filter(|ip| !ip.is_empty())
+        .unwrap_or_default()
+}
+
 fn run_worker(args: &[String]) {
     win_os::hide_console_if_windows();
     let cfg_path = default_config_path(args);
+    if std::env::var_os("QLPM_TRAY_OWNED").is_none() {
+        // Direct worker launch (shortcut/manual) must still show presence;
+        // watchdog-launched workers skip this because watchdog owns tray.
+        let dir = cfg_path.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from(r"C:\ProgramData\QLPM-AI"));
+        std::thread::spawn(move || tray::run_tray(dir));
+    }
     // Let policy backup / unlock log live beside the real config file.
     std::env::set_var("QLPM_AGENT_CONFIG", &cfg_path);
     let cfg = match load_agent_config(&cfg_path) {
@@ -237,6 +274,7 @@ fn run_worker(args: &[String]) {
     // reconnect backoff ladder (C12) live across sessions.
     let mut seen_beacon_nonces: HashSet<String> = HashSet::new();
     let mut reconnect_attempt: u32 = 0;
+    let mut last_teacher_ip = remembered_teacher_ip(&cfg, &cfg_path);
 
     loop {
         let server_addr = if cfg.server_ip.trim().is_empty()
@@ -249,17 +287,30 @@ fn run_worker(args: &[String]) {
                 &mut seen_beacon_nonces,
             ) {
                 Ok((ip, port, _label)) => {
+                    last_teacher_ip = ip.clone();
                     agent_log(&cfg_path, &format!("Đã dò thấy máy giáo viên {ip}:{port}, đang kết nối..."));
                     write_status(&cfg_path, "connecting", &machine_id, &format!("{ip}:{port}"), "Đã dò thấy máy giáo viên, đang xác thực.");
                     format!("{ip}:{port}")
                 }
                 Err(err) => {
-                    agent_log(&cfg_path, &format!("Chưa kết nối được: {err} Kiểm tra: máy giáo viên đã mở chương trình chưa, hai máy cùng mạng LAN/Wi-Fi chưa, mã phòng đã đúng chưa."));
-                    write_status(&cfg_path, "discovering", &machine_id, "", &err.to_string());
-
-                    thread::sleep(reconnect_backoff(reconnect_attempt));
-                    reconnect_attempt = reconnect_attempt.saturating_add(1);
-                    continue;
+                    if let Some(addr) = fallback_teacher_addr(&last_teacher_ip, cfg.tcp_port) {
+                        // Same active-probe discovery as the installer just
+                        // failed (often wrong/old room key, so the signed
+                        // beacon cannot verify). Dial the teacher selected
+                        // at install / last authenticated directly: TCP +
+                        // handshake still authenticate fully, and a wrong
+                        // room key now produces a visible teacher-side
+                        // rejection instead of silent UDP failure.
+                        agent_log(&cfg_path, &format!("Dò phòng chưa được ({err}); thử địa chỉ máy giáo viên đã lưu {addr}..."));
+                        write_status(&cfg_path, "connecting", &machine_id, &addr, &format!("Dò phòng chưa được: {err} Đang thử địa chỉ máy giáo viên đã lưu {addr}."));
+                        addr
+                    } else {
+                        agent_log(&cfg_path, &format!("Chưa kết nối được: {err} Kiểm tra: máy giáo viên đã mở chương trình chưa, hai máy cùng mạng LAN/Wi-Fi chưa, mã phòng đã đúng chưa."));
+                        write_status(&cfg_path, "discovering", &machine_id, "", &err.to_string());
+                        thread::sleep(reconnect_backoff(reconnect_attempt));
+                        reconnect_attempt = reconnect_attempt.saturating_add(1);
+                        continue;
+                    }
                 }
             }
         } else {
@@ -480,4 +531,17 @@ fn main() {
 
     // Default invocation (no args) runs the background worker.
     run_worker(&args);
+}
+
+
+#[cfg(test)]
+mod fallback_tests {
+    use super::fallback_teacher_addr;
+
+    #[test]
+    fn fallback_addr_requires_saved_teacher_ip() {
+        assert_eq!(fallback_teacher_addr("192.168.1.23", 45450).as_deref(), Some("192.168.1.23:45450"));
+        assert_eq!(fallback_teacher_addr("", 45450), None);
+        assert_eq!(fallback_teacher_addr("AUTO", 45450), None);
+    }
 }

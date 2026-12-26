@@ -1043,7 +1043,13 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
             }
         };
         let packet = match AgentPacket::decode(&plaintext) {
-            Ok(pkt) => pkt,
+            Ok(pkt) => {
+                // Any authenticated, decryptable packet proves liveness;
+                // thumbnails/acks must not let a live agent be evicted
+                // merely because its background heartbeat thread is busy.
+                last_heartbeat = Instant::now();
+                pkt
+            }
             Err(err) => {
                 disconnect_reason = format!("gói tin phiên không hợp lệ: {err}");
                 break;

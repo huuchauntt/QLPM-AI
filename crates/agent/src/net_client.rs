@@ -197,20 +197,21 @@ fn violation_code(cat: &ViolationCategory) -> u8 {
 /// wire order), socket IO on a dedicated thread with a write timeout. No lock
 /// is held during IO, so a hung write cannot stall the session (C12).
 struct SessionWriter {
-    inner: Mutex<(SecureSession, mpsc::SyncSender<Vec<u8>>)>,
+    // Queue plaintext, seal in the writer thread: sealing before enqueue
+    // consumed an AEAD counter even when try_send failed on a full queue,
+    // desynchronising every following frame and killing the session.
+    inner: Mutex<mpsc::SyncSender<Vec<u8>>>,
 }
 
 impl SessionWriter {
     fn write_packet(&self, packet: &AgentPacket) -> Result<(), String> {
         let plaintext = packet.encode();
-        let mut guard = self
+        let guard = self
             .inner
             .lock()
             .map_err(|_| "Khóa luồng ghi TCP bị lỗi (poisoned)".to_string())?;
-        let sealed = guard.0.seal(&plaintext);
         guard
-            .1
-            .try_send(sealed)
+            .try_send(plaintext)
             .map_err(|_| "Hàng đợi ghi TCP đầy hoặc đã đóng (mất phiên)".to_string())
     }
 }
@@ -219,13 +220,14 @@ impl SessionWriter {
 /// error it shuts the socket down so the reader wakes up immediately.
 fn spawn_writer(
     mut write_stream: TcpStream,
-    session: SecureSession,
+    mut session: SecureSession,
 ) -> (Arc<SessionWriter>, thread::JoinHandle<()>) {
     let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(WRITER_QUEUE_CAPACITY);
     let handle = thread::Builder::new()
         .name("qlpm-agent-writer".to_string())
         .spawn(move || {
-            while let Ok(sealed) = rx.recv() {
+            while let Ok(plaintext) = rx.recv() {
+                let sealed = session.seal(&plaintext);
                 if write_frame(&mut write_stream, &sealed).is_err()
                     || write_stream.flush().is_err()
                 {
@@ -237,7 +239,7 @@ fn spawn_writer(
         .expect("spawn writer thread");
     (
         Arc::new(SessionWriter {
-            inner: Mutex::new((session, tx)),
+            inner: Mutex::new(tx),
         }),
         handle,
     )
@@ -449,11 +451,20 @@ pub fn run_agent_session_with_options(
     //     never sent).
     let agent_nonce = hex_encode(&random_bytes(16));
     let hostname = win_os::detect_machine_id();
+    let hello_student_name = student_name.chars().take(128).collect::<String>();
+    let mac_address = if !mac_address.is_empty()
+        && mac_address.len() <= 32
+        && mac_address.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'-' | b'.'))
+    {
+        mac_address.to_string()
+    } else {
+        "00:00:00:00:00:00".to_string()
+    };
     AgentPacket::Hello {
         machine_id: machine_id.to_string(),
         hostname,
-        student_name: student_name.to_string(),
-        mac_address: mac_address.to_string(),
+        student_name: hello_student_name,
+        mac_address,
         proof: agent_proof(room_secret, &agent_nonce, &server_nonce, machine_id),
         agent_nonce: agent_nonce.clone(),
     }

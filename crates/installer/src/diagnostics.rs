@@ -76,9 +76,27 @@ pub fn room_key_from_input(room_name: &str, code_input: &str) -> String {
     }
 }
 
-/// Full step-by-step check. Returns human-readable lines; `ok` is true
-/// only when discovery, TCP connect and room-code authentication pass.
+pub struct ConnectionCheck {
+    pub ok: bool,
+    pub lines: Vec<String>,
+    pub teacher_ip: Option<String>,
+    pub teacher_addr: Option<String>,
+}
+
+/// Full step-by-step diagnostic check. This uses a throwaway DIAG identity:
+/// passing proves network + room code only, never that the installed
+/// MayTram agent is running or visible on the teacher grid.
+pub fn check_connection_detailed(room_name: &str, code_input: &str) -> ConnectionCheck {
+    let (ok, lines, teacher_ip, teacher_addr) = check_connection_inner(room_name, code_input);
+    ConnectionCheck { ok, lines, teacher_ip, teacher_addr }
+}
+
 pub fn check_connection(room_name: &str, code_input: &str) -> (bool, Vec<String>) {
+    let check = check_connection_detailed(room_name, code_input);
+    (check.ok, check.lines)
+}
+
+fn check_connection_inner(room_name: &str, code_input: &str) -> (bool, Vec<String>, Option<String>, Option<String>) {
     let mut lines: Vec<String> = Vec::new();
     let room_name = if room_name.trim().is_empty() {
         "Phòng Tin học"
@@ -110,7 +128,7 @@ pub fn check_connection(room_name: &str, code_input: &str) -> (bool, Vec<String>
                 "Cách sửa: kiểm tra lại tên phòng đã chọn và mã phòng do thầy đặt trên máy giáo viên. Nếu máy giáo viên vừa đổi mã phòng, máy học sinh phải cài lại bằng mã mới."
                     .to_string(),
             );
-            return (false, lines);
+            return (false, lines, None, None);
         }
         Err(DiscoveryError::NoTeacher) => {
             lines.push("✗ Bước 1: Không nghe thấy máy giáo viên trong mạng LAN.".to_string());
@@ -118,11 +136,11 @@ pub fn check_connection(room_name: &str, code_input: &str) -> (bool, Vec<String>
                 "Cách sửa: mở QLPM_AI_Server.exe trên máy giáo viên (bấm Yes nếu Windows hỏi quyền tường lửa), kiểm tra hai máy cùng Wi-Fi/mạng LAN, tắt VPN nếu đang bật, rồi bấm Kiểm tra kết nối lại."
                     .to_string(),
             );
-            return (false, lines);
+            return (false, lines, None, None);
         }
         Err(DiscoveryError::Other(e)) => {
             lines.push(format!("✗ Bước 1: {e}"));
-            return (false, lines);
+            return (false, lines, None, None);
         }
     };
 
@@ -143,7 +161,7 @@ pub fn check_connection(room_name: &str, code_input: &str) -> (bool, Vec<String>
                 "Cách sửa: trên máy giáo viên, chạy lại QLPM_AI_Server.exe và bấm Yes khi Windows hỏi quyền tường lửa; kiểm tra mạng đang là cùng một mạng LAN."
                     .to_string(),
             );
-            return (false, lines);
+            return (false, lines, Some(ip.clone()), Some(addr.clone()));
         }
     };
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
@@ -153,7 +171,7 @@ pub fn check_connection(room_name: &str, code_input: &str) -> (bool, Vec<String>
         Some(TeacherPacket::Challenge { server_nonce }) => server_nonce,
         _ => {
             lines.push("✗ Bước 3: Máy giáo viên không gửi thử thách xác thực.".to_string());
-            return (false, lines);
+            return (false, lines, Some(ip.clone()), Some(addr.clone()));
         }
     };
     let machine_id = format!("DIAG-{}", &hex_encode(&random_bytes(4))[..8]);
@@ -169,7 +187,7 @@ pub fn check_connection(room_name: &str, code_input: &str) -> (bool, Vec<String>
     };
     if write_frame(&mut stream, &hello.encode()).is_err() || stream.flush().is_err() {
         lines.push("✗ Bước 3: Không gửi được xác thực mã phòng.".to_string());
-        return (false, lines);
+        return (false, lines, Some(ip.clone()), Some(addr.clone()));
     }
     match read_frame(&mut stream).ok().and_then(|f| TeacherPacket::decode(&f).ok()) {
         Some(TeacherPacket::Welcome {
@@ -183,13 +201,13 @@ pub fn check_connection(room_name: &str, code_input: &str) -> (bool, Vec<String>
             if accepted && ct_eq(proof.as_bytes(), expected.as_bytes()) {
                 lines.push("✓ Bước 3: Xác thực mã phòng thành công.".to_string());
                 lines.push(
-                    "Kết luận: kết nối tốt. Bấm Cài đặt, máy học sinh sẽ hiện trên giao diện máy giáo viên."
+                    "Kết luận chẩn đoán: mạng và mã phòng đạt. Đây là kết nối kiểm tra của bộ cài, chưa phải agent MayTram thật; bấm Cài đặt để bộ cài cập nhật cấu hình và chờ agent thật hiện trên giao diện máy giáo viên."
                         .to_string(),
                 );
-                (true, lines)
+                (true, lines, Some(ip.clone()), Some(addr.clone()))
             } else {
                 lines.push(format!("✗ Bước 3: Máy giáo viên từ chối: {message}"));
-                (false, lines)
+                (false, lines, Some(ip.clone()), Some(addr.clone()))
             }
         }
         _ => {
@@ -197,7 +215,7 @@ pub fn check_connection(room_name: &str, code_input: &str) -> (bool, Vec<String>
                 "✗ Bước 3: Máy giáo viên không trả lời xác thực (mã phòng có thể chưa đúng)."
                     .to_string(),
             );
-            (false, lines)
+            (false, lines, Some(ip.clone()), Some(addr.clone()))
         }
     }
 }

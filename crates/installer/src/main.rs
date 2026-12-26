@@ -45,6 +45,7 @@ struct Cli {
     room_name: Option<String>,
     check_connection: bool,
     server: Option<String>,
+    last_teacher_ip: Option<String>,
     password: Option<String>,
     params_file: Option<PathBuf>,
     maytram_src: Option<PathBuf>,
@@ -434,7 +435,11 @@ fn run_install(cli: &Cli, dir: PathBuf) -> i32 {
             let spec = StudentInstallSpec {
                 install_dir: dir.clone(),
                 room_key,
-                server_ip: server.unwrap_or_else(|| "AUTO".to_string()),
+                server_ip: server.clone().unwrap_or_else(|| "AUTO".to_string()),
+                last_teacher_ip: cli.last_teacher_ip.clone().unwrap_or_else(|| {
+                    // A fixed --server is also the best fallback address.
+                    server.clone().filter(|v| !v.eq_ignore_ascii_case("AUTO")).unwrap_or_default()
+                }),
                 teacher_password,
                 enable_remote_power_wol: true,
             };
@@ -503,6 +508,7 @@ fn run_install(cli: &Cli, dir: PathBuf) -> i32 {
         }
     };
     let source = find_adjacent_maytram(cli);
+    let install_started_at = qlpm_common::agent_status::now_secs().saturating_sub(1);
     match execute_setup_plan(&spec, &plan, source.as_deref(), true) {
         Ok(logs) => {
             if !cli.quiet {
@@ -512,7 +518,7 @@ fn run_install(cli: &Cli, dir: PathBuf) -> i32 {
                 }
             }
             if cli.start_now {
-                match ensure_agent_connected(&dir, qlpm_common::agent_status::now_secs().saturating_sub(120)) {
+                match ensure_agent_connected(&dir, install_started_at) {
                     Ok(st) => {
                         if !cli.quiet {
                             println!("  - Agent thật ({}) đã kết nối tới máy giáo viên {}.", st.machine_id, st.teacher_addr);
@@ -520,8 +526,9 @@ fn run_install(cli: &Cli, dir: PathBuf) -> i32 {
                     }
                     Err(e) => {
                         if !cli.quiet {
-                            eprintln!("Cảnh báo: agent chưa kết nối thật tới máy giáo viên: {e}");
+                            eprintln!("Cài đặt chưa hoàn tất: agent thật chưa kết nối tới máy giáo viên: {e}");
                         }
+                        return 1;
                     }
                 }
             }

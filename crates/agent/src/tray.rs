@@ -18,11 +18,15 @@ pub fn status_text(install_dir: &std::path::Path) -> String {
                 "disconnected" => "Đã ngắt kết nối, đang tự kết nối lại",
                 other => other,
             };
+            let age = qlpm_common::agent_status::now_secs().saturating_sub(st.timestamp);
             format!(
-                "QLPM-AI đã được cài trên máy này.\n\nTrạng thái: {state}\nMã máy: {}\nMáy giáo viên: {}\nChi tiết: {}",
+                "QLPM-AI đã được cài trên máy này.\n\nTrạng thái: {state}\nMã máy: {}\nMáy giáo viên: {}\nCập nhật: {age} giây trước (pid {}, phiên đăng nhập {})\nChi tiết: {}\nNhật ký: {}\\logs\\agent.log",
                 if st.machine_id.is_empty() { "?" } else { &st.machine_id },
                 if st.teacher_addr.is_empty() { "chưa rõ" } else { &st.teacher_addr },
-                st.detail
+                st.pid,
+                st.session_id.map(|v| v.to_string()).unwrap_or_else(|| "?".into()),
+                st.detail,
+                install_dir.display()
             )
         }
         None => "QLPM-AI đã được cài trên máy này, nhưng agent chưa ghi trạng thái kết nối. Thầy đăng xuất rồi đăng nhập lại, hoặc mở bộ cài QLPM-AI và bấm Cài đặt lại.".to_string(),
@@ -44,6 +48,7 @@ mod win {
     use std::ffi::c_void;
     use std::path::PathBuf;
     use std::ptr::{null, null_mut};
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::sync::OnceLock;
 
     type Hwnd = *mut c_void;
@@ -81,7 +86,8 @@ mod win {
     }
 
     #[link(name = "kernel32")]
-    extern "system" { fn GetModuleHandleW(name: *const u16) -> *mut c_void; }
+    extern "system" { fn GetModuleHandleW(name: *const u16) -> *mut c_void;
+        fn GetLastError() -> u32; }
     #[link(name = "user32")]
     extern "system" {
         fn RegisterClassExW(wc: *const WndClassExW) -> u16;
@@ -102,6 +108,7 @@ mod win {
         fn SetForegroundWindow(hwnd: Hwnd) -> i32;
         fn SetTimer(hwnd: Hwnd, id: usize, elapse: u32, proc_: *const c_void) -> usize;
         fn GetAsyncKeyState(v_key: i32) -> i16;
+        fn RegisterWindowMessageW(name: *const u16) -> u32;
     }
     #[link(name = "gdi32")]
     extern "system" { fn GetStockObject(i: i32) -> *mut c_void; }
@@ -113,6 +120,37 @@ mod win {
 
     fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() }
     static INSTALL_DIR: OnceLock<PathBuf> = OnceLock::new();
+    static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
+    static ICON_ADDED: AtomicBool = AtomicBool::new(false);
+    fn tray_log(message: &str) {
+        use std::io::Write;
+        let dir = install_dir().join("logs");
+        let _ = std::fs::create_dir_all(&dir);
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("agent.log")) {
+            let _ = writeln!(f, "[{}] {message}", qlpm_common::agent_status::now_secs());
+        }
+    }
+    unsafe fn add_icon(hwnd: Hwnd) -> bool {
+        let mut nid: NotifyIconDataW = std::mem::zeroed();
+        nid.cb_size = std::mem::size_of::<NotifyIconDataW>() as u32;
+        nid.hwnd = hwnd;
+        nid.u_id = 1;
+        nid.u_flags = 0x01 | 0x02 | 0x04;
+        nid.u_callback_message = WM_TRAY;
+        nid.h_icon = LoadIconW(null_mut(), 32512usize as *const u16);
+        for (i, ch) in "QLPM-AI — Máy học sinh".encode_utf16().take(127).enumerate() { nid.sz_tip[i] = ch; }
+        let ok = Shell_NotifyIconW(0, &mut nid) != 0;
+        if ok {
+            ICON_ADDED.store(true, Ordering::SeqCst);
+            qlpm_common::agent_status::write_tray_ready(&install_dir());
+            tray_log(&format!("Đã tạo biểu tượng QLPM-AI ở khay hệ thống: pid={}, session={:?}.", std::process::id(), qlpm_common::agent_status::current_session_id()));
+            update_tip(hwnd);
+        } else {
+            ICON_ADDED.store(false, Ordering::SeqCst);
+            tray_log(&format!("Chưa tạo được biểu tượng khay hệ thống (mã lỗi Windows {}); sẽ tự thử lại khi Explorer sẵn sàng.", GetLastError()));
+        }
+        ok
+    }
     fn install_dir() -> PathBuf { INSTALL_DIR.get().cloned().unwrap_or_else(|| PathBuf::from(r"C:\ProgramData\QLPM-AI")) }
 
     unsafe fn show_status(hwnd: Hwnd) {
@@ -148,7 +186,10 @@ mod win {
 
     unsafe extern "system" fn tray_proc(hwnd: Hwnd, msg: u32, wp: usize, lp: isize) -> isize {
         match msg {
-            WM_TIMER => { update_tip(hwnd); 0 }
+            WM_TIMER => {
+                if ICON_ADDED.load(Ordering::SeqCst) { update_tip(hwnd); } else { add_icon(hwnd); }
+                0
+            }
             WM_TRAY => {
                 let event = (lp as u32) & 0xFFFF;
                 if event == WM_LBUTTONDBLCLK && teacher_gesture() {
@@ -185,6 +226,13 @@ mod win {
                 0
             }
             WM_DESTROY => { PostQuitMessage(0); 0 }
+            _ if msg != 0 && msg == TASKBAR_CREATED.load(Ordering::SeqCst) => {
+                // Explorer restarted / tray became ready after logon: the
+                // old icon is gone, re-add it instead of staying invisible.
+                ICON_ADDED.store(false, Ordering::SeqCst);
+                add_icon(hwnd);
+                0
+            }
             _ => DefWindowProcW(hwnd, msg, wp, lp),
         }
     }
@@ -193,7 +241,8 @@ mod win {
         let _ = INSTALL_DIR.set(dir);
         unsafe {
             let hinst = GetModuleHandleW(null());
-            let class_name = wide("QLPM_StudentTrayClass");
+            TASKBAR_CREATED.store(RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()), Ordering::SeqCst);
+            let class_name = wide(&format!("QLPM_StudentTrayClass_{}", std::process::id()));
             let wc = WndClassExW {
                 cb_size: std::mem::size_of::<WndClassExW>() as u32, style: 0,
                 lpfn_wnd_proc: Some(tray_proc), cb_cls_extra: 0, cb_wnd_extra: 0,
@@ -202,21 +251,18 @@ mod win {
                 h_br_background: GetStockObject(0), lpsz_menu_name: null(),
                 lpsz_class_name: class_name.as_ptr(), h_icon_sm: null_mut(),
             };
-            if RegisterClassExW(&wc) == 0 { return; }
+            if RegisterClassExW(&wc) == 0 {
+                tray_log(&format!("Không đăng ký được cửa sổ khay hệ thống (mã lỗi Windows {}).", GetLastError()));
+                return;
+            }
             let hwnd = CreateWindowExW(0, class_name.as_ptr(), wide("QLPM-AI").as_ptr(),
                 0, 0, 0, 0, 0, null_mut(), null_mut(), hinst, null_mut());
-            if hwnd.is_null() { return; }
-            let mut nid: NotifyIconDataW = std::mem::zeroed();
-            nid.cb_size = std::mem::size_of::<NotifyIconDataW>() as u32;
-            nid.hwnd = hwnd;
-            nid.u_id = 1;
-            nid.u_flags = 0x01 | 0x02 | 0x04;
-            nid.u_callback_message = WM_TRAY;
-            nid.h_icon = LoadIconW(null_mut(), 32512usize as *const u16);
-            for (i, ch) in "QLPM-AI — Máy học sinh".encode_utf16().take(127).enumerate() { nid.sz_tip[i] = ch; }
-            Shell_NotifyIconW(0, &mut nid);
+            if hwnd.is_null() {
+                tray_log(&format!("Không tạo được cửa sổ khay hệ thống (mã lỗi Windows {}).", GetLastError()));
+                return;
+            }
             SetTimer(hwnd, 1, 3000, null());
-            update_tip(hwnd);
+            add_icon(hwnd);
             let mut msg = Msg::default();
             loop {
                 let rc = GetMessageW(&mut msg, null_mut(), 0, 0);
@@ -224,6 +270,10 @@ mod win {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
+            let mut nid: NotifyIconDataW = std::mem::zeroed();
+            nid.cb_size = std::mem::size_of::<NotifyIconDataW>() as u32;
+            nid.hwnd = hwnd;
+            nid.u_id = 1;
             Shell_NotifyIconW(2, &mut nid);
         }
     }

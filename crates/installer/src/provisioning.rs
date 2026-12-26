@@ -34,7 +34,7 @@
 //!   string interpolation, and install parameters are validated against
 //!   control characters / quoting break-out.
 
-use qlpm_common::agent_status::{active_console_session_id, read_agent_status, AgentStatus};
+use qlpm_common::agent_status::{active_console_session_id, read_agent_status, read_tray_ready, AgentStatus};
 #[cfg(windows)]
 use qlpm_common::agent_status::now_secs;
 use qlpm_common::discovery::{DEFAULT_TCP_PORT, DEFAULT_UDP_DISCOVERY_PORT};
@@ -84,6 +84,7 @@ pub struct StudentInstallSpec {
     pub install_dir: PathBuf,
     pub room_key: String,
     pub server_ip: String, // "AUTO" or fixed IP/hostname
+    pub last_teacher_ip: String, // teacher IP selected at install, fallback when discovery fails
     pub teacher_password: String,
     pub enable_remote_power_wol: bool,
 }
@@ -209,6 +210,12 @@ pub fn validate_install_spec(spec: &StudentInstallSpec) -> Result<(), String> {
     validate_install_dir(&spec.install_dir)?;
     validate_room_key(&spec.room_key)?;
     validate_server(&spec.server_ip)?;
+    if !spec.last_teacher_ip.trim().is_empty() {
+        validate_server(spec.last_teacher_ip.trim())?;
+        if spec.last_teacher_ip.trim().eq_ignore_ascii_case("AUTO") {
+            return Err("last_teacher_ip phải là địa chỉ máy giáo viên cụ thể.".to_string());
+        }
+    }
     validate_new_password(&spec.teacher_password)
 }
 
@@ -475,6 +482,7 @@ pub fn build_student_provisioning_plan(spec: &StudentInstallSpec) -> Result<Prov
 pub struct ExistingInstall {
     pub room_key: String,
     pub server_ip: String,
+    pub last_teacher_ip: String,
     pub password_hash: String,
 }
 
@@ -512,7 +520,11 @@ pub fn read_existing_install(install_dir: &Path) -> Option<ExistingInstall> {
     if validate_server(&server_ip).is_err() {
         return None;
     }
-    Some(ExistingInstall { room_key, server_ip, password_hash })
+    let last_teacher_ip = lookup(&public, "last_teacher_ip").unwrap_or("").to_string();
+    if !last_teacher_ip.is_empty() && validate_server(&last_teacher_ip).is_err() {
+        return None;
+    }
+    Some(ExistingInstall { room_key, server_ip, last_teacher_ip, password_hash })
 }
 
 /// Plan for repair/upgrade when no new ROOM/PASSWORD is supplied: re-apply
@@ -539,6 +551,7 @@ pub fn build_reprovision_plan(
         install_dir: install_dir.to_path_buf(),
         room_key: existing.room_key,
         server_ip,
+        last_teacher_ip: existing.last_teacher_ip,
         // No plaintext password in a repair: the existing hash is kept.
         teacher_password: String::new(),
         enable_remote_power_wol,
@@ -643,8 +656,9 @@ pub fn write_student_config(spec: &StudentInstallSpec, plan: &ProvisioningPlan) 
     fs::create_dir_all(&spec.install_dir)
         .map_err(|e| format!("Không tạo được thư mục cài đặt: {e}"))?;
     let public_body = format!(
-        "server_ip={}\ntcp_port={}\nudp_port={}\nwatchdog_enabled=true\nalways_on_safeguard=true\nauto_lock_on_violation=true\nmac_address=AUTO_DETECT\n",
+        "server_ip={}\nlast_teacher_ip={}\ntcp_port={}\nudp_port={}\nwatchdog_enabled=true\nalways_on_safeguard=true\nauto_lock_on_violation=true\nmac_address=AUTO_DETECT\n",
         spec.server_ip.trim(),
+        spec.last_teacher_ip.trim(),
         DEFAULT_TCP_PORT,
         DEFAULT_UDP_DISCOVERY_PORT,
     );
@@ -846,7 +860,11 @@ pub fn start_agent_task() -> Result<(), String> {
 /// diagnostics. This distinguishes "process exists" from "worker actually
 /// authenticated and should be visible on the teacher grid".
 pub fn agent_status_summary(install_dir: &Path) -> String {
-    match read_agent_status(install_dir) {
+    let tray = match read_tray_ready(install_dir) {
+        Some(tr) => format!("Biểu tượng khay hệ thống: đã tạo (pid {}, phiên {}, lúc {}).", tr.pid, tr.session_id.map(|v| v.to_string()).unwrap_or_else(|| "?".into()), tr.timestamp),
+        None => "Biểu tượng khay hệ thống: chưa có dấu hiệu đã tạo (logs/tray_ready.conf chưa có); agent có thể chưa chạy trong phiên đăng nhập hiện tại hoặc Explorer chưa sẵn sàng.".to_string(),
+    };
+    let agent = match read_agent_status(install_dir) {
         Some(st) => format!(
             "Trạng thái agent thật: {} (máy {}, phiên đăng nhập {}, lúc {}, máy giáo viên {}). {}",
             st.state,
@@ -857,7 +875,8 @@ pub fn agent_status_summary(install_dir: &Path) -> String {
             st.detail
         ),
         None => "Agent chưa ghi trạng thái nào (logs/agent_status.conf chưa có): chương trình máy học sinh có thể chưa chạy, chạy sai phiên đăng nhập, hoặc không ghi được thư mục logs.".to_string(),
-    }
+    };
+    format!("{agent} {tray}")
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -866,7 +885,10 @@ fn wait_agent_connected(install_dir: &Path, since: u64, timeout: std::time::Dura
     let expected_session = active_console_session_id();
     loop {
         if let Some(st) = read_agent_status(install_dir) {
-            if st.is_connected_fresh(since, expected_session) {
+            let tray_ok = read_tray_ready(install_dir)
+                .map(|tr| tr.is_fresh(since, expected_session))
+                .unwrap_or(false);
+            if tray_ok && st.is_connected_fresh(since, expected_session) {
                 return Some(st);
             }
         }
@@ -902,7 +924,8 @@ fn launch_agent_direct(install_dir: &Path) -> Result<(), String> {
 }
 
 /// Start the agent now and prove the *real* agent authenticated to the
-/// teacher (fresh `connected` status in the active console session).
+/// teacher (fresh `connected` status in the active console session) and
+/// created its tray icon in that same session.
 /// Order: Scheduled Task first; if that does not produce a connected
 /// agent, restart it directly in this desktop session; if a stale agent
 /// is running but not connecting, stop it and relaunch once.
@@ -1293,6 +1316,14 @@ pub fn execute_setup_plan(
                     // never runs (Microsoft TASK_LOGON_GROUP trap); read the
                     // registered definition back instead of assuming.
                     failure = Some("Scheduled Task đăng ký sai principal/LogonType (phải là BUILTIN\\Users group, không InteractiveToken); agent sẽ không tự chạy khi học sinh đăng nhập.".to_string());
+                } else if !reg_query_value(
+                    r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+                    "QLPM_MayTram",
+                )
+                .map(|(_, data)| data.contains("--watchdog --config"))
+                .unwrap_or(false)
+                {
+                    failure = Some("HKLM Run dự phòng QLPM_MayTram không tồn tại hoặc sai lệnh sau khi đăng ký; agent có thể không tự chạy sau khởi động lại.".to_string());
                 } else if run_capture(
                     "netsh.exe",
                     &["advfirewall", "firewall", "show", "rule", "name=QLPM_Allow_LAN_UDP"],
@@ -1559,6 +1590,7 @@ mod tests {
             install_dir: dir,
             room_key: TEST_ROOM.to_string(),
             server_ip: "AUTO".to_string(),
+            last_teacher_ip: "192.168.1.23".to_string(),
             teacher_password: TEST_PASSWORD.to_string(),
             enable_remote_power_wol: true,
         }

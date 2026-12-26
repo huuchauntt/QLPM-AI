@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const AGENT_STATUS_FILE_NAME: &str = "agent_status.conf";
+pub const TRAY_READY_FILE_NAME: &str = "tray_ready.conf";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentStatus {
@@ -105,7 +106,7 @@ pub fn write_agent_status(config_path: &Path, status: &AgentStatus) {
         let _ = std::fs::create_dir_all(parent);
     }
     // Write-then-rename so the installer never reads a half-written file.
-    let tmp = path.with_extension("conf.tmp");
+    let tmp = path.with_extension(format!("conf.tmp{}", std::process::id()));
     if std::fs::write(&tmp, status.encode()).is_ok() {
         let _ = std::fs::rename(&tmp, &path);
     }
@@ -187,4 +188,55 @@ mod tests {
         status.state = "connected".into();
         assert!(!status.is_connected_fresh(101, None));
     }
+}
+
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrayReady {
+    pub timestamp: u64,
+    pub pid: u32,
+    pub session_id: Option<u32>,
+}
+
+impl TrayReady {
+    pub fn is_fresh(&self, since: u64, expected_session: Option<u32>) -> bool {
+        self.timestamp >= since
+            && expected_session
+                .map(|session| self.session_id == Some(session))
+                .unwrap_or(true)
+    }
+}
+
+pub fn write_tray_ready(install_dir: &Path) {
+    let path = install_dir.join("logs").join(TRAY_READY_FILE_NAME);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let body = format!(
+        "timestamp={}\npid={}\nsession_id={}\n",
+        now_secs(),
+        std::process::id(),
+        current_session_id().map(|v| v.to_string()).unwrap_or_default()
+    );
+    let tmp = path.with_extension(format!("conf.tmp{}", std::process::id()));
+    if std::fs::write(&tmp, body).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
+}
+
+pub fn read_tray_ready(install_dir: &Path) -> Option<TrayReady> {
+    let raw = std::fs::read_to_string(install_dir.join("logs").join(TRAY_READY_FILE_NAME)).ok()?;
+    let mut timestamp = 0;
+    let mut pid = 0;
+    let mut session_id = None;
+    for line in raw.lines() {
+        let Some((key, value)) = line.split_once('=') else { continue };
+        match key.trim() {
+            "timestamp" => timestamp = value.trim().parse().unwrap_or(0),
+            "pid" => pid = value.trim().parse().unwrap_or(0),
+            "session_id" => session_id = value.trim().parse().ok(),
+            _ => {}
+        }
+    }
+    if timestamp == 0 { None } else { Some(TrayReady { timestamp, pid, session_id }) }
 }
