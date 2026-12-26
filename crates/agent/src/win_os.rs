@@ -156,57 +156,164 @@ pub fn run_hidden_command(program: &str, args: &[String]) -> Result<String, Stri
     }
 }
 
-pub fn spawn_detached_hidden(program: &str, args: &[String]) -> Result<(), String> {
-    let mut cmd = Command::new(program);
-    cmd.args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
+/// Quote one argument for a Windows command line (CreateProcess/ShellExecute
+/// parameter string rules): wrap in quotes when needed, escape embedded quotes
+/// and trailing backslashes.
+pub fn quote_windows_arg(arg: &str) -> String {
+    if !arg.is_empty() && !arg.chars().any(|c| c.is_whitespace() || c == '"') {
+        return arg.to_string();
     }
-    cmd.spawn()
-        .map(|_| ())
-        .map_err(|e| format!("Không khởi chạy được '{program}': {e}"))
+    let mut out = String::from("\"");
+    let mut backslashes = 0usize;
+    for c in arg.chars() {
+        match c {
+            '\\' => backslashes += 1,
+            '"' => {
+                out.push_str(&"\\".repeat(backslashes * 2 + 1));
+                out.push('"');
+                backslashes = 0;
+            }
+            _ => {
+                out.push_str(&"\\".repeat(backslashes));
+                backslashes = 0;
+                out.push(c);
+            }
+        }
+    }
+    out.push_str(&"\\".repeat(backslashes * 2));
+    out.push('"');
+    out
 }
 
-pub fn kill_pid(pid: u32) -> Result<String, String> {
+/// Launch an allowlisted application directly via ShellExecuteW (C8) — no
+/// `cmd /C start`, no shell interpretation of the program or its arguments.
+/// `program_path` must already be a validated, existing absolute path
+/// (see `actions::resolve_launch_path`).
+pub fn launch_app_direct(
+    program_path: &Path,
+    args: &[String],
+    maximize: bool,
+) -> Result<(), String> {
     #[cfg(windows)]
     {
-        return run_hidden_command(
-            "taskkill.exe",
-            &[
-                "/F".into(),
-                "/T".into(),
-                "/PID".into(),
-                pid.to_string(),
-            ],
+        use std::ffi::c_void;
+        #[link(name = "shell32")]
+        extern "system" {
+            fn ShellExecuteW(
+                hwnd: *mut c_void,
+                lp_operation: *const u16,
+                lp_file: *const u16,
+                lp_parameters: *const u16,
+                lp_directory: *const u16,
+                n_show_cmd: i32,
+            ) -> isize;
+        }
+        fn wide(s: &str) -> Vec<u16> {
+            s.encode_utf16().chain(std::iter::once(0)).collect()
+        }
+        let op = wide("open");
+        let file = wide(&program_path.to_string_lossy());
+        let params = wide(
+            &args
+                .iter()
+                .map(|a| quote_windows_arg(a))
+                .collect::<Vec<_>>()
+                .join(" "),
         );
+        let dir = program_path
+            .parent()
+            .map(|d| wide(&d.to_string_lossy()))
+            .unwrap_or_else(|| wide(""));
+        const SW_SHOWNORMAL: i32 = 1;
+        const SW_SHOWMAXIMIZED: i32 = 3;
+        let rc = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                op.as_ptr(),
+                file.as_ptr(),
+                if args.is_empty() {
+                    std::ptr::null()
+                } else {
+                    params.as_ptr()
+                },
+                dir.as_ptr(),
+                if maximize { SW_SHOWMAXIMIZED } else { SW_SHOWNORMAL },
+            )
+        };
+        // ShellExecuteW returns > 32 on success; <= 32 is an error code.
+        if rc > 32 {
+            Ok(())
+        } else {
+            Err(format!(
+                "Không mở được ứng dụng '{}' (ShellExecuteW mã {rc})",
+                program_path.display()
+            ))
+        }
     }
     #[cfg(not(windows))]
     {
-        let _ = pid;
-        Ok(format!("[Dry-run non-Windows] taskkill /F /T /PID {pid}"))
-    }
-}
-
-pub fn kill_image(image_name: &str) -> Result<String, String> {
-    #[cfg(windows)]
-    {
-        return run_hidden_command(
-            "taskkill.exe",
-            &["/F".into(), "/T".into(), "/IM".into(), image_name.to_string()],
-        );
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = image_name;
-        Ok(format!(
-            "[Dry-run non-Windows] taskkill /F /T /IM {image_name}"
+        let _ = (args, maximize);
+        Err(format!(
+            "Mở ứng dụng trực tiếp chỉ hỗ trợ trên Windows: {}",
+            program_path.display()
         ))
+    }
+}
+
+/// Pure kill-target validation (C8): never PID <= 4 (Idle/System), never the
+/// agent itself, never a protected/system process by name.
+pub fn validate_kill_pid(pid: u32, own_pid: u32, exe_name: Option<&str>) -> Result<(), String> {
+    if pid <= 4 {
+        return Err(format!("Từ chối kết thúc tiến trình hệ thống PID {pid}."));
+    }
+    if pid == own_pid {
+        return Err("Từ chối tự kết thúc chính MayTram.".to_string());
+    }
+    if let Some(name) = exe_name {
+        if crate::actions::is_protected_process(name) {
+            return Err(format!(
+                "Từ chối kết thúc tiến trình hệ thống/được bảo vệ '{name}' (PID {pid})."
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Terminate ONE process by PID (never its tree, C7/C8), after validation.
+/// The process name is re-checked from a fresh snapshot right before killing
+/// to narrow the PID-reuse race.
+pub fn kill_pid(pid: u32) -> Result<String, String> {
+    let own_pid = std::process::id();
+    #[cfg(windows)]
+    {
+        let exe_name = enumerate_live_processes()
+            .into_iter()
+            .find(|p| p.pid == pid)
+            .map(|p| p.exe_name);
+        validate_kill_pid(pid, own_pid, exe_name.as_deref())?;
+        return run_hidden_command(
+            "taskkill.exe",
+            &["/F".into(), "/PID".into(), pid.to_string()],
+        );
+    }
+    #[cfg(not(windows))]
+    {
+        validate_kill_pid(pid, own_pid, None)?;
+        Ok(format!("[Dry-run non-Windows] taskkill /F /PID {pid}"))
+    }
+}
+
+/// Terminate processes by image name (validated, protected names refused,
+/// no process-tree kill).
+pub fn kill_image(image_name: &str) -> Result<String, String> {
+    let name = crate::actions::validate_process_image_name(image_name)?;
+    #[cfg(windows)]
+    {
+        return run_hidden_command("taskkill.exe", &["/F".into(), "/IM".into(), name]);
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(format!("[Dry-run non-Windows] taskkill /F /IM {name}"))
     }
 }
 
@@ -398,6 +505,22 @@ mod win_telemetry {
         }
     }
 
+    pub fn foreground_pid() -> Option<u32> {
+        unsafe {
+            let hwnd = GetForegroundWindow();
+            if hwnd.is_null() {
+                return None;
+            }
+            let mut pid: u32 = 0;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            if pid == 0 {
+                None
+            } else {
+                Some(pid)
+            }
+        }
+    }
+
     pub fn memory_pct() -> u8 {
         unsafe {
             let mut ms: MemoryStatusEx = std::mem::zeroed();
@@ -433,6 +556,18 @@ pub fn get_foreground_app() -> Option<(String, String)> {
     }
 }
 
+/// PID owning the foreground window (SafeGuard judges titles foreground-only, C7).
+pub fn get_foreground_pid() -> Option<u32> {
+    #[cfg(windows)]
+    {
+        return win_telemetry::foreground_pid();
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 pub fn get_memory_pct() -> u8 {
     #[cfg(windows)]
     {
@@ -442,6 +577,113 @@ pub fn get_memory_pct() -> u8 {
     {
         0
     }
+}
+
+/// Parse `reg query ...\\ProfileList /s /v ProfileImagePath` output and return
+/// the profile directory whose final component matches `username`.
+pub fn parse_profile_image_path(reg_output: &str, username: &str) -> Option<PathBuf> {
+    for line in reg_output.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("ProfileImagePath") {
+            let rest = rest.trim();
+            // Format: ProfileImagePath    REG_EXPAND_SZ    C:\\Users\\name
+            let mut parts = rest.splitn(2, char::is_whitespace);
+            let _ty = parts.next()?;
+            let path = parts.next()?.trim();
+            let base = path.rsplit(['\\', '/']).next().unwrap_or("");
+            if base.eq_ignore_ascii_case(username) {
+                return Some(PathBuf::from(path));
+            }
+        }
+    }
+    None
+}
+
+/// Username of the active console session (the student at the keyboard), which
+/// may differ from the account the agent itself runs under (C9).
+#[cfg(windows)]
+fn active_console_username() -> Option<String> {
+    use std::ffi::c_void;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn WTSGetActiveConsoleSessionId() -> u32;
+    }
+    #[link(name = "wtsapi32")]
+    extern "system" {
+        fn WTSQuerySessionInformationW(
+            h_server: *mut c_void,
+            session_id: u32,
+            wts_info_class: i32,
+            pp_buffer: *mut *mut u16,
+            p_bytes_returned: *mut u32,
+        ) -> i32;
+        fn WTSFreeMemory(p_memory: *mut c_void);
+    }
+    const WTS_USER_NAME: i32 = 5;
+    unsafe {
+        let session_id = WTSGetActiveConsoleSessionId();
+        if session_id == 0xFFFF_FFFF {
+            return None;
+        }
+        let mut buffer: *mut u16 = std::ptr::null_mut();
+        let mut bytes: u32 = 0;
+        let ok = WTSQuerySessionInformationW(
+            std::ptr::null_mut(),
+            session_id,
+            WTS_USER_NAME,
+            &mut buffer,
+            &mut bytes,
+        );
+        if ok == 0 || buffer.is_null() {
+            return None;
+        }
+        let len = (bytes as usize / 2).saturating_sub(1);
+        let name = String::from_utf16_lossy(std::slice::from_raw_parts(buffer, len))
+            .trim()
+            .to_string();
+        WTSFreeMemory(buffer as *mut c_void);
+        if name.is_empty() {
+            None
+        } else {
+            Some(name)
+        }
+    }
+}
+
+/// `%LOCALAPPDATA%` of the CURRENT console session's user (C9), so per-user
+/// browser paths (Cốc Cốc/Chrome) resolve to the student's profile even when
+/// the agent runs as SYSTEM/another admin. Falls back to this process's own
+/// LOCALAPPDATA when the session user cannot be determined or matches us.
+pub fn session_local_app_data() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        if let Some(username) = active_console_username() {
+            let own = std::env::var("USERNAME").unwrap_or_default();
+            if !username.eq_ignore_ascii_case(&own) {
+                if let Ok(out) = run_hidden_command(
+                    "reg.exe",
+                    &[
+                        "query".into(),
+                        r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList".into(),
+                        "/s".into(),
+                        "/v".into(),
+                        "ProfileImagePath".into(),
+                    ],
+                ) {
+                    if let Some(profile) = parse_profile_image_path(&out, &username) {
+                        // ProfileImagePath may contain %SystemDrive% etc.
+                        let expanded = crate::actions::expand_env_vars(
+                            &profile.to_string_lossy(),
+                        )
+                        .map(PathBuf::from)
+                        .unwrap_or(profile);
+                        return Some(expanded.join("AppData").join("Local"));
+                    }
+                }
+            }
+        }
+    }
+    std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
 }
 
 /// Show a compact Windows WinForms check-in dialog asking student for Full Name & Class.
@@ -558,5 +800,35 @@ mod tests {
             Some("AA:BB:CC:DD:EE:FF".to_string())
         );
         assert_eq!(normalize_mac("00:00:00:00:00:00"), None);
+    }
+
+    #[test]
+    fn kill_pid_validation_blocks_system_and_self() {
+        assert!(validate_kill_pid(0, 100, None).is_err());
+        assert!(validate_kill_pid(4, 100, Some("System")).is_err());
+        assert!(validate_kill_pid(100, 100, Some("MayTram.exe")).is_err());
+        assert!(validate_kill_pid(200, 100, Some("lsass.exe")).is_err());
+        assert!(validate_kill_pid(200, 100, Some("explorer.exe")).is_err());
+        assert!(validate_kill_pid(200, 100, Some("RobloxPlayerBeta.exe")).is_ok());
+        assert!(kill_image("*.exe").is_err());
+        assert!(kill_image("MayTram.exe").is_err());
+    }
+
+    #[test]
+    fn windows_arg_quoting() {
+        assert_eq!(quote_windows_arg("simple"), "simple");
+        assert_eq!(quote_windows_arg("D:\\Bai Tap\\De 1.docx"), "\"D:\\Bai Tap\\De 1.docx\"");
+        assert_eq!(quote_windows_arg(""), "\"\"");
+        assert_eq!(quote_windows_arg("a\"b"), "\"a\\\"b\"");
+    }
+
+    #[test]
+    fn profile_image_path_parsing() {
+        let out = "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\S-1-5-21-1\n    ProfileImagePath    REG_EXPAND_SZ    C:\\Users\\hocsinh01\n\nHKEY_LOCAL_MACHINE\\...\\S-1-5-21-2\n    ProfileImagePath    REG_EXPAND_SZ    C:\\Users\\giaovien\n";
+        assert_eq!(
+            parse_profile_image_path(out, "HocSinh01"),
+            Some(PathBuf::from("C:\\Users\\hocsinh01"))
+        );
+        assert_eq!(parse_profile_image_path(out, "khongco"), None);
     }
 }
