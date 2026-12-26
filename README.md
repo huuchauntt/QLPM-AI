@@ -1,24 +1,34 @@
-# QLPM-AI v1.1 (Kiến trúc Rust thuần · 100% Offline)
+# QLPM-AI v1.1.1 (Kiến trúc Rust thuần · 100% Offline)
 
-Mã nguồn **QLPM-AI (v1.1)** xây dựng trên nền **Rust thuần (không phụ thuộc crate ngoài)** + giao diện **NetSupport School Monitor-First** 100% offline (nhúng CSS nội tuyến, không CDN) kết hợp bảng màu Dashboard 5 màu (`#ffffff`, `#a6d9e5`, `#209fbd`, `#ffd467`, `#fdb666`).
+Mã nguồn **QLPM-AI (v1.1.1)** xây dựng trên nền **Rust thuần (không phụ thuộc crate ngoài)** + giao diện **NetSupport School Monitor-First** 100% offline (nhúng CSS nội tuyến, không CDN) kết hợp bảng màu Dashboard 5 màu (`#ffffff`, `#a6d9e5`, `#209fbd`, `#ffd467`, `#fdb666`).
+
+## Thay đổi bảo mật cài đặt ở v1.1.1
+- **Không còn bí mật mặc định:** `ROOM` là secret phòng dài **>= 24 ký tự do server giáo viên sinh**, mật khẩu gỡ/khóa **>= 10 ký tự**; bộ cài và MSI **thất bại** nếu thiếu/yếu. Cách truyền khuyến nghị là file tham số `PARAMSFILE`/`--params-file` (bộ cài đọc rồi xóa, bí mật không nằm trên dòng lệnh); truyền `ROOM=`/`PASSWORD=` qua dòng lệnh vẫn chạy nhưng lộ trong danh sách tiến trình lúc cài.
+- **Hash mật khẩu PBKDF2-HMAC-SHA256 600.000 vòng**, muối ngẫu nhiên mật mã 16 byte (BCryptGenRandom), định dạng có phiên bản; hash cũ vẫn xác thực được để nâng cấp dần.
+- **Cấu hình tách hai file:** `agent_config.conf` (không bí mật) và `agent_secret.conf` (secret phòng + hash). ACL `SYSTEM`/`Administrators` toàn quyền, `Users` chỉ đọc/không sửa-xóa được. *Tồn dư đã biết:* agent chạy trong phiên đăng nhập học sinh nên tài khoản học sinh vẫn đọc được file secret; muốn giấu hẳn cần lõi Windows Service + helper theo phiên giao tiếp IPC (chưa làm). Học sinh có quyền Admin cục bộ vẫn can thiệp được hệ thống — QLPM-AI không hứa hẹn chống quản trị viên cục bộ.
+- **Một cơ chế tự khởi động duy nhất:** Scheduled Task `QLPM_MayTram_AutoStart` (ONLOGON, nhóm `Users`, quyền cao nhất khả dụng, không chạy trùng); bỏ HKLM Run key và bỏ spawn watchdog ngay sau cài (agent lên ở lần đăng nhập tiếp theo, hoặc `--start-now` khi cài tay).
+- **Gỡ cài đặt có xác thực và hoàn nguyên:** gỡ bằng `CaiDat_QLPM_AI.exe --uninstall` (hỏi mật khẩu) hoặc `msiexec /x ... PARAMSFILE=...`; gỡ không mật khẩu qua Apps and Features bị chặn trừ cờ quản trị tường minh `QLPM_ADMIN_FORCE_UNINSTALL=1`. Khi gỡ: dừng agent/watchdog, xóa task/Run key/firewall/config/secret, hoàn nguyên policy trình duyệt, Fast Startup, hibernate, WOL từ bản sao lưu lúc cài; `Archive` chỉ xóa khi chọn `--purge-archive`/`PURGEARCHIVE=1`.
+- **Nâng cấp/repair:** dừng agent trước khi thay file; không truyền `ROOM`/`PASSWORD` thì giữ nguyên secret + mật khẩu cũ, truyền mới thì áp dụng mới. Bước bắt buộc thất bại thì bộ cài thoát mã lỗi kèm `provisioning.log`, không báo thành công giả. `--dry-run` tuyệt đối không ghi/xóa file.
+- **Firewall máy học sinh:** bỏ rule TCP inbound; chỉ UDP discovery `remoteip=LocalSubnet` (Private/Domain) vì agent tự kết nối ra máy giáo viên.
+- Trước khi triển khai cả phòng, thử trọn vòng cài → đăng nhập lại → nâng cấp/repair → gỡ sai mật khẩu → gỡ đúng mật khẩu → cài lại trên **1 máy cô lập** đúng loại tài khoản học sinh của phòng.
 
 ## Điểm mới ở v1.1 (Lõi Windows thật & Triển khai 30–50 máy)
 - **Chụp màn hình GDI thật + JPEG thuần Rust:** `capture.rs` (`StretchBlt`/`GetDIBits`) + `jpeg.rs` (Baseline DCT ITU-T T.81). Lưới phòng dùng ảnh gọn **JPEG ~320×180** (mỗi 2–3 giây); nhấp đúp 1 máy tự nâng riêng máy đó lên **HD JPEG ~1280×720** (~700–800 ms) qua `SetStreamMode` và trả về thumbnail khi đóng modal (vẫn giữ fallback BMP 160×90).
 - **Thực thi lệnh Windows thật (ẩn console):** `win_os.rs` (`FreeConsole()`, `CREATE_NO_WINDOW`) tự nhận `%COMPUTERNAME%` và địa chỉ MAC thật (phục vụ WOL), dùng đúng `%USERPROFILE%\Desktop`, `Desktop\BaiTap`, `Desktop\NopBai`, và lưu rác `Clear Desktop` ra ngoài tại `%LOCALAPPDATA%\QLPM-AI\Archive\clear_<ts>\`.
-- **Khóa màn hình Win32 + Watchdog cho máy HS có quyền Admin:** `screen_lock.rs` khóa topmost + hook phím hệ thống `WH_KEYBOARD_LL` (**không chạm `DisableTaskMgr`**), mở khóa khẩn cấp cục bộ bằng `Ctrl+Alt+Shift+U` + mật khẩu SHA-256 của giáo viên. Nếu `MayTram.exe` bị tắt, `--watchdog` tự chạy lại sau 1 giây và đẩy cảnh báo đỏ `TamperAttempt` (`watchdog_restart`) lên máy GV & ghi `violations_live.csv`.
+- **Khóa màn hình Win32 + Watchdog cho máy HS có quyền Admin:** `screen_lock.rs` khóa topmost + hook phím hệ thống `WH_KEYBOARD_LL` (**không chạm `DisableTaskMgr`**), mở khóa khẩn cấp cục bộ bằng `Ctrl+Alt+Shift+U` + mật khẩu giáo viên (xác thực PBKDF2). Nếu `MayTram.exe` bị tắt, `--watchdog` tự chạy lại sau 1 giây và đẩy cảnh báo đỏ `TamperAttempt` (`watchdog_restart`) lên máy GV & ghi `violations_live.csv`.
 - **Điểm danh HS & Lưu sơ đồ trên server:** Nút **`🪪 Điểm danh HS`** (`RequestCheckIn` → hộp thoại WinForms → `StudentCheckIn`); sơ đồ dãy/số máy lưu bền vững tại `server_data/room_layout.json` (`GET`/`POST /api/layout`).
-- **Giao diện 100% offline + Bộ cài im lặng `.msi`:** Gỡ hoàn toàn phụ thuộc Tailwind CDN (nhúng CSS nội tuyến `#qlpm-offline-css`) và đóng gói **WiX v5 `.msi`** (`QLPM-AI-Student-v1.1.msi`) để triển khai hàng loạt qua `msiexec /qn`.
+- **Giao diện 100% offline + Bộ cài im lặng `.msi`:** Gỡ hoàn toàn phụ thuộc Tailwind CDN (nhúng CSS nội tuyến `#qlpm-offline-css`) và đóng gói **WiX v5 `.msi`** (`QLPM-AI-Student-v1.1.1.msi`) để triển khai hàng loạt qua `msiexec /qn PARAMSFILE=...`.
 
 ## Cấu trúc Workspace
-- `crates/common` (`qlpm-common`): Giao thức khung tin nhắn (`ToAgentCommand`, `SafetyViolationEvent`, `ViolationCategory::TamperAttempt`, `ClearDesktopOptions`, `PowerAction`), giao thức nhị phân TCP (`wire.rs`: thêm `StudentCheckIn`, `SetStreamMode`, `RequestCheckIn`), băm mật khẩu SHA-256 có muối (`password.rs`), gói **Wake-on-LAN 102 byte** (`wol.rs`), và LAN UDP Discovery Beacon (`discovery.rs`).
+- `crates/common` (`qlpm-common`): Giao thức khung tin nhắn (`ToAgentCommand`, `SafetyViolationEvent`, `ViolationCategory::TamperAttempt`, `ClearDesktopOptions`, `PowerAction`), giao thức nhị phân TCP (`wire.rs`: thêm `StudentCheckIn`, `SetStreamMode`, `RequestCheckIn`), băm mật khẩu PBKDF2-HMAC-SHA256 600.000 vòng, muối CSPRNG (`password.rs`), gói **Wake-on-LAN 102 byte** (`wol.rs`), và LAN UDP Discovery Beacon (`discovery.rs`).
 - `crates/agent` (`MayTram`): Phần mềm Máy Học Sinh chạy ngầm cùng Windows + Watchdog (`--watchdog` / `--worker` / `--selftest` / `--connect` / `--discover` / `--dry-run-os` / `--live-loop` / `--tamper-alert`):
   - `safeguard.rs`: **Always-On SafeGuard** quét nền mỗi 1,2 giây (cooldown 10 giây, `kill_pid`), chặn từ khóa nhạy cảm/18+/bạo lực, giả lập chơi game (BlueStacks, LDPlayer, Nox, MEmu, GameLoop, MuMu) và 4 game (Roblox, Garena, Mini World, Minecraft + lọc thông minh `javaw.exe`).
   - `coccoc_lock.rs`: **Khóa Cốc Cốc 4 lớp** (Policy Registry `BackgroundModeEnabled=0`, `DnsOverHttpsMode="off"`, `QuicAllowed=0`, `URLBlocklist`; Firewall TCP+UDP trừ LAN với subnet `AUTO`; diệt cây tiến trình `browser.exe`; hoàn nguyên sạch `rollback_firewall_lock`).
   - `screen_lock.rs`: Khóa màn hình Win32 topmost + hook `WH_KEYBOARD_LL` (không khóa Task Manager) + mở khóa khẩn cấp `Ctrl+Alt+Shift+U`.
   - `actions.rs` & `win_os.rs`: Mở/Tắt ứng dụng từ xa, tắt hết ứng dụng toàn phòng, **Clear Desktop an toàn** (chuyển rác ra `Archive` có hỗ trợ copy cross-drive), Gửi file vào `Desktop\BaiTap`, Thu bài từ `Desktop\NopBai` (giới hạn 500 MB), điểm danh HS (WinForms), và Tắt/Khởi động lại máy.
   - `capture.rs`, `jpeg.rs` & `net_client.rs`: Chụp màn hình GDI → JPEG 320×180 / HD 1280×720 (fallback BMP), truyền nhị phân TCP/UDP tự động kết nối lại.
-  - `config.rs`: Cấu hình bền vững kèm khóa xác thực mật khẩu giáo viên chống học sinh gỡ.
-- `crates/installer` (`CaiDat_QLPM_AI`) & `installer/wix/QLPM-AI-Student.wxs`: Bộ cài máy học sinh hỗ trợ `--quiet`/`-q`, `--dry-run`, `--maytram-src`, tự sao chép `MayTram.exe`, ghi `agent_config.conf`, đăng ký `schtasks`/`Run` chạy `--watchdog --config`, mở Firewall, bật WOL, dọn sạch rule `QLPM_Block_Browser_*` & Policy khi gỡ có mật khẩu, và đóng gói `.msi` bằng WiX v5.
+  - `config.rs`: Cấu hình bền vững tách file không bí mật/`agent_secret.conf`, fail-closed khi secret phòng ngắn/mặc định cũ hoặc hash rỗng.
+- `crates/installer` (`CaiDat_QLPM_AI`) & `installer/wix/QLPM-AI-Student.wxs`: Bộ cài máy học sinh hỗ trợ `--quiet`/`-q`, `--dry-run` (không ghi file), `--params-file`, `--maytram-src`, `--purge-archive`, tự sao chép `MayTram.exe`, ghi cấu hình tách secret, đăng ký duy nhất Scheduled Task chạy `--watchdog --config`, ACL, Firewall UDP LocalSubnet, bật WOL kèm sao lưu/hoàn nguyên trạng thái hệ thống, gỡ có xác thực mật khẩu và đóng gói `.msi` bằng WiX v5.
 - `crates/teacher-core` (`QLPM_AI_Server`): Máy chủ LAN TCP/UDP, cầu nối HTTP/1.1 API (`http_api.rs`: `/api/info`, `/api/stations`, `/api/thumb/<id>`, `/api/violations`, `/api/layout`, `/api/action/stream-mode`, `/api/action/checkin`...), lưu `server_data/room_layout.json` nguyên tử và **Nhật ký vi phạm tự động** CSV UTF-8 BOM (`violation_log.rs`).
 - `teacher-ui/dist/index.html`: Giao diện **QLPM-AI v1.1** (Monitor-First NetSupport School + 5 màu Dashboard, **100% offline, 0 CDN**).
 
@@ -29,7 +39,7 @@ cargo test --workspace
 
 Khởi chạy Server Giáo viên + mở giao diện tại `http://127.0.0.1:8787`:
 ```bash
-cargo run -p qlpm-teacher -- --serve --room phongmay --http-port 8787
+cargo run -p qlpm-teacher -- --serve --http-port 8787  # secret phòng do server sinh; xem hướng dẫn server
 ```
 
 Kiểm tra tự động Máy Học Sinh:
@@ -40,4 +50,4 @@ cargo run -p qlpm-agent -- --selftest
 ## Build & Triển khai trên Windows 10/11
 Xem chi tiết trong [BUILD_WINDOWS.md](BUILD_WINDOWS.md), [Hướng dẫn Cài đặt & Sử dụng](docs/HUONG_DAN_CAI_DAT_VA_SU_DUNG.md) và [Giới thiệu Chức năng & Quy trình](docs/GIOI_THIEU_CHUC_NANG_VA_QUY_TRINH.md).
 
-> **Lưu ý:** Các phần nâng cao (trình chiếu màn hình GV, chiếu bài bạn, điều khiển chuột/phím từ xa, khóa USB, Tauri 1-click app, tạo câu hỏi AI, Game 3D, sổ điểm vnEdu/SMAS) dự kiến triển khai ở **v1.2**. Trước khi cài toàn phòng 30–50 máy, hãy smoke-test thực tế bản v1.1 trên 1 máy GV + 1–2 máy HS Windows 10/11.
+> **Lưu ý:** Các phần nâng cao (trình chiếu màn hình GV, chiếu bài bạn, điều khiển chuột/phím từ xa, khóa USB, Tauri 1-click app, tạo câu hỏi AI, Game 3D, sổ điểm vnEdu/SMAS) dự kiến triển khai ở **v1.2**. Trước khi cài toàn phòng 30–50 máy, hãy thử thực tế bản v1.1.1 trên 1 máy GV + 1 máy HS cô lập Windows 10/11 trọn vòng cài/nâng cấp/gỡ/cài lại trước khi triển khai cả phòng.
