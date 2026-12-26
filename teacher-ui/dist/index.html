@@ -981,7 +981,7 @@ Mã phòng là mã do thầy tự đặt khi thiết lập lần đầu. Khi cà
       const connectedIds = new Set();
       const nextStations = [];
 
-      liveList.forEach((st, idx) => {
+      liveList.filter(st => !String(st.machine_id || "").startsWith("DIAG-")).forEach((st, idx) => {
         connectedIds.add(st.machine_id);
         const meta = liveMeta.machines[st.machine_id] || {};
         const prev = prevByMachine.get(st.machine_id);
@@ -1140,7 +1140,13 @@ Mã phòng là mã do thầy tự đặt khi thiết lập lần đầu. Khi cà
             connEvents.slice().reverse().forEach(ev => {
               if (!seenConnEventIds.has(ev.id)) {
                 seenConnEventIds.add(ev.id);
-                if (ev.accepted) {
+                if (ev.kind === "diagnostic") {
+                  addLog("info", `🧪 ${ev.peer_addr}: ${ev.reason}`);
+                } else if (ev.kind === "probe") {
+                  addLog("info", `🔎 ${ev.peer_addr}: ${ev.reason}`);
+                } else if (ev.kind === "disconnected") {
+                  addLog("alert", `Máy ${ev.machine_id || "?"} (${ev.peer_addr}): ${ev.reason}`);
+                } else if (ev.accepted) {
                   addLog("info", `✅ Máy ${ev.machine_id || "?"} (${ev.peer_addr}) đã kết nối thành công`);
                 } else {
                   addLog("alert", `Máy ${ev.machine_id || "?"} (${ev.peer_addr}) bị từ chối kết nối: ${ev.reason}`);

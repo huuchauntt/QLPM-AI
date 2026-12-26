@@ -1059,8 +1059,8 @@ pub fn serialize_connection_events_json(events: &[crate::lan_server::ConnectionE
     for (idx, ev) in events.iter().rev().take(50).enumerate() {
         if idx > 0 { out.push(','); }
         out.push_str(&format!(
-            r#"{{"id":{},"peer_addr":"{}","machine_id":"{}","accepted":{},"reason":"{}"}}"#,
-            ev.id, json_escape(&ev.peer_addr), json_escape(&ev.machine_id), ev.accepted, json_escape(&ev.reason),
+            r#"{{"id":{},"peer_addr":"{}","machine_id":"{}","accepted":{},"kind":"{}","reason":"{}"}}"#,
+            ev.id, json_escape(&ev.peer_addr), json_escape(&ev.machine_id), ev.accepted, json_escape(&ev.kind), json_escape(&ev.reason),
         ));
     }
     out.push(']');

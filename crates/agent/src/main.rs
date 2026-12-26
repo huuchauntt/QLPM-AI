@@ -19,6 +19,7 @@ pub mod win_os;
 use coccoc_lock::{apply_lock_plan, build_coccoc_lock_plan, rollback_firewall_lock};
 use config::AgentConfig;
 use net_client::AgentSessionOptions;
+use qlpm_common::agent_status::{write_agent_status, AgentStatus};
 use qlpm_common::crypto::random_bytes;
 use qlpm_common::discovery::DEFAULT_UDP_DISCOVERY_PORT;
 use safeguard::SafeGuardEngine;
@@ -90,8 +91,38 @@ fn reconnect_backoff(attempt: u32) -> Duration {
     Duration::from_secs(base_secs.min(30)) + Duration::from_millis(jitter_ms)
 }
 
+/// One watchdog per interactive session. The Scheduled Task
+/// (IgnoreNew) and the installer's direct-launch fallback can race;
+/// without this guard two watchdogs would fight over one machine_id.
+#[cfg(windows)]
+fn acquire_watchdog_mutex() -> Option<*mut core::ffi::c_void> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateMutexW(attrs: *mut core::ffi::c_void, initial_owner: i32, name: *const u16) -> *mut core::ffi::c_void;
+        fn GetLastError() -> u32;
+        fn CloseHandle(handle: *mut core::ffi::c_void) -> i32;
+    }
+    let name: Vec<u16> = "Local\\QLPM-AI-MayTram-Watchdog\0".encode_utf16().collect();
+    unsafe {
+        let handle = CreateMutexW(core::ptr::null_mut(), 0, name.as_ptr());
+        if handle.is_null() {
+            return None;
+        }
+        if GetLastError() == 183 {
+            CloseHandle(handle);
+            return None;
+        }
+        Some(handle)
+    }
+}
+
 fn run_watchdog(args: &[String]) {
     win_os::hide_console_if_windows();
+    #[cfg(windows)]
+    let _watchdog_mutex = match acquire_watchdog_mutex() {
+        Some(handle) => handle,
+        None => return,
+    };
     let cfg_path = default_config_path(args);
     let exe_path = match std::env::current_exe() {
         Ok(p) => p,
@@ -139,6 +170,10 @@ fn agent_log(cfg_path: &PathBuf, message: &str) {
     eprintln!("[MayTram] {message}");
 }
 
+fn write_status(cfg_path: &PathBuf, state: &str, machine_id: &str, teacher_addr: &str, detail: &str) {
+    write_agent_status(cfg_path, &AgentStatus::new(state, machine_id, teacher_addr, detail));
+}
+
 fn run_worker(args: &[String]) {
     win_os::hide_console_if_windows();
     let cfg_path = default_config_path(args);
@@ -151,6 +186,7 @@ fn run_worker(args: &[String]) {
             // no emergency password. Exit 0 so the watchdog does not restart
             // us in a tight loop; the teacher must fix the installation.
             agent_log(&cfg_path, &format!("Cấu hình không hợp lệ, dừng agent: {err}"));
+            write_status(&cfg_path, "config_error", &win_os::detect_machine_id(), "", &err);
             return;
         }
     };
@@ -164,6 +200,8 @@ fn run_worker(args: &[String]) {
     let screen_lock = shared_controller(&cfg.uninstall_password_hash, true);
 
     let machine_id = win_os::detect_machine_id();
+    write_status(&cfg_path, "starting", &machine_id, "", "Agent đã khởi chạy trong phiên người dùng, đang dò máy giáo viên.");
+    agent_log(&cfg_path, &format!("Agent khởi chạy: machine_id={machine_id}, pid={}, session={:?}.", std::process::id(), qlpm_common::agent_status::current_session_id()));
     let student_name = win_os::detect_student_name();
     let mac = if !cfg.mac_address.trim().is_empty()
         && !cfg.mac_address.eq_ignore_ascii_case("AUTO_DETECT")
@@ -194,10 +232,12 @@ fn run_worker(args: &[String]) {
             ) {
                 Ok((ip, port, _label)) => {
                     agent_log(&cfg_path, &format!("Đã dò thấy máy giáo viên {ip}:{port}, đang kết nối..."));
+                    write_status(&cfg_path, "connecting", &machine_id, &format!("{ip}:{port}"), "Đã dò thấy máy giáo viên, đang xác thực.");
                     format!("{ip}:{port}")
                 }
                 Err(err) => {
                     agent_log(&cfg_path, &format!("Chưa kết nối được: {err} Kiểm tra: máy giáo viên đã mở chương trình chưa, hai máy cùng mạng LAN/Wi-Fi chưa, mã phòng đã đúng chưa."));
+                    write_status(&cfg_path, "discovering", &machine_id, "", &err.to_string());
 
                     thread::sleep(reconnect_backoff(reconnect_attempt));
                     reconnect_attempt = reconnect_attempt.saturating_add(1);
@@ -218,6 +258,14 @@ fn run_worker(args: &[String]) {
             always_on_safeguard: cfg.always_on_safeguard,
             auto_lock_on_violation: cfg.auto_lock_on_violation,
             screen_lock: Some(std::sync::Arc::clone(&screen_lock)),
+            on_authenticated: Some(std::sync::Arc::new({
+                let cfg_path = cfg_path.clone();
+                let machine_id = machine_id.clone();
+                move |addr: &str| {
+                    write_status(&cfg_path, "connected", &machine_id, addr, "Máy giáo viên đã chấp nhận xác thực; máy phải hiện trong lưới giám sát.");
+                    agent_log(&cfg_path, &format!("Đã kết nối và xác thực thành công với máy giáo viên {addr}."));
+                }
+            })),
         };
 
         let session_started = Instant::now();
@@ -231,8 +279,14 @@ fn run_worker(args: &[String]) {
             None,
         );
         match &session_res {
-            Ok(_) => agent_log(&cfg_path, &format!("Phiên kết nối tới {server_addr} đã kết thúc.")),
-            Err(err) => agent_log(&cfg_path, &format!("Kết nối tới {server_addr} thất bại: {err}")),
+            Ok(_) => {
+                agent_log(&cfg_path, &format!("Phiên kết nối tới {server_addr} đã kết thúc."));
+                write_status(&cfg_path, "disconnected", &machine_id, &server_addr, "Phiên kết nối đã kết thúc, agent sẽ tự kết nối lại.");
+            }
+            Err(err) => {
+                agent_log(&cfg_path, &format!("Kết nối tới {server_addr} thất bại: {err}"));
+                write_status(&cfg_path, "connect_error", &machine_id, &server_addr, err);
+            }
         }
         pending_tamper = 0;
         // A session that stayed up a while resets the backoff ladder; a
@@ -361,6 +415,7 @@ fn main() {
                 &cfg.uninstall_password_hash,
                 !dry_run_os,
             )),
+            on_authenticated: None,
         };
 
         match net_client::run_agent_session_with_options(

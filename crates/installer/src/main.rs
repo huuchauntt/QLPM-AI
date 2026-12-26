@@ -25,7 +25,7 @@ pub mod provisioning;
 use provisioning::{
     acquire_installer_mutex, build_reprovision_plan, build_student_provisioning_plan,
     build_uninstall_plan, dry_run_install_report, dry_run_uninstall_report,
-    execute_setup_plan, execute_uninstall_plan, read_params_file, start_agent_task,
+    ensure_agent_connected, execute_setup_plan, execute_uninstall_plan, read_params_file,
     verify_uninstall_request, ParamsFile, StudentInstallSpec,
 };
 use std::io::{BufRead, Write};
@@ -512,15 +512,15 @@ fn run_install(cli: &Cli, dir: PathBuf) -> i32 {
                 }
             }
             if cli.start_now {
-                match start_agent_task() {
-                    Ok(()) => {
+                match ensure_agent_connected(&dir, qlpm_common::agent_status::now_secs().saturating_sub(120)) {
+                    Ok(st) => {
                         if !cli.quiet {
-                            println!("  - Đã yêu cầu Scheduled Task khởi chạy agent ngay.");
+                            println!("  - Agent thật ({}) đã kết nối tới máy giáo viên {}.", st.machine_id, st.teacher_addr);
                         }
                     }
                     Err(e) => {
                         if !cli.quiet {
-                            eprintln!("Cảnh báo: không khởi chạy ngay được agent: {e}");
+                            eprintln!("Cảnh báo: agent chưa kết nối thật tới máy giáo viên: {e}");
                         }
                     }
                 }

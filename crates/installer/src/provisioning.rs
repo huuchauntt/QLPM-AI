@@ -33,6 +33,9 @@
 //!   string interpolation, and install parameters are validated against
 //!   control characters / quoting break-out.
 
+use qlpm_common::agent_status::{active_console_session_id, read_agent_status, AgentStatus};
+#[cfg(windows)]
+use qlpm_common::agent_status::now_secs;
 use qlpm_common::discovery::{DEFAULT_TCP_PORT, DEFAULT_UDP_DISCOVERY_PORT};
 use qlpm_common::password::{hash_password, validate_new_password, verify_password};
 use std::fs;
@@ -248,6 +251,7 @@ pub fn scheduled_task_xml(exe_path: &Path, config_path: &Path) -> String {
   <Principals>
     <Principal id="Author">
       <GroupId>S-1-5-32-545</GroupId>
+      <LogonType>InteractiveToken</LogonType>
       <RunLevel>HighestAvailable</RunLevel>
     </Principal>
   </Principals>
@@ -817,6 +821,106 @@ pub fn start_agent_task() -> Result<(), String> {
     #[cfg(not(windows))]
     {
         Err("Chỉ khởi chạy được Scheduled Task trên Windows.".to_string())
+    }
+}
+
+
+/// Human-readable summary of the agent's own status record, for installer
+/// diagnostics. This distinguishes "process exists" from "worker actually
+/// authenticated and should be visible on the teacher grid".
+pub fn agent_status_summary(install_dir: &Path) -> String {
+    match read_agent_status(install_dir) {
+        Some(st) => format!(
+            "Trạng thái agent thật: {} (máy {}, phiên đăng nhập {}, lúc {}, máy giáo viên {}). {}",
+            st.state,
+            if st.machine_id.is_empty() { "?" } else { &st.machine_id },
+            st.session_id.map(|v| v.to_string()).unwrap_or_else(|| "?".into()),
+            st.timestamp,
+            if st.teacher_addr.is_empty() { "chưa rõ" } else { &st.teacher_addr },
+            st.detail
+        ),
+        None => "Agent chưa ghi trạng thái nào (logs/agent_status.conf chưa có): chương trình máy học sinh có thể chưa chạy, chạy sai phiên đăng nhập, hoặc không ghi được thư mục logs.".to_string(),
+    }
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn wait_agent_connected(install_dir: &Path, since: u64, timeout: std::time::Duration) -> Option<AgentStatus> {
+    let deadline = std::time::Instant::now() + timeout;
+    let expected_session = active_console_session_id();
+    loop {
+        if let Some(st) = read_agent_status(install_dir) {
+            if st.is_connected_fresh(since, expected_session) {
+                return Some(st);
+            }
+        }
+        if std::time::Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+}
+
+/// Launch the watchdog directly from the installer process. The installer
+/// GUI already runs elevated on the student's desktop, so this fallback
+/// lands in the active console session even when `schtasks /Run` starts
+/// the group-principal task in the wrong session or not at all. The
+/// watchdog's per-session mutex prevents duplicates with the task, and
+/// the task remains the logon auto-start mechanism.
+#[cfg(windows)]
+fn launch_agent_direct(install_dir: &Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    let exe = install_dir.join("MayTram.exe");
+    let config = install_dir.join(CONFIG_FILE_NAME);
+    std::process::Command::new(&exe)
+        .arg("--watchdog")
+        .arg("--config")
+        .arg(&config)
+        .current_dir(install_dir)
+        .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Không khởi chạy trực tiếp được MayTram.exe: {e}"))
+}
+
+/// Start the agent now and prove the *real* agent authenticated to the
+/// teacher (fresh `connected` status in the active console session).
+/// Order: Scheduled Task first; if that does not produce a connected
+/// agent, restart it directly in this desktop session; if a stale agent
+/// is running but not connecting, stop it and relaunch once.
+pub fn ensure_agent_connected(install_dir: &Path, since: u64) -> Result<AgentStatus, String> {
+    #[cfg(windows)]
+    {
+        if let Some(st) = wait_agent_connected(install_dir, since, std::time::Duration::from_secs(2)) {
+            return Ok(st);
+        }
+        let _ = start_agent_task();
+        if let Some(st) = wait_agent_connected(install_dir, since, std::time::Duration::from_secs(12)) {
+            return Ok(st);
+        }
+        // Task did not yield a connected agent in this session. Stop any
+        // stale/wrong-session copy, then launch directly on this desktop.
+        let _ = run_command(&OsCommand::new("Dừng Scheduled Task", "schtasks.exe", &["/End", "/TN", TASK_NAME], false));
+        let _ = run_command(&OsCommand::new("Dừng MayTram cũ", "taskkill.exe", &["/F", "/T", "/IM", "MayTram.exe"], false));
+        for _ in 0..30 {
+            if !agent_process_running() { break; }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let relaunched_at = now_secs().saturating_sub(1);
+        launch_agent_direct(install_dir)?;
+        if let Some(st) = wait_agent_connected(install_dir, relaunched_at, std::time::Duration::from_secs(15)) {
+            return Ok(st);
+        }
+        Err(format!(
+            "Chương trình máy học sinh chưa kết nối được tới máy giáo viên sau khi khởi chạy bằng Scheduled Task và khởi chạy trực tiếp. {} Cách sửa: kiểm tra máy giáo viên đang mở và cùng mạng LAN, bấm Cài đặt lại; nếu vẫn không hiện, đăng xuất rồi đăng nhập lại máy học sinh để agent tự chạy khi đăng nhập.",
+            agent_status_summary(install_dir)
+        ))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (install_dir, since);
+        Err("Chỉ xác minh agent trên Windows.".to_string())
     }
 }
 
@@ -1452,6 +1556,7 @@ mod tests {
                                      Path::new(r"C:\ProgramData\QLPM-AI\agent_config.conf"));
         assert!(xml.contains("S-1-5-32-545"));
         assert!(xml.contains("HighestAvailable"));
+        assert!(xml.contains("InteractiveToken"), "agent must run in the interactive student session");
         assert!(xml.contains("IgnoreNew"));
         assert!(xml.contains("LogonTrigger"));
         assert!(xml.contains("--watchdog --config"));

@@ -330,7 +330,8 @@ mod win {
         cli.room = Some(diagnostics::room_key_from_input(&room_name, &code));
         cli.password = Some(password);
         cli.server = Some("AUTO".to_string());
-        let code_rc = run_install(&cli, dir);
+        let install_started_at = qlpm_common::agent_status::now_secs().saturating_sub(1);
+        let code_rc = run_install(&cli, dir.clone());
         if code_rc == 0 {
             set_status(hwnd, "Đã cài đặt, đang kiểm tra kết nối tới máy giáo viên...");
             let (ok, lines) = diagnostics::check_connection(&room_name, &code);
@@ -340,17 +341,28 @@ mod win {
             // Scheduled Task fails to start the agent, so verify the
             // process here before telling the teacher it succeeded —
             // otherwise "cài báo thành công" while the grid stays 0/0.
-            let agent_running = provisioning::agent_process_running();
+            // Only a fresh authenticated status from the real agent in
+            // this desktop session counts as success. A MayTram process
+            // existing (watchdog parent, wrong session, worker looping on
+            // discovery) previously produced a false "kết nối tốt" while
+            // the teacher grid stayed 0/0.
+            let agent_result = if ok {
+                set_status(hwnd, "Đã cài đặt, đang chờ chương trình máy học sinh kết nối thật tới máy giáo viên...");
+                provisioning::ensure_agent_connected(&dir, install_started_at)
+            } else {
+                Err(provisioning::agent_status_summary(&dir))
+            };
             set_busy(hwnd, false);
-            let text = if ok && agent_running {
-                format!("Cài đặt thành công và kết nối tốt!\r\n\r\n{}\r\n\r\nMáy học sinh sẽ hiện trên giao diện máy giáo viên. Hãy ghi nhớ mật khẩu giáo viên vừa đặt.", lines.join("\r\n"))
+            let text = if ok && agent_result.is_ok() {
+                let st = agent_result.unwrap();
+                format!("Cài đặt thành công và kết nối tốt!\r\n\r\n{}\r\n✓ Bước 4: Chương trình máy học sinh ({}) đã kết nối thật tới máy giáo viên {}.\r\n\r\nMáy học sinh phải hiện trên giao diện máy giáo viên. Hãy ghi nhớ mật khẩu giáo viên vừa đặt.", lines.join("\r\n"), st.machine_id, st.teacher_addr)
             } else if ok {
-                format!("Đã cài đặt và mã phòng kết nối tốt, nhưng chương trình máy học sinh (MayTram.exe) chưa chạy nên máy chưa hiện trên giao diện máy giáo viên:\r\n\r\n{}\r\n\r\nCách sửa: đăng xuất rồi đăng nhập lại, hoặc khởi động lại máy học sinh; agent sẽ tự chạy khi đăng nhập. Nếu vẫn không hiện, bấm Cài đặt lại.", lines.join("\r\n"))
+                format!("Đã cài đặt và kiểm tra mã phòng đạt, nhưng chương trình máy học sinh chưa kết nối thật nên máy chưa hiện trên giao diện máy giáo viên:\r\n\r\n{}\r\n\r\n{}", lines.join("\r\n"), agent_result.unwrap_err())
             } else {
                 format!("Đã cài đặt nhưng chưa kết nối được tới máy giáo viên:\r\n\r\n{}\r\n\r\nThầy làm theo cách sửa ở trên rồi bấm Kiểm tra kết nối lại.", lines.join("\r\n"))
             };
             set_status(hwnd, &text);
-            message(hwnd, &text, if ok && agent_running { MB_ICONINFORMATION } else { MB_ICONERROR });
+            message(hwnd, &text, if text.starts_with("Cài đặt thành công") { MB_ICONINFORMATION } else { MB_ICONERROR });
         } else {
             set_busy(hwnd, false);
             let err = "Cài đặt chưa thành công. Thầy kiểm tra lại tên phòng, mã phòng rồi bấm Cài đặt lại. Nếu vẫn lỗi, chụp màn hình này gửi hỗ trợ.";

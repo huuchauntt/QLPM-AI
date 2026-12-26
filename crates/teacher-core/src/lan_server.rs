@@ -120,6 +120,7 @@ pub struct ConnectionEvent {
     pub peer_addr: String,
     pub machine_id: String,
     pub accepted: bool,
+    pub kind: String,
     pub reason: String,
 }
 
@@ -135,6 +136,7 @@ struct ServerShared {
     global_acks: Mutex<Vec<(String, u64, bool, String)>>,
     recent_violations: Mutex<Vec<SafetyViolationEvent>>,
     connection_events: Mutex<VecDeque<ConnectionEvent>>,
+    probe_seen: Mutex<BTreeMap<String, Instant>>,
     log_mutex: Mutex<()>,
     layout_mutex: Mutex<()>,
 }
@@ -195,6 +197,7 @@ impl TeacherServer {
             global_acks: Mutex::new(Vec::new()),
             recent_violations: Mutex::new(Vec::new()),
             connection_events: Mutex::new(VecDeque::new()),
+            probe_seen: Mutex::new(BTreeMap::new()),
             log_mutex: Mutex::new(()),
             layout_mutex: Mutex::new(()),
         });
@@ -386,6 +389,21 @@ fn record_connection_event(shared: &ServerShared, peer_addr: &str, machine_id: &
         // and cap the length before it reaches the teacher UI log.
         machine_id: clean_display_text(machine_id, 64),
         accepted,
+        kind: if accepted { "accepted".into() } else { "rejected".into() },
+        reason: reason.to_string(),
+    });
+}
+
+fn record_connection_event_kind(shared: &ServerShared, peer_addr: &str, machine_id: &str, kind: &str, reason: &str) {
+    let id = shared.next_conn_id.fetch_add(1, Ordering::SeqCst);
+    let mut guard = shared.connection_events.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.len() >= 50 { guard.pop_front(); }
+    guard.push_back(ConnectionEvent {
+        id,
+        peer_addr: peer_addr.to_string(),
+        machine_id: clean_display_text(machine_id, 64),
+        accepted: kind == "accepted",
+        kind: kind.to_string(),
         reason: reason.to_string(),
     });
 }
@@ -494,6 +512,17 @@ fn run_udp_probe_responder(shared: Arc<ServerShared>, udp_port: u16) {
             Ok((n, src)) => {
                 if let Ok(text) = std::str::from_utf8(&buf[..n]) {
                     if is_discovery_probe(text) {
+                        {
+                            let mut seen = shared.probe_seen.lock().unwrap_or_else(|e| e.into_inner());
+                            let ip = src.ip().to_string();
+                            let due = seen.get(&ip).map(|t| t.elapsed() >= Duration::from_secs(30)).unwrap_or(true);
+                            if due {
+                                seen.insert(ip, Instant::now());
+                                drop(seen);
+                                record_connection_event_kind(&shared, &src.to_string(), "", "probe",
+                                    "Đã nhận tín hiệu dò phòng từ máy học sinh/bộ cài; đang chờ agent kết nối điều khiển và xác thực.");
+                            }
+                        }
                         let payload = signed_beacon_payload(&shared);
                         let _ = socket.send_to(payload.as_bytes(), src);
                         let announce = encode_room_announcement(&shared.room_name, shared.bound_tcp_port);
@@ -711,6 +740,25 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
     let hostname = hostname.unwrap();
     let student_name = student_name.unwrap();
     let mac_address = mac_address.unwrap();
+
+    // Installer diagnostics authenticate with a throwaway DIAG identity.
+    // They prove network + room code only; registering them as a station
+    // polluted the grid/log and masked whether the real agent connected.
+    if machine_id.starts_with("DIAG-") && hostname == "KiemTraKetNoi" {
+        let welcome = TeacherPacket::Welcome {
+            accepted: true,
+            message: "Kiểm tra kết nối đạt (không đăng ký máy trạm).".to_string(),
+            thumb_interval_ms: 0,
+            server_nonce: server_nonce.clone(),
+            proof: teacher_proof(&shared.room_secret, &agent_nonce, &server_nonce, &machine_id),
+        };
+        let _ = welcome.write_to(&mut writer_stream);
+        let _ = writer_stream.flush();
+        record_connection_event_kind(&shared, &peer_addr, &machine_id, "diagnostic",
+            "Bộ cài kiểm tra kết nối đạt; đây không phải agent thật và không đăng ký vào lưới máy trạm.");
+        let _ = writer_stream.shutdown(Shutdown::Both);
+        return;
+    }
 
     let session = SecureSession::new(&shared.room_secret, &agent_nonce, &server_nonce, true);
     let writer = Arc::new(Mutex::new(StationWriter {
@@ -1072,6 +1120,8 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
         }
     }
     eprintln!("[QLPM-AI] Máy học sinh '{machine_id}' ({peer_addr}) đã ngắt kết nối: {disconnect_reason}.");
+    record_connection_event_kind(&shared, &peer_addr, &machine_id, "disconnected",
+        &format!("Máy đã ngắt kết nối: {disconnect_reason}."));
     if let Ok(guard) = writer.lock() {
         let _ = guard.stream.shutdown(Shutdown::Both);
     };

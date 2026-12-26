@@ -64,7 +64,7 @@ pub struct AgentSessionResult {
     pub log_lines: Vec<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AgentSessionOptions {
     /// Execute real OS side effects (`taskkill`, `shutdown`, `LaunchApp`, `ScreenLock` UI, SafeGuard kills).
     /// Must remain `false` during automated unit tests.
@@ -80,6 +80,9 @@ pub struct AgentSessionOptions {
     /// Shared process-wide screen-lock controller (C6). `None` uses the lazy
     /// global shared controller; tests inject a fresh one for isolation.
     pub screen_lock: Option<Arc<ScreenLockController>>,
+    /// Called once after Welcome is verified: proof this real agent, not
+    /// just an installer diagnostic identity, is accepted by the teacher.
+    pub on_authenticated: Option<Arc<dyn Fn(&str) + Send + Sync>>,
 }
 
 impl Default for AgentSessionOptions {
@@ -93,6 +96,7 @@ impl Default for AgentSessionOptions {
             always_on_safeguard: true,
             auto_lock_on_violation: true,
             screen_lock: None,
+            on_authenticated: None,
         }
     }
 }
@@ -483,6 +487,9 @@ pub fn run_agent_session_with_options(
                     "Đã kết nối và xác thực máy giáo viên tại {server_addr}: {message} (chu kỳ ảnh {thumb_interval_ms} ms)"
                 ),
             );
+            if let Some(callback) = &options.on_authenticated {
+                callback(server_addr);
+            }
             thumb_interval_ms.clamp(1000, 10_000)
         }
         other => {
