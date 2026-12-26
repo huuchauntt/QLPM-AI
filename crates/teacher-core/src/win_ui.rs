@@ -9,10 +9,16 @@ pub fn room_setup_window(_legacy: bool) -> Option<(String, String)> {
 }
 
 #[cfg(not(windows))]
-pub fn run_tray(_room_name: &str, _http_port: u16) {}
+pub fn run_tray(_room_name: &str, _http_port: u16, _tcp_port: u16, _udp_port: u16) {}
+
+#[cfg(not(windows))]
+pub fn confirm_replace_instance(_old_exe: &str, _new_exe: &str, _room: &str) -> bool { true }
+
+#[cfg(not(windows))]
+pub fn info_message(_text: &str, _error: bool) {}
 
 #[cfg(windows)]
-pub use win::{room_setup_window, run_tray};
+pub use win::{confirm_replace_instance, info_message, room_setup_window, run_tray};
 
 #[cfg(windows)]
 mod win {
@@ -54,6 +60,7 @@ mod win {
     const ID_MENU_OPEN: usize = 301;
     const ID_MENU_ROOM: usize = 302;
     const ID_MENU_EXIT: usize = 303;
+    const ID_MENU_FIREWALL: usize = 304;
 
     #[repr(C)]
     struct WndClassExW {
@@ -254,6 +261,32 @@ mod win {
 
     static TRAY_ROOM: OnceLock<String> = OnceLock::new();
     static TRAY_PORT: OnceLock<u16> = OnceLock::new();
+    static TRAY_TCP: OnceLock<u16> = OnceLock::new();
+    static TRAY_UDP: OnceLock<u16> = OnceLock::new();
+
+    pub fn info_message(text: &str, error: bool) {
+        unsafe {
+            MessageBoxW(null_mut(), wide(text).as_ptr(),
+                wide("QLPM-AI — Máy giáo viên").as_ptr(),
+                if error { MB_ICONERROR } else { MB_ICONINFORMATION });
+        }
+    }
+
+    /// One-click choice when an older extracted copy is still running in
+    /// the tray: restart with this build, or keep the old instance.
+    pub fn confirm_replace_instance(old_exe: &str, new_exe: &str, room: &str) -> bool {
+        const MB_YESNO: u32 = 0x0004;
+        const MB_ICONQUESTION: u32 = 0x0020;
+        const IDYES: i32 = 6;
+        let text = format!(
+            "Một bản QLPM-AI khác đang chạy ở khay hệ thống (phòng {room}):\n{old_exe}\n\nThầy vừa mở bản ở:\n{new_exe}\n\nThầy có muốn dừng bản cũ và khởi động lại bằng bản mới này không?\nChọn Yes: dùng bản mới (khuyên dùng). Chọn No: giữ bản cũ và mở giao diện của bản cũ."
+        );
+        unsafe {
+            MessageBoxW(null_mut(), wide(&text).as_ptr(),
+                wide("QLPM-AI — Đã có bản đang chạy").as_ptr(),
+                MB_YESNO | MB_ICONQUESTION) == IDYES
+        }
+    }
 
     unsafe fn open_ui() {
         let port = *TRAY_PORT.get().unwrap_or(&8787);
@@ -273,6 +306,7 @@ mod win {
                     let menu = CreatePopupMenu();
                     AppendMenuW(menu, 0, ID_MENU_OPEN, wide("Mở giao diện giám sát").as_ptr());
                     AppendMenuW(menu, 0, ID_MENU_ROOM, wide("Tên phòng / Mã phòng").as_ptr());
+                    AppendMenuW(menu, 0, ID_MENU_FIREWALL, wide("Sửa tường lửa / Kiểm tra cổng điều khiển").as_ptr());
                     AppendMenuW(menu, 0, ID_MENU_EXIT, wide("Thoát (dừng máy chủ phòng máy)").as_ptr());
                     SetForegroundWindow(hwnd);
                     TrackPopupMenu(menu, 0x0002, pt.x, pt.y, 0, hwnd, null());
@@ -287,6 +321,18 @@ mod win {
                         let room = TRAY_ROOM.get().cloned().unwrap_or_default();
                         message(hwnd, &format!("Tên phòng: {room}\nMã phòng: mã do thầy đã đặt khi thiết lập (không hiện lại vì bảo mật). Khi cài máy học sinh, chọn đúng tên phòng này rồi nhập mã phòng đó."), MB_ICONINFORMATION);
                     }
+                    ID_MENU_FIREWALL => {
+                        let tcp = *TRAY_TCP.get().unwrap_or(&45450);
+                        let udp = *TRAY_UDP.get().unwrap_or(&45451);
+                        // UAC + netsh can take a while: run off the tray
+                        // message loop, report with a message box.
+                        std::thread::spawn(move || {
+                            match crate::firewall::repair_teacher_firewall(tcp, udp) {
+                                Ok(msg) => info_message(&msg, false),
+                                Err(e) => info_message(&e, true),
+                            }
+                        });
+                    }
                     ID_MENU_EXIT => { DestroyWindow(hwnd); }
                     _ => {}
                 }
@@ -299,9 +345,11 @@ mod win {
 
     /// Hide the console and run the tray icon message loop until the
     /// teacher chooses Thoát. Closing the browser does not stop the server.
-    pub fn run_tray(room_name: &str, http_port: u16) {
+    pub fn run_tray(room_name: &str, http_port: u16, tcp_port: u16, udp_port: u16) {
         let _ = TRAY_ROOM.set(room_name.to_string());
         let _ = TRAY_PORT.set(http_port);
+        let _ = TRAY_TCP.set(tcp_port);
+        let _ = TRAY_UDP.set(udp_port);
         unsafe {
             let console = GetConsoleWindow();
             if !console.is_null() { ShowWindow(console, SW_HIDE); }

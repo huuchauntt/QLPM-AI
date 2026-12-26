@@ -8,13 +8,18 @@
 //! file and printed once so the teacher can enter it when installing student
 //! machines. Weak secrets and the old default are refused.
 
+pub mod firewall;
 pub mod http_api;
+pub mod instance;
 pub mod lan_server;
 pub mod room_layout;
 pub mod violation_log;
 pub mod win_ui;
 
-use crate::http_api::start_http_bridge;
+use crate::firewall::{ensure_teacher_firewall, repair_teacher_firewall, teacher_firewall_status};
+#[cfg(windows)]
+use crate::firewall::setup_teacher_firewall;
+use crate::http_api::{start_http_bridge, FirewallHooks};
 use crate::lan_server::TeacherServer;
 use qlpm_common::crypto::{hex_encode, random_bytes};
 use qlpm_common::discovery::{DEFAULT_TCP_PORT, DEFAULT_UDP_DISCOVERY_PORT};
@@ -355,345 +360,6 @@ fn open_browser(url: &str) {
 }
 
 
-// ---------------------------------------------------------------------------
-// Teacher firewall: without inbound rules for TCP 45450 / UDP 45451 the
-// student agent can hear the beacon yet never connect, especially on a
-// Public-profile home Wi-Fi (root cause of the 26/12/2026 real test: the
-// installer only created a student-side UDP rule, private/domain only).
-// On first serve the server checks for its rules and, if missing, asks
-// once through UAC (click-only) to create program-scoped rules limited to
-// the local subnet on any profile.
-//
-// The rules stay program-scoped (least privilege: only this exe, only from
-// LocalSubnet, only the two QLPM ports) instead of port-scoped rules that
-// any process binding 45450/45451 could inherit. The price of program
-// scope is that the rule names a concrete exe path: extracting a new build
-// into a new folder leaves the old rule pointing at the old folder, where
-// it no longer applies to the running exe (evening of 26/12/2026: room
-// PHONG1 Live, student scan saw the room announcement, install reported
-// success, grid stayed Online 0/0 — outbound UDP announcement reached the
-// student while inbound TCP 45450 was silently blocked). Checking only
-// that a rule with the right *name* exists therefore reports "firewall
-// OK" forever. The check below parses `netsh ... show rule ... verbose`
-// and requires the rule to match the *current* exe path, protocol, local
-// port, inbound/allow/enabled, any-profile (incl. Public) and
-// LocalSubnet; any mismatch re-creates the rules through one UAC prompt.
-// ---------------------------------------------------------------------------
-
-/// Normalize a Windows path for comparison: strip quotes and the `\\?\`
-/// verbatim prefix, unify separators, collapse repeats (keeping a UNC
-/// leading `\\`), drop a trailing separator and lowercase.
-#[cfg(any(windows, test))]
-fn normalize_windows_path(raw: &str) -> String {
-    let mut s = raw.trim().trim_matches('"').trim().replace('/', "\\");
-    if let Some(rest) = s.strip_prefix("\\\\?\\UNC\\") {
-        s = format!("\\\\{rest}");
-    } else if let Some(rest) = s.strip_prefix("\\\\?\\") {
-        s = rest.to_string();
-    }
-    let unc = s.starts_with("\\\\");
-    let mut out = String::with_capacity(s.len());
-    let mut prev_sep = false;
-    for ch in s.chars() {
-        if ch == '\\' {
-            if prev_sep {
-                continue;
-            }
-            prev_sep = true;
-        } else {
-            prev_sep = false;
-        }
-        out.push(ch);
-    }
-    if unc {
-        out = format!("\\{out}");
-    }
-    while out.len() > 3 && out.ends_with('\\') {
-        out.pop();
-    }
-    out.to_lowercase()
-}
-
-/// ASCII skeleton of a normalized path: every run of non-ASCII characters
-/// collapses to one `#`. netsh output captured through a legacy console
-/// code page can mangle a Vietnamese user-folder name; the skeleton lets
-/// the path still match when every ASCII character (drive, folders, exe
-/// name) is identical, while a genuinely different folder still differs.
-#[cfg(any(windows, test))]
-fn path_ascii_skeleton(normalized: &str) -> String {
-    let mut out = String::with_capacity(normalized.len());
-    let mut prev_hash = false;
-    for ch in normalized.chars() {
-        if ch.is_ascii() {
-            out.push(ch);
-            prev_hash = false;
-        } else if !prev_hash {
-            out.push('#');
-            prev_hash = true;
-        }
-    }
-    out
-}
-
-#[cfg(any(windows, test))]
-fn windows_paths_match(a: &str, b: &str) -> bool {
-    let (na, nb) = (normalize_windows_path(a), normalize_windows_path(b));
-    na == nb || path_ascii_skeleton(&na) == path_ascii_skeleton(&nb)
-}
-
-/// Extract a Windows path (`C:\...` or `\\server\...`) from a netsh field
-/// value, if one is present. Port-scoped rules report `Program: Any`,
-/// which yields `None` and therefore never matches the current exe.
-#[cfg(any(windows, test))]
-fn extract_windows_path(value: &str) -> Option<String> {
-    let value = value.trim().trim_matches('"').trim();
-    if let Some(idx) = value.find("\\\\") {
-        return Some(value[idx..].trim().trim_matches('"').to_string());
-    }
-    let bytes = value.as_bytes();
-    for i in 0..bytes.len().saturating_sub(2) {
-        if bytes[i].is_ascii_alphabetic() && bytes[i + 1] == b':' && bytes[i + 2] == b'\\' {
-            return Some(value[i..].trim().trim_matches('"').to_string());
-        }
-    }
-    None
-}
-
-/// Split `netsh advfirewall firewall show rule name=X verbose` output into
-/// one list of field values per rule block (duplicate names print several
-/// blocks). Labels are localized on Vietnamese Windows and may arrive
-/// mojibake through the console code page, so matching below is done on
-/// *values* (paths, ports, protocol names, Yes/In/Allow and their
-/// Vietnamese equivalents), never on label text alone.
-#[cfg(any(windows, test))]
-fn netsh_rule_value_blocks(output: &str, rule_name: &str) -> Vec<Vec<String>> {
-    let mut blocks: Vec<Vec<String>> = Vec::new();
-    let mut current: Vec<String> = Vec::new();
-    for line in output.lines() {
-        let Some((label, value)) = line.split_once(':') else {
-            continue; // separator dashes, blank lines, trailing "Ok."
-        };
-        let label = label.trim().to_lowercase();
-        let value = value.trim().to_string();
-        let starts_block = value == rule_name
-            && (label == "rule name" || label == "tên quy tắc" || !current.is_empty());
-        if starts_block && !current.is_empty() {
-            blocks.push(std::mem::take(&mut current));
-        }
-        current.push(value);
-    }
-    if !current.is_empty() {
-        blocks.push(current);
-    }
-    blocks
-}
-
-/// True only when some rule block in the netsh output is exactly the rule
-/// this exe needs: same name, enabled, inbound, allow, right protocol and
-/// local port, applies on the Public profile too (`profile=any`), remote
-/// addresses limited to LocalSubnet, and program path equal to the
-/// currently running exe. A stale rule left by an older extracted copy
-/// (same name, old folder) returns false so it gets re-created via UAC.
-#[cfg(any(windows, test))]
-fn firewall_rule_matches(
-    output: &str,
-    rule_name: &str,
-    protocol: &str,
-    port: u16,
-    exe_path: &str,
-) -> bool {
-    let port = port.to_string();
-    netsh_rule_value_blocks(output, rule_name).iter().any(|values| {
-        let lower: Vec<String> = values.iter().map(|v| v.to_lowercase()).collect();
-        let has = |wanted: &[&str]| lower.iter().any(|v| wanted.contains(&v.as_str()));
-        values.iter().any(|v| v == rule_name)
-            && has(&["yes", "có", "true"]) // Enabled
-            && has(&["in", "vào"]) // Direction
-            && has(&["allow", "cho phép"]) // Action
-            && lower.iter().any(|v| v.eq_ignore_ascii_case(protocol))
-            && values.iter().any(|v| v == &port) // LocalPort
-            && lower
-                .iter()
-                .any(|v| v.contains("public") || v.contains("công khai")) // Profiles
-            && lower.iter().any(|v| {
-                v == "localsubnet" || v == "local subnet" || v.contains("mạng con cục bộ")
-            }) // RemoteIP
-            && values
-                .iter()
-                .filter_map(|v| extract_windows_path(v))
-                .any(|p| windows_paths_match(&p, exe_path)) // Program
-    })
-}
-
-#[cfg(windows)]
-fn is_elevated() -> bool {
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GetCurrentProcess() -> *mut core::ffi::c_void;
-        fn CloseHandle(h: *mut core::ffi::c_void) -> i32;
-    }
-    #[link(name = "advapi32")]
-    extern "system" {
-        fn OpenProcessToken(p: *mut core::ffi::c_void, access: u32, token: *mut *mut core::ffi::c_void) -> i32;
-        fn GetTokenInformation(t: *mut core::ffi::c_void, class: u32, info: *mut core::ffi::c_void, len: u32, ret: *mut u32) -> i32;
-    }
-    unsafe {
-        let mut token: *mut core::ffi::c_void = core::ptr::null_mut();
-        if OpenProcessToken(GetCurrentProcess(), 0x0008, &mut token) == 0 { return false; }
-        let mut elevation: u32 = 0;
-        let mut returned: u32 = 0;
-        let ok = GetTokenInformation(token, 20, &mut elevation as *mut u32 as *mut core::ffi::c_void, 4, &mut returned) != 0;
-        CloseHandle(token);
-        ok && elevation != 0
-    }
-}
-
-#[cfg(windows)]
-fn netsh(args: &[&str]) -> bool {
-    std::process::Command::new("netsh.exe").args(args)
-        .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
-        .status().map(|st| st.success()).unwrap_or(false)
-}
-
-/// `netsh ... show rule name=X verbose` output (verbose is required to see
-/// the Program path). Runs under code page 65001 so a Vietnamese exe path
-/// survives capture; falls back to plain netsh if cmd.exe is unavailable.
-/// The rule name is a fixed constant, never user input.
-#[cfg(windows)]
-fn netsh_show_rule_verbose(name: &str) -> Option<String> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let cmdline =
-        format!("chcp 65001 >nul && netsh.exe advfirewall firewall show rule name={name} verbose");
-    if let Ok(out) = std::process::Command::new("cmd.exe")
-        .args(["/C", &cmdline])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-    {
-        if out.status.success() {
-            return Some(String::from_utf8_lossy(&out.stdout).into_owned());
-        }
-    }
-    let out = std::process::Command::new("netsh.exe")
-        .args(["advfirewall", "firewall", "show", "rule", &format!("name={name}"), "verbose"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .ok()?;
-    if out.status.success() {
-        Some(String::from_utf8_lossy(&out.stdout).into_owned())
-    } else {
-        None
-    }
-}
-
-/// True only when both teacher rules exist *and* match the currently
-/// running exe path, ports, profile and LocalSubnet scope. A same-named
-/// rule left pointing at an older extracted copy returns false here, so
-/// `ensure_teacher_firewall` re-creates it instead of trusting the name.
-#[cfg(windows)]
-fn teacher_firewall_rules_present(tcp_port: u16, udp_port: u16) -> bool {
-    let Ok(exe) = std::env::current_exe() else {
-        return false;
-    };
-    let exe = exe.to_string_lossy().into_owned();
-    [
-        ("QLPM_Teacher_TCP", "TCP", tcp_port),
-        ("QLPM_Teacher_UDP", "UDP", udp_port),
-    ]
-    .iter()
-    .all(|(name, proto, port)| {
-        netsh_show_rule_verbose(name)
-            .map(|out| firewall_rule_matches(&out, name, proto, *port, &exe))
-            .unwrap_or(false)
-    })
-}
-
-/// Create the teacher rules. Requires elevation; called from the hidden
-/// `--setup-firewall` relaunch. Program-scoped + LocalSubnet + any profile
-/// so a Public-profile classroom/home network still works while the ports
-/// stay unreachable from outside the LAN subnet.
-#[cfg(windows)]
-fn setup_teacher_firewall(tcp_port: u16, udp_port: u16) -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let exe = exe.to_string_lossy().into_owned();
-    for (name, proto, port) in [("QLPM_Teacher_TCP", "TCP", tcp_port), ("QLPM_Teacher_UDP", "UDP", udp_port)] {
-        let _ = netsh(&["advfirewall", "firewall", "delete", "rule", &format!("name={name}")]);
-        let port_s = port.to_string();
-        let program = format!("program={exe}");
-        let localport = format!("localport={port_s}");
-        if !netsh(&["advfirewall", "firewall", "add", "rule", &format!("name={name}"),
-            "dir=in", "action=allow", &format!("protocol={proto}"), &localport,
-            &program, "remoteip=LocalSubnet", "profile=any", "enable=yes"]) {
-            return Err(format!("Không tạo được rule tường lửa {name}."));
-        }
-    }
-    Ok(())
-}
-
-#[cfg(windows)]
-fn ensure_teacher_firewall(tcp_port: u16, udp_port: u16) {
-    if teacher_firewall_rules_present(tcp_port, udp_port) { return; }
-    // Missing, disabled, wrong port/profile, or a stale rule still
-    // pointing at an older extracted copy of the exe: (re)create both.
-    if is_elevated() {
-        match setup_teacher_firewall(tcp_port, udp_port) {
-            Ok(()) if teacher_firewall_rules_present(tcp_port, udp_port) => {
-                println!("- Tường lửa máy giáo viên: đã mở cổng điều khiển trong mạng nội bộ.")
-            }
-            Ok(()) => eprintln!(
-                "[QLPM-AI] Đã tạo rule tường lửa nhưng chưa kiểm chứng được rule khớp chương trình hiện tại. Nếu máy học sinh không hiện, hãy chạy lại chương trình và bấm Yes khi Windows hỏi quyền."
-            ),
-            Err(e) => eprintln!("[QLPM-AI] {e} Máy học sinh có thể không kết nối được."),
-        }
-        return;
-    }
-    // One UAC prompt, click-only: relaunch self elevated in setup mode and wait.
-    println!("- Tường lửa máy giáo viên chưa khớp bản chương trình đang chạy (có thể do giải nén bản mới sang thư mục khác): Windows sẽ hỏi quyền để tạo lại, thầy bấm Yes giúp em.");
-    #[repr(C)]
-    struct ShellExecuteInfoW {
-        cb_size: u32, f_mask: u32, hwnd: *mut core::ffi::c_void,
-        lp_verb: *const u16, lp_file: *const u16, lp_parameters: *const u16,
-        lp_directory: *const u16, n_show: i32, h_inst_app: *mut core::ffi::c_void,
-        lp_id_list: *mut core::ffi::c_void, lp_class: *const u16, hkey_class: *mut core::ffi::c_void,
-        dw_hot_key: u32, h_icon_or_monitor: *mut core::ffi::c_void, h_process: *mut core::ffi::c_void,
-    }
-    #[link(name = "shell32")]
-    extern "system" { fn ShellExecuteExW(info: *mut ShellExecuteInfoW) -> i32; }
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn WaitForSingleObject(h: *mut core::ffi::c_void, ms: u32) -> u32;
-        fn CloseHandle(h: *mut core::ffi::c_void) -> i32;
-    }
-    let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
-    let Ok(exe) = std::env::current_exe() else { return };
-    let verb = wide("runas");
-    let file = wide(&exe.to_string_lossy());
-    let params = wide(&format!("--setup-firewall {tcp_port} {udp_port}"));
-    let mut info = ShellExecuteInfoW {
-        cb_size: std::mem::size_of::<ShellExecuteInfoW>() as u32,
-        f_mask: 0x0000_0040, // SEE_MASK_NOCLOSEPROCESS
-        hwnd: core::ptr::null_mut(), lp_verb: verb.as_ptr(), lp_file: file.as_ptr(),
-        lp_parameters: params.as_ptr(), lp_directory: core::ptr::null(),
-        n_show: 0, h_inst_app: core::ptr::null_mut(), lp_id_list: core::ptr::null_mut(),
-        lp_class: core::ptr::null(), hkey_class: core::ptr::null_mut(),
-        dw_hot_key: 0, h_icon_or_monitor: core::ptr::null_mut(), h_process: core::ptr::null_mut(),
-    };
-    unsafe {
-        if ShellExecuteExW(&mut info) != 0 && !info.h_process.is_null() {
-            WaitForSingleObject(info.h_process, 30_000);
-            CloseHandle(info.h_process);
-        }
-    }
-    if teacher_firewall_rules_present(tcp_port, udp_port) {
-        println!("- Tường lửa máy giáo viên: đã mở cổng điều khiển trong mạng nội bộ.");
-    } else {
-        eprintln!("[QLPM-AI] Chưa mở được tường lửa máy giáo viên. Nếu máy học sinh không hiện, hãy chạy lại chương trình và bấm Yes khi Windows hỏi quyền.");
-    }
-}
-
-#[cfg(not(windows))]
-fn ensure_teacher_firewall(_tcp_port: u16, _udp_port: u16) {}
-
 fn run_serve(cfg: ServeConfig) -> Result<(), String> {
     ensure_teacher_firewall(cfg.tcp_port, cfg.udp_port);
     let config_path = teacher_config_path()?;
@@ -711,8 +377,17 @@ fn run_serve(cfg: ServeConfig) -> Result<(), String> {
     let ui_html = resolve_ui_html_path(&cfg.ui_html);
 
     let http_bind = format!("127.0.0.1:{}", cfg.http_port);
+    let (fw_tcp, fw_udp) = (cfg.tcp_port, cfg.udp_port);
+    let hooks = FirewallHooks {
+        status: std::sync::Arc::new(move || {
+            let st = teacher_firewall_status(fw_tcp, fw_udp);
+            (st.state.to_string(), st.message)
+        }),
+        repair: std::sync::Arc::new(move || repair_teacher_firewall(fw_tcp, fw_udp)),
+    };
     let (bound_http, http_shutdown) =
-        start_http_bridge(&http_bind, server.clone(), ui_html.clone())?;
+        start_http_bridge(&http_bind, server.clone(), ui_html.clone(), Some(hooks))?;
+    instance::write_registry(bound_http, &room_name);
 
     println!("[QLPM-AI — Teacher Core Server] Phòng: {room_name}");
     println!("- LAN TCP Server     : 0.0.0.0:{bound_tcp} (challenge-response + mã hóa phiên)");
@@ -728,7 +403,7 @@ fn run_serve(cfg: ServeConfig) -> Result<(), String> {
         open_browser(&format!("http://127.0.0.1:{bound_http}"));
         // Background tray mode: no console to keep open; closing the
         // browser does not stop the server, only Thoát in the tray does.
-        win_ui::run_tray(&room_name, bound_http);
+        win_ui::run_tray(&room_name, bound_http, cfg.tcp_port, cfg.udp_port);
     } else {
         println!("- Chế độ dòng lệnh: nhấn Ctrl+C để dừng máy chủ.");
         while !http_shutdown.load(Ordering::SeqCst) {
@@ -736,8 +411,48 @@ fn run_serve(cfg: ServeConfig) -> Result<(), String> {
         }
     }
 
+    instance::clear_registry();
     server.shutdown();
     Ok(())
+}
+
+
+/// Double-click single-instance handling. Returns true when this process
+/// should start serving; false when it already opened the existing UI or
+/// the teacher declined replacing the old instance.
+fn handle_existing_instance() -> bool {
+    let Ok(exe) = std::env::current_exe() else { return true };
+    let exe = exe.to_string_lossy().into_owned();
+    let existing = instance::read_registry();
+    let alive = existing.as_ref().map(|i| instance::pid_alive(i.pid)).unwrap_or(false);
+    match instance::decide(existing, &exe, alive) {
+        instance::InstanceDecision::StartFresh => true,
+        instance::InstanceDecision::OpenExisting(info) => {
+            // Same build already running: still verify/repair firewall so
+            // a blocked control port gets fixed on re-double-click.
+            ensure_teacher_firewall(DEFAULT_TCP_PORT, DEFAULT_UDP_DISCOVERY_PORT);
+            open_browser(&format!("http://127.0.0.1:{}", info.http_port));
+            false
+        }
+        instance::InstanceDecision::AskReplace(info) => {
+            let replace = win_ui::confirm_replace_instance(&info.exe, &exe, &info.room_name);
+            if !replace {
+                open_browser(&format!("http://127.0.0.1:{}", info.http_port));
+                return false;
+            }
+            if instance::terminate(info.pid) {
+                // Give sockets a moment to release before binding.
+                std::thread::sleep(Duration::from_millis(800));
+                true
+            } else {
+                win_ui::info_message(
+                    "Em chưa dừng được bản QLPM-AI cũ đang chạy. Thầy bấm chuột phải vào biểu tượng QLPM-AI ở khay hệ thống (góc dưới phải màn hình), chọn Thoát, rồi nhấp đúp lại bản mới giúp em.",
+                    true,
+                );
+                false
+            }
+        }
+    }
 }
 
 fn main() {
@@ -752,18 +467,21 @@ fn main() {
         #[cfg(not(windows))]
         std::process::exit(0);
     }
+    if args.is_empty() && !handle_existing_instance() {
+        return;
+    }
     match parse_serve_args(&args) {
         Ok(None) => print_banner(),
         Ok(Some(cfg)) => {
             let open_browser_on_error = cfg.open_browser;
-            let http_port = cfg.http_port;
             if let Err(err) = run_serve(cfg) {
                 if open_browser_on_error {
-                    // Likely already running from an earlier double-click:
-                    // just open the UI instead of flashing an error.
-                    println!("[QLPM-AI] Máy chủ có thể đã đang chạy ({err}). Đang mở giao diện giám sát...");
-                    open_browser(&format!("http://127.0.0.1:{http_port}"));
-                    std::thread::sleep(Duration::from_secs(2));
+                    // Ports busy but no registry entry we can trust: tell
+                    // the teacher instead of silently opening a possibly
+                    // old instance's UI.
+                    let msg = format!("Máy chủ QLPM-AI chưa khởi động được: {err}\n\nCó thể một bản QLPM-AI cũ vẫn đang chạy ở khay hệ thống (góc dưới phải màn hình). Thầy bấm chuột phải vào biểu tượng QLPM-AI, chọn Thoát, rồi nhấp đúp lại bản mới giúp em.");
+                    println!("[QLPM-AI] {msg}");
+                    win_ui::info_message(&msg, true);
                 } else {
                     eprintln!("[QLPM-AI Server Lỗi] {err}");
                     std::process::exit(1);
@@ -861,138 +579,4 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// Realistic `netsh advfirewall firewall show rule name=QLPM_Teacher_TCP
-    /// verbose` output (English Windows) for the rule setup_teacher_firewall
-    /// creates. Regression fixture for 26/12/2026: the same rule pointing at
-    /// an older extracted folder must NOT count as present.
-    fn netsh_tcp_rule(program: &str) -> String {
-        format!(
-            "\r\nRule Name:                            QLPM_Teacher_TCP\r\n\
-             ----------------------------------------------------------------------\r\n\
-             Enabled:                              Yes\r\n\
-             Direction:                            In\r\n\
-             Profiles:                             Domain,Private,Public\r\n\
-             Grouping:                             \r\n\
-             LocalIP:                              Any\r\n\
-             RemoteIP:                             LocalSubnet\r\n\
-             Protocol:                             TCP\r\n\
-             LocalPort:                            45450\r\n\
-             RemotePort:                           Any\r\n\
-             Edge traversal:                       No\r\n\
-             Action:                               Allow\r\n\
-             Program:                              {program}\r\n\
-             InterfaceTypes:                       Any\r\n\
-             Security:                             NotRequired\r\n\
-             Rule source:                          Local Setting\r\n\
-             Ok.\r\n"
-        )
-    }
-
-    const EXE_NOW: &str = r"C:\Users\ThayChau\Desktop\QLPM-AI-moi\QLPM_AI_Server.exe";
-
-    #[test]
-    fn firewall_rule_matches_current_exe_only() {
-        let good = netsh_tcp_rule(EXE_NOW);
-        assert!(firewall_rule_matches(&good, "QLPM_Teacher_TCP", "TCP", 45450, EXE_NOW));
-        // Case / separator / verbatim-prefix differences are the same file.
-        assert!(firewall_rule_matches(
-            &good,
-            "QLPM_Teacher_TCP",
-            "TCP",
-            45450,
-            r"\\?\c:/users/thaychau/desktop/qlpm-ai-moi/qlpm_ai_server.exe"
-        ));
-
-        // The 26/12/2026 root cause: same-named rule from the previous
-        // extracted copy. Name-only checking said "present"; the running
-        // exe in the new folder was never allowed inbound.
-        let stale = netsh_tcp_rule(r"C:\Users\ThayChau\Downloads\QLPM-AI-cu\QLPM_AI_Server.exe");
-        assert!(!firewall_rule_matches(&stale, "QLPM_Teacher_TCP", "TCP", 45450, EXE_NOW));
-
-        // Port-scoped rule (Program: Any) is not our program-scoped rule.
-        let port_only = netsh_tcp_rule("Any");
-        assert!(!firewall_rule_matches(&port_only, "QLPM_Teacher_TCP", "TCP", 45450, EXE_NOW));
-
-        // Missing rule / unrelated output.
-        assert!(!firewall_rule_matches(
-            "No rules match the specified criteria.\r\nOk.\r\n",
-            "QLPM_Teacher_TCP",
-            "TCP",
-            45450,
-            EXE_NOW
-        ));
-    }
-
-    #[test]
-    fn firewall_rule_rejects_wrong_port_profile_state_or_scope() {
-        let good = netsh_tcp_rule(EXE_NOW);
-        for (label, mutated) in [
-            ("wrong local port", good.replace("45450", "45451")),
-            ("wrong protocol", good.replace("Protocol:                             TCP", "Protocol:                             UDP")),
-            ("private/domain only", good.replace("Domain,Private,Public", "Domain,Private")),
-            ("disabled", good.replace("Enabled:                              Yes", "Enabled:                              No")),
-            ("outbound", good.replace("Direction:                            In", "Direction:                            Out")),
-            ("block action", good.replace("Action:                               Allow", "Action:                               Block")),
-            ("remote any", good.replace("RemoteIP:                             LocalSubnet", "RemoteIP:                             Any")),
-        ] {
-            assert!(
-                !firewall_rule_matches(&mutated, "QLPM_Teacher_TCP", "TCP", 45450, EXE_NOW),
-                "{label} must not count as the teacher rule"
-            );
-        }
-        // Asking for the UDP rule against TCP output must fail too.
-        assert!(!firewall_rule_matches(&good, "QLPM_Teacher_UDP", "UDP", 45451, EXE_NOW));
-    }
-
-    #[test]
-    fn firewall_rule_matches_vietnamese_netsh_and_duplicate_blocks() {
-        // Vietnamese labels/values (best-effort localization): matching is
-        // value-based, so this must pass without English labels.
-        let vi = format!(
-            "Tên quy tắc: QLPM_Teacher_TCP\r\n\
-             ----------------------------------------------------------------------\r\n\
-             Đã bật: Có\r\n\
-             Hướng: Vào\r\n\
-             Hồ sơ: Miền,Riêng tư,Công khai\r\n\
-             IP cục bộ: Bất kỳ\r\n\
-             IP từ xa: Mạng con cục bộ\r\n\
-             Giao thức: TCP\r\n\
-             Cổng cục bộ: 45450\r\n\
-             Cổng từ xa: Bất kỳ\r\n\
-             Hành động: Cho phép\r\n\
-             Chương trình: {EXE_NOW}\r\n\
-             Ok.\r\n"
-        );
-        assert!(firewall_rule_matches(&vi, "QLPM_Teacher_TCP", "TCP", 45450, EXE_NOW));
-
-        // Duplicate same-named rules: one stale + one correct = traffic is
-        // allowed by the correct one, so present.
-        let stale = netsh_tcp_rule(r"C:\Users\ThayChau\Downloads\QLPM-AI-cu\QLPM_AI_Server.exe");
-        let both = format!("{stale}\r\n{}", netsh_tcp_rule(EXE_NOW));
-        assert!(firewall_rule_matches(&both, "QLPM_Teacher_TCP", "TCP", 45450, EXE_NOW));
-
-        // Fields must match within one block, not be mixed across blocks:
-        // correct program on the wrong port + wrong program on the right
-        // port still leaves the running exe blocked.
-        let wrong_port = netsh_tcp_rule(EXE_NOW).replace("45450", "45499");
-        let mixed = format!("{wrong_port}\r\n{stale}");
-        assert!(!firewall_rule_matches(&mixed, "QLPM_Teacher_TCP", "TCP", 45450, EXE_NOW));
-    }
-
-    #[test]
-    fn windows_path_matching_tolerates_mojibake_but_not_other_folders() {
-        assert!(windows_paths_match(
-            r"C:\Users\Thầy Châu\Desktop\QLPM\QLPM_AI_Server.exe",
-            "C:\\Users\\Th\u{fffd}\u{fffd}y Ch\u{fffd}u\\Desktop\\QLPM\\QLPM_AI_Server.exe"
-        ));
-        assert!(!windows_paths_match(
-            r"C:\Users\Thầy Châu\Desktop\QLPM\QLPM_AI_Server.exe",
-            r"C:\Users\Thầy Châu\Downloads\QLPM\QLPM_AI_Server.exe"
-        ));
-        assert_eq!(
-            extract_windows_path(r"C:\Program Files\QLPM AI\QLPM_AI_Server.exe").as_deref(),
-            Some(r"C:\Program Files\QLPM AI\QLPM_AI_Server.exe")
-        );
-        assert_eq!(extract_windows_path("Any"), None);
-    }
 }

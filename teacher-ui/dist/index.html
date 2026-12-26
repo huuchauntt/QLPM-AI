@@ -41,6 +41,42 @@
       border-color: #fdb666 !important;
       transform: scale(1.015);
     }
+    /* Firewall status chip + repair button (custom classes: the offline
+       CSS bundle above only contains the Tailwind classes already in use,
+       so new colour utilities would not exist). */
+    .fw-chip {
+      border: 1px solid transparent;
+    }
+    .fw-ok {
+      background-color: #dcfce7;
+      border-color: #86efac;
+      color: #166534;
+    }
+    .fw-missing, .fw-unknown {
+      background-color: #ffedd5;
+      border-color: #fdba74;
+      color: #9a3412;
+    }
+    .fw-blocked {
+      background-color: #fee2e2;
+      border-color: #fca5a5;
+      color: #991b1b;
+    }
+    .fw-unchecked {
+      background-color: rgba(255, 255, 255, 0.2);
+      border-color: rgba(255, 255, 255, 0.45);
+      color: #ffffff;
+    }
+    #btn-firewall-repair.fw-repair-attention {
+      background-color: #fdb666;
+      color: #7c2d12;
+      box-shadow: 0 0 0 2px rgba(253, 182, 102, 0.55);
+    }
+    #btn-firewall-repair:disabled,
+    [data-action="firewall-repair"]:disabled {
+      opacity: 0.65;
+      cursor: wait;
+    }
   </style>
 </head>
 <body class="min-h-screen antialiased m-0 p-0">
@@ -63,9 +99,15 @@
             <button id="btn-room-secret" onclick="copyRoomSecret()" class="text-xs font-semibold px-2 py-0.5 rounded-full bg-[#ffffff] text-[#136c82] whitespace-nowrap cursor-pointer" title="Tên phòng và mã phòng do thầy tự chọn">
               🔑 Mã phòng
             </button>
+            <button id="btn-firewall-repair" onclick="repairFirewall()" class="text-xs font-semibold px-2 py-0.5 rounded-full bg-[#ffffff] text-[#136c82] whitespace-nowrap cursor-pointer" title="Mở cổng điều khiển trên tường lửa Windows của máy giáo viên (có thể hiện hộp thoại quyền UAC, hãy bấm Yes)">
+              🛡️ Sửa tường lửa
+            </button>
             <button id="conn-badge" onclick="probeServerConnection(true)" class="text-xs font-semibold px-2 py-0.5 rounded-full bg-[#ffd467] text-[#1e293b] whitespace-nowrap cursor-pointer" title="Bấm để kiểm tra / kết nối lại Server LAN">
               ⏳ Đang kết nối Server...
             </button>
+            <span id="firewall-badge" role="status" class="fw-chip fw-unchecked text-xs font-semibold px-2 py-0.5 rounded-full whitespace-nowrap" title="Trạng thái tường lửa / cổng điều khiển sẽ hiện sau khi kết nối Live Server">
+              🛡️ Tường lửa: Chưa kiểm tra
+            </span>
           </div>
           <div id="header-subtitle" class="text-xs text-[#ffffff]/85 truncate">QLPM-AI v1.1 · Đang dò máy chủ LAN...</div>
         </div>
@@ -493,6 +535,10 @@
     let pollPromise = null;        // in-flight pollLiveServer(), prevents overlap
     let manualPollQueued = false;  // manual scan requested while a poll was running
     let lastGridHtml = null;       // last HTML written to #pc-grid-root (skip no-op rewrites)
+    let currentFirewallState = null;   // "ok" | "missing" | "blocked" | "unknown" | null (chưa kiểm tra)
+    let currentFirewallMessage = "";
+    let firewallWarnedKey = null;      // last non-ok state+message already written to the class log
+    let firewallRepairInFlight = false;
 
     let liveMeta = {
       rows: [...DEFAULT_ROWS],
@@ -688,6 +734,9 @@
         badge.className = "text-xs font-bold px-2.5 py-0.5 rounded-full bg-[#ffd467] text-[#1e293b] whitespace-nowrap cursor-pointer";
         badge.textContent = "🟡 Chế độ Demo · Kết nối lại";
         sub.textContent = "QLPM-AI v1.1 · Nhấp đúp QLPM_AI_Server.exe trên máy giáo viên để mở giao diện giám sát";
+        // No live server: firewall state is unknown again (neutral chip,
+        // no warning log) and a later non-ok state should warn afresh.
+        updateFirewallBadge(null, "", { neutral: true });
       }
     }
 
@@ -719,6 +768,149 @@ Mã phòng là mã do thầy tự đặt khi thiết lập lần đầu. Khi cà
       addLog("info", `Phòng hiện tại: ${room} — máy học sinh chọn đúng tên phòng rồi nhập mã phòng do thầy đặt`);
     }
 
+    // === FIREWALL / CONTROL-PORT STATUS ===
+    // GET /api/info reports firewall_state ("ok" | "missing" | "blocked" |
+    // "unknown") + firewall_message; POST /api/action/firewall-repair
+    // returns the same pair after trying to (re)create the Windows
+    // Firewall rule for the control port (TCP 45450). Without that rule a
+    // student PC can discover the room yet time out connecting, and the
+    // teacher PC never shows a firewall prompt.
+    function updateFirewallBadge(state, message, options = {}) {
+      const chip = document.getElementById("firewall-badge");
+      const repairBtn = document.getElementById("btn-firewall-repair");
+      const port = (serverInfo && serverInfo.tcp_port) || 45450;
+      const normalized = String(state || "").toLowerCase();
+
+      if (options.neutral || (!normalized && options.neutral !== false && !message && !liveMode)) {
+        currentFirewallState = null;
+        currentFirewallMessage = "";
+        firewallWarnedKey = null;
+        if (chip) {
+          chip.className = "fw-chip fw-unchecked text-xs font-semibold px-2 py-0.5 rounded-full whitespace-nowrap";
+          chip.textContent = "🛡️ Tường lửa: Chưa kiểm tra";
+          chip.title = "Trạng thái tường lửa / cổng điều khiển sẽ hiện sau khi kết nối Live Server";
+        }
+        if (repairBtn) repairBtn.classList.remove("fw-repair-attention");
+        return;
+      }
+
+      const known = ["ok", "missing", "blocked", "unknown"].includes(normalized) ? normalized : "unknown";
+      const defaults = {
+        ok: `Tường lửa đã mở cổng điều khiển TCP ${port} cho máy học sinh kết nối.`,
+        missing: `Chưa có quy tắc tường lửa mở cổng điều khiển TCP ${port} — máy học sinh dò thấy phòng nhưng kết nối có thể bị hết thời gian chờ.`,
+        blocked: `Tường lửa đang chặn cổng điều khiển TCP ${port} — máy học sinh không kết nối được tới máy giáo viên.`,
+        unknown: `Chưa xác định được trạng thái tường lửa cho cổng điều khiển TCP ${port}.`
+      };
+      const labels = {
+        ok: "🛡️ Tường lửa: Đã mở cổng",
+        missing: "⚠️ Tường lửa: Chưa mở cổng",
+        blocked: "⛔ Tường lửa: Bị chặn cổng",
+        unknown: "⚠️ Tường lửa: Chưa rõ"
+      };
+      const msg = String(message || "").trim() || defaults[known];
+      currentFirewallState = known;
+      currentFirewallMessage = msg;
+
+      if (chip) {
+        chip.className = `fw-chip fw-${known} text-xs font-semibold px-2 py-0.5 rounded-full whitespace-nowrap`;
+        chip.title = msg;
+        if (known === "ok") {
+          chip.textContent = labels.ok;
+        } else {
+          const short = msg.length > 56 ? msg.slice(0, 56).trimEnd() + "…" : msg;
+          chip.textContent = `${labels[known]} — ${short}`;
+        }
+      }
+      if (repairBtn) repairBtn.classList.toggle("fw-repair-attention", known !== "ok");
+
+      if (known === "ok") {
+        firewallWarnedKey = null;
+      } else if (options.warn !== false) {
+        // Warn in the class log once per distinct problem, not on every probe.
+        const key = `${known}|${msg}`;
+        if (key !== firewallWarnedKey) {
+          firewallWarnedKey = key;
+          addLog("alert", `⚠️ Tường lửa / cổng điều khiển TCP ${port}: ${msg} Hãy bấm nút "🛡️ Sửa tường lửa" ở phía trên (bấm Yes nếu Windows hỏi quyền UAC), rồi thử lại trên máy học sinh.`);
+        }
+      }
+    }
+
+    function setFirewallRepairButtonsBusy(busy) {
+      const headerBtn = document.getElementById("btn-firewall-repair");
+      if (headerBtn) {
+        headerBtn.disabled = busy;
+        headerBtn.textContent = busy ? "⏳ Đang sửa tường lửa…" : "🛡️ Sửa tường lửa";
+      }
+      document.querySelectorAll('[data-action="firewall-repair"]').forEach(btn => {
+        btn.disabled = busy;
+        btn.textContent = busy ? "⏳ Đang sửa tường lửa…" : "🛡️ Sửa tường lửa";
+      });
+    }
+
+    async function repairFirewall() {
+      if (firewallRepairInFlight) return;
+      if (!liveMode || forceDemoPreview) {
+        const text = forceDemoPreview
+          ? "Đang xem thử giao diện Demo nên chưa sửa được tường lửa — thầy bấm huy hiệu Demo ở header để quay lại Live Server, rồi bấm lại nút \"🛡️ Sửa tường lửa\"."
+          : "Chưa kết nối Live Server nên chưa sửa được tường lửa — hãy mở QLPM_AI_Server trên máy giáo viên, chờ huy hiệu Live Server hiện lên rồi bấm lại nút \"🛡️ Sửa tường lửa\".";
+        addLog("alert", text);
+        alert(text);
+        return;
+      }
+      firewallRepairInFlight = true;
+      setFirewallRepairButtonsBusy(true);
+      addLog("info", "🛡️ Đang sửa tường lửa để mở cổng điều khiển cho máy học sinh — nếu Windows hiện hộp thoại quyền (UAC), thầy bấm Yes; việc này có thể mất tới khoảng 30 giây.");
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 65000);
+      try {
+        const res = await fetch(`${API_BASE}/api/action/firewall-repair`, {
+          method: "POST",
+          cache: "no-store",
+          headers: authHeaders(),
+          signal: ctrl.signal
+        });
+        let data = {};
+        try {
+          data = await res.json();
+        } catch (e) {
+          data = {};
+        }
+        const message = String(data.message || data.error || "").trim()
+          || (res.ok && data.ok !== false
+            ? "Đã sửa tường lửa xong."
+            : `Sửa tường lửa chưa thành công (HTTP ${res.status}).`);
+        if (data.firewall_state || data.firewall_message) {
+          if (serverInfo) {
+            if (data.firewall_state) serverInfo.firewall_state = data.firewall_state;
+            if (data.firewall_message) serverInfo.firewall_message = data.firewall_message;
+          }
+          // The result message below is the log entry for this attempt, so
+          // do not let the badge update add a second warning for it.
+          updateFirewallBadge(data.firewall_state, data.firewall_message || message, { warn: false });
+          if (currentFirewallState && currentFirewallState !== "ok") {
+            firewallWarnedKey = `${currentFirewallState}|${currentFirewallMessage}`;
+          }
+        }
+        const succeeded = res.ok && data.ok !== false;
+        addLog(succeeded ? "info" : "alert", `🛡️ ${message}`);
+        alert(message);
+        if (succeeded) {
+          // Refresh the grid right away so newly connecting students show up.
+          pollLiveServer();
+        }
+      } catch (err) {
+        const message = err && err.name === "AbortError"
+          ? "Sửa tường lửa quá lâu chưa xong (có thể hộp thoại quyền UAC đang chờ thầy bấm Yes, hoặc Windows chưa phản hồi). Thầy kiểm tra hộp thoại UAC trên màn hình, rồi bấm lại nút \"🛡️ Sửa tường lửa\" nếu cần."
+          : `Sửa tường lửa thất bại: ${err && err.message ? err.message : err}. Thầy kiểm tra QLPM_AI_Server còn đang chạy không, rồi bấm lại nút "🛡️ Sửa tường lửa".`;
+        addLog("alert", `🛡️ ${message}`);
+        alert(message);
+      } finally {
+        clearTimeout(timer);
+        firewallRepairInFlight = false;
+        setFirewallRepairButtonsBusy(false);
+      }
+    }
+
     async function probeServerConnection(manual = false) {
       if (manual && liveMode && forceDemoPreview) {
         forceDemoPreview = false;
@@ -727,6 +919,7 @@ Mã phòng là mã do thầy tự đặt khi thiết lập lần đầu. Khi cà
         updateConnectionBadge();
         await pollLiveServer();
         addLog("info", "Đã chuyển về chế độ Live Server thật");
+        if (serverInfo) updateFirewallBadge(serverInfo.firewall_state, serverInfo.firewall_message);
         return;
       }
       try {
@@ -751,6 +944,9 @@ Mã phòng là mã do thầy tự đặt khi thiết lập lần đầu. Khi cà
         if (wasOffline || manual) {
           addLog("info", `Đã kết nối ${info.name} ${info.version} (TCP ${info.tcp_port})`);
         }
+        // Refresh the firewall chip on every successful /api/info probe;
+        // a non-ok state also writes one warning to the class log.
+        updateFirewallBadge(info.firewall_state, info.firewall_message);
       } catch (err) {
         liveMode = false;
         serverInfo = null;
@@ -978,7 +1174,10 @@ Mã phòng là mã do thầy tự đặt khi thiết lập lần đầu. Khi cà
             const onlineCount = stations.filter(s => s.status !== "offline").length;
             addLog("info", onlineCount > 0
               ? `🔄 Đã quét xong: ${onlineCount} máy đang kết nối`
-              : "🔄 Đã quét xong: chưa có máy học sinh nào đang kết nối — kiểm tra máy học sinh đã cài đặt và chọn đúng tên phòng, mã phòng chưa");
+              : "🔄 Đã quét xong: chưa có máy học sinh nào đang kết nối — kiểm tra máy học sinh đã cài đặt và chọn đúng tên phòng, mã phòng chưa"
+                + (currentFirewallState && currentFirewallState !== "ok"
+                  ? "; tường lửa chưa mở cổng điều khiển, hãy bấm nút \"🛡️ Sửa tường lửa\" ở header"
+                  : ""));
           }
         } catch (err) {
           // Server may have restarted (new token): drop to offline state and
@@ -1562,11 +1761,16 @@ Mã phòng là mã do thầy tự đặt khi thiết lập lần đầu. Khi cà
       if (liveMode && !forceDemoPreview && stations.length === 0) {
         document.getElementById("grid-count").textContent = "0 máy đang kết nối";
         const roomName = (serverInfo && serverInfo.room_name) || "";
+        const firewallHint = currentFirewallState && currentFirewallState !== "ok"
+          ? `<p class="text-[#9a4a00] font-semibold max-w-xl mx-auto">⚠️ ${escapeHtml(currentFirewallMessage)} Hãy bấm nút <strong>🛡️ Sửa tường lửa</strong> ở header phía trên (bấm Yes nếu Windows hỏi quyền UAC), rồi thử lại trên máy học sinh.</p>`
+          : `<p class="text-[#475569] max-w-xl mx-auto">Nếu máy học sinh dò thấy phòng, nhập đúng mã phòng mà vẫn không hiện lên lưới (Kiểm tra kết nối báo hết thời gian chờ cổng điều khiển), hãy bấm nút <strong>🛡️ Sửa tường lửa</strong> ở header phía trên, bấm Yes khi Windows hỏi quyền (UAC), rồi thử lại trên máy học sinh.</p>`;
         const emptyHtml = `<div class="rounded-xl border-2 border-dashed border-[#a6d9e5] bg-[#f8fbfc] p-6 text-center space-y-2.5 text-xs">
           <div class="text-sm font-bold text-[#136c82]">🟢 Server QLPM-AI đã sẵn sàng — Đang chờ máy học sinh kết nối</div>
           <p class="text-[#475569] max-w-xl mx-auto">Trên máy học sinh: nhấp đúp bộ cài <code>CaiDat_QLPM_AI.exe</code>, bấm <strong>Quét phòng</strong>, chọn tên phòng${roomName ? ` <strong>${escapeHtml(roomName)}</strong>` : " của thầy"} trong danh sách, nhập <strong>mã phòng do thầy tự đặt</strong>, bấm <strong>Kiểm tra kết nối</strong> rồi bấm <strong>Cài đặt</strong> — máy sẽ tự hiện lên lưới kèm ảnh màn hình mỗi 2–3 giây.</p>
+          ${firewallHint}
           <div class="pt-1 flex justify-center gap-2">
             <button data-action="poll-live" class="px-3 py-1.5 rounded-lg bg-[#209fbd] text-[#ffffff] font-bold cursor-pointer">🔄 Quét lại ngay</button>
+            <button data-action="firewall-repair" class="px-3 py-1.5 rounded-lg bg-[#fdb666] text-[#1e293b] font-bold cursor-pointer">🛡️ Sửa tường lửa</button>
             <button data-action="demo-preview" class="px-3 py-1.5 rounded-lg bg-[#ffd467] text-[#1e293b] font-bold cursor-pointer">🧪 Xem thử 12 máy mẫu</button>
           </div>
         </div>`;
@@ -2367,6 +2571,7 @@ Mã phòng là mã do thầy tự đặt khi thiết lập lần đầu. Khi cà
           case "remove-station": ev.stopPropagation(); removeStation(uid); return;
           case "delete-row": deleteRow(Number(actionEl.dataset.rowIdx)); return;
           case "poll-live": pollLiveServer(true); return;
+          case "firewall-repair": repairFirewall(); return;
           case "demo-preview": switchToDemoPreview(); return;
           default: break;
         }

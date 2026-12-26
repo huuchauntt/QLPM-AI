@@ -72,12 +72,21 @@ fn inject_api_token(html: &str, api_token: &str) -> String {
     }
 }
 
+/// Firewall status/repair callbacks supplied by the teacher binary so the
+/// UI can show control-port health and offer one-click repair (UAC).
+#[derive(Clone)]
+pub struct FirewallHooks {
+    pub status: Arc<dyn Fn() -> (String, String) + Send + Sync>,
+    pub repair: Arc<dyn Fn() -> Result<String, String> + Send + Sync>,
+}
+
 /// Start the lightweight HTTP/1.1 bridge on `bind_addr` (supports port `0` for ephemeral test binding).
 /// Returns `(bound_port, shutdown_flag)`.
 pub fn start_http_bridge(
     bind_addr: &str,
     server: TeacherServerHandle,
     ui_html_path: PathBuf,
+    firewall_hooks: Option<FirewallHooks>,
 ) -> Result<(u16, Arc<AtomicBool>), String> {
     let listener = TcpListener::bind(bind_addr)
         .map_err(|e| format!("Không mở được cổng HTTP bridge '{bind_addr}': {e}"))?;
@@ -113,6 +122,7 @@ pub fn start_http_bridge(
                         let html_path = ui_html_path.clone();
                         let req_counter = Arc::clone(&next_req_id);
                         let token = Arc::clone(&api_token);
+                        let hooks = firewall_hooks.clone();
                         let active = Arc::clone(&active_connections);
                         let spawned = thread::Builder::new()
                             .name("qlpm-http-conn".to_string())
@@ -124,6 +134,7 @@ pub fn start_http_bridge(
                                     req_counter,
                                     token,
                                     bound_port,
+                                    hooks,
                                 );
                                 active.fetch_sub(1, Ordering::SeqCst);
                             });
@@ -155,6 +166,7 @@ fn handle_http_connection(
     next_req_id: Arc<AtomicU64>,
     api_token: Arc<String>,
     bound_port: u16,
+    firewall_hooks: Option<FirewallHooks>,
 ) {
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
@@ -291,11 +303,20 @@ fn handle_http_connection(
         }
         ("GET", "/api/info") => {
             let online_count = server.connected_stations().len();
+            let (fw_state, fw_message) = firewall_hooks.as_ref()
+                .map(|h| (h.status)())
+                .unwrap_or_else(|| ("unknown".to_string(), "Chưa kiểm chứng được tường lửa.".to_string()));
+            let exe_path = std::env::current_exe()
+                .map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
             let json = format!(
-                r#"{{"name":"QLPM-AI","version":"v1.1","room_name":"{}","tcp_port":{},"online_count":{}}}"#,
+                r#"{{"name":"QLPM-AI","version":"{}","room_name":"{}","tcp_port":{},"online_count":{},"firewall_state":"{}","firewall_message":"{}","exe_path":"{}"}}"#,
+                env!("CARGO_PKG_VERSION"),
                 json_escape(&server.room_name()),
                 server.bound_tcp_port(),
-                online_count
+                online_count,
+                json_escape(&fw_state),
+                json_escape(&fw_message),
+                json_escape(&exe_path)
             );
             let _ = write_http_response(
                 &mut stream,
@@ -402,6 +423,24 @@ fn handle_http_connection(
                     );
                 }
             }
+        }
+        ("POST", "/api/action/firewall-repair") => {
+            // May wait on a UAC prompt; runs on this connection thread.
+            let (ok, message) = match firewall_hooks.as_ref() {
+                Some(h) => match (h.repair)() {
+                    Ok(m) => (true, m),
+                    Err(e) => (false, e),
+                },
+                None => (false, "Bản chương trình này chưa hỗ trợ sửa tường lửa từ giao diện.".to_string()),
+            };
+            let (fw_state, fw_message) = firewall_hooks.as_ref()
+                .map(|h| (h.status)())
+                .unwrap_or_else(|| ("unknown".to_string(), String::new()));
+            let json = format!(
+                r#"{{"ok":{},"message":"{}","firewall_state":"{}","firewall_message":"{}"}}"#,
+                ok, json_escape(&message), json_escape(&fw_state), json_escape(&fw_message)
+            );
+            let _ = write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", json.as_bytes());
         }
         ("POST", "/api/action/close-all") => {
             let req_id = next_req_id.fetch_add(1, Ordering::SeqCst);
@@ -1225,7 +1264,7 @@ mod tests {
         }
 
         let (http_port, http_shutdown) =
-            start_http_bridge("127.0.0.1:0", server.clone(), html_path).unwrap();
+            start_http_bridge("127.0.0.1:0", server.clone(), html_path, None).unwrap();
 
         // GET / embeds the per-run token and carries CSP, no CORS.
         let index_resp = String::from_utf8_lossy(&http_request(
