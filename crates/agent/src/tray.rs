@@ -68,7 +68,7 @@ mod win {
     struct Point { x: i32, y: i32 }
     #[repr(C)]
     #[derive(Default)]
-    struct Msg { hwnd: Hwnd, message: u32, w_param: usize, l_param: isize, time: u32, pt: Point }
+    struct Msg { hwnd: Hwnd, message: u32, w_param: usize, l_param: isize, time: u32, pt: Point, l_private: u32 }
     #[repr(C)]
     struct WndClassExW {
         cb_size: u32, style: u32,

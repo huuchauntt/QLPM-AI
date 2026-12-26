@@ -108,7 +108,10 @@ fn acquire_watchdog_mutex() -> Option<*mut core::ffi::c_void> {
     unsafe {
         let handle = CreateMutexW(core::ptr::null_mut(), 0, name.as_ptr());
         if handle.is_null() {
-            return None;
+            // Access-denied opening a mutex created at higher integrity
+            // is not proof of a duplicate in this session; do not kill
+            // the agent (and its tray icon) over it.
+            return Some(core::ptr::null_mut());
         }
         if GetLastError() == 183 {
             CloseHandle(handle);

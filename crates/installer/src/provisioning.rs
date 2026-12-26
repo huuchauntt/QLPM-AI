@@ -274,12 +274,12 @@ pub fn scheduled_task_xml(exe_path: &Path, config_path: &Path) -> String {
     <Enabled>true</Enabled>
     <Hidden>false</Hidden>
     <RunOnlyIfIdle>false</RunOnlyIfIdle>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>7</Priority>
     <RestartOnFailure>
       <Interval>PT1M</Interval>
       <Count>3</Count>
     </RestartOnFailure>
-    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
-    <Priority>7</Priority>
   </Settings>
   <Actions Context="Author">
     <Exec>
@@ -730,7 +730,7 @@ fn run_command(cmd: &OsCommand) -> Result<(), String> {
             if detail.is_empty() {
                 String::new()
             } else {
-                format!(": {}", detail.lines().next().unwrap_or_default())
+                format!(": {}", detail.lines().collect::<Vec<_>>().join(" | "))
             }
         ))
     }
