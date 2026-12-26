@@ -393,9 +393,14 @@ mod win {
             message(hwnd, &text, if text.starts_with("Cài đặt thành công") { MB_ICONINFORMATION } else { MB_ICONERROR });
         } else {
             set_busy(hwnd, false);
-            let err = "Cài đặt chưa thành công. Thầy kiểm tra lại tên phòng, mã phòng rồi bấm Cài đặt lại. Nếu vẫn lỗi, chụp màn hình này gửi hỗ trợ.";
-            set_status(hwnd, err);
-            message(hwnd, err, MB_ICONERROR);
+            let err = format!(
+                "Cài đặt chưa thành công.\r\n\r\nKết quả kiểm tra kết nối trước khi cài:\r\n{}\r\n\r\nNguyên nhân cụ thể trong nhật ký cài đặt:\r\n{}\r\n\r\nCách sửa: chạy bộ cài bằng quyền quản trị (chuột phải CaiDat_QLPM_AI.exe, Run as administrator, bấm Yes), bảo đảm MayTram.exe nằm cùng thư mục bộ cài, rồi bấm Cài đặt lại. Nhật ký đầy đủ: {}\r\nThầy chụp màn hình này gửi hỗ trợ nếu vẫn lỗi.",
+                pre_check.lines.join("\r\n"),
+                provisioning::provisioning_log_tail(&dir, 8),
+                dir.join(provisioning::LOG_FILE_NAME).display()
+            );
+            set_status(hwnd, &err);
+            message(hwnd, &err, MB_ICONERROR);
         }
     }
 

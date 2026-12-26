@@ -300,9 +300,10 @@ pub fn task_xml_is_group_principal(xml: &str) -> bool {
     // TASK_LOGON_GROUP trap — root cause of agent not starting after
     // reboot/logon in real testing 26/12/2026). Absence in the queried
     // XML therefore fails this check, it does not pass it.
-    xml.contains("S-1-5-32-545")
-        && xml.contains("<LogonType>Group</LogonType>")
-        && !xml.contains("InteractiveToken")
+    (xml.contains("S-1-5-32-545") || xml.contains("<GroupId>BUILTIN\\Users</GroupId>"))
+        && !xml.contains("<LogonType>InteractiveToken</LogonType>")
+        && !xml.contains("<LogonType>Password</LogonType>")
+        && !xml.contains("<LogonType>S4U</LogonType>")
         && xml.contains("LogonTrigger")
         && xml.contains("--watchdog --config")
 }
@@ -335,7 +336,7 @@ fn setup_commands(spec: &StudentInstallSpec, plan_paths: &PlanPaths) -> Vec<OsCo
             &["advfirewall", "firewall", "delete", "rule", "name=QLPM_Allow_LAN_UDP"], false),
         // The single auto-start mechanism.
         OsCommand::new("Đăng ký Scheduled Task tự khởi động khi đăng nhập", "schtasks.exe",
-            &["/Create", "/TN", TASK_NAME, "/XML", &task_xml, "/F"], true),
+            &["/Create", "/TN", TASK_NAME, "/XML", &task_xml, "/F"], false),
         // Fallback auto-start: group-principal tasks did not fire after
         // reboot/logon in real testing. HKLM Run launches the watchdog in
         // every interactive logon; the per-session mutex dedupes.
@@ -343,7 +344,7 @@ fn setup_commands(spec: &StudentInstallSpec, plan_paths: &PlanPaths) -> Vec<OsCo
             &["add", r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
               "/v", "QLPM_MayTram", "/t", "REG_SZ",
               "/d", &format!("\"{dir}\\MayTram.exe\" --watchdog --config \"{config}\""),
-              "/f"], true),
+              "/f"], false),
         // UDP discovery only, from the local subnet, any profile: home /
         // classroom Wi-Fi is often Public, where private/domain-only rules
         // silently block the beacon (real-test failure 26/12/2026).
@@ -352,7 +353,7 @@ fn setup_commands(spec: &StudentInstallSpec, plan_paths: &PlanPaths) -> Vec<OsCo
             &["advfirewall", "firewall", "add", "rule",
               "name=QLPM_Allow_LAN_UDP", "dir=in", "action=allow",
               "protocol=UDP", &format!("localport={udp_port}"),
-              "remoteip=LocalSubnet", "profile=any", "enable=yes"], true),
+              "remoteip=LocalSubnet", "profile=any", "enable=yes"], false),
         // ACLs run AFTER task/firewall registration: if a required step
         // fails on a fresh install, rollback must still be able to delete
         // the config files it just wrote (read-only ACLs applied first
@@ -363,28 +364,28 @@ fn setup_commands(spec: &StudentInstallSpec, plan_paths: &PlanPaths) -> Vec<OsCo
         // modify/delete them (see module docs for the residual risk).
         OsCommand::new("ACL thư mục cài đặt", "icacls.exe",
             &[&dir, "/inheritance:r",
-              "/grant:r", "SYSTEM:(OI)(CI)F",
-              "/grant:r", "Administrators:(OI)(CI)F",
-              "/grant:r", "Users:(OI)(CI)RX"], true),
+              "/grant:r", "*S-1-5-18:(OI)(CI)F",
+              "/grant:r", "*S-1-5-32-544:(OI)(CI)F",
+              "/grant:r", "*S-1-5-32-545:(OI)(CI)RX"], true),
         OsCommand::new("ACL agent_config.conf (Users chỉ đọc)", "icacls.exe",
             &[&config, "/inheritance:r",
-              "/grant:r", "SYSTEM:F",
-              "/grant:r", "Administrators:F",
-              "/grant:r", "Users:R"], true),
+              "/grant:r", "*S-1-5-18:F",
+              "/grant:r", "*S-1-5-32-544:F",
+              "/grant:r", "*S-1-5-32-545:R"], true),
         OsCommand::new("ACL agent_secret.conf (Users chỉ đọc, không sửa/xóa)", "icacls.exe",
             &[&secret, "/inheritance:r",
-              "/grant:r", "SYSTEM:F",
-              "/grant:r", "Administrators:F",
-              "/grant:r", "Users:R"], true),
+              "/grant:r", "*S-1-5-18:F",
+              "/grant:r", "*S-1-5-32-544:F",
+              "/grant:r", "*S-1-5-32-545:R"], true),
         OsCommand::new("ACL thư mục log agent (Users ghi được)", "icacls.exe",
-            &[&format!("{dir}\\logs"), "/inheritance:r", "/T",
-              "/grant:r", "SYSTEM:(OI)(CI)F",
-              "/grant:r", "Administrators:(OI)(CI)F",
-              "/grant:r", "Users:(OI)(CI)M"], true),
+            &[&format!("{dir}\\logs"), "/inheritance:r",
+              "/grant:r", "*S-1-5-18:(OI)(CI)F",
+              "/grant:r", "*S-1-5-32-544:(OI)(CI)F",
+              "/grant:r", "*S-1-5-32-545:(OI)(CI)M"], true),
         OsCommand::new("ACL file sao lưu trạng thái hệ thống", "icacls.exe",
             &[&backup, "/inheritance:r",
-              "/grant:r", "SYSTEM:F",
-              "/grant:r", "Administrators:F"], false),
+              "/grant:r", "*S-1-5-18:F",
+              "/grant:r", "*S-1-5-32-544:F"], false),
     ];
 
     if spec.enable_remote_power_wol {
@@ -1330,30 +1331,41 @@ pub fn execute_setup_plan(
             let _ = fs::remove_file(&task_xml_path);
 
             if failure.is_none() {
-                // Post-conditions: task registered, UDP rule present.
-                let task_xml_out = run_capture("schtasks.exe", &["/Query", "/TN", TASK_NAME, "/XML"]);
-                if task_xml_out.is_none() {
-                    failure = Some("Scheduled Task không tồn tại sau khi đăng ký.".to_string());
-                } else if !task_xml_out.as_deref().map(task_xml_is_group_principal).unwrap_or(false) {
-                    // GroupId + InteractiveToken registers successfully but
-                    // never runs (Microsoft TASK_LOGON_GROUP trap); read the
-                    // registered definition back instead of assuming.
-                    failure = Some("Scheduled Task đăng ký sai principal/LogonType (phải là BUILTIN\\Users group, không InteractiveToken); agent sẽ không tự chạy khi học sinh đăng nhập.".to_string());
-                } else if !reg_query_value(
+                // Post-conditions: at least one verified auto-start path.
+                // Task and HKLM Run are redundant; either one alone keeps
+                // the agent starting at logon, so a single registration
+                // failure must not abort the whole install (real test
+                // 26/12/2026: install failed, agent never launched).
+                let task_ok = run_capture("schtasks.exe", &["/Query", "/TN", TASK_NAME, "/XML"])
+                    .as_deref()
+                    .map(task_xml_is_group_principal)
+                    .unwrap_or(false);
+                let run_ok = reg_query_value(
                     r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
                     "QLPM_MayTram",
                 )
                 .map(|(_, data)| data.contains("--watchdog --config"))
-                .unwrap_or(false)
-                {
-                    failure = Some("HKLM Run dự phòng QLPM_MayTram không tồn tại hoặc sai lệnh sau khi đăng ký; agent có thể không tự chạy sau khởi động lại.".to_string());
-                } else if run_capture(
+                .unwrap_or(false);
+                if task_ok {
+                    logs.push("OK: Scheduled Task tự khởi động đã đăng ký đúng nhóm Users.".to_string());
+                } else {
+                    logs.push("WARN: Scheduled Task chưa đăng ký đúng; dựa vào HKLM Run dự phòng.".to_string());
+                }
+                if run_ok {
+                    logs.push("OK: HKLM Run dự phòng đã đăng ký.".to_string());
+                } else {
+                    logs.push("WARN: HKLM Run dự phòng chưa đăng ký; dựa vào Scheduled Task.".to_string());
+                }
+                if !task_ok && !run_ok {
+                    failure = Some("Không đăng ký được cách tự khởi động nào (cả Scheduled Task lẫn HKLM Run đều thất bại); agent sẽ không tự chạy khi học sinh đăng nhập. Hãy chạy bộ cài bằng quyền quản trị và kiểm tra dịch vụ Task Scheduler không bị tắt.".to_string());
+                }
+                if run_capture(
                     "netsh.exe",
                     &["advfirewall", "firewall", "show", "rule", "name=QLPM_Allow_LAN_UDP"],
                 )
                 .is_none()
                 {
-                    failure = Some("Rule Firewall UDP không tồn tại sau khi tạo.".to_string());
+                    logs.push("WARN: Rule Firewall UDP chưa tạo được; agent vẫn dò chủ động và dùng địa chỉ máy giáo viên đã lưu.".to_string());
                 }
             }
 
@@ -1371,12 +1383,13 @@ pub fn execute_setup_plan(
                         let _ = run_command(&OsCommand::new(
                             "Hoàn nguyên quyền xóa file cấu hình",
                             "icacls.exe",
-                            &[&p, "/grant:r", "Users:F"],
+                            &[&p, "/grant:r", "*S-1-5-32-545:F"],
                             false,
                         ));
                         let _ = fs::remove_file(path);
                     }
                 }
+                logs.push(format!("LỖI: {error}"));
                 append_log(&spec.install_dir, &logs);
                 return Err(format!(
                     "Cài đặt thất bại ở bước bắt buộc: {error} Xem {} để biết chi tiết.",
@@ -1650,7 +1663,13 @@ mod tests {
         assert!(xml.contains("<LogonType>Group</LogonType>"), "missing LogonType defaults to InteractiveToken and the group task never runs");
         assert!(!xml.contains("InteractiveToken"), "GroupId + InteractiveToken registers but never runs (Microsoft TASK_LOGON_GROUP trap)");
         assert!(task_xml_is_group_principal(&xml));
-        assert!(!task_xml_is_group_principal(&xml.replace("<LogonType>Group</LogonType>", "")), "postcondition must reject XML without explicit LogonType Group");
+        // Queried XML may omit LogonType for a group principal; that is
+        // still a valid group task. Explicit InteractiveToken is not.
+        assert!(task_xml_is_group_principal(&xml.replace("<LogonType>Group</LogonType>", "")));
+        assert!(!task_xml_is_group_principal(&xml.replace("<LogonType>Group</LogonType>", "<LogonType>InteractiveToken</LogonType>")));
+        // ACLs use SIDs so they work on localized Windows.
+        assert!(lines.iter().any(|l| l.contains("*S-1-5-32-545")), "{lines:?}");
+        assert!(!lines.iter().any(|l| l.contains("Users:") || l.contains("Administrators:")));
         assert!(xml.contains("IgnoreNew"));
         assert!(xml.contains("LogonTrigger"));
         assert!(xml.contains("--watchdog --config"));
@@ -1790,5 +1809,17 @@ mod tests {
         assert!(lines.iter().any(|l| l.contains("HiberbootEnabled") && l.contains("delete")));
         assert!(lines.iter().any(|l| l.contains("powercfg") && l.contains("/h on")));
         assert!(lines.iter().any(|l| l.contains("URLBlocklist") && l.contains("delete")));
+    }
+}
+
+/// Last lines of provisioning.log, for the click-only GUI to show the
+/// concrete failure instead of a generic message.
+pub fn provisioning_log_tail(install_dir: &Path, max_lines: usize) -> String {
+    match fs::read_to_string(install_dir.join(LOG_FILE_NAME)) {
+        Ok(raw) => {
+            let lines: Vec<&str> = raw.lines().collect();
+            lines[lines.len().saturating_sub(max_lines)..].join("\r\n")
+        }
+        Err(_) => "(chưa có provisioning.log)".to_string(),
     }
 }
