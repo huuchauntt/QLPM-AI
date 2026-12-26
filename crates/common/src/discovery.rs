@@ -355,6 +355,18 @@ mod tests {
     }
 
     #[test]
+    fn room_key_derivation_ignores_room_name_case_and_outer_space() {
+        // Teacher set the room up as "PHONG1"; the student installer picks
+        // the announced name verbatim (or the teacher retypes it). Name
+        // case / outer whitespace must not change the derived key, or
+        // discovery would report a wrong room code for the right code.
+        assert_eq!(
+            derive_room_key("PHONG1", "phongtin1-2026"),
+            derive_room_key("  phong1 ", "phongtin1-2026")
+        );
+    }
+
+    #[test]
     fn active_probe_discovery_and_wrong_code_detection() {
         // Fake teacher: answer probes with a signed beacon, unicast.
         let teacher = UdpSocket::bind(("127.0.0.1", 0)).unwrap();

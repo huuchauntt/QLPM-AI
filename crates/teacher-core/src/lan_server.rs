@@ -382,10 +382,34 @@ fn record_connection_event(shared: &ServerShared, peer_addr: &str, machine_id: &
     guard.push_back(ConnectionEvent {
         id,
         peer_addr: peer_addr.to_string(),
-        machine_id: machine_id.to_string(),
+        // Untrusted until the proof checks out: strip control characters
+        // and cap the length before it reaches the teacher UI log.
+        machine_id: clean_display_text(machine_id, 64),
         accepted,
         reason: reason.to_string(),
     });
+}
+
+/// Classify a failed pre-Hello handshake read into a teacher-readable
+/// reason that distinguishes a handshake timeout (TCP connected but no
+/// Hello arrived) from the peer simply going away or sending garbage.
+/// Pure string mapping so it is unit-testable without waiting out the
+/// real 10 s handshake deadline.
+fn handshake_failure_reason(err: &str) -> String {
+    if err.contains("Quá hạn") {
+        format!(
+            "Quá hạn chờ bắt tay (handshake timeout {} giây): máy học sinh đã kết nối TCP nhưng không gửi Hello xác thực.",
+            HANDSHAKE_TIMEOUT.as_secs()
+        )
+    } else if err.contains("Kết nối đã đóng") {
+        "Máy học sinh đóng kết nối trước khi gửi Hello xác thực.".to_string()
+    } else if err.contains("khung quá lớn") {
+        "Máy học sinh gửi khung dữ liệu quá lớn/không hợp lệ trong lúc bắt tay.".to_string()
+    } else if err.contains("Server đang tắt") {
+        "Máy giáo viên đang tắt trong lúc bắt tay.".to_string()
+    } else {
+        format!("Lỗi đọc dữ liệu bắt tay từ máy học sinh: {err}")
+    }
 }
 
 fn write_teacher_packet(
@@ -490,6 +514,13 @@ fn run_accept_loop(listener: TcpListener, shared: Arc<ServerShared>) {
                     shared.active_connections.fetch_sub(1, Ordering::SeqCst);
                     eprintln!(
                         "[QLPM-AI] Từ chối kết nối từ {peer}: vượt quá {MAX_CONNECTIONS} kết nối đồng thời"
+                    );
+                    record_connection_event(
+                        &shared,
+                        &peer.to_string(),
+                        "",
+                        false,
+                        &format!("Vượt quá {MAX_CONNECTIONS} kết nối đồng thời; máy giáo viên từ chối kết nối mới."),
                     );
                     let _ = stream.shutdown(Shutdown::Both);
                     continue;
@@ -600,13 +631,22 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
         server_nonce: server_nonce.clone(),
     };
     if challenge.write_to(&mut writer_stream).is_err() || writer_stream.flush().is_err() {
+        eprintln!("[QLPM-AI] Từ chối kết nối từ {peer_addr}: không gửi được Challenge xác thực");
+        record_connection_event(&shared, &peer_addr, "", false,
+            "Không gửi được thử thách xác thực (Challenge) tới máy học sinh.");
         return;
     }
 
     let mut reader = FrameReader::new(stream);
     let hello_frame = match reader.next_frame(Instant::now() + HANDSHAKE_TIMEOUT, &shared) {
         Ok(frame) => frame,
-        Err(_) => {
+        Err(err) => {
+            // Distinguish handshake timeout from a peer that vanished:
+            // both used to disappear silently, leaving an empty grid with
+            // no diagnosable trace on the teacher side.
+            let reason = handshake_failure_reason(&err);
+            eprintln!("[QLPM-AI] Từ chối kết nối từ {peer_addr}: {reason}");
+            record_connection_event(&shared, &peer_addr, "", false, &reason);
             let _ = writer_stream.shutdown(Shutdown::Both);
             return;
         }
@@ -629,6 +669,11 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                 proof,
             ),
             _ => {
+                eprintln!(
+                    "[QLPM-AI] Từ chối kết nối từ {peer_addr}: gói đầu tiên không phải Hello hợp lệ"
+                );
+                record_connection_event(&shared, &peer_addr, "", false,
+                    "Gói đầu tiên máy học sinh gửi không phải Hello hợp lệ (sai phiên bản hoặc dữ liệu hỏng).");
                 let _ = writer_stream.shutdown(Shutdown::Both);
                 return;
             }
@@ -751,8 +796,15 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
         if guard.get(&machine_id).map(|st| st.conn_id) == Some(conn_id) {
             guard.remove(&machine_id);
         }
+        drop(guard);
+        eprintln!(
+            "[QLPM-AI] Từ chối kết nối '{machine_id}' từ {peer_addr}: không gửi được Welcome xác thực"
+        );
+        record_connection_event(&shared, &peer_addr, &machine_id, false,
+            "Xác thực đúng nhưng không gửi được Welcome tới máy học sinh (kết nối đã đứt).");
         return;
     }
+    println!("[QLPM-AI] Máy học sinh '{machine_id}' ({peer_addr}) đã kết nối và xác thực thành công.");
     record_connection_event(&shared, &peer_addr, &machine_id, true, "Kết nối và xác thực thành công.");
     // Only now may commands be dispatched to this station (Welcome is first).
     {
@@ -806,21 +858,35 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
     // --- Encrypted session loop; heartbeat deadline 30s (C12-server) ---
     let mut read_session = session;
     let mut last_heartbeat = Instant::now();
+    let mut disconnect_reason = "máy giáo viên đang tắt".to_string();
     while !shared.shutdown.load(Ordering::SeqCst) {
         let frame = match reader.next_frame(last_heartbeat + HEARTBEAT_DEADLINE, &shared) {
             Ok(frame) => frame,
-            Err(_) => break,
+            Err(err) => {
+                disconnect_reason = if err.contains("Quá hạn") {
+                    format!(
+                        "quá hạn heartbeat {} giây, máy học sinh không còn phản hồi",
+                        HEARTBEAT_DEADLINE.as_secs()
+                    )
+                } else {
+                    err
+                };
+                break;
+            }
         };
         let plaintext = match read_session.open(&frame) {
             Ok(pt) => pt,
             Err(err) => {
-                eprintln!("[QLPM-AI] Ngắt kết nối '{machine_id}' ({peer_addr}): {err}");
+                disconnect_reason = format!("giải mã phiên thất bại: {err}");
                 break;
             }
         };
         let packet = match AgentPacket::decode(&plaintext) {
             Ok(pkt) => pkt,
-            Err(_) => break,
+            Err(err) => {
+                disconnect_reason = format!("gói tin phiên không hợp lệ: {err}");
+                break;
+            }
         };
 
         match packet {
@@ -1005,6 +1071,7 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
             }
         }
     }
+    eprintln!("[QLPM-AI] Máy học sinh '{machine_id}' ({peer_addr}) đã ngắt kết nối: {disconnect_reason}.");
     if let Ok(guard) = writer.lock() {
         let _ = guard.stream.shutdown(Shutdown::Both);
     };
@@ -1207,6 +1274,19 @@ mod tests {
     }
 
     #[test]
+    fn handshake_failure_reasons_distinguish_timeout_closed_and_garbage() {
+        let timeout = handshake_failure_reason("Quá hạn chờ khung dữ liệu/heartbeat");
+        assert!(timeout.contains("handshake timeout"), "{timeout}");
+        assert!(timeout.contains("10 giây"), "{timeout}");
+        let closed = handshake_failure_reason("Kết nối đã đóng");
+        assert!(closed.contains("trước khi gửi Hello"), "{closed}");
+        assert_ne!(timeout, closed);
+        assert!(handshake_failure_reason("Từ chối khung quá lớn: 99999999 bytes")
+            .contains("quá lớn"));
+        assert!(handshake_failure_reason("Lỗi đọc TCP: reset").contains("reset"));
+    }
+
+    #[test]
     fn start_rejects_weak_or_default_secret() {
         let dir = temp_data_dir("weaksecret");
         assert!(TeacherServer::start("127.0.0.1", 0, 0, "phongmay".into(), dir.clone()).is_err());
@@ -1310,6 +1390,50 @@ mod tests {
         }
         assert_eq!(server.connected_stations().len(), 1);
         assert_eq!(server.connected_stations()[0].student_name, "Trần Thị B");
+
+        // 4b. Every attempt above is in connection_events with a distinct,
+        // teacher-readable reason (wrong room code vs invalid machine_id
+        // vs duplicate vs accepted) instead of a silently empty grid.
+        let events = server.connection_events();
+        let reasons: Vec<(&str, bool, &str)> = events
+            .iter()
+            .map(|e| (e.machine_id.as_str(), e.accepted, e.reason.as_str()))
+            .collect();
+        assert!(
+            reasons.iter().any(|(id, ok, r)| *id == "MAY01" && !ok && r.contains("Sai mã phòng")),
+            "wrong-proof event missing: {reasons:?}"
+        );
+        assert!(
+            reasons.iter().any(|(_, ok, r)| !ok && r.contains("không hợp lệ")),
+            "invalid machine_id event missing: {reasons:?}"
+        );
+        assert!(
+            reasons.iter().any(|(id, ok, r)| *id == "MAY02" && *ok && r.contains("thành công")),
+            "accepted event missing: {reasons:?}"
+        );
+        assert!(
+            reasons.iter().any(|(id, ok, r)| *id == "MAY02" && !ok && r.contains("Trùng mã máy")),
+            "duplicate event missing: {reasons:?}"
+        );
+
+        // 4c. A peer that connects TCP then vanishes before Hello is also
+        // recorded (previously a silent return).
+        {
+            let mut ghost = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            ghost.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            // Read the Challenge so the server is parked waiting for Hello,
+            // then vanish: deterministic closed-before-Hello path.
+            let _ = TeacherPacket::read_from(&mut ghost).unwrap();
+            drop(ghost);
+        }
+        assert!(
+            wait_until(2000, || server
+                .connection_events()
+                .iter()
+                .any(|e| !e.accepted && e.reason.contains("trước khi gửi Hello"))),
+            "closed-before-Hello event missing: {:?}",
+            server.connection_events()
+        );
 
         // 5. Commands arrive encrypted and decrypt with the agent session.
         let cmd = TeacherPacket::SetScreenLock {

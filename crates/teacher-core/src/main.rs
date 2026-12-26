@@ -363,7 +363,167 @@ fn open_browser(url: &str) {
 // On first serve the server checks for its rules and, if missing, asks
 // once through UAC (click-only) to create program-scoped rules limited to
 // the local subnet on any profile.
+//
+// The rules stay program-scoped (least privilege: only this exe, only from
+// LocalSubnet, only the two QLPM ports) instead of port-scoped rules that
+// any process binding 45450/45451 could inherit. The price of program
+// scope is that the rule names a concrete exe path: extracting a new build
+// into a new folder leaves the old rule pointing at the old folder, where
+// it no longer applies to the running exe (evening of 26/12/2026: room
+// PHONG1 Live, student scan saw the room announcement, install reported
+// success, grid stayed Online 0/0 — outbound UDP announcement reached the
+// student while inbound TCP 45450 was silently blocked). Checking only
+// that a rule with the right *name* exists therefore reports "firewall
+// OK" forever. The check below parses `netsh ... show rule ... verbose`
+// and requires the rule to match the *current* exe path, protocol, local
+// port, inbound/allow/enabled, any-profile (incl. Public) and
+// LocalSubnet; any mismatch re-creates the rules through one UAC prompt.
 // ---------------------------------------------------------------------------
+
+/// Normalize a Windows path for comparison: strip quotes and the `\\?\`
+/// verbatim prefix, unify separators, collapse repeats (keeping a UNC
+/// leading `\\`), drop a trailing separator and lowercase.
+#[cfg(any(windows, test))]
+fn normalize_windows_path(raw: &str) -> String {
+    let mut s = raw.trim().trim_matches('"').trim().replace('/', "\\");
+    if let Some(rest) = s.strip_prefix("\\\\?\\UNC\\") {
+        s = format!("\\\\{rest}");
+    } else if let Some(rest) = s.strip_prefix("\\\\?\\") {
+        s = rest.to_string();
+    }
+    let unc = s.starts_with("\\\\");
+    let mut out = String::with_capacity(s.len());
+    let mut prev_sep = false;
+    for ch in s.chars() {
+        if ch == '\\' {
+            if prev_sep {
+                continue;
+            }
+            prev_sep = true;
+        } else {
+            prev_sep = false;
+        }
+        out.push(ch);
+    }
+    if unc {
+        out = format!("\\{out}");
+    }
+    while out.len() > 3 && out.ends_with('\\') {
+        out.pop();
+    }
+    out.to_lowercase()
+}
+
+/// ASCII skeleton of a normalized path: every run of non-ASCII characters
+/// collapses to one `#`. netsh output captured through a legacy console
+/// code page can mangle a Vietnamese user-folder name; the skeleton lets
+/// the path still match when every ASCII character (drive, folders, exe
+/// name) is identical, while a genuinely different folder still differs.
+#[cfg(any(windows, test))]
+fn path_ascii_skeleton(normalized: &str) -> String {
+    let mut out = String::with_capacity(normalized.len());
+    let mut prev_hash = false;
+    for ch in normalized.chars() {
+        if ch.is_ascii() {
+            out.push(ch);
+            prev_hash = false;
+        } else if !prev_hash {
+            out.push('#');
+            prev_hash = true;
+        }
+    }
+    out
+}
+
+#[cfg(any(windows, test))]
+fn windows_paths_match(a: &str, b: &str) -> bool {
+    let (na, nb) = (normalize_windows_path(a), normalize_windows_path(b));
+    na == nb || path_ascii_skeleton(&na) == path_ascii_skeleton(&nb)
+}
+
+/// Extract a Windows path (`C:\...` or `\\server\...`) from a netsh field
+/// value, if one is present. Port-scoped rules report `Program: Any`,
+/// which yields `None` and therefore never matches the current exe.
+#[cfg(any(windows, test))]
+fn extract_windows_path(value: &str) -> Option<String> {
+    let value = value.trim().trim_matches('"').trim();
+    if let Some(idx) = value.find("\\\\") {
+        return Some(value[idx..].trim().trim_matches('"').to_string());
+    }
+    let bytes = value.as_bytes();
+    for i in 0..bytes.len().saturating_sub(2) {
+        if bytes[i].is_ascii_alphabetic() && bytes[i + 1] == b':' && bytes[i + 2] == b'\\' {
+            return Some(value[i..].trim().trim_matches('"').to_string());
+        }
+    }
+    None
+}
+
+/// Split `netsh advfirewall firewall show rule name=X verbose` output into
+/// one list of field values per rule block (duplicate names print several
+/// blocks). Labels are localized on Vietnamese Windows and may arrive
+/// mojibake through the console code page, so matching below is done on
+/// *values* (paths, ports, protocol names, Yes/In/Allow and their
+/// Vietnamese equivalents), never on label text alone.
+#[cfg(any(windows, test))]
+fn netsh_rule_value_blocks(output: &str, rule_name: &str) -> Vec<Vec<String>> {
+    let mut blocks: Vec<Vec<String>> = Vec::new();
+    let mut current: Vec<String> = Vec::new();
+    for line in output.lines() {
+        let Some((label, value)) = line.split_once(':') else {
+            continue; // separator dashes, blank lines, trailing "Ok."
+        };
+        let label = label.trim().to_lowercase();
+        let value = value.trim().to_string();
+        let starts_block = value == rule_name
+            && (label == "rule name" || label == "tên quy tắc" || !current.is_empty());
+        if starts_block && !current.is_empty() {
+            blocks.push(std::mem::take(&mut current));
+        }
+        current.push(value);
+    }
+    if !current.is_empty() {
+        blocks.push(current);
+    }
+    blocks
+}
+
+/// True only when some rule block in the netsh output is exactly the rule
+/// this exe needs: same name, enabled, inbound, allow, right protocol and
+/// local port, applies on the Public profile too (`profile=any`), remote
+/// addresses limited to LocalSubnet, and program path equal to the
+/// currently running exe. A stale rule left by an older extracted copy
+/// (same name, old folder) returns false so it gets re-created via UAC.
+#[cfg(any(windows, test))]
+fn firewall_rule_matches(
+    output: &str,
+    rule_name: &str,
+    protocol: &str,
+    port: u16,
+    exe_path: &str,
+) -> bool {
+    let port = port.to_string();
+    netsh_rule_value_blocks(output, rule_name).iter().any(|values| {
+        let lower: Vec<String> = values.iter().map(|v| v.to_lowercase()).collect();
+        let has = |wanted: &[&str]| lower.iter().any(|v| wanted.contains(&v.as_str()));
+        values.iter().any(|v| v == rule_name)
+            && has(&["yes", "có", "true"]) // Enabled
+            && has(&["in", "vào"]) // Direction
+            && has(&["allow", "cho phép"]) // Action
+            && lower.iter().any(|v| v.eq_ignore_ascii_case(protocol))
+            && values.iter().any(|v| v == &port) // LocalPort
+            && lower
+                .iter()
+                .any(|v| v.contains("public") || v.contains("công khai")) // Profiles
+            && lower.iter().any(|v| {
+                v == "localsubnet" || v == "local subnet" || v.contains("mạng con cục bộ")
+            }) // RemoteIP
+            && values
+                .iter()
+                .filter_map(|v| extract_windows_path(v))
+                .any(|p| windows_paths_match(&p, exe_path)) // Program
+    })
+}
 
 #[cfg(windows)]
 fn is_elevated() -> bool {
@@ -395,12 +555,56 @@ fn netsh(args: &[&str]) -> bool {
         .status().map(|st| st.success()).unwrap_or(false)
 }
 
+/// `netsh ... show rule name=X verbose` output (verbose is required to see
+/// the Program path). Runs under code page 65001 so a Vietnamese exe path
+/// survives capture; falls back to plain netsh if cmd.exe is unavailable.
+/// The rule name is a fixed constant, never user input.
 #[cfg(windows)]
-fn teacher_firewall_rules_present() -> bool {
-    ["QLPM_Teacher_TCP", "QLPM_Teacher_UDP"].iter().all(|name| {
-        std::process::Command::new("netsh.exe")
-            .args(["advfirewall", "firewall", "show", "rule", &format!("name={name}")])
-            .output().map(|o| o.status.success()).unwrap_or(false)
+fn netsh_show_rule_verbose(name: &str) -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let cmdline =
+        format!("chcp 65001 >nul && netsh.exe advfirewall firewall show rule name={name} verbose");
+    if let Ok(out) = std::process::Command::new("cmd.exe")
+        .args(["/C", &cmdline])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+    {
+        if out.status.success() {
+            return Some(String::from_utf8_lossy(&out.stdout).into_owned());
+        }
+    }
+    let out = std::process::Command::new("netsh.exe")
+        .args(["advfirewall", "firewall", "show", "rule", &format!("name={name}"), "verbose"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    if out.status.success() {
+        Some(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        None
+    }
+}
+
+/// True only when both teacher rules exist *and* match the currently
+/// running exe path, ports, profile and LocalSubnet scope. A same-named
+/// rule left pointing at an older extracted copy returns false here, so
+/// `ensure_teacher_firewall` re-creates it instead of trusting the name.
+#[cfg(windows)]
+fn teacher_firewall_rules_present(tcp_port: u16, udp_port: u16) -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let exe = exe.to_string_lossy().into_owned();
+    [
+        ("QLPM_Teacher_TCP", "TCP", tcp_port),
+        ("QLPM_Teacher_UDP", "UDP", udp_port),
+    ]
+    .iter()
+    .all(|(name, proto, port)| {
+        netsh_show_rule_verbose(name)
+            .map(|out| firewall_rule_matches(&out, name, proto, *port, &exe))
+            .unwrap_or(false)
     })
 }
 
@@ -428,16 +632,23 @@ fn setup_teacher_firewall(tcp_port: u16, udp_port: u16) -> Result<(), String> {
 
 #[cfg(windows)]
 fn ensure_teacher_firewall(tcp_port: u16, udp_port: u16) {
-    if teacher_firewall_rules_present() { return; }
+    if teacher_firewall_rules_present(tcp_port, udp_port) { return; }
+    // Missing, disabled, wrong port/profile, or a stale rule still
+    // pointing at an older extracted copy of the exe: (re)create both.
     if is_elevated() {
         match setup_teacher_firewall(tcp_port, udp_port) {
-            Ok(()) => println!("- Tường lửa máy giáo viên: đã mở cổng điều khiển trong mạng nội bộ."),
+            Ok(()) if teacher_firewall_rules_present(tcp_port, udp_port) => {
+                println!("- Tường lửa máy giáo viên: đã mở cổng điều khiển trong mạng nội bộ.")
+            }
+            Ok(()) => eprintln!(
+                "[QLPM-AI] Đã tạo rule tường lửa nhưng chưa kiểm chứng được rule khớp chương trình hiện tại. Nếu máy học sinh không hiện, hãy chạy lại chương trình và bấm Yes khi Windows hỏi quyền."
+            ),
             Err(e) => eprintln!("[QLPM-AI] {e} Máy học sinh có thể không kết nối được."),
         }
         return;
     }
     // One UAC prompt, click-only: relaunch self elevated in setup mode and wait.
-    println!("- Lần đầu chạy: Windows sẽ hỏi quyền để mở tường lửa cho phòng máy, thầy bấm Yes giúp em.");
+    println!("- Tường lửa máy giáo viên chưa khớp bản chương trình đang chạy (có thể do giải nén bản mới sang thư mục khác): Windows sẽ hỏi quyền để tạo lại, thầy bấm Yes giúp em.");
     #[repr(C)]
     struct ShellExecuteInfoW {
         cb_size: u32, f_mask: u32, hwnd: *mut core::ffi::c_void,
@@ -473,7 +684,7 @@ fn ensure_teacher_firewall(tcp_port: u16, udp_port: u16) {
             CloseHandle(info.h_process);
         }
     }
-    if teacher_firewall_rules_present() {
+    if teacher_firewall_rules_present(tcp_port, udp_port) {
         println!("- Tường lửa máy giáo viên: đã mở cổng điều khiển trong mạng nội bộ.");
     } else {
         eprintln!("[QLPM-AI] Chưa mở được tường lửa máy giáo viên. Nếu máy học sinh không hiện, hãy chạy lại chương trình và bấm Yes khi Windows hỏi quyền.");
@@ -648,5 +859,140 @@ mod tests {
         assert_eq!(from_file, "file-room-secret-0123456789ab");
         assert!(!generated);
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// Realistic `netsh advfirewall firewall show rule name=QLPM_Teacher_TCP
+    /// verbose` output (English Windows) for the rule setup_teacher_firewall
+    /// creates. Regression fixture for 26/12/2026: the same rule pointing at
+    /// an older extracted folder must NOT count as present.
+    fn netsh_tcp_rule(program: &str) -> String {
+        format!(
+            "\r\nRule Name:                            QLPM_Teacher_TCP\r\n\
+             ----------------------------------------------------------------------\r\n\
+             Enabled:                              Yes\r\n\
+             Direction:                            In\r\n\
+             Profiles:                             Domain,Private,Public\r\n\
+             Grouping:                             \r\n\
+             LocalIP:                              Any\r\n\
+             RemoteIP:                             LocalSubnet\r\n\
+             Protocol:                             TCP\r\n\
+             LocalPort:                            45450\r\n\
+             RemotePort:                           Any\r\n\
+             Edge traversal:                       No\r\n\
+             Action:                               Allow\r\n\
+             Program:                              {program}\r\n\
+             InterfaceTypes:                       Any\r\n\
+             Security:                             NotRequired\r\n\
+             Rule source:                          Local Setting\r\n\
+             Ok.\r\n"
+        )
+    }
+
+    const EXE_NOW: &str = r"C:\Users\ThayChau\Desktop\QLPM-AI-moi\QLPM_AI_Server.exe";
+
+    #[test]
+    fn firewall_rule_matches_current_exe_only() {
+        let good = netsh_tcp_rule(EXE_NOW);
+        assert!(firewall_rule_matches(&good, "QLPM_Teacher_TCP", "TCP", 45450, EXE_NOW));
+        // Case / separator / verbatim-prefix differences are the same file.
+        assert!(firewall_rule_matches(
+            &good,
+            "QLPM_Teacher_TCP",
+            "TCP",
+            45450,
+            r"\\?\c:/users/thaychau/desktop/qlpm-ai-moi/qlpm_ai_server.exe"
+        ));
+
+        // The 26/12/2026 root cause: same-named rule from the previous
+        // extracted copy. Name-only checking said "present"; the running
+        // exe in the new folder was never allowed inbound.
+        let stale = netsh_tcp_rule(r"C:\Users\ThayChau\Downloads\QLPM-AI-cu\QLPM_AI_Server.exe");
+        assert!(!firewall_rule_matches(&stale, "QLPM_Teacher_TCP", "TCP", 45450, EXE_NOW));
+
+        // Port-scoped rule (Program: Any) is not our program-scoped rule.
+        let port_only = netsh_tcp_rule("Any");
+        assert!(!firewall_rule_matches(&port_only, "QLPM_Teacher_TCP", "TCP", 45450, EXE_NOW));
+
+        // Missing rule / unrelated output.
+        assert!(!firewall_rule_matches(
+            "No rules match the specified criteria.\r\nOk.\r\n",
+            "QLPM_Teacher_TCP",
+            "TCP",
+            45450,
+            EXE_NOW
+        ));
+    }
+
+    #[test]
+    fn firewall_rule_rejects_wrong_port_profile_state_or_scope() {
+        let good = netsh_tcp_rule(EXE_NOW);
+        for (label, mutated) in [
+            ("wrong local port", good.replace("45450", "45451")),
+            ("wrong protocol", good.replace("Protocol:                             TCP", "Protocol:                             UDP")),
+            ("private/domain only", good.replace("Domain,Private,Public", "Domain,Private")),
+            ("disabled", good.replace("Enabled:                              Yes", "Enabled:                              No")),
+            ("outbound", good.replace("Direction:                            In", "Direction:                            Out")),
+            ("block action", good.replace("Action:                               Allow", "Action:                               Block")),
+            ("remote any", good.replace("RemoteIP:                             LocalSubnet", "RemoteIP:                             Any")),
+        ] {
+            assert!(
+                !firewall_rule_matches(&mutated, "QLPM_Teacher_TCP", "TCP", 45450, EXE_NOW),
+                "{label} must not count as the teacher rule"
+            );
+        }
+        // Asking for the UDP rule against TCP output must fail too.
+        assert!(!firewall_rule_matches(&good, "QLPM_Teacher_UDP", "UDP", 45451, EXE_NOW));
+    }
+
+    #[test]
+    fn firewall_rule_matches_vietnamese_netsh_and_duplicate_blocks() {
+        // Vietnamese labels/values (best-effort localization): matching is
+        // value-based, so this must pass without English labels.
+        let vi = format!(
+            "Tên quy tắc: QLPM_Teacher_TCP\r\n\
+             ----------------------------------------------------------------------\r\n\
+             Đã bật: Có\r\n\
+             Hướng: Vào\r\n\
+             Hồ sơ: Miền,Riêng tư,Công khai\r\n\
+             IP cục bộ: Bất kỳ\r\n\
+             IP từ xa: Mạng con cục bộ\r\n\
+             Giao thức: TCP\r\n\
+             Cổng cục bộ: 45450\r\n\
+             Cổng từ xa: Bất kỳ\r\n\
+             Hành động: Cho phép\r\n\
+             Chương trình: {EXE_NOW}\r\n\
+             Ok.\r\n"
+        );
+        assert!(firewall_rule_matches(&vi, "QLPM_Teacher_TCP", "TCP", 45450, EXE_NOW));
+
+        // Duplicate same-named rules: one stale + one correct = traffic is
+        // allowed by the correct one, so present.
+        let stale = netsh_tcp_rule(r"C:\Users\ThayChau\Downloads\QLPM-AI-cu\QLPM_AI_Server.exe");
+        let both = format!("{stale}\r\n{}", netsh_tcp_rule(EXE_NOW));
+        assert!(firewall_rule_matches(&both, "QLPM_Teacher_TCP", "TCP", 45450, EXE_NOW));
+
+        // Fields must match within one block, not be mixed across blocks:
+        // correct program on the wrong port + wrong program on the right
+        // port still leaves the running exe blocked.
+        let wrong_port = netsh_tcp_rule(EXE_NOW).replace("45450", "45499");
+        let mixed = format!("{wrong_port}\r\n{stale}");
+        assert!(!firewall_rule_matches(&mixed, "QLPM_Teacher_TCP", "TCP", 45450, EXE_NOW));
+    }
+
+    #[test]
+    fn windows_path_matching_tolerates_mojibake_but_not_other_folders() {
+        assert!(windows_paths_match(
+            r"C:\Users\Thầy Châu\Desktop\QLPM\QLPM_AI_Server.exe",
+            "C:\\Users\\Th\u{fffd}\u{fffd}y Ch\u{fffd}u\\Desktop\\QLPM\\QLPM_AI_Server.exe"
+        ));
+        assert!(!windows_paths_match(
+            r"C:\Users\Thầy Châu\Desktop\QLPM\QLPM_AI_Server.exe",
+            r"C:\Users\Thầy Châu\Downloads\QLPM\QLPM_AI_Server.exe"
+        ));
+        assert_eq!(
+            extract_windows_path(r"C:\Program Files\QLPM AI\QLPM_AI_Server.exe").as_deref(),
+            Some(r"C:\Program Files\QLPM AI\QLPM_AI_Server.exe")
+        );
+        assert_eq!(extract_windows_path("Any"), None);
     }
 }

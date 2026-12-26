@@ -490,6 +490,9 @@
     const seenAckKeys = new Set();
     const seenViolationKeys = new Set();
     const seenConnEventIds = new Set();
+    let pollPromise = null;        // in-flight pollLiveServer(), prevents overlap
+    let manualPollQueued = false;  // manual scan requested while a poll was running
+    let lastGridHtml = null;       // last HTML written to #pc-grid-root (skip no-op rewrites)
 
     let liveMeta = {
       rows: [...DEFAULT_ROWS],
@@ -894,54 +897,113 @@ Mã phòng là mã do thầy tự đặt khi thiết lập lần đầu. Khi cà
       saveLiveMeta(false);
     }
 
-    async function pollLiveServer() {
-      if (!liveMode || forceDemoPreview) return;
+    function setPollLiveButtonsScanning(scanning) {
+      document.querySelectorAll('[data-action="poll-live"]').forEach(btn => {
+        btn.disabled = scanning;
+        btn.textContent = scanning ? "⏳ Đang quét..." : "🔄 Quét lại ngay";
+        btn.classList.toggle("opacity-60", scanning);
+        btn.classList.toggle("cursor-wait", scanning);
+        btn.classList.toggle("cursor-pointer", !scanning);
+      });
+    }
+
+    async function pollLiveServer(manual = false) {
+      if (!liveMode || forceDemoPreview) {
+        if (manual) {
+          // Button is still on screen after a server drop: a manual scan
+          // should visibly retry the connection instead of doing nothing.
+          setPollLiveButtonsScanning(true);
+          try {
+            await probeServerConnection(true);
+          } finally {
+            setPollLiveButtonsScanning(false);
+          }
+        }
+        return;
+      }
+      if (pollPromise) {
+        // Never overlap polls. A manual click during an automatic poll is
+        // queued and run once right after, so it always gets fresh data
+        // and visible feedback instead of being swallowed.
+        if (manual) {
+          manualPollQueued = true;
+          setPollLiveButtonsScanning(true);
+        }
+        return pollPromise;
+      }
+      if (manual) setPollLiveButtonsScanning(true);
+      pollPromise = (async () => {
+        try {
+          const [liveList, acks, violations, connEvents] = await Promise.all([
+            fetchJsonWithTimeout(`${API_BASE}/api/stations`, 2500),
+            fetchJsonWithTimeout(`${API_BASE}/api/acks`, 2500).catch(() => []),
+            fetchJsonWithTimeout(`${API_BASE}/api/violations`, 2500).catch(() => []),
+            fetchJsonWithTimeout(`${API_BASE}/api/connection-events`, 2500).catch(() => [])
+          ]);
+          if (Array.isArray(connEvents)) {
+            connEvents.slice().reverse().forEach(ev => {
+              if (!seenConnEventIds.has(ev.id)) {
+                seenConnEventIds.add(ev.id);
+                if (ev.accepted) {
+                  addLog("info", `✅ Máy ${ev.machine_id || "?"} (${ev.peer_addr}) đã kết nối thành công`);
+                } else {
+                  addLog("alert", `Máy ${ev.machine_id || "?"} (${ev.peer_addr}) bị từ chối kết nối: ${ev.reason}`);
+                }
+              }
+            });
+          }
+          thumbTick = Date.now();
+          mergeLiveStations(Array.isArray(liveList) ? liveList : []);
+          if (Array.isArray(acks)) {
+            acks.slice().reverse().forEach(ack => {
+              const key = `${ack.machine_id}:${ack.request_id}:${ack.summary}`;
+              if (!seenAckKeys.has(key)) {
+                seenAckKeys.add(key);
+                addLog(ack.ok ? "info" : "alert", `[${ack.machine_id}] ${ack.summary}`);
+              }
+            });
+          }
+          if (Array.isArray(violations)) {
+            violations.slice().reverse().forEach(v => {
+              const key = `${v.timestamp_iso}:${v.machine_id}:${v.matched_rule}`;
+              if (!seenViolationKeys.has(key)) {
+                seenViolationKeys.add(key);
+                addLog("alert", `🚨 [${v.machine_id}] ${v.category}: ${v.detail}`);
+              }
+            });
+          }
+          renderGrid();
+          refreshOpenRemoteModal();
+          if (manual) {
+            const onlineCount = stations.filter(s => s.status !== "offline").length;
+            addLog("info", onlineCount > 0
+              ? `🔄 Đã quét xong: ${onlineCount} máy đang kết nối`
+              : "🔄 Đã quét xong: chưa có máy học sinh nào đang kết nối — kiểm tra máy học sinh đã cài đặt và chọn đúng tên phòng, mã phòng chưa");
+          }
+        } catch (err) {
+          // Server may have restarted (new token): drop to offline state and
+          // keep probing; a page reload is still needed for the new token,
+          // so tell the teacher instead of silently freezing the grid.
+          liveMode = false;
+          serverInfo = null;
+          if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+          updateConnectionBadge();
+          scheduleReconnect();
+          if (manual) {
+            addLog("alert", `🔄 Quét lại thất bại: không liên lạc được với máy chủ QLPM-AI (${err && err.message ? err.message : err}) — giao diện sẽ tự kết nối lại mỗi 3 giây, nếu vẫn không được hãy tải lại trang`);
+          }
+        }
+      })();
       try {
-        const [liveList, acks, violations, connEvents] = await Promise.all([
-          fetchJsonWithTimeout(`${API_BASE}/api/stations`, 2500),
-          fetchJsonWithTimeout(`${API_BASE}/api/acks`, 2500).catch(() => []),
-          fetchJsonWithTimeout(`${API_BASE}/api/violations`, 2500).catch(() => []),
-          fetchJsonWithTimeout(`${API_BASE}/api/connection-events`, 2500).catch(() => [])
-        ]);
-        if (Array.isArray(connEvents)) {
-          connEvents.slice().reverse().forEach(ev => {
-            if (!seenConnEventIds.has(ev.id)) {
-              seenConnEventIds.add(ev.id);
-              if (!ev.accepted) addLog("alert", `Máy ${ev.machine_id || "?"} (${ev.peer_addr}) bị từ chối kết nối: ${ev.reason}`);
-            }
-          });
+        await pollPromise;
+      } finally {
+        pollPromise = null;
+        if (manualPollQueued) {
+          manualPollQueued = false;
+          await pollLiveServer(true);
+        } else if (manual) {
+          setPollLiveButtonsScanning(false);
         }
-        thumbTick = Date.now();
-        mergeLiveStations(Array.isArray(liveList) ? liveList : []);
-        if (Array.isArray(acks)) {
-          acks.slice().reverse().forEach(ack => {
-            const key = `${ack.machine_id}:${ack.request_id}:${ack.summary}`;
-            if (!seenAckKeys.has(key)) {
-              seenAckKeys.add(key);
-              addLog(ack.ok ? "info" : "alert", `[${ack.machine_id}] ${ack.summary}`);
-            }
-          });
-        }
-        if (Array.isArray(violations)) {
-          violations.slice().reverse().forEach(v => {
-            const key = `${v.timestamp_iso}:${v.machine_id}:${v.matched_rule}`;
-            if (!seenViolationKeys.has(key)) {
-              seenViolationKeys.add(key);
-              addLog("alert", `🚨 [${v.machine_id}] ${v.category}: ${v.detail}`);
-            }
-          });
-        }
-        renderGrid();
-        refreshOpenRemoteModal();
-      } catch (err) {
-        // Server may have restarted (new token): drop to offline state and
-        // keep probing; a page reload is still needed for the new token,
-        // so tell the teacher instead of silently freezing the grid.
-        liveMode = false;
-        serverInfo = null;
-        if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
-        updateConnectionBadge();
-        scheduleReconnect();
       }
     }
 
@@ -1499,14 +1561,21 @@ Mã phòng là mã do thầy tự đặt khi thiết lập lần đầu. Khi cà
 
       if (liveMode && !forceDemoPreview && stations.length === 0) {
         document.getElementById("grid-count").textContent = "0 máy đang kết nối";
-        root.innerHTML = `<div class="rounded-xl border-2 border-dashed border-[#a6d9e5] bg-[#f8fbfc] p-6 text-center space-y-2.5 text-xs">
+        const roomName = (serverInfo && serverInfo.room_name) || "";
+        const emptyHtml = `<div class="rounded-xl border-2 border-dashed border-[#a6d9e5] bg-[#f8fbfc] p-6 text-center space-y-2.5 text-xs">
           <div class="text-sm font-bold text-[#136c82]">🟢 Server QLPM-AI đã sẵn sàng — Đang chờ máy học sinh kết nối</div>
-          <p class="text-[#475569] max-w-xl mx-auto">Trên máy học sinh, cài gói <code>QLPM-AI-Student-v1.1.msi</code> và nhập <strong>room_secret</strong> (chuỗi server in ra lần đầu, lưu trong <code>teacher_config.conf</code> cạnh chương trình giáo viên) — máy sẽ tự hiện lên lưới kèm ảnh màn hình mỗi 2–3 giây. Không chia sẻ room_secret cho học sinh.</p>
+          <p class="text-[#475569] max-w-xl mx-auto">Trên máy học sinh: nhấp đúp bộ cài <code>CaiDat_QLPM_AI.exe</code>, bấm <strong>Quét phòng</strong>, chọn tên phòng${roomName ? ` <strong>${escapeHtml(roomName)}</strong>` : " của thầy"} trong danh sách, nhập <strong>mã phòng do thầy tự đặt</strong>, bấm <strong>Kiểm tra kết nối</strong> rồi bấm <strong>Cài đặt</strong> — máy sẽ tự hiện lên lưới kèm ảnh màn hình mỗi 2–3 giây.</p>
           <div class="pt-1 flex justify-center gap-2">
             <button data-action="poll-live" class="px-3 py-1.5 rounded-lg bg-[#209fbd] text-[#ffffff] font-bold cursor-pointer">🔄 Quét lại ngay</button>
             <button data-action="demo-preview" class="px-3 py-1.5 rounded-lg bg-[#ffd467] text-[#1e293b] font-bold cursor-pointer">🧪 Xem thử 12 máy mẫu</button>
           </div>
         </div>`;
+        // Do not rewrite identical empty-state HTML on every 2.5s poll:
+        // replacing the button between mousedown/mouseup swallows the click.
+        if (emptyHtml !== lastGridHtml || !root.querySelector('[data-action="poll-live"]')) {
+          root.innerHTML = emptyHtml;
+          lastGridHtml = emptyHtml;
+        }
         updateKPIs();
         renderInspector();
         return;
@@ -1525,9 +1594,10 @@ Mã phòng là mã do thầy tự đặt khi thiết lập lần đầu. Khi cà
 
       document.getElementById("grid-count").textContent = `${filtered.length}/${stations.length} máy`;
 
+      let gridHtml;
       if (viewMode === "grouped") {
         const visibleRows = rowVal === "all" ? rows : rows.filter(r => r === rowVal);
-        root.innerHTML = visibleRows.map(r => {
+        gridHtml = visibleRows.map(r => {
           const rowStations = filtered.filter(s => s.row === r);
           const safeRow = escapeHtml(r);
           return `<div data-row-container="${safeRow}" class="rounded-xl border border-[#e2eef1] bg-[#f8fbfc]/80 p-2.5 space-y-2">
@@ -1545,7 +1615,15 @@ Mã phòng là mã do thầy tự đặt khi thiết lập lần đầu. Khi cà
           </div>`;
         }).join("");
       } else {
-        root.innerHTML = `<div class="${gridClassForCols(cols)}">${filtered.map(s => cardHTML(s)).join("")}</div>`;
+        gridHtml = `<div class="${gridClassForCols(cols)}">${filtered.map(s => cardHTML(s)).join("")}</div>`;
+      }
+      // Same no-op guard as the empty state: only rewrite the grid when
+      // something actually changed (status, thumbnail URL, selection...),
+      // so data-action buttons/checkboxes are not replaced under the
+      // pointer by an identical 2.5s poll render.
+      if (gridHtml !== lastGridHtml) {
+        root.innerHTML = gridHtml;
+        lastGridHtml = gridHtml;
       }
 
       updateKPIs();
@@ -2288,7 +2366,7 @@ Mã phòng là mã do thầy tự đặt khi thiết lập lần đầu. Khi cà
           case "move-station": ev.stopPropagation(); moveStation(uid, Number(actionEl.dataset.delta || 0)); return;
           case "remove-station": ev.stopPropagation(); removeStation(uid); return;
           case "delete-row": deleteRow(Number(actionEl.dataset.rowIdx)); return;
-          case "poll-live": pollLiveServer(); return;
+          case "poll-live": pollLiveServer(true); return;
           case "demo-preview": switchToDemoPreview(); return;
           default: break;
         }

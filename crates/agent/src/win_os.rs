@@ -61,13 +61,37 @@ pub fn current_unix_secs() -> u64 {
         .unwrap_or(0)
 }
 
+/// Map a raw computer name onto the server's machine_id alphabet
+/// (`[A-Za-z0-9_-]{1,64}`, see qlpm_common::protocol::validate_machine_id).
+/// A name with spaces or Vietnamese diacritics used to be sent verbatim and
+/// rejected at every handshake, so the machine never appeared on the
+/// teacher grid while the installer's diagnostic (random `DIAG-…` id)
+/// passed. Deterministic: the same computer name always yields the same id.
+pub fn sanitize_machine_id(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(64));
+    for ch in raw.trim().chars() {
+        if out.len() >= 64 {
+            break;
+        }
+        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
+            out.push(ch);
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    let out = out.trim_matches('-').to_string();
+    if out.is_empty() {
+        "MAY-01".to_string()
+    } else {
+        out
+    }
+}
+
 pub fn detect_machine_id() -> String {
-    std::env::var("COMPUTERNAME")
+    let raw = std::env::var("COMPUTERNAME")
         .or_else(|_| std::env::var("HOSTNAME"))
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "MAY-01".to_string())
+        .unwrap_or_default();
+    sanitize_machine_id(&raw)
 }
 
 pub fn detect_student_name() -> String {
@@ -800,6 +824,23 @@ mod tests {
             Some("AA:BB:CC:DD:EE:FF".to_string())
         );
         assert_eq!(normalize_mac("00:00:00:00:00:00"), None);
+    }
+
+    #[test]
+    fn machine_id_sanitized_to_server_alphabet() {
+        assert_eq!(sanitize_machine_id("MAY01"), "MAY01");
+        assert_eq!(sanitize_machine_id("PC-7A9_03"), "PC-7A9_03");
+        assert_eq!(sanitize_machine_id("  MAY 01  "), "MAY-01");
+        assert_eq!(sanitize_machine_id("Máy Học Sinh 1"), "M-y-H-c-Sinh-1");
+        assert_eq!(sanitize_machine_id(""), "MAY-01");
+        assert_eq!(sanitize_machine_id("!!!"), "MAY-01");
+        assert_eq!(sanitize_machine_id(&"A".repeat(80)).len(), 64);
+        for raw in ["MAY 01", "Máy 1", "a/b\\c:d", "-x-", ""] {
+            assert!(
+                qlpm_common::protocol::validate_machine_id(&sanitize_machine_id(raw)),
+                "{raw:?} must sanitize to a valid machine_id"
+            );
+        }
     }
 
     #[test]
