@@ -234,19 +234,19 @@
        menus, overlay panels, grid as the main scroll area ===== */
     html, body { height: 100%; }
     body { overflow: hidden; }
-    .app-shell { height: 100dvh; display: flex; flex-direction: column; gap: 6px; padding: 6px 8px; }
+    .app-shell { height: 100dvh; display: flex; flex-direction: column; gap: 4px; padding: 4px 6px; }
     .ic { width: 16px; height: 16px; flex: 0 0 auto; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; vertical-align: -3px; }
     .ic-sm { width: 13px; height: 13px; }
     .topbar button, .commandbar button, .menu-panel button, .station-actions button,
     .panel-btn, .ribbon-btn, .icon-btn, .overlay-close { display: inline-flex; align-items: center; gap: 5px; }
-    .topbar { display: flex; align-items: center; gap: 8px; background: #209fbd; color: #ffffff; border-radius: 10px; padding: 5px 8px; min-height: 44px; position: relative; z-index: 65; flex: 0 0 auto; }
+    .topbar { display: flex; align-items: center; gap: 8px; background: #209fbd; color: #ffffff; border-radius: 10px; padding: 3px 8px; min-height: 36px; position: relative; z-index: 65; flex: 0 0 auto; }
     .brand { display: flex; align-items: center; gap: 8px; min-width: 0; }
     .logo-box { width: 34px; height: 34px; background: #ffffff; color: #209fbd; border-radius: 8px; display: flex; align-items: center; justify-content: center; flex: 0 0 auto; }
     .brand h1 { font-size: 15px; font-weight: 800; white-space: nowrap; }
     .room-name { font-size: 12.5px; font-weight: 600; opacity: .95; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 230px; }
     #exam-pill { font-size: 11.5px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: #ffd467; color: #1e293b; white-space: nowrap; }
     #exam-pill.exam-off { display: none; }
-    .pill-btn, .kpi-chip { display: inline-flex; align-items: center; gap: 5px; background: #ffffff; color: #136c82; border-radius: 999px; padding: 4px 10px; font-size: 12px; font-weight: 700; white-space: nowrap; }
+    .pill-btn, .kpi-chip { display: inline-flex; align-items: center; gap: 5px; background: #ffffff; color: #136c82; border-radius: 999px; padding: 3px 9px; font-size: 12px; font-weight: 700; white-space: nowrap; }
     .pill-btn { cursor: pointer; }
     .kpi-chip { color: #475569; font-weight: 600; }
     .kpi-chip strong { color: #1e293b; }
@@ -272,8 +272,8 @@
     .server-detail.hidden { display: none; }
     .detail-kpis { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
     .detail-kpi { background: #f3f7f9; border: 1px solid #e2eef1; border-radius: 7px; padding: 3px 8px; font-weight: 600; }
-    .commandbar { display: flex; align-items: center; gap: 4px; background: #ffffff; border: 1px solid #d9ebf0; border-radius: 10px; padding: 5px 6px; position: relative; z-index: 60; flex: 0 0 auto; flex-wrap: nowrap; }
-    .qbtn, .menu-btn { padding: 6px 8px; border-radius: 8px; font-size: 12.5px; font-weight: 700; white-space: nowrap; cursor: pointer; border: 1px solid transparent; }
+    .commandbar { display: flex; align-items: center; gap: 4px; background: #ffffff; border: 1px solid #d9ebf0; border-radius: 10px; padding: 3px 6px; position: relative; z-index: 60; flex: 0 0 auto; flex-wrap: nowrap; }
+    .qbtn, .menu-btn { padding: 5px 8px; border-radius: 8px; font-size: 12.5px; font-weight: 700; white-space: nowrap; cursor: pointer; border: 1px solid transparent; }
     .qbtn-lock { background: #fdb666; color: #1e293b; }
     .qbtn-unlock { background: #a6d9e5; color: #0f4c5c; }
     .qbtn-hd { background: #209fbd; color: #ffffff; }
@@ -284,7 +284,7 @@
     .selection-chip { margin-left: auto; display: inline-flex; align-items: center; gap: 5px; background: #e9f2f6; color: #0f4c5c; border-radius: 999px; padding: 5px 10px; font-size: 12px; font-weight: 700; white-space: nowrap; max-width: 200px; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; }
     .workspace { flex: 1; min-height: 0; display: flex; gap: 8px; }
     .main-scroll { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; overflow-x: hidden; padding-right: 2px; }
-    #tab-monitor { padding: 8px; }
+    #tab-monitor { padding: 5px; }
     .overlay-panel { position: fixed; top: 104px; right: 10px; width: min(700px, 95vw); max-height: calc(100dvh - 118px); overflow-y: auto; z-index: 58; box-shadow: 0 16px 40px rgba(15, 76, 92, .26); }
     #rules-panel.overlay-panel { width: min(780px, 95vw); }
     .overlay-panel.hidden { display: none; }
@@ -312,25 +312,39 @@
     .att-scroll { max-height: 300px; overflow-y: auto; border: 1px solid #e2eef1; border-radius: 8px; }
     #right-drawer { position: fixed; top: 104px; right: 10px; width: min(332px, 94vw); max-height: calc(100dvh - 118px); overflow-y: auto; z-index: 57; }
     .collect-result.show { position: fixed; right: 12px; bottom: 40px; z-index: 56; max-width: min(560px, 94vw); box-shadow: 0 14px 34px rgba(15, 76, 92, .24); }
-    .statusbar { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; background: #ffffff; border: 1px solid #d9ebf0; border-radius: 8px; padding: 3px 10px; font-size: 12px; color: #475569; min-height: 26px; }
+    .statusbar { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; background: #ffffff; border: 1px solid #d9ebf0; border-radius: 8px; padding: 2px 10px; font-size: 12px; color: #475569; min-height: 24px; }
     #status-toast { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; color: #136c82; }
-    .pc-card { padding: 7px; display: flex; flex-direction: column; gap: 6px; height: 100%; min-width: 0; }
+    .pc-card { padding: 3px; display: flex; flex-direction: column; gap: 3px; height: 100%; min-width: 0; position: relative; }
     /* Exact column count comes from the inline style set in renderGrid()
        (no responsive overrides); cards stretch to equal row height. */
     .pc-grid { display: grid; align-items: stretch; }
     .pc-grid > * { min-width: 0; }
     #pc-grid-root .grid { align-items: stretch; }
-    .card-head { display: flex; align-items: center; gap: 7px; min-width: 0; height: 40px; flex: 0 0 auto; overflow: hidden; }
+    .card-head { display: flex; align-items: center; gap: 4px; min-width: 0; height: 19px; flex: 0 0 auto; overflow: hidden; }
+    .card-head input[type="checkbox"] { width: 13px; height: 13px; margin: 0; }
+    /* Status badges + signal actions overlay the screen corners instead
+       of taking their own rows, so the student screen gets the height. */
+    .card-screen-wrap { position: relative; flex: 0 0 auto; }
+    .card-overlay-badges { position: absolute; right: 3px; bottom: 3px; display: flex; gap: 2px; align-items: center; max-width: calc(100% - 6px); overflow: hidden; z-index: 2; }
+    .card-overlay-badges .station-badge.icon-only { width: 18px; height: 16px; min-width: 16px; box-shadow: 0 1px 3px rgba(0,0,0,.3); }
+    .card-overlay-badges .station-badge.icon-only.has-count { width: auto; min-width: 18px; }
+    .card-overlay-badges .station-actions button { width: 18px; height: 16px; box-shadow: 0 1px 3px rgba(0,0,0,.3); }
+    .card-overlay-app { position: absolute; left: 3px; bottom: 3px; z-index: 2; max-width: 55%; padding: 0 5px; height: 16px; display: inline-flex; align-items: center; border-radius: 9999px; background: rgba(15,23,42,.72); color: #ffffff; font-size: 9.5px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    /* Pencil / magnifier only appear when hovering the card */
+    .card-head { position: relative; }
+    .card-head .icon-btn { opacity: 0; transition: opacity .12s; position: absolute; right: 0; top: 50%; transform: translateY(-50%); background: #ffffff; box-shadow: 0 1px 4px rgba(15,76,92,.25); z-index: 3; }
+    .card-head .icon-btn[data-action="edit-machine-number"] { right: 23px; }
+    .pc-card:hover .card-head .icon-btn, .pc-card:focus-within .card-head .icon-btn { opacity: 1; }
     /* Compact machine number: clear at a glance without dominating the card */
-    .machine-number-big { min-width: 2.05rem; font-size: 1.02rem; line-height: 1.15; padding: .14rem .24rem; border-width: 1.5px; border-radius: .45rem; }
+    .machine-number-big { min-width: 1.55rem; font-size: .85rem; line-height: 1.1; padding: .04rem .18rem; border-width: 1.2px; border-radius: .35rem; }
     .card-user { min-width: 0; flex: 1; }
-    .card-user-name { font-weight: 800; font-size: 13px; color: #1e293b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .card-user-name { font-weight: 800; font-size: 11.5px; line-height: 1.15; color: #1e293b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .card-status { font-size: 11px; line-height: 14px; height: 14px; color: #64748b; display: flex; align-items: center; gap: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .status-dot { width: 8px; height: 8px; border-radius: 50%; background: #22c55e; flex: 0 0 auto; }
+    .status-dot { width: 7px; height: 7px; border-radius: 50%; background: #22c55e; flex: 0 0 auto; }
     .status-dot.off { background: #94a3b8; }
     .status-dot.warn { background: #f59e0b; }
     .status-dot.lock { background: #f97316; }
-    .icon-btn { padding: 5px; border-radius: 7px; background: #e9f2f6; color: #136c82; cursor: pointer; flex: 0 0 auto; }
+    .icon-btn { padding: 2px; border-radius: 5px; line-height: 0; background: #e9f2f6; color: #136c82; cursor: pointer; flex: 0 0 auto; }
     .icon-btn:hover { background: #a6d9e5; }
     .card-foot { display: flex; align-items: center; gap: 6px; font-size: 12px; min-width: 0; height: 22px; flex: 0 0 auto; margin-top: auto; overflow: hidden; }
     .card-app { color: #334155; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; min-width: 0; }
@@ -346,17 +360,17 @@
     /* Fixed-height badge row: signals, message/collect info and signal
        actions are icons in this row, never extra text rows, so card
        heights stay equal (number editor / edit bar may still expand). */
-    .pc-card .station-badges { height: 24px; flex: 0 0 auto; flex-wrap: nowrap; overflow: hidden; }
+    .pc-card .station-badges { flex-wrap: nowrap; overflow: hidden; }
     /* Many columns: tighten the card head/badges so nothing overflows. */
     #pc-grid-root[data-cols="7"] .pc-card, #pc-grid-root[data-cols="8"] .pc-card,
-    #pc-grid-root[data-cols="9"] .pc-card, #pc-grid-root[data-cols="10"] .pc-card { padding: 5px; gap: 5px; }
+    #pc-grid-root[data-cols="9"] .pc-card, #pc-grid-root[data-cols="10"] .pc-card { padding: 2.5px; gap: 2.5px; }
     #pc-grid-root[data-cols="7"] .card-head, #pc-grid-root[data-cols="8"] .card-head,
     #pc-grid-root[data-cols="9"] .card-head, #pc-grid-root[data-cols="10"] .card-head { gap: 4px; }
     #pc-grid-root[data-cols="7"] .machine-number-big, #pc-grid-root[data-cols="8"] .machine-number-big,
     #pc-grid-root[data-cols="9"] .machine-number-big, #pc-grid-root[data-cols="10"] .machine-number-big { min-width: 1.65rem; font-size: .88rem; padding: .1rem .15rem; }
     #pc-grid-root[data-cols="7"] .icon-btn, #pc-grid-root[data-cols="8"] .icon-btn,
     #pc-grid-root[data-cols="9"] .icon-btn, #pc-grid-root[data-cols="10"] .icon-btn { padding: 3px; }
-    #pc-grid-root[data-cols="9"] .card-user-name, #pc-grid-root[data-cols="10"] .card-user-name { font-size: 11.5px; }
+    #pc-grid-root[data-cols="9"] .card-user-name, #pc-grid-root[data-cols="10"] .card-user-name { font-size: 10.5px; }
     #pc-grid-root[data-cols="9"] .machine-number-big, #pc-grid-root[data-cols="10"] .machine-number-big { min-width: 1.45rem; font-size: .8rem; }
     #pc-grid-root[data-cols="9"] .icon-btn, #pc-grid-root[data-cols="10"] .icon-btn { padding: 2px; }
     #pc-grid-root[data-cols="9"] .station-badge.icon-only, #pc-grid-root[data-cols="10"] .station-badge.icon-only,
@@ -963,7 +977,7 @@
         <!-- MONITOR GRID PANEL (grid controls live in the bottom status bar) -->
         <section id="tab-monitor" class="bg-[#ffffff] rounded-xl border border-[#d9ebf0] card-shadow" aria-label="Lưới màn hình trực tiếp">
           <!-- Workstation Grid Container (Supports grouped-by-row OR flat grid) -->
-          <div id="pc-grid-root" class="space-y-2"></div>
+          <div id="pc-grid-root" style="display:flex;flex-direction:column;gap:5px"></div>
         </section>
 
       </main>
@@ -1019,6 +1033,7 @@
           <input id="col-count-range" type="range" min="3" max="10" step="1" value="4" oninput="setGridCols(this.value)" aria-label="Số cột thẻ máy trên lưới, kéo để chỉnh từ 3 đến 10 cột" title="Kéo để chỉnh số cột thẻ máy (3–10 cột)" />
           <input id="col-count" type="number" min="3" max="10" step="1" value="4" inputmode="numeric" oninput="syncGridColsInput(this.value)" onchange="setGridCols(this.value)" aria-label="Số cột thẻ máy trên lưới, nhập số từ 3 đến 10" title="Nhập số cột thẻ máy (3–10) rồi nhấn Enter hoặc bấm ra ngoài" />
           <span class="grid-cols-unit">cột</span>
+          <button onclick="fitFortyMachines()" title="Xếp 10 cột theo từng dãy để giám sát cùng lúc 4 dãy, mỗi dãy 10 máy (40 máy) trên một khung hình" class="grid-mode-btn" style="border:1px solid #cde3e9;border-radius:7px">Vừa 40 máy (4×10)</button>
         </div>
       </div>
     </footer>
@@ -3876,22 +3891,22 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
         draggable="${editLayoutMode}"
         data-card-uid="${safeUid}"
         aria-selected="${isSel ? "true" : "false"}"
-        class="pc-card ${editLayoutMode ? "cursor-grab border-dashed border-[#209fbd]" : "cursor-pointer border-[#d9ebf0]"} rounded-xl border ${isSel ? "pc-selected" : ""} bg-[#ffffff]">
+        class="pc-card ${editLayoutMode ? "cursor-grab border-dashed border-[#209fbd]" : "cursor-pointer border-[#d9ebf0]"} rounded-lg border ${isSel ? "pc-selected" : ""} bg-[#ffffff]">
         <div class="card-head">
           <input type="checkbox" ${isSel ? "checked" : ""} data-action="toggle-check" data-uid="${safeUid}" aria-label="Chọn ${escapeHtml(stationNumberLabel(s))} ${escapeHtml(userName)}" class="accent-[#209fbd] cursor-pointer shrink-0" />
           <div class="machine-number-big${assignedNumber ? "" : " unset"}" title="${assignedNumber ? `Số máy đã lưu: ${escapeHtml(assignedNumber)}` : "Chưa đặt số máy; số mờ là số trong tên sơ đồ"}">${escapeHtml(shownNumber)}</div>
+          <span class="status-dot ${dotCls}" aria-hidden="true" title="${escapeHtml(stationScreenHint(s))}"></span>
           <div class="card-user">
-            <div class="card-user-name" title="${offline && userName === "—" ? "Máy chưa kết nối, chưa có tên user" : `Tên user đăng nhập máy học sinh: ${escapeHtml(userName)}`}">${escapeHtml(userName)}</div>
-            <div class="card-status" title="${escapeHtml(stationScreenHint(s) + (showStudent ? ` · Học sinh điểm danh: ${studentLabel}` : ""))}"><span class="status-dot ${dotCls}" aria-hidden="true"></span>${showStudent ? `<span class="truncate">${escapeHtml(studentLabel)}</span>` : ""}</div>
+            <div class="card-user-name" title="${offline && userName === "—" ? "Máy chưa kết nối, chưa có tên user" : `Tên user đăng nhập máy học sinh: ${escapeHtml(userName)}${showStudent ? ` · Học sinh điểm danh: ${escapeHtml(studentLabel)}` : ""}`}">${escapeHtml(userName)}</div>
           </div>
           <button data-action="edit-machine-number" data-uid="${safeUid}" class="icon-btn" title="Sửa số máy (nhập 1 lần, lưu lại cho các lần sau)" aria-label="Sửa số máy">${icon("pencil", "ic-sm")}</button>
           ${!offline ? `<button data-action="open-remote" data-uid="${safeUid}" title="Xem và điều khiển màn hình cỡ lớn" aria-label="Xem và điều khiển màn hình cỡ lớn" class="icon-btn">${icon("search", "ic-sm")}</button>` : ""}
         </div>
-        <div class="station-badges card-badge-row">${signalActions}${badges}${collectBadge}</div>
         ${numberEditor}
-        ${screenPreviewHTML(s, false)}
-        <div class="card-foot">
-          <span class="card-app" title="${offline ? "Máy chưa kết nối" : escapeHtml(s.app || s.appName || "")}">${offline ? "" : escapeHtml(s.appName || "")}</span>
+        <div class="card-screen-wrap">
+          ${screenPreviewHTML(s, false)}
+          ${!offline && s.appName ? `<span class="card-overlay-app" title="${escapeHtml(s.app || s.appName)}">${escapeHtml(s.appName)}</span>` : ""}
+          <div class="station-badges card-overlay-badges">${signalActions}${badges}${collectBadge}</div>
         </div>
         ${editBar}
       </div>`;
@@ -3900,7 +3915,7 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
     // Exact chosen column count via inline style (never responsive
     // overrides); the gap shrinks as the column count grows.
     function gridStyleForCols(cols) {
-      const gap = Math.max(5, 13 - cols);
+      const gap = cols >= 9 ? 3 : Math.max(4, 12 - cols);
       return `grid-template-columns:repeat(${cols},minmax(0,1fr));gap:${gap}px`;
     }
     function syncGridColsUI() {
@@ -3919,6 +3934,14 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
     // Typing in the number box applies as soon as a valid 3-10 value is
     // typed; partial / out-of-range text is clamped on change (Enter or
     // blur) by setGridCols, so typing "10" is not fought by clamping "1".
+    // One click: grouped rows + 10 columns so 4 rows x 10 machines
+    // (40 machines) fit on a single screen without scrolling.
+    function fitFortyMachines() {
+      setViewMode("grouped");
+      setGridCols(10);
+      const ms = document.querySelector(".main-scroll");
+      if (ms) ms.scrollTop = 0;
+    }
     function syncGridColsInput(value) {
       const n = Number(value);
       if (Number.isInteger(n) && n >= GRID_COLS_MIN && n <= GRID_COLS_MAX) setGridCols(n);
@@ -3982,18 +4005,18 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
         gridHtml = visibleRows.map(r => {
           const rowStations = filtered.filter(s => s.row === r);
           const safeRow = escapeHtml(r);
-          return `<div data-row-container="${safeRow}" class="rounded-xl border border-[#e2eef1] bg-[#f8fbfc]/80 p-2 space-y-1.5">
-            <div class="flex items-center justify-between text-xs">
-              <div class="flex items-center gap-2">
-                <span class="px-2 py-0.5 rounded-md bg-[#209fbd] text-[#ffffff] font-bold">${safeRow}</span>
+          return `<div data-row-container="${safeRow}" class="rounded-lg border border-[#e2eef1] bg-[#f8fbfc]/80" style="padding:4px;display:flex;flex-direction:column;gap:3px">
+            <div class="flex items-center justify-between" style="font-size:11px;line-height:1.2">
+              <div class="flex items-center" style="gap:6px">
+                <span class="rounded bg-[#209fbd] text-[#ffffff] font-bold" style="padding:1px 6px">${safeRow}</span>
                 <span class="text-[#64748b]">${rowStations.length} máy</span>
-                <button data-action="select-row" data-row="${safeRow}" title="Chọn tất cả máy trực tuyến trong ${safeRow} (giữ Ctrl khi bấm để cộng thêm vào lựa chọn hiện tại)" class="px-2 py-0.5 rounded-md bg-[#e9f2f6] text-[#136c82] font-semibold cursor-pointer">Chọn dãy</button>
+                <button data-action="select-row" data-row="${safeRow}" title="Chọn tất cả máy trực tuyến trong ${safeRow} (giữ Ctrl khi bấm để cộng thêm vào lựa chọn hiện tại)" class="rounded bg-[#e9f2f6] text-[#136c82] font-semibold cursor-pointer" style="padding:1px 6px">Chọn dãy</button>
               </div>
               ${editLayoutMode ? `<span class="text-[#209fbd] font-medium">Thả thẻ máy vào đây để chuyển sang ${safeRow}</span>` : ""}
             </div>
             ${rowStations.length
               ? `<div class="pc-grid" style="${gridStyleForCols(cols)}">${rowStations.map(s => cardHTML(s)).join("")}</div>`
-              : `<div class="py-4 text-center text-xs text-[#64748b] border border-dashed border-[#cde3e9] rounded-lg">Chưa có máy nào trong ${safeRow}</div>`
+              : `<div class="text-center text-[#64748b] border border-dashed border-[#cde3e9] rounded-lg" style="padding:6px;font-size:11px">Chưa có máy nào trong ${safeRow}</div>`
             }
           </div>`;
         }).join("");
