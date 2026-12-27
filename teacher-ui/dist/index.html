@@ -616,7 +616,7 @@
           <button class="menu-item primary" data-action="poll-live" title="Quét lại trạng thái và ảnh màn hình của cả phòng ngay"><svg class="ic " aria-hidden="true"><use href="#i-refresh"></use></svg>Quét lại ngay</button>
           <div class="menu-sep"></div>
           <button id="btn-edit-layout" onclick="toggleEditLayout()" class="menu-item" title="Sắp xếp dãy, vị trí và số máy trên sơ đồ cả phòng"><svg class="ic " aria-hidden="true"><use href="#i-layout"></use></svg>Sắp xếp dãy &amp; số máy</button>
-          <button onclick="toggleSelectAll()" id="btn-select-all" class="menu-item" title="Chọn tất cả máy trực tuyến trong phòng (bấm lại để bỏ chọn tất cả)"><svg class="ic " aria-hidden="true"><use href="#i-check"></use></svg>Chọn tất cả (0)</button>
+          <button onclick="toggleSelectAll()" id="btn-select-all" class="menu-item" title="Chọn tất cả máy trực tuyến trong phòng, hoặc nhấn Ctrl+A (bấm lại để bỏ chọn tất cả)"><svg class="ic " aria-hidden="true"><use href="#i-check"></use></svg>Chọn tất cả (0)</button>
           <button onclick="clearSelection()" id="btn-clear-selection" class="menu-item" title="Bỏ chọn mọi máy; lệnh tiếp theo áp dụng cho cả phòng"><svg class="ic " aria-hidden="true"><use href="#i-x"></use></svg>Bỏ chọn · Cả phòng</button>
         </div>
       </div>
@@ -1196,6 +1196,22 @@
         if (b.dataset.menuBtn !== exceptId) b.setAttribute("aria-expanded", "false");
       });
     }
+    // Only ONE menu/panel open at a time (teacher feedback 27/12/2026:
+    // the Rules panel stayed open under the Power menu). Every opener
+    // routes through closeAllPopups(exceptId) before showing its own.
+    const POPUP_PANEL_IDS = ["communication-panel", "rules-panel",
+      "attendance-panel", "rooms-panel", "right-drawer", "left-sidebar",
+      "layout-editor", "server-detail"];
+    function closeAllPopups(exceptId = "") {
+      closeAllMenus(exceptId);
+      POPUP_PANEL_IDS.forEach(id => {
+        if (id === exceptId) return;
+        const el = document.getElementById(id);
+        if (el) el.classList.add("hidden");
+      });
+      if (exceptId !== "left-sidebar") setLeftSidebarVisible(false);
+      hideHoverPreview();
+    }
     function toggleMenu(id) {
       hideHoverPreview();
       const panel = document.getElementById(id);
@@ -1204,7 +1220,7 @@
         loadFilePaths();
       }
       const willOpen = panel.classList.contains("hidden");
-      closeAllMenus(willOpen ? id : "");
+      if (willOpen) closeAllPopups(id); else closeAllMenus();
       panel.classList.toggle("hidden", !willOpen);
       const btn = document.querySelector(`[data-menu-btn="${id}"]`);
       if (btn) btn.setAttribute("aria-expanded", willOpen ? "true" : "false");
@@ -1215,12 +1231,9 @@
       if (detail) detail.classList.toggle("hidden");
     }
     function openOverlayPanel(id) {
-      hideHoverPreview();
-      ["communication-panel", "rules-panel", "attendance-panel"].forEach(x => {
-        const el = document.getElementById(x);
-        if (el) el.classList.toggle("hidden", x !== id);
-      });
-      closeAllMenus();
+      closeAllPopups(id);
+      const el = document.getElementById(id);
+      if (el) el.classList.remove("hidden");
     }
     function closeOverlayPanel(id) {
       const el = document.getElementById(id);
@@ -1879,7 +1892,7 @@
           ? `Đã chọn ${selectedOnline}/${online.length} máy`
           : `Cả phòng · ${online.length} máy`;
       }
-      if (chip) chip.title = full + ". Nhấp thẻ: chọn 1 máy · Kéo chuột trên lưới: khoanh chọn nhiều máy · Ctrl+kéo/Ctrl+nhấp: cộng thêm · Shift+nhấp: chọn một khoảng · Bỏ chọn: áp dụng cả phòng";
+      if (chip) chip.title = full + ". Nhấp thẻ: chọn 1 máy · Kéo chuột trên lưới: khoanh chọn nhiều máy · Ctrl+A: chọn tất cả máy đang hiện · Ctrl+kéo/Ctrl+nhấp: cộng thêm · Shift+nhấp: chọn một khoảng · Bỏ chọn: áp dụng cả phòng";
       const scope = document.getElementById("message-scope");
       if (scope) scope.textContent = `Phạm vi hiện tại: ${commandScopeText()}`;
       updateCommunicationPanel();
@@ -2433,8 +2446,10 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
     function toggleRoomsPanel() {
       const panel = document.getElementById("rooms-panel");
       if (!panel) return;
-      panel.classList.toggle("hidden");
-      if (!panel.classList.contains("hidden")) loadRooms();
+      const willOpen = panel.classList.contains("hidden");
+      if (willOpen) closeAllPopups("rooms-panel");
+      panel.classList.toggle("hidden", !willOpen);
+      if (willOpen) loadRooms();
     }
 
     function toggleRoomCodeVisibility(checkbox) {
@@ -3262,14 +3277,16 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
     }
     function toggleLeftSidebar() {
       const sidebar = document.getElementById("left-sidebar");
-      setLeftSidebarVisible(sidebar.classList.contains("hidden"));
+      const willOpen = sidebar.classList.contains("hidden");
+      if (willOpen) closeAllPopups("left-sidebar");
+      setLeftSidebarVisible(willOpen);
     }
 
     function toggleRightDrawer(forceOpen = null) {
       const drawer = document.getElementById("right-drawer");
-      if (forceOpen === true) drawer.classList.remove("hidden");
-      else if (forceOpen === false) drawer.classList.add("hidden");
-      else drawer.classList.toggle("hidden");
+      const willOpen = forceOpen === true || (forceOpen === null && drawer.classList.contains("hidden"));
+      if (willOpen) closeAllPopups("right-drawer");
+      drawer.classList.toggle("hidden", !willOpen);
     }
 
     function toggleFocusMode() {
@@ -3310,6 +3327,7 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
       const ed = document.getElementById("layout-editor");
       const btn = document.getElementById("btn-edit-layout");
       if (editLayoutMode) {
+        closeAllPopups("layout-editor");
         ed.classList.remove("hidden");
         setBtnLabel(btn, "check", "Đang chỉnh sơ đồ");
       } else {
@@ -4268,7 +4286,7 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
     }
 
     function openRemoteModal(uidOrId, startControlling = false) {
-      hideHoverPreview();
+      closeAllPopups();
       const s = stations.find(x => x.uid === uidOrId || x.id === uidOrId);
       if (!s || s.status === "offline") {
         addLog("alert", "Chưa mở được điều khiển HD: hãy chọn một máy đang trực tuyến trên lưới trước.");
@@ -4880,7 +4898,7 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
     }
 
     function openLaunchFleetModal() {
-      hideHoverPreview();
+      closeAllPopups();
       document.getElementById("launch-fleet-modal").classList.remove("hidden");
     }
 
@@ -5776,8 +5794,10 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
       if (ev.target.closest(".menu-panel")) {
         const item = ev.target.closest("button");
         if (item && !item.dataset.keepOpen) closeAllMenus();
-      } else if (!ev.target.closest(".menu-wrap")) {
-        closeAllMenus();
+      } else if (!ev.target.closest(".menu-wrap, .overlay-panel, #rooms-panel, #right-drawer, #left-sidebar, #layout-editor, #btn-rooms, #btn-filter-edge, #remote-modal, #launch-fleet-modal")) {
+        // Click outside every menu/panel closes the open one (only one
+        // is ever open; see closeAllPopups).
+        closeAllPopups();
       }
       const actionEl = ev.target.closest("[data-action]");
       if (actionEl) {
@@ -5834,6 +5854,28 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
       if (el && el.dataset.uid) machineNumberDrafts[el.dataset.uid] = el.value;
     });
     document.addEventListener("keydown", (ev) => {
+      // Ctrl+A selects every machine card currently shown in the grid
+      // (teacher feedback 27/12/2026: it only highlighted UI text).
+      // Inside a text field it keeps the normal select-text behaviour,
+      // and while controlling a student screen the key goes there.
+      if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && (ev.key === "a" || ev.key === "A")
+          && !remoteModalIsOpen()
+          && !ev.target.closest("input, textarea, select, [contenteditable]")) {
+        ev.preventDefault();
+        const visibleUids = Array.from(document.querySelectorAll("[data-card-uid]"))
+          .map(card => card.dataset.cardUid);
+        const onlineVisible = visibleUids.filter(uid =>
+          stations.some(st => st.uid === uid && st.status !== "offline"));
+        selectedUids = new Set(onlineVisible.length ? onlineVisible : visibleUids);
+        const online = stations.filter(st => st.status !== "offline");
+        selectAllExplicit = online.length > 0 && selectedUids.size === online.length
+          && online.every(st => selectedUids.has(st.uid));
+        const first = stations.find(st => selectedUids.has(st.uid));
+        if (first) { inspectedUid = first.uid; inspectedId = first.id; lastClickedUid = first.uid; }
+        if (window.getSelection) window.getSelection().removeAllRanges();
+        renderGrid();
+        return;
+      }
       const el = ev.target.closest ? ev.target.closest('[data-field="machine-number"]') : null;
       if (el && ev.key === "Enter") {
         ev.preventDefault();
@@ -5848,15 +5890,7 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
         return;
       }
       if (ev.key === "Escape" && !remoteModalIsOpen()) {
-        hideHoverPreview();
-        closeAllMenus();
-        closeOverlayPanel("communication-panel");
-        closeOverlayPanel("rules-panel");
-        const rooms = document.getElementById("rooms-panel");
-        if (rooms) rooms.classList.add("hidden");
-        toggleRightDrawer(false);
-        closeOverlayPanel("attendance-panel");
-        setLeftSidebarVisible(false);
+        closeAllPopups();
       }
     });
     document.addEventListener("change", (ev) => {
