@@ -80,8 +80,17 @@ pub struct AgentSessionOptions {
     pub password_hash: String,
     pub workdir_override: Option<PathBuf>,
     pub initial_tamper_count: u32,
+    /// Legacy install-time flag, kept for config compatibility only. The
+    /// teacher's standing rule is "default locks are always on, no asking":
+    /// SafeGuard + Cốc Cốc lock apply by default at agent startup/connect
+    /// and only a teacher `SetRules` packet may turn a rule off, so this
+    /// flag no longer disables enforcement (a `false` value is logged).
     pub always_on_safeguard: bool,
     pub auto_lock_on_violation: bool,
+    /// Process-wide desired/applied rules state shared across reconnects
+    /// (and with the pre-connection Always-On scanner). `None` creates a
+    /// fresh state with the default locks on.
+    pub shared_rules: Option<Arc<SharedRulesState>>,
     /// Shared process-wide screen-lock controller (C6). `None` uses the lazy
     /// global shared controller; tests inject a fresh one for isolation.
     pub screen_lock: Option<Arc<ScreenLockController>>,
@@ -100,6 +109,7 @@ impl Default for AgentSessionOptions {
             initial_tamper_count: 0,
             always_on_safeguard: true,
             auto_lock_on_violation: true,
+            shared_rules: None,
             screen_lock: None,
             on_authenticated: None,
         }
@@ -135,11 +145,11 @@ impl Default for StreamConfig {
 /// trạng thái mong muốn vẫn được giữ để lần gửi `SetRules` sau thử lại,
 /// nhưng ACK phải nói rõ phần chưa áp dụng được.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ClassroomRules {
-    internet_lock: bool,
-    app_lock: bool,
-    sensitive_keywords: bool,
-    coccoc_lock: bool,
+pub struct ClassroomRules {
+    pub internet_lock: bool,
+    pub app_lock: bool,
+    pub sensitive_keywords: bool,
+    pub coccoc_lock: bool,
 }
 
 impl Default for ClassroomRules {
@@ -167,9 +177,9 @@ impl ClassroomRules {
 /// có thể còn tồn tại), nên gói `SetRules`/`SetHardInternetLock` đầu tiên
 /// phải reconcile thật thay vì giả định đang tắt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-struct AppliedBrowserLock {
-    internet_lock: bool,
-    coccoc_lock: bool,
+pub struct AppliedBrowserLock {
+    pub internet_lock: bool,
+    pub coccoc_lock: bool,
 }
 
 impl AppliedBrowserLock {
@@ -214,6 +224,9 @@ fn reconcile_browser_lock_with_ops(
     current: Option<AppliedBrowserLock>,
     desired_internet_lock: bool,
     desired_coccoc_lock: bool,
+    // True when the teacher LAN subnet changed under an unchanged scope:
+    // the firewall complement must be rebuilt for the new subnet.
+    force_reapply: bool,
     mut apply_scope: impl FnMut(BrowserLockScope) -> Result<String, String>,
     mut rollback: impl FnMut() -> Result<String, String>,
 ) -> BrowserLockReconcileResult {
@@ -234,24 +247,37 @@ fn reconcile_browser_lock_with_ops(
                 )),
                 Err(err) => Err((None, err)),
             },
-            Some(scope) => match apply_scope(scope) {
-                Ok(msg) => Ok((Some(desired), msg)),
-                Err(err) => match rollback() {
-                    Ok(rb) => Err((
+            Some(scope) => {
+                // Unknown start state may hide a previous session's wider
+                // Internet lock (Chrome/Edge policies). Roll back first,
+                // then apply exactly the desired scope, so narrowing to
+                // Cốc Cốc-only never leaves other browsers' policies behind.
+                let rb_msg = match rollback() {
+                    Ok(msg) => msg,
+                    Err(err) => return Err((None, err)),
+                };
+                match apply_scope(scope) {
+                    Ok(msg) => Ok((
+                        Some(desired),
+                        format!(
+                            "Đầu phiên chưa rõ trạng thái khóa cũ nên đã rollback trước ({rb_msg}) rồi áp dụng {}: {msg}",
+                            scope.label()
+                        ),
+                    )),
+                    Err(err) => Err((
                         Some(AppliedBrowserLock::default()),
-                        format!("{err}; đã rollback dọn trạng thái dở dang: {rb}"),
+                        format!(
+                            "Đã rollback khóa cũ ({rb_msg}) nhưng áp dụng {} thất bại: {err}",
+                            scope.label()
+                        ),
                     )),
-                    Err(rb_err) => Err((
-                        None,
-                        format!("{err}; rollback dọn trạng thái cũng lỗi: {rb_err}"),
-                    )),
-                },
-            },
+                }
+            }
         };
     };
 
     let current_scope = current_applied.effective_scope();
-    if current_scope == target_scope {
+    if current_scope == target_scope && !force_reapply {
         return Ok((
             Some(desired),
             match target_scope {
@@ -268,6 +294,14 @@ fn reconcile_browser_lock_with_ops(
     }
 
     match (current_scope, target_scope) {
+        // Same scope, new teacher subnet: rebuild firewall complement.
+        (Some(scope), Some(target)) if scope == target => match apply_scope(scope) {
+            Ok(msg) => Ok((
+                Some(desired),
+                format!("Subnet máy giáo viên đã đổi nên áp dụng lại {}: {msg}", scope.label()),
+            )),
+            Err(err) => Err((Some(current_applied), err)),
+        },
         // Off -> scope, or Cốc Cốc -> Internet superset.
         (None, Some(scope)) | (Some(BrowserLockScope::CocCoc), Some(scope))
             if scope == BrowserLockScope::Internet || current_scope.is_none() =>
@@ -351,15 +385,37 @@ fn reconcile_browser_lock(
     blocked_domains: &[String],
     subnet: &str,
     execute_os_actions: bool,
+    // Automatic default application (agent startup / connect, no teacher
+    // action) passes `false`: policy + firewall apply immediately, but an
+    // already-open browser is NOT killed, so unsaved student work is not
+    // destroyed blindly. An explicit teacher SetRules/SetHardInternetLock
+    // transition passes `true` (existing behaviour: close the browser so
+    // background mode / Sidebar / PiP cannot keep running). Honest limit of
+    // the no-kill path: connections the open browser already established
+    // may continue until it is closed; new outside-LAN connections are
+    // firewall-blocked and policies govern every new launch.
+    terminate_running_browsers: bool,
+    force_reapply: bool,
 ) -> BrowserLockReconcileResult {
     reconcile_browser_lock_with_ops(
         current,
         desired_internet_lock,
         desired_coccoc_lock,
+        force_reapply,
         |scope| {
-            let plan = build_browser_lock_plan(blocked_domains, subnet, scope)?;
+            let mut plan = build_browser_lock_plan(blocked_domains, subnet, scope)?;
+            if !terminate_running_browsers {
+                plan.kill_image_names.clear();
+            }
             if execute_os_actions {
-                apply_lock_plan(&plan)
+                let msg = apply_lock_plan(&plan)?;
+                Ok(if terminate_running_browsers {
+                    msg
+                } else {
+                    format!(
+                        "{msg} Áp dụng mặc định tự động: không đóng trình duyệt đang mở để tránh mất bài chưa lưu; policy/firewall đã chặn kết nối mới ngoài LAN và chạy nền khi mở lại (kết nối đã thiết lập từ trước có thể còn tới khi đóng trình duyệt)."
+                    )
+                })
             } else {
                 Ok(format!(
                     "[Dry-run] Sẵn sàng áp dụng {}: {} policy registry kèm sao lưu, {} rule firewall chặn ngoài subnet {}, đóng {}.",
@@ -368,7 +424,7 @@ fn reconcile_browser_lock(
                     plan.firewall_add_commands.len(),
                     plan.teacher_lan_subnet,
                     if plan.kill_image_names.is_empty() {
-                        "không trình duyệt nào".to_string()
+                        "không trình duyệt nào (áp dụng mặc định tự động, giữ phiên đang mở)".to_string()
                     } else {
                         plan.kill_image_names.join(", ")
                     }
@@ -400,14 +456,16 @@ fn on_off(value: bool) -> &'static str {
 
 /// Build the per-rule `SetRules` ACK. Desired and actually-applied browser
 /// states are spelled out separately; a browser/firewall/policy failure or a
-/// disabled SafeGuard master switch makes the ACK `ok=false` with the real
-/// reason instead of a fake success.
+/// SafeGuard scanner that is not actually running makes the ACK `ok=false`
+/// with the real reason instead of a fake success. The legacy
+/// `always_on_safeguard` config flag no longer gates enforcement: default
+/// locks are always on and only this teacher packet may turn them off.
 fn set_rules_ack_summary(
     rules: ClassroomRules,
     applied: Option<AppliedBrowserLock>,
     browser_detail: &str,
     browser_ok: bool,
-    always_on_safeguard: bool,
+    _always_on_safeguard_legacy: bool,
     background_scanner_running: bool,
     execute_os_actions: bool,
 ) -> (bool, String) {
@@ -437,7 +495,7 @@ fn set_rules_ack_summary(
             "coccoc_lock=bật (đã áp dụng, nằm trong khóa Internet cứng)".to_string()
         }
         (true, Some(a)) if a.coccoc_lock => {
-            "coccoc_lock=bật (đã áp dụng riêng cho Cốc Cốc/browser.exe, không đóng trình duyệt khác hay app học tập)"
+            "coccoc_lock=bật (đã áp dụng riêng cho Cốc Cốc/browser.exe: policy tắt chạy nền + firewall chặn ngoài LAN; không đóng trình duyệt khác hay app học tập; phiên Cốc Cốc mở từ trước khi áp dụng mặc định không bị giết tự động nên kết nối đã thiết lập có thể còn tới khi đóng)"
                 .to_string()
         }
         (true, Some(_)) => {
@@ -460,10 +518,7 @@ fn set_rules_ack_summary(
             "coccoc_lock=tắt theo yêu cầu nhưng trạng thái áp dụng chưa rõ do lỗi".to_string()
         }
     };
-    let app_part = if rules.app_lock && !always_on_safeguard {
-        "app_lock=bật theo yêu cầu nhưng CHƯA thực thi vì always_on_safeguard=false trong cấu hình agent"
-            .to_string()
-    } else if rules.app_lock && execute_os_actions && !background_scanner_running {
+    let app_part = if rules.app_lock && execute_os_actions && !background_scanner_running {
         "app_lock=bật theo yêu cầu nhưng CHƯA thực thi vì background scanner không chạy trong phiên này"
             .to_string()
     } else if rules.app_lock {
@@ -472,10 +527,7 @@ fn set_rules_ack_summary(
     } else {
         "app_lock=tắt (background scanner không chặn ứng dụng/phần mềm cấm)".to_string()
     };
-    let sensitive_part = if rules.sensitive_keywords && !always_on_safeguard {
-        "sensitive_keywords=bật theo yêu cầu nhưng CHƯA thực thi vì always_on_safeguard=false trong cấu hình agent"
-            .to_string()
-    } else if rules.sensitive_keywords && execute_os_actions && !background_scanner_running {
+    let sensitive_part = if rules.sensitive_keywords && execute_os_actions && !background_scanner_running {
         "sensitive_keywords=bật theo yêu cầu nhưng CHƯA thực thi vì background scanner không chạy trong phiên này"
             .to_string()
     } else if rules.sensitive_keywords {
@@ -485,7 +537,8 @@ fn set_rules_ack_summary(
         "sensitive_keywords=tắt (không quét từ khóa nhạy cảm trên tiêu đề foreground)".to_string()
     };
     let safeguard_ok = (!rules.app_lock && !rules.sensitive_keywords)
-        || (always_on_safeguard && (!execute_os_actions || background_scanner_running));
+        || !execute_os_actions
+        || background_scanner_running;
     let ok = browser_ok && safeguard_ok;
     let summary = format!(
         "{}SetRules: {}; {}; {}; {}; {} trình duyệt: {}",
@@ -500,13 +553,314 @@ fn set_rules_ack_summary(
     (ok, summary)
 }
 
+
+/// One SafeGuard finding queued while no teacher session is connected
+/// (scanner runs from agent startup, before discovery succeeds). Drained
+/// and reported at the start of the next session; capped so a long
+/// teacher-offline period cannot grow memory without bound.
+#[derive(Debug, Clone)]
+pub struct QueuedViolation {
+    pub category_code: u8,
+    pub matched_rule: String,
+    pub detail: String,
+    pub auto_locked: bool,
+}
+
+const MAX_QUEUED_VIOLATIONS: usize = 64;
+
+/// Process-wide classroom-rules state: desired rules (default locks ON),
+/// actually-applied browser lock, the Always-On SafeGuard scanner flag,
+/// forgiven/cooldown bookkeeping and queued violations. One instance lives
+/// for the whole worker process, so enforcement starts at agent startup —
+/// before/without a teacher connection — survives reconnects (a teacher
+/// turning a rule off stays off across a dropped session until they turn
+/// it back on), and only a teacher `SetRules` packet changes the desired
+/// state. Nothing here asks the student anything.
+pub struct SharedRulesState {
+    desired: Mutex<ClassroomRules>,
+    applied_browser: Mutex<Option<AppliedBrowserLock>>,
+    applied_subnet: Mutex<String>,
+    /// Serializes browser-lock OS transitions (startup default apply vs a
+    /// teacher packet) so firewall/registry operations never interleave.
+    reconcile_lock: Mutex<()>,
+    safeguard_running: AtomicBool,
+    forgiven: Mutex<ForgivenRules>,
+    recent_violations: Mutex<Vec<(String, String)>>,
+    queued_violations: Mutex<Vec<QueuedViolation>>,
+    student_name: Mutex<String>,
+}
+
+impl SharedRulesState {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            desired: Mutex::new(ClassroomRules::default()),
+            applied_browser: Mutex::new(None),
+            applied_subnet: Mutex::new(String::new()),
+            reconcile_lock: Mutex::new(()),
+            safeguard_running: AtomicBool::new(false),
+            forgiven: Mutex::new(ForgivenRules::new()),
+            recent_violations: Mutex::new(Vec::new()),
+            queued_violations: Mutex::new(Vec::new()),
+            student_name: Mutex::new(String::new()),
+        })
+    }
+
+    pub fn desired_rules(&self) -> ClassroomRules {
+        *self.desired.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn set_desired_rules(&self, rules: ClassroomRules) {
+        *self.desired.lock().unwrap_or_else(|e| e.into_inner()) = rules;
+    }
+
+    pub fn set_desired_internet_lock(&self, enabled: bool) {
+        self.desired
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .internet_lock = enabled;
+    }
+
+    pub fn applied_browser_lock(&self) -> Option<AppliedBrowserLock> {
+        *self.applied_browser.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn safeguard_running(&self) -> bool {
+        self.safeguard_running.load(Ordering::SeqCst)
+    }
+
+    pub fn set_student_name(&self, name: &str) {
+        *self.student_name.lock().unwrap_or_else(|e| e.into_inner()) = name.to_string();
+    }
+
+    fn student_name(&self) -> String {
+        self.student_name
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Teacher unlock forgives recent rule+title pairs for 10 minutes (C7).
+    pub fn forgive_recent(&self) {
+        let now = Instant::now();
+        if let (Ok(mut forgiven), Ok(recent)) = (
+            self.forgiven.lock(),
+            self.recent_violations.lock(),
+        ) {
+            for (rule, title) in recent.iter() {
+                forgiven.forgive(rule, title, now);
+            }
+        }
+    }
+
+    pub fn drain_queued_violations(&self) -> Vec<QueuedViolation> {
+        std::mem::take(&mut *self.queued_violations.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    fn queue_violation(&self, violation: QueuedViolation) {
+        let mut queue = self
+            .queued_violations
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if queue.len() >= MAX_QUEUED_VIOLATIONS {
+            queue.remove(0);
+        }
+        queue.push(violation);
+    }
+
+    /// Reconcile the desired browser locks (Internet/Cốc Cốc) with the OS.
+    /// Used for the automatic default application at startup/connect
+    /// (`terminate_running_browsers=false`) and for explicit teacher
+    /// packets (`true`). Returns `(ok, detail)`; on failure the applied
+    /// state is updated to whatever could be proven, never faked, and the
+    /// desired state is kept so the next call retries.
+    pub fn reconcile_desired_browser_lock(
+        &self,
+        subnet: &str,
+        execute_os_actions: bool,
+        terminate_running_browsers: bool,
+    ) -> (bool, String) {
+        let _guard = self.reconcile_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let desired = self.desired_rules();
+        let current = self.applied_browser_lock();
+        let applied_subnet = self
+            .applied_subnet
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let force_reapply = current
+            .map(|a| a.effective_scope().is_some())
+            .unwrap_or(false)
+            && !applied_subnet.is_empty()
+            && applied_subnet != subnet;
+        let safeguard = SafeGuardEngine::default();
+        let result = reconcile_browser_lock(
+            current,
+            desired.internet_lock,
+            desired.coccoc_lock,
+            &safeguard.blocked_domains,
+            subnet,
+            execute_os_actions,
+            terminate_running_browsers,
+            force_reapply,
+        );
+        match result {
+            Ok((applied, msg)) => {
+                *self.applied_browser.lock().unwrap_or_else(|e| e.into_inner()) = applied;
+                *self.applied_subnet.lock().unwrap_or_else(|e| e.into_inner()) =
+                    subnet.to_string();
+                (true, msg)
+            }
+            Err((applied, err)) => {
+                // If the proven applied scope already equals the desired
+                // scope, the (re)apply ran against this subnet; record it
+                // so a retry does not force-reapply and re-kill browsers.
+                if applied.map(|a| a.effective_scope())
+                    == Some(desired_scope(desired))
+                {
+                    *self.applied_subnet.lock().unwrap_or_else(|e| e.into_inner()) =
+                        subnet.to_string();
+                }
+                *self.applied_browser.lock().unwrap_or_else(|e| e.into_inner()) = applied;
+                (false, err)
+            }
+        }
+    }
+}
+
+fn desired_scope(rules: ClassroomRules) -> Option<BrowserLockScope> {
+    effective_browser_scope(rules.internet_lock, rules.coccoc_lock)
+}
+
+/// Start the Always-On SafeGuard scanner thread exactly once per
+/// [`SharedRulesState`]. It runs from agent startup — before discovery and
+/// independently of any teacher session — enforcing the desired toggles
+/// (default: app_lock + sensitive_keywords ON): known game/emulator
+/// executables are terminated by name even in the background, sensitive
+/// keywords judge only the foreground title, and learning applications
+/// are warn-only (never killed or locked). Findings are queued for the
+/// next teacher session. Returns true when the scanner is running.
+pub fn start_always_on_safeguard(
+    shared_rules: &Arc<SharedRulesState>,
+    screen_lock: Arc<ScreenLockController>,
+    machine_id: String,
+    auto_lock_on_violation: bool,
+) -> bool {
+    if shared_rules
+        .safeguard_running
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return true; // already running
+    }
+    let state = Arc::clone(shared_rules);
+    let spawned = thread::Builder::new()
+        .name("qlpm-agent-safeguard".to_string())
+        .spawn(move || {
+            let sg = SafeGuardEngine::default();
+            let mut cooldowns = ViolationCooldowns::new();
+            let own_pid = std::process::id();
+            loop {
+                let toggles = state.desired_rules().safeguard_toggles();
+                if toggles.app_lock || toggles.sensitive_keywords {
+                    let procs = win_os::enumerate_live_processes();
+                    let foreground = win_os::get_foreground_app();
+                    let foreground_pid = win_os::get_foreground_pid();
+                    let student_now = state.student_name();
+                    for proc_info in &procs {
+                        if proc_info.pid == own_pid
+                            || proc_info.exe_name.eq_ignore_ascii_case("maytram.exe")
+                            || actions::is_protected_process(&proc_info.exe_name)
+                        {
+                            continue;
+                        }
+                        let is_foreground = foreground_pid == Some(proc_info.pid);
+                        let snapshot;
+                        let proc_ref = if is_foreground {
+                            if let Some((_, title)) = &foreground {
+                                snapshot = crate::safeguard::ProcessSnapshot {
+                                    window_title: title.clone(),
+                                    ..proc_info.clone()
+                                };
+                                &snapshot
+                            } else {
+                                proc_info
+                            }
+                        } else {
+                            proc_info
+                        };
+                        let Some(finding) = sg.inspect_process_classified_with_rules(
+                            proc_ref,
+                            is_foreground,
+                            toggles,
+                            &machine_id,
+                            &student_now,
+                            &win_os::current_unix_secs().to_string(),
+                        ) else {
+                            continue;
+                        };
+                        let now = Instant::now();
+                        if state
+                            .forgiven
+                            .lock()
+                            .map(|mut f| f.is_forgiven(&finding.rule_key, &finding.title_key, now))
+                            .unwrap_or(false)
+                        {
+                            continue;
+                        }
+                        if !cooldowns.check_and_mark(&finding.rule_key, &finding.title_key, now)
+                        {
+                            continue;
+                        }
+                        if let Ok(mut recent) = state.recent_violations.lock() {
+                            recent.push((finding.rule_key.clone(), finding.title_key.clone()));
+                            if recent.len() > 32 {
+                                recent.remove(0);
+                            }
+                        }
+                        let mut ev = finding.event;
+                        match finding.action {
+                            GuardAction::WarnOnly => {
+                                ev.auto_locked = false;
+                                ev.process_terminated = false;
+                            }
+                            GuardAction::Block => {
+                                ev.process_terminated =
+                                    win_os::kill_pid(proc_info.pid).is_ok();
+                                ev.auto_locked = if auto_lock_on_violation
+                                    && !screen_lock.desired_locked()
+                                {
+                                    screen_lock.set_locked(true, &ev.detail).is_ok()
+                                } else {
+                                    screen_lock.desired_locked()
+                                };
+                            }
+                        }
+                        state.queue_violation(QueuedViolation {
+                            category_code: violation_code(&ev.category),
+                            matched_rule: ev.matched_rule,
+                            detail: ev.detail,
+                            auto_locked: ev.auto_locked,
+                        });
+                    }
+                }
+                thread::sleep(Duration::from_millis(1200));
+            }
+        });
+    match spawned {
+        Ok(_) => true,
+        Err(_) => {
+            shared_rules.safeguard_running.store(false, Ordering::SeqCst);
+            false
+        }
+    }
+}
+
 struct SharedSessionState {
     active_app: String,
     window_title: String,
     student_name: String,
     running_apps: Vec<String>,
     stream_cfg: StreamConfig,
-    rules: ClassroomRules,
 }
 
 /// Discover the teacher actively (probe + signed beacon reply) and
@@ -645,9 +999,11 @@ fn event_sender(writer: &Arc<SessionWriter>) -> classroom_ui::EventSender {
 fn submit_checkin(
     writer: &Arc<SessionWriter>,
     shared: &Arc<Mutex<SharedSessionState>>,
+    shared_rules: &Arc<SharedRulesState>,
 ) -> classroom_ui::SubmitCheckIn {
     let writer = Arc::clone(writer);
     let shared = Arc::clone(shared);
+    let shared_rules = Arc::clone(shared_rules);
     Arc::new(move |student_name: String, class_name: String| {
         write_packet(
             &writer,
@@ -659,6 +1015,7 @@ fn submit_checkin(
         if let Ok(mut st) = shared.lock() {
             st.student_name = format!("{student_name} ({class_name})");
             st.window_title = format!("{} — {}", st.active_app, st.student_name);
+            shared_rules.set_student_name(&st.student_name);
         }
         Ok(())
     })
@@ -973,24 +1330,60 @@ pub fn run_agent_session_with_options(
         None => shared_controller(&options.password_hash, options.execute_os_actions),
     };
     screen_lock.sync_to_ui();
-    // SafeGuard "đã tha" bookkeeping shared by bg scanner, unlock command and
-    // the emergency-unlock callback (C7).
-    let forgiven = Arc::new(Mutex::new(ForgivenRules::new()));
-    let recent_violations: Arc<Mutex<Vec<(String, String)>>> =
-        Arc::new(Mutex::new(Vec::new()));
+    // Process-wide rules state (default locks ON): desired/applied rules,
+    // SafeGuard scanner, forgiven bookkeeping (C7) and queued violations
+    // all survive reconnects; the worker also starts enforcement from
+    // this same state before any teacher connection exists.
+    let shared_rules = options
+        .shared_rules
+        .clone()
+        .unwrap_or_else(SharedRulesState::new);
+    shared_rules.set_student_name(student_name);
+    if !options.always_on_safeguard {
+        push_log(
+            &mut log_lines,
+            "always_on_safeguard=false trong cấu hình cũ bị bỏ qua: khóa mặc định luôn bật, chỉ giáo viên tắt được qua SetRules."
+                .to_string(),
+        );
+    }
+    // Default locks apply immediately on connect, without waiting for a
+    // teacher SetRules packet and without asking the student: SafeGuard
+    // scanner (real OS mode) + desired browser lock policy/firewall for
+    // the now-known teacher subnet. The automatic path never kills an
+    // already-open browser (unsaved work); see reconcile_browser_lock.
+    let background_scanner_running = if options.execute_os_actions {
+        start_always_on_safeguard(
+            &shared_rules,
+            Arc::clone(&screen_lock),
+            machine_id.to_string(),
+            options.auto_lock_on_violation,
+        )
+    } else {
+        shared_rules.safeguard_running()
+    };
+    {
+        let desired = shared_rules.desired_rules();
+        let (ok, detail) = shared_rules.reconcile_desired_browser_lock(
+            &derived_subnet,
+            options.execute_os_actions,
+            false,
+        );
+        push_log(
+            &mut log_lines,
+            format!(
+                "Khóa mặc định khi kết nối{}: internet_lock={}, app_lock={}, sensitive_keywords={}, coccoc_lock={} (mong muốn); scanner SafeGuard chạy={}; trình duyệt: {detail}",
+                if ok { "" } else { " LỖI" },
+                on_off(desired.internet_lock),
+                on_off(desired.app_lock),
+                on_off(desired.sensitive_keywords),
+                on_off(desired.coccoc_lock),
+                background_scanner_running,
+            ),
+        );
+    }
     let forgive_recent: Arc<dyn Fn() + Send + Sync> = {
-        let forgiven = Arc::clone(&forgiven);
-        let recent_violations = Arc::clone(&recent_violations);
-        Arc::new(move || {
-            let now = Instant::now();
-            if let (Ok(mut forgiven), Ok(recent)) =
-                (forgiven.lock(), recent_violations.lock())
-            {
-                for (rule, title) in recent.iter() {
-                    forgiven.forgive(rule, title, now);
-                }
-            }
-        })
+        let shared_rules = Arc::clone(&shared_rules);
+        Arc::new(move || shared_rules.forgive_recent())
     };
     let init_cfg = StreamConfig {
         hd: false,
@@ -1009,7 +1402,6 @@ pub fn run_agent_session_with_options(
         student_name: student_name.to_string(),
         running_apps: vec!["MayTram.exe".to_string(), "explorer.exe".to_string()],
         stream_cfg: init_cfg.clone(),
-        rules: ClassroomRules::default(),
     }));
 
     // Notify server immediately if teacher unlocks locally via Ctrl+Alt+Shift+U.
@@ -1063,209 +1455,102 @@ pub fn run_agent_session_with_options(
         "Đã gửi Heartbeat và ảnh màn hình JPEG ban đầu ({}x{}, {} bytes)",
         init_cfg.width, init_cfg.height, init_bytes
     ));
+    // Report SafeGuard findings queued while no teacher was connected.
+    for violation in shared_rules.drain_queued_violations() {
+        write_packet(
+            &writer,
+            &AgentPacket::SafetyViolation {
+                category_code: violation.category_code,
+                matched_rule: violation.matched_rule,
+                detail: violation.detail,
+                auto_locked: violation.auto_locked,
+            },
+        )?;
+    }
 
-    // 6. Optional background streaming + Always-On SafeGuard scanner thread
+    // 6. Optional background streaming thread. SafeGuard itself is NOT
+    // here anymore: the process-wide Always-On scanner (started at agent
+    // startup / above on connect) enforces app_lock + sensitive_keywords
+    // independently of this session; this thread only refreshes the
+    // visible-app list, forwards queued violations and streams.
     let stop_bg = Arc::new(AtomicBool::new(false));
     let bg_handle = if options.enable_background_loop && max_commands.is_none() {
         let stop_flag = Arc::clone(&stop_bg);
         let bg_writer = Arc::clone(&writer);
         let bg_shared = Arc::clone(&shared);
+        let bg_rules = Arc::clone(&shared_rules);
         let bg_lock = Arc::clone(&screen_lock);
-        let bg_forgiven = Arc::clone(&forgiven);
-        let bg_recent = Arc::clone(&recent_violations);
-        let bg_machine_id = machine_id.to_string();
         let execute_os = options.execute_os_actions;
-        let run_safeguard = options.always_on_safeguard;
-        let auto_lock = options.auto_lock_on_violation;
-        let own_pid = std::process::id();
 
         thread::Builder::new()
-                .name("qlpm-agent-bg".to_string())
-                .spawn(move || {
-                    let sg = SafeGuardEngine::default();
-                    let mut last_scan = Instant::now() - Duration::from_secs(5);
-                    let mut last_stream = Instant::now();
-                    let mut cooldowns = ViolationCooldowns::new();
+            .name("qlpm-agent-bg".to_string())
+            .spawn(move || {
+                let mut last_refresh = Instant::now() - Duration::from_secs(5);
+                let mut last_stream = Instant::now();
 
-                    while !stop_flag.load(Ordering::SeqCst) {
-                        thread::sleep(Duration::from_millis(200));
-                        if stop_flag.load(Ordering::SeqCst) {
-                            break;
-                        }
+                while !stop_flag.load(Ordering::SeqCst) {
+                    thread::sleep(Duration::from_millis(200));
+                    if stop_flag.load(Ordering::SeqCst) {
+                        break;
+                    }
 
-                        // A. SafeGuard scan (C7 + SetRules toggles): title/
-                        //    keyword rules judge only the foreground window;
-                        //    app_lock and sensitive_keywords are read fresh
-                        //    from shared session state on every scan, so a
-                        //    teacher toggle takes effect on the next scan
-                        //    without reconnecting. Learning apps warn only;
-                        //    forgiven rule+title and cooldown suppress repeats;
-                        //    only the single offending process is terminated.
-                        if execute_os
-                            && run_safeguard
-                            && last_scan.elapsed() >= Duration::from_millis(1200)
-                        {
-                            last_scan = Instant::now();
-                            let procs = win_os::enumerate_live_processes();
-                            if !procs.is_empty() {
-                                let visible_apps = extract_visible_app_names(&procs);
-                                let foreground = win_os::get_foreground_app();
-                                let foreground_pid = win_os::get_foreground_pid();
-                                let (student_now, safeguard_toggles) =
-                                    if let Ok(mut st) = bg_shared.lock() {
-                                        st.running_apps = visible_apps;
-                                        if let Some((exe, title)) = &foreground {
-                                            st.active_app = exe.clone();
-                                            st.window_title = title.clone();
-                                        }
-                                        (
-                                            st.student_name.clone(),
-                                            st.rules.safeguard_toggles(),
-                                        )
-                                    } else {
-                                        (String::new(), SafeGuardRuleToggles::default())
-                                    };
-
-                                // Both toggles off: still refresh running
-                                // apps/heartbeat above, but do not judge or
-                                // terminate anything.
-                                let scan_procs: &[crate::safeguard::ProcessSnapshot] =
-                                    if safeguard_toggles.app_lock
-                                        || safeguard_toggles.sensitive_keywords
-                                    {
-                                        &procs
-                                    } else {
-                                        &[]
-                                    };
-                                for proc_info in scan_procs {
-                                    if proc_info.pid == own_pid
-                                        || proc_info.exe_name.eq_ignore_ascii_case("maytram.exe")
-                                        || actions::is_protected_process(&proc_info.exe_name)
-                                    {
-                                        continue;
-                                    }
-                                    let is_foreground = foreground_pid == Some(proc_info.pid);
-                                    // For the foreground process judge its real
-                                    // foreground title, not the concatenation of
-                                    // every window/tab title of that PID.
-                                    let snapshot;
-                                    let proc_ref = if is_foreground {
-                                        if let Some((_, title)) = &foreground {
-                                            snapshot = crate::safeguard::ProcessSnapshot {
-                                                window_title: title.clone(),
-                                                ..proc_info.clone()
-                                            };
-                                            &snapshot
-                                        } else {
-                                            proc_info
-                                        }
-                                    } else {
-                                        proc_info
-                                    };
-                                    let Some(finding) = sg
-                                        .inspect_process_classified_with_rules(
-                                            proc_ref,
-                                            is_foreground,
-                                            safeguard_toggles,
-                                            &bg_machine_id,
-                                            &student_now,
-                                            &win_os::current_unix_secs().to_string(),
-                                        ) else {
-                                        continue;
-                                    };
-                                    let now = Instant::now();
-                                    if bg_forgiven
-                                        .lock()
-                                        .map(|mut f| {
-                                            f.is_forgiven(&finding.rule_key, &finding.title_key, now)
-                                        })
-                                        .unwrap_or(false)
-                                    {
-                                        continue; // teacher already forgave this
-                                    }
-                                    if !cooldowns.check_and_mark(
-                                        &finding.rule_key,
-                                        &finding.title_key,
-                                        now,
-                                    ) {
-                                        continue; // anti-spam cooldown (180 s)
-                                    }
-                                    if let Ok(mut recent) = bg_recent.lock() {
-                                        recent.push((
-                                            finding.rule_key.clone(),
-                                            finding.title_key.clone(),
-                                        ));
-                                        if recent.len() > 32 {
-                                            recent.remove(0);
-                                        }
-                                    }
-
-                                    let mut ev = finding.event;
-                                    match finding.action {
-                                        GuardAction::WarnOnly => {
-                                            // Learning app / browser title:
-                                            // report only, never kill or lock.
-                                            ev.auto_locked = false;
-                                            ev.process_terminated = false;
-                                        }
-                                        GuardAction::Block => {
-                                            ev.process_terminated =
-                                                win_os::kill_pid(proc_info.pid).is_ok();
-                                            ev.auto_locked = if auto_lock
-                                                && !bg_lock.desired_locked()
-                                            {
-                                                // Refused when no emergency
-                                                // password is configured (C12).
-                                                bg_lock
-                                                    .set_locked(true, &ev.detail)
-                                                    .is_ok()
-                                            } else {
-                                                bg_lock.desired_locked()
-                                            };
-                                        }
-                                    }
-                                    let _ = write_packet(
-                                        &bg_writer,
-                                        &AgentPacket::SafetyViolation {
-                                            category_code: violation_code(&ev.category),
-                                            matched_rule: ev.matched_rule,
-                                            detail: ev.detail,
-                                            auto_locked: ev.auto_locked,
-                                        },
-                                    );
+                    if execute_os && last_refresh.elapsed() >= Duration::from_millis(1200) {
+                        last_refresh = Instant::now();
+                        let procs = win_os::enumerate_live_processes();
+                        if !procs.is_empty() {
+                            let visible_apps = extract_visible_app_names(&procs);
+                            let foreground = win_os::get_foreground_app();
+                            if let Ok(mut st) = bg_shared.lock() {
+                                st.running_apps = visible_apps;
+                                if let Some((exe, title)) = &foreground {
+                                    st.active_app = exe.clone();
+                                    st.window_title = title.clone();
                                 }
                             }
                         }
-
-                        // B. Periodic JPEG screen stream + Heartbeat
-                        let (interval_ms, cfg, app, title, apps) = if let Ok(st) = bg_shared.lock()
-                        {
-                            (
-                                st.stream_cfg.interval_ms,
-                                st.stream_cfg.clone(),
-                                st.active_app.clone(),
-                                st.window_title.clone(),
-                                st.running_apps.clone(),
-                            )
-                        } else {
-                            continue;
-                        };
-
-                        if last_stream.elapsed() >= Duration::from_millis(u64::from(interval_ms)) {
-                            last_stream = Instant::now();
-                            let locked_now = bg_lock.is_locked();
-                            if send_heartbeat(&bg_writer, &app, &title, locked_now, &apps, execute_os)
-                                .is_err()
-                            {
-                                break;
-                            }
-                            if send_screen_jpeg(&bg_writer, &app, locked_now, &cfg, execute_os).is_err() {
-                                break;
-                            }
+                        // Forward SafeGuard findings as they are queued.
+                        for violation in bg_rules.drain_queued_violations() {
+                            let _ = write_packet(
+                                &bg_writer,
+                                &AgentPacket::SafetyViolation {
+                                    category_code: violation.category_code,
+                                    matched_rule: violation.matched_rule,
+                                    detail: violation.detail,
+                                    auto_locked: violation.auto_locked,
+                                },
+                            );
                         }
                     }
-                })
-                .ok()
+
+                    // Periodic JPEG screen stream + Heartbeat
+                    let (interval_ms, cfg, app, title, apps) = if let Ok(st) = bg_shared.lock()
+                    {
+                        (
+                            st.stream_cfg.interval_ms,
+                            st.stream_cfg.clone(),
+                            st.active_app.clone(),
+                            st.window_title.clone(),
+                            st.running_apps.clone(),
+                        )
+                    } else {
+                        continue;
+                    };
+
+                    if last_stream.elapsed() >= Duration::from_millis(u64::from(interval_ms)) {
+                        last_stream = Instant::now();
+                        let locked_now = bg_lock.is_locked();
+                        if send_heartbeat(&bg_writer, &app, &title, locked_now, &apps, execute_os)
+                            .is_err()
+                        {
+                            break;
+                        }
+                        if send_screen_jpeg(&bg_writer, &app, locked_now, &cfg, execute_os).is_err() {
+                            break;
+                        }
+                    }
+                }
+            })
+            .ok()
     } else {
         None
     };
@@ -1274,12 +1559,10 @@ pub fn run_agent_session_with_options(
     //    a 30 s silence, EOF, or an unauthentic frame ends the session and
     //    the worker returns to discovery with backoff (C12).
     let mut commands_handled = 0usize;
-    let safeguard = SafeGuardEngine::default();
-    // Desired rules live in shared state (background scanner reads them);
-    // applied browser-lock state is command-loop local. `None` = unknown at
-    // session start, forcing one real reconcile on the first rules packet.
-    let background_scanner_running = bg_handle.is_some();
-    let mut applied_browser_lock: Option<AppliedBrowserLock> = None;
+    // Desired + applied rules live in the process-wide shared state; the
+    // default browser lock was already reconciled above on connect, so a
+    // teacher packet only performs a real OS transition when it actually
+    // changes the effective scope (or retries a failed default apply).
     let mut browser_lock_subnet = derived_subnet.clone();
 
     'command_loop: loop {
@@ -1287,6 +1570,19 @@ pub fn run_agent_session_with_options(
             if commands_handled >= limit {
                 break;
             }
+        }
+        // Forward SafeGuard findings queued since the last packet (the
+        // background thread also drains these in live sessions).
+        for violation in shared_rules.drain_queued_violations() {
+            write_packet(
+                &writer,
+                &AgentPacket::SafetyViolation {
+                    category_code: violation.category_code,
+                    matched_rule: violation.matched_rule,
+                    detail: violation.detail,
+                    auto_locked: violation.auto_locked,
+                },
+            )?;
         }
 
         let packet = match read_frame(&mut read_stream) {
@@ -1407,7 +1703,7 @@ pub fn run_agent_session_with_options(
                 // cửa sổ hiện cả khi màn hình đang khóa (timer đưa lên trước).
                 let (ok, summary) = match classroom_ui::request_checkin(
                     &prompt,
-                    submit_checkin(&writer, &shared),
+                    submit_checkin(&writer, &shared, &shared_rules),
                     event_sender(&writer),
                     options.execute_os_actions,
                 ) {
@@ -2169,51 +2465,29 @@ pub fn run_agent_session_with_options(
                 };
                 browser_lock_subnet = subnet.clone();
                 // Legacy packet only changes Internet lock. Preserve the
-                // Cốc Cốc state that is actually applied (not merely desired
-                // after a failed SetRules), so disabling Internet downgrades
-                // to Cốc Cốc-only instead of silently removing it. Before the
-                // first reconcile the applied Cốc Cốc state is unknown; the
-                // legacy packet itself performs that reconcile.
-                let preserve_coccoc = applied_browser_lock
-                    .map(|applied| applied.coccoc_lock)
-                    .unwrap_or(false);
-                let result = reconcile_browser_lock(
-                    applied_browser_lock,
-                    enabled,
-                    preserve_coccoc,
-                    &safeguard.blocked_domains,
+                // desired Cốc Cốc state (default ON, or whatever the
+                // teacher last set via SetRules), so disabling Internet
+                // downgrades to Cốc Cốc-only instead of silently removing
+                // it, and a failed default Cốc Cốc apply is retried here.
+                // Desired state is stored before reconciling so a failure
+                // is retried by the next packet; the ACK reports it for real.
+                let preserve_coccoc = shared_rules.desired_rules().coccoc_lock;
+                shared_rules.set_desired_internet_lock(enabled);
+                let (ok, detail) = shared_rules.reconcile_desired_browser_lock(
                     &subnet,
                     options.execute_os_actions,
+                    true,
                 );
-                let (ok, summary) = match result {
-                    Ok((applied, msg)) => {
-                        applied_browser_lock = applied;
-                        if let Ok(mut st) = shared.lock() {
-                            st.rules.internet_lock = enabled;
-                        }
-                        (
-                            true,
-                            format!(
-                                "HardInternetLock(enabled={enabled}, subnet={subnet}): {msg} coccoc_lock đã áp dụng={} (được giữ nguyên).",
-                                on_off(preserve_coccoc)
-                            ),
-                        )
-                    }
-                    Err((applied, err)) => {
-                        applied_browser_lock = applied;
-                        if let Ok(mut st) = shared.lock() {
-                            // Desired state is retained so a later packet can
-                            // retry; ACK below reports the real failure.
-                            st.rules.internet_lock = enabled;
-                        }
-                        (
-                            false,
-                            format!(
-                                "HardInternetLock(enabled={enabled}, subnet={subnet}) thất bại: {err} coccoc_lock đã áp dụng trước đó={}.",
-                                on_off(preserve_coccoc)
-                            ),
-                        )
-                    }
+                let summary = if ok {
+                    format!(
+                        "HardInternetLock(enabled={enabled}, subnet={subnet}): {detail} coccoc_lock đã áp dụng={} (được giữ nguyên).",
+                        on_off(preserve_coccoc)
+                    )
+                } else {
+                    format!(
+                        "HardInternetLock(enabled={enabled}, subnet={subnet}) thất bại: {detail} coccoc_lock mong muốn={}.",
+                        on_off(preserve_coccoc)
+                    )
                 };
                 write_packet(
                     &writer,
@@ -2246,38 +2520,27 @@ pub fn run_agent_session_with_options(
                     sensitive_keywords,
                     coccoc_lock,
                 };
-                // Store desired state first: the background scanner picks up
-                // app_lock/sensitive_keywords on its next scan even if the
-                // browser firewall/policy transition below fails.
-                {
-                    let mut st = shared.lock().unwrap_or_else(|e| e.into_inner());
-                    st.rules = rules;
-                }
-                let result = reconcile_browser_lock(
-                    applied_browser_lock,
-                    rules.internet_lock,
-                    rules.coccoc_lock,
-                    &safeguard.blocked_domains,
-                    &browser_lock_subnet,
-                    options.execute_os_actions,
-                );
-                let (browser_ok, browser_detail) = match result {
-                    Ok((applied, msg)) => {
-                        applied_browser_lock = applied;
-                        (true, msg)
-                    }
-                    Err((applied, err)) => {
-                        applied_browser_lock = applied;
-                        (false, err)
-                    }
-                };
+                // Store desired state first: the Always-On scanner picks
+                // up app_lock/sensitive_keywords on its next scan even if
+                // the browser firewall/policy transition below fails.
+                // Turning a rule off here is the ONLY off-switch for the
+                // default locks; turning it back on applies immediately
+                // (explicit teacher transition closes the browser), with
+                // no confirmation asked on the student machine.
+                shared_rules.set_desired_rules(rules);
+                let (browser_ok, browser_detail) = shared_rules
+                    .reconcile_desired_browser_lock(
+                        &browser_lock_subnet,
+                        options.execute_os_actions,
+                        true,
+                    );
                 let (ok, summary) = set_rules_ack_summary(
                     rules,
-                    applied_browser_lock,
+                    shared_rules.applied_browser_lock(),
                     &browser_detail,
                     browser_ok,
                     options.always_on_safeguard,
-                    background_scanner_running,
+                    shared_rules.safeguard_running(),
                     options.execute_os_actions,
                 );
                 write_packet(
@@ -2965,9 +3228,8 @@ mod tests {
             student_name: "Học sinh".to_string(),
             running_apps: vec![],
             stream_cfg: StreamConfig::default(),
-            rules: ClassroomRules::default(),
         }));
-        let submit = submit_checkin(&writer, &shared);
+        let submit = submit_checkin(&writer, &shared, &SharedRulesState::new());
         submit("Nguyễn Minh Anh".to_string(), "7A9".to_string()).unwrap();
         assert_eq!(
             AgentPacket::decode(&rx.recv().unwrap()).unwrap(),
@@ -3197,6 +3459,7 @@ mod tests {
             None,
             false,
             false,
+            false,
             |scope| {
                 ops.borrow_mut().push(format!("apply:{scope:?}"));
                 Ok("applied".into())
@@ -3222,6 +3485,7 @@ mod tests {
             }),
             true,
             true,
+            false,
             |scope| {
                 ops.borrow_mut().push(format!("apply:{scope:?}"));
                 Ok("applied".into())
@@ -3251,6 +3515,7 @@ mod tests {
             }),
             true,
             true,
+            false,
             |scope| {
                 ops.borrow_mut().push(format!("apply:{scope:?}"));
                 if scope == BrowserLockScope::Internet {
@@ -3283,6 +3548,7 @@ mod tests {
             }),
             false,
             true,
+            false,
             |scope| {
                 ops.borrow_mut().push(format!("apply:{scope:?}"));
                 if scope == BrowserLockScope::CocCoc {
@@ -3319,6 +3585,7 @@ mod tests {
             }),
             false,
             false,
+            false,
             |_| Ok("applied".into()),
             || Err("netsh delete failed".into()),
         )
@@ -3332,11 +3599,41 @@ mod tests {
         );
         assert!(err.contains("netsh delete failed"), "{err}");
 
-        // Unknown initial state + apply failure cleans up with rollback.
+        // Unknown initial state: rollback any previous (possibly wider)
+        // lock first, then apply exactly the desired scope.
+        let ops = RefCell::new(Vec::new());
+        let (applied, msg) = reconcile_browser_lock_with_ops(
+            None,
+            false,
+            true,
+            false,
+            |scope| {
+                ops.borrow_mut().push(format!("apply:{scope:?}"));
+                Ok("coccoc applied".into())
+            },
+            || {
+                ops.borrow_mut().push("rollback".into());
+                Ok("rolled back".into())
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            applied,
+            Some(AppliedBrowserLock {
+                internet_lock: false,
+                coccoc_lock: true
+            })
+        );
+        assert!(msg.contains("rollback trước"), "{msg}");
+        assert_eq!(ops.borrow().as_slice(), ["rollback", "apply:CocCoc"]);
+
+        // Unknown initial state + apply failure after rollback reports the
+        // real error and the proven all-off applied state, never success.
         let (applied, err) = reconcile_browser_lock_with_ops(
             None,
             false,
             true,
+            false,
             |_| Err("apply coccoc failed".into()),
             || Ok("cleanup rollback".into()),
         )
@@ -3401,14 +3698,115 @@ mod tests {
         assert!(!ok, "{summary}");
         for expected in [
             "internet_lock=bật theo yêu cầu nhưng CHƯA áp dụng được",
-            "app_lock=bật theo yêu cầu nhưng CHƯA thực thi",
-            "always_on_safeguard=false",
+            // Legacy always_on_safeguard=false no longer disables the
+            // default lock while the scanner really is running.
+            "app_lock=bật (background scanner",
             "sensitive_keywords=tắt",
             "coccoc_lock=tắt",
             "lỗi trình duyệt: netsh.exe add rule failed: Access is denied",
         ] {
             assert!(summary.contains(expected), "missing {expected}: {summary}");
         }
+
+        // Scanner not actually running in real OS mode: honest failure.
+        let (ok, summary) = set_rules_ack_summary(
+            ClassroomRules::default(),
+            Some(AppliedBrowserLock {
+                internet_lock: false,
+                coccoc_lock: true,
+            }),
+            "applied coccoc",
+            true,
+            true,
+            false,
+            true,
+        );
+        assert!(!ok, "{summary}");
+        assert!(summary.contains("app_lock=bật theo yêu cầu nhưng CHƯA thực thi"), "{summary}");
+        assert!(
+            summary.contains("sensitive_keywords=bật theo yêu cầu nhưng CHƯA thực thi"),
+            "{summary}"
+        );
+    }
+
+    #[test]
+    fn default_locks_apply_without_teacher_packet_and_toggle_via_desired_state() {
+        // Fresh process state: default locks ON, nothing applied yet,
+        // SafeGuard toggles ON — no teacher packet involved.
+        let state = SharedRulesState::new();
+        assert_eq!(state.desired_rules(), ClassroomRules::default());
+        assert_eq!(
+            state.desired_rules().safeguard_toggles(),
+            SafeGuardRuleToggles::default()
+        );
+        assert_eq!(state.applied_browser_lock(), None);
+        assert!(!state.safeguard_running());
+
+        // Automatic default application (startup/connect, dry-run here):
+        // Cốc Cốc policy/firewall apply, open browser is not killed.
+        let (ok, detail) =
+            state.reconcile_desired_browser_lock("192.168.1.0/24", false, false);
+        assert!(ok, "{detail}");
+        assert!(detail.contains("không trình duyệt nào"), "{detail}");
+        assert_eq!(
+            state.applied_browser_lock(),
+            Some(AppliedBrowserLock {
+                internet_lock: false,
+                coccoc_lock: true
+            })
+        );
+
+        // Reconnect with same subnet/scope: no re-apply, no re-kill.
+        let (ok, detail) =
+            state.reconcile_desired_browser_lock("192.168.1.0/24", false, false);
+        assert!(ok && detail.contains("Giữ nguyên"), "{detail}");
+
+        // Teacher subnet changed: firewall complement rebuilt, still no kill.
+        let (ok, detail) =
+            state.reconcile_desired_browser_lock("10.0.5.0/24", false, false);
+        assert!(ok && detail.contains("Subnet máy giáo viên đã đổi"), "{detail}");
+        assert!(detail.contains("không trình duyệt nào"), "{detail}");
+
+        // Teacher turns everything off via SetRules desired state: real
+        // rollback of both scopes.
+        state.set_desired_rules(ClassroomRules {
+            internet_lock: false,
+            app_lock: false,
+            sensitive_keywords: false,
+            coccoc_lock: false,
+        });
+        let (ok, detail) =
+            state.reconcile_desired_browser_lock("10.0.5.0/24", false, true);
+        assert!(ok && detail.contains("Sẵn sàng gỡ"), "{detail}");
+        assert_eq!(
+            state.applied_browser_lock(),
+            Some(AppliedBrowserLock::default())
+        );
+
+        // Teacher turns the defaults back on: applies immediately and the
+        // explicit transition closes browser.exe.
+        state.set_desired_rules(ClassroomRules::default());
+        let (ok, detail) =
+            state.reconcile_desired_browser_lock("10.0.5.0/24", false, true);
+        assert!(ok, "{detail}");
+        assert!(detail.contains("đóng browser.exe"), "{detail}");
+        assert_eq!(
+            state.applied_browser_lock(),
+            Some(AppliedBrowserLock {
+                internet_lock: false,
+                coccoc_lock: true
+            })
+        );
+
+        // Violations queued while offline drain exactly once.
+        state.queue_violation(QueuedViolation {
+            category_code: 3,
+            matched_rule: "robloxplayerbeta.exe".into(),
+            detail: "offline finding".into(),
+            auto_locked: false,
+        });
+        assert_eq!(state.drain_queued_violations().len(), 1);
+        assert!(state.drain_queued_violations().is_empty());
     }
 
     #[test]
@@ -3445,7 +3843,8 @@ mod tests {
                 }
             };
 
-            // Defaults from teacher-core: Cốc Cốc-only applies first.
+            // Default Cốc Cốc lock was already applied on connect, before
+            // any teacher packet; the first SetRules only confirms it.
             teacher.send(rules(40, false, true, true, true));
             let (ok, summary) = ack(&mut teacher, 40);
             assert!(ok, "{summary}");
@@ -3454,6 +3853,7 @@ mod tests {
             assert!(summary.contains("sensitive_keywords=bật"), "{summary}");
             assert!(summary.contains("coccoc_lock=bật"), "{summary}");
             assert!(summary.contains("browser.exe"), "{summary}");
+            assert!(summary.contains("Giữ nguyên"), "{summary}");
             assert!(summary.contains("[Dry-run]"), "{summary}");
 
             // Same rules again: no re-apply / no browser re-kill.
@@ -3543,6 +3943,12 @@ mod tests {
         .unwrap();
         server.join().unwrap();
         assert_eq!(result.commands_handled, 9);
+        // The connect-time default application is in the session log and
+        // did not kill an already-open browser.
+        let log = result.log_lines.join("\n");
+        assert!(log.contains("Khóa mặc định khi kết nối"), "{log}");
+        assert!(log.contains("coccoc_lock=bật"), "{log}");
+        assert!(log.contains("không trình duyệt nào"), "{log}");
         let _ = fs::remove_dir_all(&workdir);
     }
 }

@@ -19,9 +19,11 @@ pub mod screen_lock;
 pub mod tray;
 pub mod win_os;
 
-use coccoc_lock::{apply_lock_plan, build_coccoc_lock_plan, rollback_firewall_lock};
+use coccoc_lock::{
+    apply_lock_plan, build_coccoc_lock_plan, derive_lan_subnet_from_ip, rollback_firewall_lock,
+};
 use config::AgentConfig;
-use net_client::AgentSessionOptions;
+use net_client::{start_always_on_safeguard, AgentSessionOptions, SharedRulesState};
 use qlpm_common::agent_status::{write_agent_status, AgentStatus};
 use qlpm_common::crypto::random_bytes;
 use qlpm_common::discovery::DEFAULT_UDP_DISCOVERY_PORT;
@@ -230,6 +232,18 @@ fn remembered_teacher_ip(cfg: &AgentConfig, cfg_path: &PathBuf) -> String {
         .unwrap_or_default()
 }
 
+/// Teacher LAN subnet for the startup default Cốc Cốc firewall: fixed
+/// server IP first, then the remembered teacher IP, else the /24 fallback
+/// inside `derive_lan_subnet_from_ip`. On connect the session reconciles
+/// again with the real peer subnet and rebuilds the rules if it differs.
+fn default_lock_subnet(cfg: &AgentConfig, last_teacher_ip: &str) -> String {
+    let fixed = cfg.server_ip.trim();
+    if !fixed.is_empty() && !fixed.eq_ignore_ascii_case("AUTO") {
+        return derive_lan_subnet_from_ip(fixed);
+    }
+    derive_lan_subnet_from_ip(last_teacher_ip)
+}
+
 fn run_worker(args: &[String]) {
     win_os::hide_console_if_windows();
     let cfg_path = default_config_path(args);
@@ -255,9 +269,12 @@ fn run_worker(args: &[String]) {
         }
     };
 
-    // C9: no "baseline" registry policy is written at startup anymore.
-    // Policy is only written while hard Internet lock is really enabled,
-    // with backup + rollback (see coccoc_lock).
+    // Default locks are always on (teacher's standing rule, no asking):
+    // the Cốc Cốc policy/firewall and the Always-On SafeGuard scanner are
+    // applied at agent startup below, before discovery, with backup +
+    // rollback (see coccoc_lock). Only a teacher SetRules packet may turn
+    // a rule off; the legacy always_on_safeguard=false config value no
+    // longer disables enforcement.
 
     // C6: one screen-lock controller for the whole process, shared by every
     // network session across reconnects.
@@ -275,6 +292,35 @@ fn run_worker(args: &[String]) {
         win_os::detect_mac_address()
     };
 
+    // Process-wide default-lock enforcement, started before discovery so
+    // game/emulator/sensitive-keyword and Cốc Cốc rules hold even while
+    // the teacher PC is off or unreachable. The automatic application
+    // does not kill an already-open Cốc Cốc (unsaved work); policy +
+    // firewall block new outside-LAN connections and background mode.
+    let shared_rules = SharedRulesState::new();
+    shared_rules.set_student_name(&student_name);
+    if !cfg.always_on_safeguard {
+        agent_log(&cfg_path, "always_on_safeguard=false trong cấu hình cũ bị bỏ qua: khóa mặc định luôn bật, chỉ giáo viên tắt được qua SetRules.");
+    }
+    let safeguard_running = start_always_on_safeguard(
+        &shared_rules,
+        std::sync::Arc::clone(&screen_lock),
+        machine_id.clone(),
+        cfg.auto_lock_on_violation,
+    );
+    {
+        let subnet = default_lock_subnet(&cfg, &remembered_teacher_ip(&cfg, &cfg_path));
+        let (ok, detail) =
+            shared_rules.reconcile_desired_browser_lock(&subnet, true, false);
+        agent_log(
+            &cfg_path,
+            &format!(
+                "Khóa mặc định khi khởi động{}: SafeGuard scanner chạy={safeguard_running} (app_lock + từ khóa nhạy cảm bật); coccoc_lock subnet={subnet}: {detail}",
+                if ok { "" } else { " LỖI (sẽ thử lại khi kết nối)" }
+            ),
+        );
+    }
+
     let mut pending_tamper: u32 = parse_flag_value(args, "--tamper-alert")
         .and_then(|v| v.parse::<u32>().ok())
         .unwrap_or(0);
@@ -286,6 +332,28 @@ fn run_worker(args: &[String]) {
     let mut last_teacher_ip = remembered_teacher_ip(&cfg, &cfg_path);
 
     loop {
+        // Keep default enforcement alive while disconnected: restart the
+        // scanner if its thread ever failed to spawn, and retry a failed
+        // default browser-lock apply (desired state is retained).
+        let _ = start_always_on_safeguard(
+            &shared_rules,
+            std::sync::Arc::clone(&screen_lock),
+            machine_id.clone(),
+            cfg.auto_lock_on_violation,
+        );
+        let desired = shared_rules.desired_rules();
+        let applied = shared_rules.applied_browser_lock();
+        if applied.is_none()
+            || applied.map(|a| (a.internet_lock, a.coccoc_lock))
+                != Some((desired.internet_lock, desired.coccoc_lock))
+        {
+            let subnet = default_lock_subnet(&cfg, &last_teacher_ip);
+            let (ok, detail) =
+                shared_rules.reconcile_desired_browser_lock(&subnet, true, false);
+            if !ok {
+                agent_log(&cfg_path, &format!("Thử lại khóa mặc định chưa được: {detail}"));
+            }
+        }
         let server_addr = if cfg.server_ip.trim().is_empty()
             || cfg.server_ip.trim().eq_ignore_ascii_case("AUTO")
         {
@@ -335,6 +403,7 @@ fn run_worker(args: &[String]) {
             initial_tamper_count: pending_tamper,
             always_on_safeguard: cfg.always_on_safeguard,
             auto_lock_on_violation: cfg.auto_lock_on_violation,
+            shared_rules: Some(std::sync::Arc::clone(&shared_rules)),
             screen_lock: Some(std::sync::Arc::clone(&screen_lock)),
             on_authenticated: Some(std::sync::Arc::new({
                 let cfg_path = cfg_path.clone();
@@ -505,6 +574,7 @@ fn main() {
             initial_tamper_count: tamper_alert,
             always_on_safeguard: cfg.always_on_safeguard,
             auto_lock_on_violation: cfg.auto_lock_on_violation,
+            shared_rules: None,
             screen_lock: Some(shared_controller(
                 &cfg.uninstall_password_hash,
                 !dry_run_os,

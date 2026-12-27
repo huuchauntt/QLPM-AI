@@ -17,6 +17,7 @@ pub mod firewall;
 pub mod http_api;
 pub mod instance;
 pub mod lan_server;
+pub mod records;
 pub mod room_layout;
 pub mod rooms;
 pub mod violation_log;

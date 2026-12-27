@@ -239,3 +239,9 @@ Giáo viên bật/tắt từng quy tắc bằng nhấp chuột cho máy đã ch�
 - Nhìn **khay hệ thống** góc dưới phải màn hình: biểu tượng QLPM-AI hiện trạng thái đã kết nối/chưa kết nối máy giáo viên. Chỉ **Ctrl + Shift + nhấp chuột** vào biểu tượng mới mở xem trạng thái/menu; nhấp chuột thường không mở gì. Menu gồm Trạng thái kết nối, Kiểm tra kết nối, Mở nhật ký, Gỡ cài đặt (cần mật khẩu giáo viên). Học sinh không tự tắt/gỡ được nếu không có mật khẩu.
 - Mở **Start Menu** hoặc **Desktop**, nhấp lối tắt **QLPM-AI Máy học sinh** để xem trạng thái.
 - Mở **Settings > Apps > Installed apps** (Apps & Features), tìm **QLPM-AI — Quản lý phòng máy (máy học sinh)** để kiểm tra đã cài hoặc gỡ cài đặt bằng chuột.
+
+### 3.9. Chọn nhiều máy, điểm danh và nhật ký tiết (bản sửa 27/12/2026)
+- Kéo chuột trên lưới để khoanh chọn nhiều khung máy học sinh (Ctrl+kéo để cộng thêm); bấm từng máy hoặc nút **Chọn dãy** vẫn dùng được. Mọi nút lệnh có mô tả khi đưa chuột vào.
+- Nút mũi tên ở mép trái mở/ẩn menu bộ lọc; khi mở, vùng giám sát được đẩy sang phải, không bị che.
+- **Điểm danh & Nhật ký tiết**: xem danh sách điểm danh theo ngày, sửa họ tên/lớp khi học sinh gõ sai, xuất CSV; xem và xuất nhật ký hoạt động trong tiết. Dữ liệu lưu tại `server_data\DiemDanh\` và `server_data\NhatKyHoatDong\` cạnh chương trình giáo viên.
+- SafeGuard chạy nền, từ khóa nhạy cảm, chặn giả lập/game và khóa Cốc Cốc mặc định luôn khóa, không hỏi; giáo viên tắt được từng quy tắc trong panel Quy tắc khi cần. **Khóa Internet / Mở Internet** nằm ngay trong menu **Khóa**. Lưu ý giới hạn: khóa Internet/Cốc Cốc chỉ bao phủ trình duyệt đã biết qua IPv4; Cốc Cốc đang mở từ trước không bị đóng ngay khi agent khởi động để tránh mất bài chưa lưu, kết nối mới ngoài LAN bị chặn.

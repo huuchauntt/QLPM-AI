@@ -10,7 +10,10 @@
 //! the two desired/applied states separately and reconciles the effective
 //! scope, so turning one off never silently removes the other.
 //!
-//! Model: when (and only when) the teacher enables a lock, the agent
+//! Model: the Cốc Cốc lock is ON by default — the agent applies it at
+//! startup and again on connect (real teacher subnet) without waiting for
+//! a teacher packet and without asking the student; only a teacher
+//! `SetRules` turning it off rolls it back. When a lock is applied, the agent
 //!   1. backs up the current registry policy values to a file beside the agent
 //!      config, then writes Chromium policies (background mode off, DoH off,
 //!      QUIC off, URLBlocklist, ...);
@@ -19,7 +22,17 @@
 //!      (including the teacher PC) is untouched while everything outside the LAN
 //!      is blocked. (The old "Allow LAN + Block program" model never worked:
 //!      a program block rule wins over an allow rule in Windows Firewall.)
-//!   3. terminates running browser processes (single process, no tree kill).
+//!   3. terminates running browser processes (single process, no tree kill)
+//!      ONLY on an explicit teacher transition to on. The automatic
+//!      default application clears the kill list so unsaved student work
+//!      in an already-open browser is not destroyed blindly; honest limit:
+//!      connections that browser already established may continue until it
+//!      is closed, while new outside-LAN connections are firewall-blocked
+//!      and the policies (background mode off, URL blocklist incl. TikTok)
+//!      govern every new launch. There is no verified dedicated
+//!      Sidebar/Picture-in-Picture policy for Cốc Cốc here — Sidebar/PiP
+//!      internet content is stopped by the same firewall/URL blocklist,
+//!      not by a claimed PiP switch.
 //!
 //! Every `netsh`/`reg` invocation is an argv array (never `cmd /C`, never string
 //! interpolation of the subnet) and its exit code is checked: failures are
@@ -127,8 +140,8 @@ pub struct CocCocLockPlan {
     pub hard_lock: bool,
     /// Validated, normalized teacher LAN subnet (`a.b.c.d/prefix`).
     pub teacher_lan_subnet: String,
-    /// Registry policies to write. Empty unless hard lock is enabled (C9:
-    /// no policy is ever written as a "baseline" at startup).
+    /// Registry policies to write. Empty unless the lock scope is enabled;
+    /// the default Cốc Cốc scope is applied at agent startup/connect.
     pub registry_policies: Vec<RegistryPolicyEntry>,
     /// netsh argv arrays adding the complement block rules.
     pub firewall_add_commands: Vec<Vec<String>>,
@@ -913,8 +926,9 @@ mod exec {
     }
 }
 
-/// Apply the hard-lock plan (Windows). A plan with hard lock disabled is a
-/// no-op: policy is only ever written when hard lock is really enabled (C9).
+/// Apply the lock plan (Windows). A plan with the lock disabled is a
+/// no-op: policy is only written for an enabled scope (the default
+/// Cốc Cốc scope, Internet scope, or a teacher-enabled transition).
 pub fn apply_lock_plan(plan: &CocCocLockPlan) -> Result<String, String> {
     if !plan.hard_lock {
         return Ok(

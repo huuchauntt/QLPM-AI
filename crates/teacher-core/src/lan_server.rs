@@ -4,6 +4,9 @@
 //! screen thumbnail caching, safe homework file collection with path-traversal protection,
 //! action acknowledgments, and automatic SafeGuard CSV violation logging.
 
+use crate::records::{
+    ack_activity, ActivityEntry, AttendanceEntry, LocalDateTime, RecordsStore,
+};
 use crate::violation_log;
 use qlpm_common::crypto::{ct_eq, hex_decode, hex_encode, random_bytes};
 use qlpm_common::discovery::{broadcast_targets, encode_room_announcement, is_discovery_probe, TeacherBeacon};
@@ -242,6 +245,11 @@ struct ServerShared {
     /// Last logged violation per (machine, category, rule) for dedupe, so
     /// a repeated detection does not flood the violation log/CSV.
     violation_dedupe: Mutex<BTreeMap<String, Instant>>,
+    /// Persistent attendance list + activity log under `data_dir`
+    /// (`DiemDanh/`, `NhatKyHoatDong/`); `records_mutex` serializes all
+    /// file access so concurrent stations/HTTP edits cannot interleave.
+    records: RecordsStore,
+    records_mutex: Mutex<()>,
 }
 
 pub struct TeacherServer;
@@ -297,7 +305,7 @@ impl TeacherServer {
                 generation: 1,
             }),
             active_connections: AtomicUsize::new(0),
-            data_dir,
+            data_dir: data_dir.clone(),
             shutdown: AtomicBool::new(false),
             next_conn_id: AtomicU64::new(1),
             stations: Mutex::new(BTreeMap::new()),
@@ -310,6 +318,8 @@ impl TeacherServer {
             latest_collected_dir: Mutex::new(None),
             machine_numbers: Mutex::new(machine_numbers),
             violation_dedupe: Mutex::new(BTreeMap::new()),
+            records: RecordsStore::new(data_dir.clone()),
+            records_mutex: Mutex::new(()),
         });
 
         // Optional UDP discovery: periodic signed beacon broadcast plus a
@@ -458,6 +468,96 @@ impl TeacherServerHandle {
         guard.clone()
     }
 
+    /// Attendance rows saved for one date (all rooms), from
+    /// `data_dir/DiemDanh/<phòng>/<date>.tsv`.
+    pub fn attendance_entries(&self, date: &str) -> Result<Vec<AttendanceEntry>, String> {
+        let _guard = self.shared.records_mutex.lock().unwrap_or_else(|e| e.into_inner());
+        self.shared.records.list_attendance(date)
+    }
+
+    pub fn attendance_csv(&self, date: &str) -> Result<Vec<u8>, String> {
+        let _guard = self.shared.records_mutex.lock().unwrap_or_else(|e| e.into_inner());
+        self.shared.records.attendance_csv(date)
+    }
+
+    /// Activity-log rows saved for one date (all rooms), from
+    /// `data_dir/NhatKyHoatDong/<phòng>/<date>.tsv`.
+    pub fn activity_entries(&self, date: &str) -> Result<Vec<ActivityEntry>, String> {
+        let _guard = self.shared.records_mutex.lock().unwrap_or_else(|e| e.into_inner());
+        self.shared.records.list_activity(date)
+    }
+
+    pub fn activity_csv(&self, date: &str) -> Result<Vec<u8>, String> {
+        let _guard = self.shared.records_mutex.lock().unwrap_or_else(|e| e.into_inner());
+        self.shared.records.activity_csv(date)
+    }
+
+    /// Teacher correction of a mistyped attendance name/class. When the
+    /// row is today's, in the active room, and that station is online,
+    /// its displayed `student_name` updates immediately too. The edit
+    /// itself is written to the activity log.
+    pub fn update_attendance(
+        &self,
+        id: &str,
+        student_name: Option<&str>,
+        class_name: Option<&str>,
+    ) -> Result<AttendanceEntry, String> {
+        let now = LocalDateTime::now_local();
+        let entry = {
+            let _guard = self.shared.records_mutex.lock().unwrap_or_else(|e| e.into_inner());
+            self.shared
+                .records
+                .update_attendance(id, student_name, class_name, &now)?
+        };
+        if entry.date == now.date && entry.room == self.room_name() {
+            let display_name = if entry.class_name.is_empty() {
+                entry.student_name.clone()
+            } else {
+                format!("{} ({})", entry.student_name, entry.class_name)
+            };
+            let mut guard = self.shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(st) = guard.get_mut(&entry.machine_id) {
+                if st.ready {
+                    st.student_name = display_name;
+                }
+            }
+        }
+        log_activity(
+            &self.shared,
+            &entry.room,
+            &entry.machine_id,
+            &entry.machine_number,
+            &entry.student_name,
+            "attendance-updated",
+            format!(
+                "Giáo viên sửa điểm danh ngày {}: {} ({})",
+                entry.date, entry.student_name, entry.class_name
+            ),
+        );
+        Ok(entry)
+    }
+
+    /// Record a Wake-on-LAN send in the activity log (the machines are
+    /// offline by definition, so the row carries the MAC list instead of
+    /// a machine id / student name).
+    pub fn log_teacher_wol(&self, macs: &[String], sent: usize) {
+        if sent == 0 || macs.is_empty() {
+            return;
+        }
+        log_activity(
+            &self.shared,
+            &self.room_name(),
+            "",
+            "",
+            "",
+            "wol",
+            format!(
+                "Giáo viên bật máy qua mạng (Wake-on-LAN): {} (đã gửi {sent} gói)",
+                macs.join(", ")
+            ),
+        );
+    }
+
     pub fn load_layout_json(&self) -> Option<String> {
         let _guard = self
             .shared
@@ -503,6 +603,7 @@ impl TeacherServerHandle {
         };
         write_teacher_packet(&writer, packet)?;
         apply_sent_packet_side_effects(&self.shared, &[machine_id.to_string()], packet);
+        log_teacher_command(&self.shared, &[machine_id.to_string()], packet);
         Ok(())
     }
 
@@ -742,6 +843,7 @@ impl TeacherServerHandle {
         } else {
             let sent = sent_ids.len();
             apply_sent_packet_side_effects(&self.shared, &sent_ids, packet);
+            log_teacher_command(&self.shared, &sent_ids, packet);
             Ok(sent)
         }
     }
@@ -823,19 +925,47 @@ fn apply_sent_packet_side_effects(shared: &ServerShared, machine_ids: &[String],
         } => {
             let room_name = active_room_snapshot(shared).name;
             let mut numbers_changed = false;
+            // Chat open/close transitions for the activity log. Only a
+            // real change is recorded, so the on-connect bubble push and
+            // machine-number updates (chat state unchanged) stay out.
+            let mut chat_transitions: Vec<(String, String, String, bool)> = Vec::new();
             {
                 let mut guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
                 for id in machine_ids {
                     if let Some(st) = guard.get_mut(id) {
+                        let was_chat_enabled = st.chat_enabled;
                         st.bubble_enabled = *enabled;
                         st.bubble_locked = *locked;
                         // Mirror agent: disabling the bubble closes chat.
                         st.chat_enabled = *enabled && *chat_enabled;
+                        if st.chat_enabled != was_chat_enabled {
+                            chat_transitions.push((
+                                id.clone(),
+                                st.machine_number.clone(),
+                                st.student_name.clone(),
+                                st.chat_enabled,
+                            ));
+                        }
                         if !machine_number.trim().is_empty() {
                             st.machine_number = machine_number.trim().to_string();
                         }
                     }
                 }
+            }
+            for (id, number, student_name, opened) in chat_transitions {
+                log_activity(
+                    shared,
+                    &room_name,
+                    &id,
+                    &number,
+                    &student_name,
+                    if opened { "chat-open" } else { "chat-close" },
+                    if opened {
+                        "Giáo viên mở giao tiếp (học sinh nhắn tin được)".to_string()
+                    } else {
+                        "Giáo viên đóng giao tiếp (học sinh chỉ giơ tay được)".to_string()
+                    },
+                );
             }
             if !machine_number.trim().is_empty() {
                 let mut numbers = shared
@@ -1009,36 +1139,196 @@ fn push_classroom_log(shared: &ServerShared, machine_id: &str, request_id: u64, 
 /// the classroom log: the keepalive RequestThumb alone acks every ~10 s
 /// per station, and remote mouse moves ack continuously. Only successful
 /// routine acks are filtered — failures/warnings always reach the log,
-/// and `last_ack` on the station is still updated by the caller.
+/// and `last_ack` on the station is still updated by the caller. The same
+/// filter guards the persistent activity log (see `records`).
 fn ack_is_routine_noise(ok: bool, summary: &str) -> bool {
-    if !ok {
-        return false;
-    }
-    let lower = summary.to_lowercase();
-    const NOISE_MARKERS: &[&str] = &[
-        "chụp ảnh màn hình",
-        "chụp và gửi ảnh",
-        "ảnh màn hình jpeg",
-        "chuyển chế độ ảnh",
-        "requestthumb",
-        "setstreammode",
-        "refresh-thumb",
-        "stream-mode",
-        "remoteinput",
-        "setbubble",
-        "bong bóng giao tiếp",
-        "điều khiển chuột",
-        "điều khiển bàn phím",
-        "di chuyển chuột",
-    ];
-    NOISE_MARKERS.iter().any(|m| lower.contains(m))
+    crate::records::ack_is_routine_noise(ok, summary)
 }
 
-/// Apply one StudentEvent (bubble) to the station state. Returns the
-/// classroom-log line for meaningful events (hand/help/done/message);
-/// clearing state and unknown kinds stay out of the log. Messages are
-/// only accepted while chat_enabled; hand-raise is always accepted.
-fn apply_student_event(st: &mut StationState, kind: u8, text: &str) -> Option<(bool, String)> {
+/// Append one row to the persistent activity log
+/// (`data_dir/NhatKyHoatDong/<phòng>/<ngày>.tsv`). Best-effort: a disk
+/// error is reported on stderr, never breaks the lesson flow, and the
+/// room code/secret is never part of a row.
+fn log_activity(
+    shared: &ServerShared,
+    room: &str,
+    machine_id: &str,
+    machine_number: &str,
+    student_name: &str,
+    kind: &str,
+    detail: String,
+) {
+    let entry = ActivityEntry {
+        at: LocalDateTime::now_local().iso,
+        room: room.to_string(),
+        machine_id: machine_id.to_string(),
+        machine_number: machine_number.to_string(),
+        student_name: student_name.to_string(),
+        kind: kind.to_string(),
+        detail,
+    };
+    let _guard = shared.records_mutex.lock().unwrap_or_else(|e| e.into_inner());
+    if let Err(err) = shared.records.append_activity(&entry) {
+        eprintln!("[QLPM-AI] Không ghi được nhật ký hoạt động: {err}");
+    }
+}
+
+/// `(machine_number, student_name)` snapshot for activity rows; falls back
+/// to the persisted machine number when the station just disconnected.
+fn station_log_identity(shared: &ServerShared, room: &str, machine_id: &str) -> (String, String) {
+    let guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+    match guard.get(machine_id) {
+        Some(st) => (st.machine_number.clone(), st.student_name.clone()),
+        None => (machine_number_for(shared, room, machine_id), String::new()),
+    }
+}
+
+/// Classify a teacher packet that was successfully sent, for the activity
+/// log. `None` = routine noise that must not be recorded: screenshot
+/// requests, stream mode, remote input, handshake packets, and bubble
+/// state (chat open/close transitions are logged separately in
+/// `apply_sent_packet_side_effects`, so machine-number pushes and the
+/// on-connect bubble stay out).
+fn teacher_command_activity(packet: &TeacherPacket) -> Option<(&'static str, String)> {
+    let on_off = |v: bool| if v { "bật" } else { "tắt" };
+    match packet {
+        TeacherPacket::LaunchApp { program, .. } => {
+            Some(("teacher-command", format!("Giáo viên mở ứng dụng: {program}")))
+        }
+        TeacherPacket::CloseApp { process_name, .. } => {
+            Some(("teacher-command", format!("Giáo viên đóng ứng dụng: {process_name}")))
+        }
+        TeacherPacket::CloseAllStudentApps { .. } => Some((
+            "teacher-command",
+            "Giáo viên đóng tất cả ứng dụng học sinh".to_string(),
+        )),
+        TeacherPacket::ClearDesktop { .. } => {
+            Some(("teacher-command", "Giáo viên dọn màn hình Desktop".to_string()))
+        }
+        TeacherPacket::PushFile {
+            dest_subdir,
+            filename,
+            data,
+            ..
+        } => Some((
+            "send-file",
+            format!(
+                "Giáo viên gửi tệp '{filename}' vào thư mục '{dest_subdir}' ({} bytes)",
+                data.len()
+            ),
+        )),
+        TeacherPacket::CollectFiles { source_dir, .. } => Some((
+            "collect-request",
+            format!("Giáo viên thu bài từ thư mục '{source_dir}'"),
+        )),
+        TeacherPacket::Power {
+            mode, delay_secs, ..
+        } => match mode {
+            1 => Some((
+                "power-shutdown",
+                format!("Giáo viên tắt máy (sau {delay_secs} giây)"),
+            )),
+            2 => Some((
+                "power-restart",
+                format!("Giáo viên khởi động lại máy (sau {delay_secs} giây)"),
+            )),
+            _ => Some((
+                "power-cancel",
+                "Giáo viên hủy lệnh tắt/khởi động lại máy".to_string(),
+            )),
+        },
+        TeacherPacket::SetHardInternetLock { enabled, .. } => Some((
+            if *enabled { "internet-lock" } else { "internet-unlock" },
+            if *enabled {
+                "Giáo viên khóa Internet".to_string()
+            } else {
+                "Giáo viên mở khóa Internet".to_string()
+            },
+        )),
+        TeacherPacket::SetScreenLock { locked, message, .. } => Some((
+            if *locked { "lock" } else { "unlock" },
+            if *locked {
+                format!("Giáo viên khóa màn hình: {message}")
+            } else {
+                "Giáo viên mở khóa màn hình".to_string()
+            },
+        )),
+        TeacherPacket::RequestCheckIn { .. } => Some((
+            "checkin-request",
+            "Giáo viên yêu cầu điểm danh".to_string(),
+        )),
+        TeacherPacket::CancelCheckIn { .. } => Some((
+            "checkin-cancel",
+            "Giáo viên hủy yêu cầu điểm danh".to_string(),
+        )),
+        TeacherPacket::ShowMessage { title, text, .. } => {
+            if title == "Giáo viên đã ghi nhận" {
+                Some((
+                    "hand-clear",
+                    "Giáo viên đã ghi nhận giơ tay/yêu cầu của học sinh".to_string(),
+                ))
+            } else {
+                Some((
+                    "teacher-message",
+                    format!("Giáo viên gửi thông báo '{title}': {text}"),
+                ))
+            }
+        }
+        TeacherPacket::SetRules {
+            internet_lock,
+            app_lock,
+            sensitive_keywords,
+            coccoc_lock,
+            ..
+        } => Some((
+            "rules",
+            format!(
+                "Giáo viên đặt quy tắc: khóa Internet {}, khóa phần mềm {}, từ khóa nhạy cảm {}, khóa Cốc Cốc {}",
+                on_off(*internet_lock),
+                on_off(*app_lock),
+                on_off(*sensitive_keywords),
+                on_off(*coccoc_lock)
+            ),
+        )),
+        TeacherPacket::Challenge { .. }
+        | TeacherPacket::Welcome { .. }
+        | TeacherPacket::RequestThumb { .. }
+        | TeacherPacket::SetStreamMode { .. }
+        | TeacherPacket::RemoteInput { .. }
+        | TeacherPacket::SetBubble { .. } => None,
+    }
+}
+
+/// Record a successfully sent teacher command once per reached station.
+fn log_teacher_command(shared: &ServerShared, machine_ids: &[String], packet: &TeacherPacket) {
+    let Some((kind, detail)) = teacher_command_activity(packet) else {
+        return;
+    };
+    let room = active_room_snapshot(shared).name;
+    for machine_id in machine_ids {
+        let (machine_number, student_name) = station_log_identity(shared, &room, machine_id);
+        log_activity(
+            shared,
+            &room,
+            machine_id,
+            &machine_number,
+            &student_name,
+            kind,
+            detail.clone(),
+        );
+    }
+}
+
+/// Apply one StudentEvent (bubble) to the station state. Returns
+/// `(log_ok, classroom-log line, activity kind)` for meaningful events
+/// (hand raise/lower, help, done, message); clearing an already-clear
+/// state and unknown kinds stay out of the log. Messages are only
+/// accepted while chat_enabled; hand-raise is always accepted.
+fn apply_student_event(
+    st: &mut StationState,
+    kind: u8,
+    text: &str,
+) -> Option<(bool, String, &'static str)> {
     let who = if st.student_name.trim().is_empty() {
         String::new()
     } else {
@@ -1060,21 +1350,21 @@ fn apply_student_event(st: &mut StationState, kind: u8, text: &str) -> Option<(b
             if !text.is_empty() {
                 st.student_message = text.to_string();
             }
-            Some((true, with_text(format!("✋ Giơ tay{who}"))))
+            Some((true, with_text(format!("✋ Giơ tay{who}")), "hand-raise"))
         }
         STUDENT_EVENT_DONE => {
             st.done = true;
             if !text.is_empty() {
                 st.student_message = text.to_string();
             }
-            Some((true, with_text(format!("✅ Đã làm xong{who}"))))
+            Some((true, with_text(format!("✅ Đã làm xong{who}")), "done"))
         }
         STUDENT_EVENT_NEED_HELP => {
             st.help = true;
             if !text.is_empty() {
                 st.student_message = text.to_string();
             }
-            Some((true, with_text(format!("🆘 Cần hỗ trợ{who}"))))
+            Some((true, with_text(format!("🆘 Cần hỗ trợ{who}")), "need-help"))
         }
         STUDENT_EVENT_MESSAGE => {
             if !st.chat_enabled {
@@ -1083,21 +1373,29 @@ fn apply_student_event(st: &mut StationState, kind: u8, text: &str) -> Option<(b
                 return Some((
                     false,
                     format!("⚠ Tin nhắn học sinh{who} bị bỏ qua vì giao tiếp đang tắt cho máy này."),
+                    "message-blocked",
                 ));
             }
             st.student_message = text.to_string();
             if text.is_empty() {
                 None
             } else {
-                Some((true, format!("💬 Tin nhắn học sinh{who}: {text}")))
+                Some((true, format!("💬 Tin nhắn học sinh{who}: {text}"), "message"))
             }
         }
         STUDENT_EVENT_CLEAR => {
+            // Lowering a raised hand (or clearing help/done/message) is
+            // a real lesson event; clearing an already-clear bubble is not.
+            let was_raised = st.hand || st.help || st.done || !st.student_message.is_empty();
             st.hand = false;
             st.help = false;
             st.done = false;
             st.student_message.clear();
-            None
+            if was_raised {
+                Some((true, format!("Hạ tay{who}"), "hand-lower"))
+            } else {
+                None
+            }
         }
         _ => return None,
     };
@@ -1486,6 +1784,9 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
     let hostname = hostname.unwrap();
     let student_name = student_name.unwrap();
     let mac_address = mac_address.unwrap();
+    // Last known display name for the disconnect activity row (the
+    // station entry itself may already be gone after a room switch).
+    let mut display_name = student_name.clone();
 
     // Installer diagnostics authenticate with a throwaway DIAG identity.
     // They prove network + room code only; registering them as a station
@@ -1641,6 +1942,15 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
             }
         }
     }
+    log_activity(
+        &shared,
+        &room.name,
+        &machine_id,
+        &machine_number_for(&shared, &room.name, &machine_id),
+        &display_name,
+        "connected",
+        "Kết nối và xác thực thành công.".to_string(),
+    );
 
     // On (re)connect, push the bubble with the persisted machine number
     // for this room+machine; chat starts disabled every session (hand
@@ -1807,13 +2117,11 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                     &relative_path,
                     &data,
                 ) {
-                    push_classroom_log(
-                        &shared,
-                        &machine_id,
-                        request_id,
-                        false,
-                        format!("Thu bài lỗi: không lưu được tệp '{relative_path}': {err}"),
-                    );
+                    let detail =
+                        format!("Thu bài lỗi: không lưu được tệp '{relative_path}': {err}");
+                    push_classroom_log(&shared, &machine_id, request_id, false, detail.clone());
+                    let (number, name) = station_log_identity(&shared, &room.name, &machine_id);
+                    log_activity(&shared, &room.name, &machine_id, &number, &name, "collect-error", detail);
                 }
             }
             AgentPacket::ActionAck {
@@ -1860,14 +2168,45 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                 }
                 match log_entry {
                     Some((log_ok, enriched)) => {
-                        push_classroom_log(&shared, &machine_id, request_id, log_ok, enriched);
+                        push_classroom_log(
+                            &shared,
+                            &machine_id,
+                            request_id,
+                            log_ok,
+                            enriched.clone(),
+                        );
+                        let (number, name) =
+                            station_log_identity(&shared, &room.name, &machine_id);
+                        log_activity(
+                            &shared,
+                            &room.name,
+                            &machine_id,
+                            &number,
+                            &name,
+                            if log_ok { "collect" } else { "collect-error" },
+                            enriched,
+                        );
                     }
                     None => {
-                        // Classroom log: only meaningful events. Routine
-                        // screenshot/stream/remote-input acks stay out
-                        // (last_ack above still records them).
+                        // Classroom + activity logs: only meaningful
+                        // events. Routine screenshot/stream/remote-input
+                        // acks stay out (last_ack above still records
+                        // them); failures always get through.
                         if !ack_is_routine_noise(ok, &summary) {
-                            push_classroom_log(&shared, &machine_id, request_id, ok, summary);
+                            push_classroom_log(
+                                &shared,
+                                &machine_id,
+                                request_id,
+                                ok,
+                                summary.clone(),
+                            );
+                        }
+                        if let Some((kind, detail)) = ack_activity(ok, &summary) {
+                            let (number, name) =
+                                station_log_identity(&shared, &room.name, &machine_id);
+                            log_activity(
+                                &shared, &room.name, &machine_id, &number, &name, kind, detail,
+                            );
                         }
                     }
                 }
@@ -1938,11 +2277,34 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                         }
                         vlist.push(event.clone());
                     }
-                    let _log_guard = shared.log_mutex.lock().unwrap_or_else(|e| e.into_inner());
-                    let _ = violation_log::append_violation_csv(
-                        &shared.data_dir.join("logs"),
-                        "live",
-                        &event,
+                    {
+                        let _log_guard =
+                            shared.log_mutex.lock().unwrap_or_else(|e| e.into_inner());
+                        let _ = violation_log::append_violation_csv(
+                            &shared.data_dir.join("logs"),
+                            "live",
+                            &event,
+                        );
+                    }
+                    let (number, _) = station_log_identity(&shared, &room.name, &machine_id);
+                    log_activity(
+                        &shared,
+                        &room.name,
+                        &machine_id,
+                        &number,
+                        &event.student_name,
+                        "violation",
+                        format!(
+                            "Vi phạm quy tắc: {} — quy tắc khớp '{}'. {}{}",
+                            event.category.as_vi_label(),
+                            event.matched_rule,
+                            event.detail,
+                            if event.auto_locked {
+                                " (đã tự khóa máy)"
+                            } else {
+                                ""
+                            }
+                        ),
                     );
                 }
             }
@@ -1959,27 +2321,83 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                 ) else {
                     continue;
                 };
-                let display_name = if class_name.is_empty() {
-                    student_name
+                let checkin_display = if class_name.is_empty() {
+                    student_name.clone()
                 } else {
                     format!("{student_name} ({class_name})")
                 };
-                {
-                    let mut guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
-                    if let Some(st) = guard.get_mut(&machine_id) {
-                        if st.conn_id == conn_id && !display_name.is_empty() {
-                            st.student_name = display_name.clone();
+                if !student_name.is_empty() {
+                    display_name = checkin_display.clone();
+                    let (machine_number, user_name) = {
+                        let mut guard =
+                            shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+                        match guard.get_mut(&machine_id) {
+                            Some(st) if st.conn_id == conn_id => {
+                                st.student_name = checkin_display.clone();
+                                (st.machine_number.clone(), st.user_name.clone())
+                            }
+                            _ => (
+                                machine_number_for(&shared, &room.name, &machine_id),
+                                String::new(),
+                            ),
+                        }
+                    };
+                    // Persist the attendance row (same machine+room+date
+                    // updates in place) and the activity-log entry.
+                    let now = LocalDateTime::now_local();
+                    let saved = {
+                        let _guard = shared
+                            .records_mutex
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        shared.records.record_checkin(
+                            &room.name,
+                            &machine_id,
+                            &machine_number,
+                            &user_name,
+                            &student_name,
+                            &class_name,
+                            &now,
+                        )
+                    };
+                    match saved {
+                        Ok(entry) => {
+                            push_classroom_log(
+                                &shared,
+                                &machine_id,
+                                0,
+                                true,
+                                format!("Điểm danh: {checkin_display}"),
+                            );
+                            log_activity(
+                                &shared,
+                                &room.name,
+                                &machine_id,
+                                &machine_number,
+                                &checkin_display,
+                                "checkin",
+                                format!(
+                                    "Điểm danh: {checkin_display}{}",
+                                    if entry.period.is_empty() {
+                                        String::new()
+                                    } else {
+                                        format!(" — {}", entry.period)
+                                    }
+                                ),
+                            );
+                        }
+                        Err(err) => {
+                            push_classroom_log(
+                                &shared,
+                                &machine_id,
+                                0,
+                                false,
+                                format!(
+                                    "Điểm danh: {checkin_display} (chưa lưu được danh sách điểm danh: {err})"
+                                ),
+                            );
                         }
                     }
-                }
-                if !display_name.is_empty() {
-                    push_classroom_log(
-                        &shared,
-                        &machine_id,
-                        0,
-                        true,
-                        format!("Điểm danh: {display_name}"),
-                    );
                 }
             }
             AgentPacket::StudentEvent { kind, text } => {
@@ -1993,8 +2411,10 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                         _ => None,
                     }
                 };
-                if let Some((log_ok, line)) = log_line {
-                    push_classroom_log(&shared, &machine_id, 0, log_ok, line);
+                if let Some((log_ok, line, kind)) = log_line {
+                    push_classroom_log(&shared, &machine_id, 0, log_ok, line.clone());
+                    let (number, name) = station_log_identity(&shared, &room.name, &machine_id);
+                    log_activity(&shared, &room.name, &machine_id, &number, &name, kind, line);
                 }
             }
         }
@@ -2002,18 +2422,39 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
 
     // Remove station only if this connection is still the active one.
     // Disconnect also ends any pending check-in for this station.
-    {
+    let (disconnect_number, disconnect_name) = {
         let mut guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+        let identity = match guard.get(&machine_id) {
+            Some(st) if st.conn_id == conn_id => {
+                (st.machine_number.clone(), st.student_name.clone())
+            }
+            // Room switch already removed the station; fall back to the
+            // persisted number and the last known display name.
+            _ => (
+                machine_number_for(&shared, &room.name, &machine_id),
+                display_name.clone(),
+            ),
+        };
         if let Some(st) = guard.get_mut(&machine_id) {
             if st.conn_id == conn_id {
                 st.checkin_pending = false;
                 guard.remove(&machine_id);
             }
         }
-    }
+        identity
+    };
     eprintln!("[QLPM-AI] Máy học sinh '{machine_id}' ({peer_addr}) đã ngắt kết nối: {disconnect_reason}.");
     record_connection_event_kind(&shared, &peer_addr, &machine_id, "disconnected",
         &format!("Máy đã ngắt kết nối: {disconnect_reason}."));
+    log_activity(
+        &shared,
+        &room.name,
+        &machine_id,
+        &disconnect_number,
+        &disconnect_name,
+        "disconnected",
+        format!("Máy đã ngắt kết nối: {disconnect_reason}."),
+    );
     if let Ok(guard) = writer.lock() {
         let _ = guard.stream.shutdown(Shutdown::Both);
     };
@@ -2307,49 +2748,8 @@ fn datetime_parts_from_unix(secs: u64) -> (i64, u64, u64, u64, u64, u64) {
 /// teacher finds today's homework under today's local date. Windows uses
 /// GetLocalTime; other platforms (tests/dev) fall back to UTC.
 fn local_date_time_strings() -> (String, String) {
-    #[cfg(windows)]
-    {
-        #[repr(C)]
-        struct SystemTimeWin {
-            year: u16,
-            month: u16,
-            day_of_week: u16,
-            day: u16,
-            hour: u16,
-            minute: u16,
-            second: u16,
-            milliseconds: u16,
-        }
-        extern "system" {
-            fn GetLocalTime(system_time: *mut SystemTimeWin);
-        }
-        let mut st = SystemTimeWin {
-            year: 0,
-            month: 0,
-            day_of_week: 0,
-            day: 0,
-            hour: 0,
-            minute: 0,
-            second: 0,
-            milliseconds: 0,
-        };
-        unsafe { GetLocalTime(&mut st) };
-        if st.year > 0 {
-            return (
-                format!("{:04}-{:02}-{:02}", st.year, st.month, st.day),
-                format!("{:02}{:02}{:02}", st.hour, st.minute, st.second),
-            );
-        }
-    }
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let (year, m, d, hour, minute, second) = datetime_parts_from_unix(secs);
-    (
-        format!("{year:04}-{m:02}-{d:02}"),
-        format!("{hour:02}{minute:02}{second:02}"),
-    )
+    let now = LocalDateTime::now_local();
+    (now.date, now.time.replace(':', ""))
 }
 
 #[cfg(test)]
@@ -2888,6 +3288,103 @@ mod tests {
         assert!(!ack_is_routine_noise(true, "Đã thu 3 tệp (100 bytes) từ 'NopBai'"));
         assert!(!ack_is_routine_noise(true, "Đã mở khóa khẩn cấp tại chỗ bằng mật khẩu giáo viên"));
         assert!(!ack_is_routine_noise(true, "Điểm danh: Nguyễn Văn A (7A9)"));
+    }
+
+    #[test]
+    fn attendance_and_activity_log_persist_filter_noise_and_allow_name_fix() {
+        let dir = temp_data_dir("records");
+        let server = TeacherServer::start_with_room_name(
+            "127.0.0.1", 0, 0, TEST_SECRET.into(), "Phòng Tin 1".into(), dir.clone(),
+        )
+        .unwrap();
+        let port = server.bound_tcp_port();
+        let today = LocalDateTime::now_local().date;
+        let (mut client, mut session) = connect_agent(port, TEST_SECRET, "MAY01", "HS07");
+        assert!(wait_until(1000, || server.connected_stations().len() == 1));
+        server.assign_machine_number("MAY01", "07").unwrap();
+
+        // Student checks in with a mistyped name.
+        send_agent(&mut client, &mut session, &AgentPacket::StudentCheckIn {
+            student_name: "Nguyen Van A".into(),
+            class_name: "7A9".into(),
+        });
+        assert!(wait_until(1000, || {
+            server.attendance_entries(&today).map(|v| v.len() == 1).unwrap_or(false)
+        }));
+        let entry = server.attendance_entries(&today).unwrap()[0].clone();
+        assert_eq!(entry.room, "Phòng Tin 1");
+        assert_eq!(entry.machine_number, "07");
+        assert_eq!(entry.user_name, "HS07");
+        assert_eq!(entry.student_name, "Nguyen Van A");
+        assert!(dir.join("DiemDanh").join("Phòng Tin 1").join(format!("{today}.tsv")).exists());
+
+        // Hand raise/lower, a routine screenshot ack (noise), a violation,
+        // teacher lock + chat open: only meaningful events are logged.
+        send_agent(&mut client, &mut session, &AgentPacket::StudentEvent {
+            kind: STUDENT_EVENT_RAISE_HAND, text: String::new(),
+        });
+        send_agent(&mut client, &mut session, &AgentPacket::StudentEvent {
+            kind: STUDENT_EVENT_CLEAR, text: String::new(),
+        });
+        send_agent(&mut client, &mut session, &AgentPacket::ActionAck {
+            request_id: 41, ok: true,
+            summary: "Đã chụp và gửi ảnh màn hình 320x180 JPEG (1234 bytes)".into(),
+        });
+        send_agent(&mut client, &mut session, &AgentPacket::SafetyViolation {
+            category_code: 5,
+            matched_rule: "tiktok.com".into(),
+            detail: "Mở trang bị cấm".into(),
+            auto_locked: false,
+        });
+        server.send_to_station("MAY01", &TeacherPacket::SetScreenLock {
+            request_id: 42, locked: true, message: "Khóa màn hình".into(),
+        }).unwrap();
+        server.send_bubble(Some(&["MAY01".to_string()]), 43, true, false, None, true).unwrap();
+        server.send_to_station("MAY01", &TeacherPacket::RequestThumb { request_id: 44 }).unwrap();
+        server.send_to_station("MAY01", &TeacherPacket::SetStreamMode {
+            request_id: 45, hd: true, width: 1280, height: 720, interval_ms: 700, quality: 72,
+        }).unwrap();
+
+        let kinds = |server: &TeacherServerHandle| -> Vec<String> {
+            server.activity_entries(&today).unwrap().iter().map(|e| e.kind.clone()).collect()
+        };
+        assert!(wait_until(1000, || {
+            let logged = kinds(&server);
+            ["connected", "checkin", "hand-raise", "hand-lower", "violation", "lock", "chat-open"]
+                .iter()
+                .all(|expected| logged.iter().any(|k| k == expected))
+        }));
+        let logged = kinds(&server);
+        for expected in ["connected", "checkin", "hand-raise", "hand-lower", "violation", "lock", "chat-open"] {
+            assert!(logged.iter().any(|k| k == expected), "missing {expected} in {logged:?}");
+        }
+        let details: Vec<String> = server.activity_entries(&today).unwrap()
+            .iter().map(|e| e.detail.clone()).collect();
+        assert!(
+            !details.iter().any(|d| d.contains("chụp và gửi ảnh") || d.contains("RequestThumb")),
+            "routine screenshot/stream noise must not be logged: {details:?}"
+        );
+        assert!(!details.iter().any(|d| d.contains(TEST_SECRET)), "room secret must never be logged");
+
+        // Teacher fixes the name: saved row + online station display update.
+        let fixed = server
+            .update_attendance(&entry.id, Some("Nguyễn Văn An"), Some("7A10"))
+            .unwrap();
+        assert_eq!(fixed.id, entry.id);
+        assert_eq!(server.connected_stations()[0].student_name, "Nguyễn Văn An (7A10)");
+        assert_eq!(server.attendance_entries(&today).unwrap()[0].student_name, "Nguyễn Văn An");
+        assert!(kinds(&server).iter().any(|k| k == "attendance-updated"));
+
+        // Disconnect is logged too, and everything survives on disk.
+        drop(client);
+        assert!(wait_until(1000, || kinds(&server).contains(&"disconnected".to_string())));
+        assert!(dir.join("NhatKyHoatDong").join("Phòng Tin 1").join(format!("{today}.tsv")).exists());
+        let csv = server.attendance_csv(&today).unwrap();
+        assert_eq!(&csv[..3], &[0xEF, 0xBB, 0xBF]);
+        assert!(String::from_utf8_lossy(&csv).contains("Nguyễn Văn An"));
+
+        server.shutdown();
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

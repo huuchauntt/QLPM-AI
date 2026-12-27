@@ -12,6 +12,11 @@
 //! - `GET /api/stations` -> JSON array of live `ConnectedStationSnapshot` (incl. `thumb_format`, `thumb_seq`)
 //! - `GET /api/acks` -> JSON array of recent student `ActionAck` records (newest first)
 //! - `GET /api/violations` -> JSON array of recent SafeGuard / TamperAttempt violations (newest first)
+//! - `GET /api/attendance?date=YYYY-MM-DD` -> `{date, entries:[...]}` saved attendance (all rooms; date defaults to today)
+//! - `POST /api/attendance/update?id=..&student_name=..&class_name=..` -> fix a mistyped name/class (online station display updates too)
+//! - `GET /api/attendance/export?date=..` -> CSV download (UTF-8 BOM) of that day's attendance
+//! - `GET /api/activity-log?date=..` -> `{date, entries:[...]}` saved per-lesson activity log (no routine screenshot/stream noise)
+//! - `GET /api/activity-log/export?date=..` -> CSV download (UTF-8 BOM) of that day's activity log
 //! - `GET /api/layout` -> saved `server_data/room_layout.json` (or `{}`)
 //! - `POST /api/layout` -> persist room layout JSON atomically on server
 //! - `GET /api/thumb/<machine_id>` -> raw `image/jpeg` or `image/bmp` thumbnail bytes (or 404)
@@ -43,6 +48,7 @@
 //! - `POST /api/rooms/<id>/delete` JSON `{confirm:true}` -> delete (UI confirms first)
 
 use crate::lan_server::{validate_machine_number, ConnectedStationSnapshot, TeacherServerHandle};
+use crate::records::{ActivityEntry, AttendanceEntry, LocalDateTime};
 use crate::rooms::{RoomStore, RoomSummary};
 use qlpm_common::crypto::{ct_eq, hex_encode, random_bytes};
 use qlpm_common::protocol::{validate_machine_id, SafetyViolationEvent, MAX_COLLECT_BYTES};
@@ -393,6 +399,83 @@ fn handle_http_connection(
                 "application/json; charset=utf-8",
                 json.as_bytes(),
             );
+        }
+        ("GET", "/api/attendance") => {
+            let date = query_date(query);
+            match server.attendance_entries(&date) {
+                Ok(entries) => {
+                    let json = serialize_attendance_json(&date, &entries);
+                    let _ = write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", json.as_bytes());
+                }
+                Err(err) => respond_bad_request(&mut stream, &err),
+            }
+        }
+        ("POST", "/api/attendance/update") => {
+            let id = query.and_then(|q| query_param(q, "id")).unwrap_or_default();
+            let student_name = query.and_then(|q| query_param(q, "student_name"));
+            let class_name = query.and_then(|q| query_param(q, "class_name"));
+            match server.update_attendance(&id, student_name.as_deref(), class_name.as_deref()) {
+                Ok(entry) => {
+                    let json = format!(
+                        r#"{{"ok":true,"entry":{}}}"#,
+                        serialize_attendance_entry_json(&entry)
+                    );
+                    let _ = write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", json.as_bytes());
+                }
+                Err(err) => {
+                    let status = if err.starts_with("Không tìm thấy") {
+                        "404 Not Found"
+                    } else {
+                        "400 Bad Request"
+                    };
+                    let body = format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&err));
+                    let _ = write_http_response(&mut stream, status, "application/json; charset=utf-8", body.as_bytes());
+                }
+            }
+        }
+        ("GET", "/api/attendance/export") => {
+            let date = query_date(query);
+            match server.attendance_csv(&date) {
+                Ok(csv) => {
+                    let filename = format!("DiemDanh_{date}.csv");
+                    let disposition = format!("attachment; filename=\"{filename}\"");
+                    let _ = write_http_response_with_headers(
+                        &mut stream,
+                        "200 OK",
+                        "text/csv; charset=utf-8",
+                        &csv,
+                        &[("Content-Disposition", &disposition)],
+                    );
+                }
+                Err(err) => respond_bad_request(&mut stream, &err),
+            }
+        }
+        ("GET", "/api/activity-log") => {
+            let date = query_date(query);
+            match server.activity_entries(&date) {
+                Ok(entries) => {
+                    let json = serialize_activity_json(&date, &entries);
+                    let _ = write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", json.as_bytes());
+                }
+                Err(err) => respond_bad_request(&mut stream, &err),
+            }
+        }
+        ("GET", "/api/activity-log/export") => {
+            let date = query_date(query);
+            match server.activity_csv(&date) {
+                Ok(csv) => {
+                    let filename = format!("NhatKyHoatDong_{date}.csv");
+                    let disposition = format!("attachment; filename=\"{filename}\"");
+                    let _ = write_http_response_with_headers(
+                        &mut stream,
+                        "200 OK",
+                        "text/csv; charset=utf-8",
+                        &csv,
+                        &[("Content-Disposition", &disposition)],
+                    );
+                }
+                Err(err) => respond_bad_request(&mut stream, &err),
+            }
         }
         ("GET", "/api/layout") => {
             let json = server
@@ -882,12 +965,16 @@ fn handle_http_connection(
             let req_id = next_req_id.fetch_add(1, Ordering::SeqCst);
             let mut sent = 0usize;
             let mut errors = Vec::new();
-            for mac in macs {
+            for mac in &macs {
                 match wol::send_magic_packet(mac, &broadcast) {
                     Ok(_) => sent += 1,
                     Err(err) => errors.push(format!("{mac}: {err}")),
                 }
             }
+            server.log_teacher_wol(
+                &macs.iter().map(|m| m.to_string()).collect::<Vec<_>>(),
+                sent,
+            );
             let res = if sent == 0 && !errors.is_empty() {
                 Err(ActionError::server_error(errors.join("; ")))
             } else {
@@ -1690,13 +1777,31 @@ fn write_http_response(
     content_type: &str,
     body: &[u8],
 ) -> io::Result<()> {
+    write_http_response_with_headers(stream, status, content_type, body, &[])
+}
+
+/// Same as `write_http_response`, plus caller-supplied headers (used for
+/// the CSV download `Content-Disposition`). Header names/values are always
+/// server-built here, never copied from the request.
+fn write_http_response_with_headers(
+    stream: &mut TcpStream,
+    status: &str,
+    content_type: &str,
+    body: &[u8],
+    extra_headers: &[(&str, &str)],
+) -> io::Result<()> {
     // No Access-Control-Allow-* headers: cross-origin pages must not be able
     // to call this bridge. CSP keeps the inline-script UI working while
     // blocking objects, base-uri hijacking and framing.
+    let mut extra = String::new();
+    for (name, value) in extra_headers {
+        extra.push_str(&format!("{name}: {value}\r\n"));
+    }
     let header = format!(
         "HTTP/1.1 {status}\r\n\
          Content-Type: {content_type}\r\n\
          Content-Length: {}\r\n\
+         {extra}\
          Cache-Control: no-store\r\n\
          Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'\r\n\
          X-Content-Type-Options: nosniff\r\n\
@@ -1837,6 +1942,65 @@ pub fn serialize_violations_json(violations: &[SafetyViolationEvent]) -> String 
     }
     out.push(']');
     out
+}
+
+/// `?date=YYYY-MM-DD` for the attendance/activity endpoints; defaults to
+/// today (local) when omitted or empty. Validity is checked by the store.
+fn query_date(query: Option<&str>) -> String {
+    query
+        .and_then(|q| query_param(q, "date"))
+        .map(|d| d.trim().to_string())
+        .filter(|d| !d.is_empty())
+        .unwrap_or_else(|| LocalDateTime::now_local().date)
+}
+
+fn serialize_attendance_entry_json(e: &AttendanceEntry) -> String {
+    format!(
+        r#"{{"id":"{}","room":"{}","class_name":"{}","date":"{}","period":"{}","machine_id":"{}","machine_number":"{}","user_name":"{}","student_name":"{}","checked_at":"{}","updated_at":"{}"}}"#,
+        json_escape(&e.id),
+        json_escape(&e.room),
+        json_escape(&e.class_name),
+        json_escape(&e.date),
+        json_escape(&e.period),
+        json_escape(&e.machine_id),
+        json_escape(&e.machine_number),
+        json_escape(&e.user_name),
+        json_escape(&e.student_name),
+        json_escape(&e.checked_at),
+        json_escape(&e.updated_at),
+    )
+}
+
+pub fn serialize_attendance_json(date: &str, entries: &[AttendanceEntry]) -> String {
+    let rows: Vec<String> = entries.iter().map(serialize_attendance_entry_json).collect();
+    format!(
+        r#"{{"date":"{}","entries":[{}]}}"#,
+        json_escape(date),
+        rows.join(",")
+    )
+}
+
+pub fn serialize_activity_json(date: &str, entries: &[ActivityEntry]) -> String {
+    let rows: Vec<String> = entries
+        .iter()
+        .map(|e| {
+            format!(
+                r#"{{"at":"{}","room":"{}","machine_id":"{}","machine_number":"{}","student_name":"{}","kind":"{}","detail":"{}"}}"#,
+                json_escape(&e.at),
+                json_escape(&e.room),
+                json_escape(&e.machine_id),
+                json_escape(&e.machine_number),
+                json_escape(&e.student_name),
+                json_escape(&e.kind),
+                json_escape(&e.detail),
+            )
+        })
+        .collect();
+    format!(
+        r#"{{"date":"{}","entries":[{}]}}"#,
+        json_escape(date),
+        rows.join(",")
+    )
 }
 
 pub fn serialize_stations_json(stations: &[ConnectedStationSnapshot]) -> String {
@@ -2621,6 +2785,146 @@ mod tests {
         // New routes still require the token.
         let resp = authed_request(http_port, "deadbeef", "POST", "/api/action/open-collected", b"");
         assert!(resp.starts_with("HTTP/1.1 401"), "{resp}");
+
+        http_shutdown.store(true, Ordering::SeqCst);
+        server.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn attendance_and_activity_log_apis_contract_auth_and_csv_export() {
+        use crate::records::{ActivityEntry, LocalDateTime, RecordsStore};
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("qlpm_http_records_{nanos}"));
+        fs::create_dir_all(&dir).unwrap();
+        let html_path = dir.join("index.html");
+        fs::write(
+            &html_path,
+            "<!doctype html><html><head><title>QLPM</title></head><body><script>const T=\"__QLPM_TOKEN__\";</script></body></html>",
+        )
+        .unwrap();
+
+        // Seed one attendance row + one activity row on disk.
+        let store = RecordsStore::new(dir.clone());
+        let entry = store
+            .record_checkin(
+                "Phòng Tin 1", "MAY01", "07", "HS07", "Nguyen Van A", "7A9",
+                &LocalDateTime::new("2026-12-27", "08:58:00").unwrap(),
+            )
+            .unwrap();
+        store
+            .append_activity(&ActivityEntry {
+                at: "2026-12-27T08:59:00".into(),
+                room: "Phòng Tin 1".into(),
+                machine_id: "MAY01".into(),
+                machine_number: "07".into(),
+                student_name: "Nguyen Van A (7A9)".into(),
+                kind: "hand-raise".into(),
+                detail: "✋ Giơ tay".into(),
+            })
+            .unwrap();
+
+        let server = TeacherServer::start_with_room_name(
+            "127.0.0.1", 0, 0, TEST_SECRET.into(), "Phòng Tin 1".into(), dir.clone(),
+        )
+        .unwrap();
+        let (http_port, http_shutdown) =
+            start_http_bridge("127.0.0.1:0", server.clone(), html_path, None, None).unwrap();
+        let index_resp = String::from_utf8_lossy(&http_request(
+            http_port,
+            format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{http_port}\r\nConnection: close\r\n\r\n")
+                .as_bytes(),
+        ))
+        .into_owned();
+        let token = index_resp
+            .split("const T=\"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .expect("token embedded in HTML")
+            .to_string();
+
+        // Token required, same as every other /api/* route.
+        let resp = authed_request(http_port, "deadbeef", "GET", "/api/attendance?date=2026-12-27", b"");
+        assert!(resp.starts_with("HTTP/1.1 401"), "{resp}");
+        let resp = authed_request(http_port, "deadbeef", "GET", "/api/activity-log/export?date=2026-12-27", b"");
+        assert!(resp.starts_with("HTTP/1.1 401"), "{resp}");
+
+        // Attendance list: exact contract fields.
+        let resp = authed_request(http_port, &token, "GET", "/api/attendance?date=2026-12-27", b"");
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+        for field in [
+            r#""date":"2026-12-27""#, r#""entries":["#, r#""room":"Phòng Tin 1""#,
+            r#""class_name":"7A9""#, r#""period":"Tiết 3 (sáng)""#, r#""machine_id":"MAY01""#,
+            r#""machine_number":"07""#, r#""user_name":"HS07""#,
+            r#""student_name":"Nguyen Van A""#, r#""checked_at":"2026-12-27T08:58:00""#,
+        ] {
+            assert!(resp.contains(field), "missing {field} in {resp}");
+        }
+        assert!(resp.contains(&format!(r#""id":"{}""#, entry.id)), "{resp}");
+
+        // Teacher fixes the mistyped name/class by id (URL-encoded UTF-8).
+        let encode = |raw: &str| -> String {
+            raw.bytes().map(|b| format!("%{b:02X}")).collect()
+        };
+        let path = format!(
+            "/api/attendance/update?id={}&student_name={}&class_name=7A10",
+            entry.id,
+            encode("Nguyễn Văn An")
+        );
+        let resp = authed_request(http_port, &token, "POST", &path, b"");
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+        assert!(resp.contains(r#""ok":true"#), "{resp}");
+        assert!(resp.contains(r#""student_name":"Nguyễn Văn An""#), "{resp}");
+        assert!(resp.contains(r#""class_name":"7A10""#), "{resp}");
+        // Unknown id -> 404 with a clear error; empty name -> 400.
+        let resp = authed_request(
+            http_port, &token, "POST",
+            "/api/attendance/update?id=khong-co&student_name=X", b"",
+        );
+        assert!(resp.starts_with("HTTP/1.1 404"), "{resp}");
+        let path = format!("/api/attendance/update?id={}&student_name=%20", entry.id);
+        let resp = authed_request(http_port, &token, "POST", &path, b"");
+        assert!(resp.starts_with("HTTP/1.1 400"), "{resp}");
+
+        // Activity list + invalid date.
+        let resp = authed_request(http_port, &token, "GET", "/api/activity-log?date=2026-12-27", b"");
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+        for field in [
+            r#""at":"2026-12-27T08:59:00""#, r#""kind":"hand-raise""#,
+            r#""machine_number":"07""#, "Giơ tay",
+        ] {
+            assert!(resp.contains(field), "missing {field} in {resp}");
+        }
+        let resp = authed_request(http_port, &token, "GET", "/api/attendance?date=2026-02-30", b"");
+        assert!(resp.starts_with("HTTP/1.1 400"), "{resp}");
+        let resp = authed_request(http_port, &token, "GET", "/api/activity-log?date=..%2F..%2Fetc", b"");
+        assert!(resp.starts_with("HTTP/1.1 400"), "{resp}");
+
+        // CSV exports: BOM, download header, corrected name, no secret.
+        for (path, filename, needle) in [
+            ("/api/attendance/export?date=2026-12-27", "DiemDanh_2026-12-27.csv", "Nguyễn Văn An"),
+            ("/api/activity-log/export?date=2026-12-27", "NhatKyHoatDong_2026-12-27.csv", "Giơ tay"),
+        ] {
+            let req = format!(
+                "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{http_port}\r\nX-QLPM-Token: {token}\r\nConnection: close\r\n\r\n"
+            );
+            let resp = http_request(http_port, req.as_bytes());
+            let split = resp.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+            let head = String::from_utf8_lossy(&resp[..split]).into_owned();
+            assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
+            assert!(head.contains("text/csv; charset=utf-8"), "{head}");
+            assert!(
+                head.contains(&format!("Content-Disposition: attachment; filename=\"{filename}\"")),
+                "{head}"
+            );
+            let body = &resp[split + 4..];
+            assert_eq!(&body[..3], &[0xEF, 0xBB, 0xBF], "UTF-8 BOM for Excel");
+            let text = String::from_utf8_lossy(body).into_owned();
+            assert!(text.contains(needle), "{text}");
+            assert!(!text.contains(TEST_SECRET), "room secret must never be exported");
+        }
 
         http_shutdown.store(true, Ordering::SeqCst);
         server.shutdown();

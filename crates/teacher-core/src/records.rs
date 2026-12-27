@@ -1,0 +1,1005 @@
+//! Persistent attendance list + per-lesson activity log for the teacher.
+//!
+//! Storage lives under the teacher data dir (`server_data/` next to the
+//! executable in tray/double-click mode), one TSV file per room per day:
+//! - `DiemDanh/<phòng>/<YYYY-MM-DD>.tsv` — one row per machine per day;
+//!   a repeated check-in from the same machine+room+date updates that row
+//!   in place (stable `id`) instead of duplicating it, and the teacher can
+//!   later correct a mistyped name/class in the same row.
+//! - `NhatKyHoatDong/<phòng>/<YYYY-MM-DD>.tsv` — append-only activity rows
+//!   (connect/disconnect, check-in, hand raise/lower, send/collect,
+//!   rule violations, teacher commands, chat open/close, lock/unlock,
+//!   power). Routine screenshot/stream/remote-input noise never lands
+//!   here: successful routine acks are filtered by
+//!   [`ack_activity`], mirroring the classroom-log filter in
+//!   `lan_server`, while failures still get recorded.
+//!
+//! TSV fields escape `\\`, tab, CR and LF, so a student name or message
+//! can never break the row structure. The room code / room secret is
+//! never written to these files or to the CSV exports.
+//!
+//! `period` is inferred from the local check-in time using a common
+//! Vietnamese THCS timetable (morning periods start 07:00, 07:50, 08:55,
+//! 09:45, 10:35; afternoon 13:00, 13:50, 14:55, 15:45, 16:35; each
+//! 45 minutes; checking in up to 15 minutes early still counts as that
+//! period). Schools with a different timetable may see an approximate
+//! period label — `checked_at` always keeps the exact local time, and
+//! outside those windows `period` is left empty rather than guessed.
+
+use qlpm_common::crypto::{hex_encode, sha256};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub const ATTENDANCE_DIR: &str = "DiemDanh";
+pub const ACTIVITY_DIR: &str = "NhatKyHoatDong";
+
+const MAX_FIELD_CHARS: usize = 512;
+const MAX_DETAIL_CHARS: usize = 1024;
+
+/// One attendance row. Field names match the `/api/attendance` contract.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttendanceEntry {
+    pub id: String,
+    pub room: String,
+    pub class_name: String,
+    pub date: String,
+    pub period: String,
+    pub machine_id: String,
+    pub machine_number: String,
+    pub user_name: String,
+    pub student_name: String,
+    /// Local time `YYYY-MM-DDTHH:MM:SS` of the first check-in that day.
+    pub checked_at: String,
+    /// Local time of the latest update (re-check-in or teacher edit).
+    pub updated_at: String,
+}
+
+/// One activity-log row. Field names match the `/api/activity-log` contract.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActivityEntry {
+    /// Local time `YYYY-MM-DDTHH:MM:SS`.
+    pub at: String,
+    pub room: String,
+    pub machine_id: String,
+    pub machine_number: String,
+    pub student_name: String,
+    /// Machine-readable kind, e.g. `connected`, `checkin`, `hand-raise`,
+    /// `hand-lower`, `violation`, `lock`, `power-shutdown`, `chat-open`.
+    pub kind: String,
+    pub detail: String,
+}
+
+/// Local date/time broken out for file naming, period inference and ISO
+/// display. On Windows this is the real local time (`GetLocalTime`);
+/// other platforms (dev/tests) fall back to UTC, matching the existing
+/// `BaiDaThu` folder dating.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalDateTime {
+    pub date: String,
+    pub time: String,
+    pub iso: String,
+    pub hour: u32,
+    pub minute: u32,
+}
+
+impl LocalDateTime {
+    pub fn new(date: &str, time: &str) -> Result<Self, String> {
+        if !validate_date(date) {
+            return Err(format!("Ngày không hợp lệ: '{date}' (cần YYYY-MM-DD)"));
+        }
+        let parts: Vec<&str> = time.split(':').collect();
+        if parts.len() != 3 {
+            return Err(format!("Giờ không hợp lệ: '{time}' (cần HH:MM:SS)"));
+        }
+        let hour: u32 = parts[0].parse().map_err(|_| format!("Giờ không hợp lệ: '{time}'"))?;
+        let minute: u32 = parts[1].parse().map_err(|_| format!("Giờ không hợp lệ: '{time}'"))?;
+        let second: u32 = parts[2].parse().map_err(|_| format!("Giờ không hợp lệ: '{time}'"))?;
+        if hour > 23 || minute > 59 || second > 59 {
+            return Err(format!("Giờ không hợp lệ: '{time}'"));
+        }
+        let time = format!("{hour:02}:{minute:02}:{second:02}");
+        Ok(Self {
+            iso: format!("{date}T{time}"),
+            date: date.to_string(),
+            time,
+            hour,
+            minute,
+        })
+    }
+
+    pub fn now_local() -> Self {
+        #[cfg(windows)]
+        {
+            #[repr(C)]
+            struct SystemTimeWin {
+                year: u16,
+                month: u16,
+                day_of_week: u16,
+                day: u16,
+                hour: u16,
+                minute: u16,
+                second: u16,
+                milliseconds: u16,
+            }
+            extern "system" {
+                fn GetLocalTime(system_time: *mut SystemTimeWin);
+            }
+            let mut st = SystemTimeWin {
+                year: 0,
+                month: 0,
+                day_of_week: 0,
+                day: 0,
+                hour: 0,
+                minute: 0,
+                second: 0,
+                milliseconds: 0,
+            };
+            // SAFETY: GetLocalTime only fills the struct we hand it.
+            unsafe { GetLocalTime(&mut st) };
+            if st.year > 0 {
+                let date = format!("{:04}-{:02}-{:02}", st.year, st.month, st.day);
+                let time = format!("{:02}:{:02}:{:02}", st.hour, st.minute, st.second);
+                if let Ok(now) = Self::new(&date, &time) {
+                    return now;
+                }
+            }
+        }
+        let secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let (year, m, d, hour, minute, second) = civil_from_unix(secs);
+        let date = format!("{year:04}-{m:02}-{d:02}");
+        let time = format!("{hour:02}:{minute:02}:{second:02}");
+        Self::new(&date, &time).unwrap_or(Self {
+            iso: format!("{date}T{time}"),
+            date,
+            time,
+            hour: hour as u32,
+            minute: minute as u32,
+        })
+    }
+}
+
+/// (year, month, day, hour, minute, second) in UTC for a Unix timestamp.
+fn civil_from_unix(secs: u64) -> (i64, u64, u64, u64, u64, u64) {
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let hour = rem / 3_600;
+    let minute = (rem % 3_600) / 60;
+    let second = rem % 60;
+    // Howard Hinnant's civil_from_days algorithm.
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    (year, m, d, hour, minute, second)
+}
+
+/// Strict `YYYY-MM-DD` with a real calendar day (leap years included),
+/// so a crafted `date` parameter can never become a path traversal.
+pub fn validate_date(date: &str) -> bool {
+    let bytes = date.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return false;
+    }
+    let num = |from: usize, len: usize| -> Option<u32> {
+        date[from..from + len].parse().ok()
+    };
+    let (Some(year), Some(month), Some(day)) = (num(0, 4), num(5, 2), num(8, 2)) else {
+        return false;
+    };
+    if !(1..=12).contains(&month) || day == 0 {
+        return false;
+    }
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let days_in_month = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    day <= days_in_month
+}
+
+/// Infer the school period label from a local time; see module docs for
+/// the timetable. Returns "" outside lesson windows.
+pub fn period_for_time(hour: u32, minute: u32) -> String {
+    // (start minute of day, label); each period lasts 45 minutes and a
+    // check-in up to 15 minutes before the start counts as that period.
+    const PERIODS: &[(u32, &str)] = &[
+        (7 * 60, "Tiết 1 (sáng)"),
+        (7 * 60 + 50, "Tiết 2 (sáng)"),
+        (8 * 60 + 55, "Tiết 3 (sáng)"),
+        (9 * 60 + 45, "Tiết 4 (sáng)"),
+        (10 * 60 + 35, "Tiết 5 (sáng)"),
+        (13 * 60, "Tiết 1 (chiều)"),
+        (13 * 60 + 50, "Tiết 2 (chiều)"),
+        (14 * 60 + 55, "Tiết 3 (chiều)"),
+        (15 * 60 + 45, "Tiết 4 (chiều)"),
+        (16 * 60 + 35, "Tiết 5 (chiều)"),
+    ];
+    let now = hour * 60 + minute;
+    for (start, label) in PERIODS {
+        if now + 15 >= *start && now < start + 45 {
+            return label.to_string();
+        }
+    }
+    String::new()
+}
+
+/// Stable attendance id for one machine+room+date (URL-safe hex).
+pub fn attendance_id(room: &str, date: &str, machine_id: &str) -> String {
+    let digest = sha256(format!("{room}\0{date}\0{machine_id}").as_bytes());
+    hex_encode(&digest[..8])
+}
+
+fn escape_tsv_field(raw: &str) -> String {
+    raw.replace('\\', "\\\\")
+        .replace('\t', "\\t")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
+}
+
+fn unescape_tsv_field(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('t') => out.push('\t'),
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some(other) => out.push(other),
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Room name -> one safe directory component. Distinct rooms that sanitize
+/// to the same component share a folder but keep separate rows (the room
+/// name itself is stored inside each row).
+fn room_dir_component(room: &str) -> String {
+    let mut out = String::new();
+    for ch in room.trim().chars().take(80) {
+        if matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || ch.is_control() {
+            out.push('_');
+        } else {
+            out.push(ch);
+        }
+    }
+    while out.contains("..") {
+        out = out.replace("..", "_");
+    }
+    let cleaned = out.trim_matches(|c: char| c == '.' || c.is_whitespace()).to_string();
+    if cleaned.chars().any(char::is_alphanumeric) {
+        cleaned
+    } else {
+        "PhongTinHoc".to_string()
+    }
+}
+
+fn clean_field(raw: &str, max_chars: usize) -> String {
+    raw.chars()
+        .filter(|c| !c.is_control() || matches!(c, '\t' | '\n' | '\r'))
+        .take(max_chars)
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+/// File-backed attendance + activity store rooted at the teacher data dir.
+/// Stateless apart from the root path: a fresh store over the same dir
+/// (e.g. after a server restart) reads everything back. Callers that share
+/// one store across threads must serialize writes (lan_server does).
+#[derive(Debug, Clone)]
+pub struct RecordsStore {
+    data_dir: PathBuf,
+}
+
+impl RecordsStore {
+    pub fn new(data_dir: PathBuf) -> Self {
+        Self { data_dir }
+    }
+
+    fn attendance_path(&self, room: &str, date: &str) -> PathBuf {
+        self.data_dir
+            .join(ATTENDANCE_DIR)
+            .join(room_dir_component(room))
+            .join(format!("{date}.tsv"))
+    }
+
+    fn activity_path(&self, room: &str, date: &str) -> PathBuf {
+        self.data_dir
+            .join(ACTIVITY_DIR)
+            .join(room_dir_component(room))
+            .join(format!("{date}.tsv"))
+    }
+
+    /// Record (or update) one student's check-in. Same machine+room+date
+    /// updates the existing row: id, first `checked_at` and a non-empty
+    /// `period` are kept; name/class/machine number/user name refresh and
+    /// `updated_at` moves to now.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_checkin(
+        &self,
+        room: &str,
+        machine_id: &str,
+        machine_number: &str,
+        user_name: &str,
+        student_name: &str,
+        class_name: &str,
+        now: &LocalDateTime,
+    ) -> Result<AttendanceEntry, String> {
+        let room = clean_field(room, MAX_FIELD_CHARS);
+        let machine_id = clean_field(machine_id, 64);
+        let student_name = clean_field(student_name, 128);
+        if room.is_empty() || machine_id.is_empty() {
+            return Err("Thiếu phòng hoặc mã máy khi ghi điểm danh.".to_string());
+        }
+        if student_name.is_empty() {
+            return Err("Tên học sinh điểm danh không được để trống.".to_string());
+        }
+        let path = self.attendance_path(&room, &now.date);
+        let mut entries = read_attendance_file(&path);
+        let entry = match entries
+            .iter_mut()
+            .find(|e| e.room == room && e.date == now.date && e.machine_id == machine_id)
+        {
+            Some(existing) => {
+                // A re-check-in that leaves class/number/user blank keeps
+                // the values already saved instead of wiping them; the
+                // teacher edit endpoint can still clear the class.
+                let class_name = clean_field(class_name, 128);
+                if !class_name.is_empty() {
+                    existing.class_name = class_name;
+                }
+                existing.student_name = student_name;
+                let machine_number = clean_field(machine_number, 20);
+                if !machine_number.is_empty() {
+                    existing.machine_number = machine_number;
+                }
+                let user_name = clean_field(user_name, 128);
+                if !user_name.is_empty() {
+                    existing.user_name = user_name;
+                }
+                if existing.period.is_empty() {
+                    existing.period = period_for_time(now.hour, now.minute);
+                }
+                existing.updated_at = now.iso.clone();
+                existing.clone()
+            }
+            None => {
+                let entry = AttendanceEntry {
+                    id: attendance_id(&room, &now.date, &machine_id),
+                    room: room.clone(),
+                    class_name: clean_field(class_name, 128),
+                    date: now.date.clone(),
+                    period: period_for_time(now.hour, now.minute),
+                    machine_id,
+                    machine_number: clean_field(machine_number, 20),
+                    user_name: clean_field(user_name, 128),
+                    student_name,
+                    checked_at: now.iso.clone(),
+                    updated_at: now.iso.clone(),
+                };
+                entries.push(entry.clone());
+                entry
+            }
+        };
+        write_attendance_file(&path, &entries)?;
+        Ok(entry)
+    }
+
+    /// All attendance rows for one date across every room, sorted by
+    /// room, class, period, machine number, machine id.
+    pub fn list_attendance(&self, date: &str) -> Result<Vec<AttendanceEntry>, String> {
+        if !validate_date(date) {
+            return Err(format!("Ngày không hợp lệ: '{date}' (cần YYYY-MM-DD)"));
+        }
+        let mut entries = Vec::new();
+        for path in day_files(&self.data_dir.join(ATTENDANCE_DIR), date) {
+            entries.extend(read_attendance_file(&path));
+        }
+        entries.retain(|e| e.date == date);
+        entries.sort_by(|a, b| {
+            (&a.room, &a.class_name, &a.period, &a.machine_number, &a.machine_id).cmp(&(
+                &b.room,
+                &b.class_name,
+                &b.period,
+                &b.machine_number,
+                &b.machine_id,
+            ))
+        });
+        Ok(entries)
+    }
+
+    /// Teacher correction of a mistyped name and/or class, located by the
+    /// stable row id (searched across all rooms/dates). `None` keeps the
+    /// current value; an empty class clears it, an empty name is rejected.
+    pub fn update_attendance(
+        &self,
+        id: &str,
+        student_name: Option<&str>,
+        class_name: Option<&str>,
+        now: &LocalDateTime,
+    ) -> Result<AttendanceEntry, String> {
+        let id = id.trim();
+        if id.is_empty() {
+            return Err("Thiếu id bản ghi điểm danh cần sửa.".to_string());
+        }
+        if student_name.is_none() && class_name.is_none() {
+            return Err("Chưa có nội dung sửa: cần student_name và/hoặc class_name.".to_string());
+        }
+        let new_name = match student_name {
+            Some(raw) => {
+                let cleaned = clean_field(raw, 128);
+                if cleaned.is_empty() {
+                    return Err("Tên học sinh không được để trống.".to_string());
+                }
+                Some(cleaned)
+            }
+            None => None,
+        };
+        let new_class = class_name.map(|raw| clean_field(raw, 128));
+
+        let root = self.data_dir.join(ATTENDANCE_DIR);
+        for path in all_tsv_files(&root) {
+            let mut entries = read_attendance_file(&path);
+            if let Some(entry) = entries.iter_mut().find(|e| e.id == id) {
+                if let Some(name) = new_name {
+                    entry.student_name = name;
+                }
+                if let Some(class) = new_class {
+                    entry.class_name = class;
+                }
+                entry.updated_at = now.iso.clone();
+                let updated = entry.clone();
+                write_attendance_file(&path, &entries)?;
+                return Ok(updated);
+            }
+        }
+        Err(format!("Không tìm thấy bản ghi điểm danh có id '{id}'."))
+    }
+
+    /// Append one activity row to today's file for its room.
+    pub fn append_activity(&self, entry: &ActivityEntry) -> Result<(), String> {
+        let date = entry.at.get(..10).unwrap_or_default();
+        if !validate_date(date) {
+            return Err(format!("Thời gian nhật ký không hợp lệ: '{}'", entry.at));
+        }
+        let room = clean_field(&entry.room, MAX_FIELD_CHARS);
+        if room.is_empty() {
+            return Err("Thiếu phòng khi ghi nhật ký hoạt động.".to_string());
+        }
+        let path = self.activity_path(&room, date);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| {
+                format!("Không tạo được thư mục nhật ký '{}': {e}", parent.display())
+            })?;
+        }
+        let line = [
+            entry.at.as_str(),
+            room.as_str(),
+            &clean_field(&entry.machine_id, 64),
+            &clean_field(&entry.machine_number, 20),
+            &clean_field(&entry.student_name, MAX_FIELD_CHARS),
+            &clean_field(&entry.kind, 64),
+            &clean_field(&entry.detail, MAX_DETAIL_CHARS),
+        ]
+        .iter()
+        .map(|f| escape_tsv_field(f))
+        .collect::<Vec<_>>()
+        .join("\t");
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .map_err(|e| format!("Không mở được tệp nhật ký '{}': {e}", path.display()))?;
+        writeln!(file, "{line}")
+            .map_err(|e| format!("Không ghi được nhật ký hoạt động: {e}"))?;
+        Ok(())
+    }
+
+    /// All activity rows for one date across every room, in time order.
+    pub fn list_activity(&self, date: &str) -> Result<Vec<ActivityEntry>, String> {
+        if !validate_date(date) {
+            return Err(format!("Ngày không hợp lệ: '{date}' (cần YYYY-MM-DD)"));
+        }
+        let mut entries = Vec::new();
+        for path in day_files(&self.data_dir.join(ACTIVITY_DIR), date) {
+            entries.extend(read_activity_file(&path));
+        }
+        entries.retain(|e| e.at.starts_with(date));
+        entries.sort_by(|a, b| (&a.at, &a.room, &a.machine_id).cmp(&(&b.at, &b.room, &b.machine_id)));
+        Ok(entries)
+    }
+
+    pub fn attendance_csv(&self, date: &str) -> Result<Vec<u8>, String> {
+        Ok(attendance_csv_bytes(&self.list_attendance(date)?))
+    }
+
+    pub fn activity_csv(&self, date: &str) -> Result<Vec<u8>, String> {
+        Ok(activity_csv_bytes(&self.list_activity(date)?))
+    }
+}
+
+/// `<root>/<room>/<date>.tsv` for every room folder that has that day.
+fn day_files(root: &Path, date: &str) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if let Ok(rooms) = fs::read_dir(root) {
+        for room in rooms.flatten() {
+            let path = room.path().join(format!("{date}.tsv"));
+            if path.is_file() {
+                paths.push(path);
+            }
+        }
+    }
+    paths.sort();
+    paths
+}
+
+/// Every `<root>/<room>/*.tsv` (used to locate a row by id for editing).
+fn all_tsv_files(root: &Path) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if let Ok(rooms) = fs::read_dir(root) {
+        for room in rooms.flatten() {
+            if let Ok(files) = fs::read_dir(room.path()) {
+                for file in files.flatten() {
+                    let path = file.path();
+                    if path.extension().map(|e| e == "tsv").unwrap_or(false) {
+                        paths.push(path);
+                    }
+                }
+            }
+        }
+    }
+    paths.sort();
+    paths
+}
+
+fn read_attendance_file(path: &Path) -> Vec<AttendanceEntry> {
+    let Ok(text) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    text.lines()
+        .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
+        .filter_map(|line| {
+            let f: Vec<String> = line.split('\t').map(unescape_tsv_field).collect();
+            if f.len() != 11 {
+                return None;
+            }
+            Some(AttendanceEntry {
+                id: f[0].clone(),
+                room: f[1].clone(),
+                class_name: f[2].clone(),
+                date: f[3].clone(),
+                period: f[4].clone(),
+                machine_id: f[5].clone(),
+                machine_number: f[6].clone(),
+                user_name: f[7].clone(),
+                student_name: f[8].clone(),
+                checked_at: f[9].clone(),
+                updated_at: f[10].clone(),
+            })
+        })
+        .collect()
+}
+
+fn write_attendance_file(path: &Path, entries: &[AttendanceEntry]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| {
+            format!("Không tạo được thư mục điểm danh '{}': {e}", parent.display())
+        })?;
+    }
+    let mut text = String::from(
+        "# id\troom\tclass_name\tdate\tperiod\tmachine_id\tmachine_number\tuser_name\tstudent_name\tchecked_at\tupdated_at\n",
+    );
+    for e in entries {
+        let fields = [
+            &e.id,
+            &e.room,
+            &e.class_name,
+            &e.date,
+            &e.period,
+            &e.machine_id,
+            &e.machine_number,
+            &e.user_name,
+            &e.student_name,
+            &e.checked_at,
+            &e.updated_at,
+        ];
+        text.push_str(
+            &fields
+                .iter()
+                .map(|f| escape_tsv_field(f))
+                .collect::<Vec<_>>()
+                .join("\t"),
+        );
+        text.push('\n');
+    }
+    // Atomic replace so a crash mid-write never truncates the day's list.
+    let tmp = path.with_extension("tsv.tmp");
+    fs::write(&tmp, text.as_bytes())
+        .map_err(|e| format!("Không ghi được tệp điểm danh tạm: {e}"))?;
+    fs::rename(&tmp, path).map_err(|e| format!("Không lưu được danh sách điểm danh: {e}"))?;
+    Ok(())
+}
+
+fn read_activity_file(path: &Path) -> Vec<ActivityEntry> {
+    let Ok(text) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    text.lines()
+        .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
+        .filter_map(|line| {
+            let f: Vec<String> = line.split('\t').map(unescape_tsv_field).collect();
+            if f.len() != 7 {
+                return None;
+            }
+            Some(ActivityEntry {
+                at: f[0].clone(),
+                room: f[1].clone(),
+                machine_id: f[2].clone(),
+                machine_number: f[3].clone(),
+                student_name: f[4].clone(),
+                kind: f[5].clone(),
+                detail: f[6].clone(),
+            })
+        })
+        .collect()
+}
+
+fn csv_escape(raw: &str) -> String {
+    // Neutralize spreadsheet formula injection from student-typed text.
+    let guarded = if raw.trim_start().starts_with(['=', '+', '-', '@']) {
+        format!("'{raw}")
+    } else {
+        raw.to_string()
+    };
+    format!("\"{}\"", guarded.replace('"', "\"\""))
+}
+
+fn csv_bytes(header: &str, rows: Vec<Vec<String>>) -> Vec<u8> {
+    // UTF-8 BOM + CRLF so Excel opens Vietnamese text correctly.
+    let mut out = vec![0xEF, 0xBB, 0xBF];
+    out.extend_from_slice(header.as_bytes());
+    out.extend_from_slice(b"\r\n");
+    for row in rows {
+        let line = row
+            .iter()
+            .map(|f| csv_escape(f))
+            .collect::<Vec<_>>()
+            .join(",");
+        out.extend_from_slice(line.as_bytes());
+        out.extend_from_slice(b"\r\n");
+    }
+    out
+}
+
+pub fn attendance_csv_bytes(entries: &[AttendanceEntry]) -> Vec<u8> {
+    csv_bytes(
+        "Ngày,Phòng,Lớp,Tiết,Số máy,Mã máy,Tên đăng nhập Windows,Họ tên học sinh,Giờ điểm danh,Cập nhật lúc,ID",
+        entries
+            .iter()
+            .map(|e| {
+                vec![
+                    e.date.clone(),
+                    e.room.clone(),
+                    e.class_name.clone(),
+                    e.period.clone(),
+                    e.machine_number.clone(),
+                    e.machine_id.clone(),
+                    e.user_name.clone(),
+                    e.student_name.clone(),
+                    e.checked_at.replace('T', " "),
+                    e.updated_at.replace('T', " "),
+                    e.id.clone(),
+                ]
+            })
+            .collect(),
+    )
+}
+
+/// Vietnamese label for an activity kind, used in the CSV export (the
+/// JSON API keeps the machine-readable `kind`).
+pub fn activity_kind_label(kind: &str) -> &str {
+    match kind {
+        "connected" => "Kết nối",
+        "disconnected" => "Ngắt kết nối",
+        "checkin" => "Điểm danh",
+        "checkin-request" => "Yêu cầu điểm danh",
+        "checkin-cancel" => "Hủy điểm danh",
+        "attendance-updated" => "Giáo viên sửa điểm danh",
+        "hand-raise" => "Giơ tay",
+        "hand-lower" => "Hạ tay",
+        "hand-clear" => "Giáo viên ghi nhận giơ tay",
+        "need-help" => "Cần hỗ trợ",
+        "done" => "Đã làm xong",
+        "message" => "Tin nhắn học sinh",
+        "message-blocked" => "Tin nhắn bị chặn (giao tiếp đang tắt)",
+        "violation" => "Vi phạm quy tắc",
+        "collect-request" => "Giáo viên thu bài",
+        "collect" => "Thu bài",
+        "collect-error" => "Thu bài lỗi",
+        "send-file" => "Gửi bài/tệp",
+        "lock" => "Khóa màn hình",
+        "unlock" => "Mở khóa màn hình",
+        "power-shutdown" => "Tắt máy",
+        "power-restart" => "Khởi động lại máy",
+        "power-cancel" => "Hủy lệnh tắt/khởi động lại",
+        "chat-open" => "Mở giao tiếp",
+        "chat-close" => "Đóng giao tiếp",
+        "internet-lock" => "Khóa Internet",
+        "internet-unlock" => "Mở khóa Internet",
+        "rules" => "Quy tắc lớp học",
+        "teacher-command" => "Lệnh giáo viên",
+        "teacher-message" => "Thông báo giáo viên",
+        "wol" => "Bật máy qua mạng (Wake-on-LAN)",
+        "ack" => "Máy học sinh xác nhận",
+        "ack-error" => "Máy học sinh báo lỗi",
+        other => other,
+    }
+}
+
+pub fn activity_csv_bytes(entries: &[ActivityEntry]) -> Vec<u8> {
+    csv_bytes(
+        "Thời gian,Phòng,Số máy,Mã máy,Học sinh,Loại,Chi tiết",
+        entries
+            .iter()
+            .map(|e| {
+                vec![
+                    e.at.replace('T', " "),
+                    e.room.clone(),
+                    e.machine_number.clone(),
+                    e.machine_id.clone(),
+                    e.student_name.clone(),
+                    activity_kind_label(&e.kind).to_string(),
+                    e.detail.clone(),
+                ]
+            })
+            .collect(),
+    )
+}
+
+/// Routine screenshot/stream/remote-input/bubble acks that must not enter
+/// the activity log when they succeed (same markers as the classroom-log
+/// filter). Failures are never noise: the teacher needs to see them.
+pub fn ack_is_routine_noise(ok: bool, summary: &str) -> bool {
+    if !ok {
+        return false;
+    }
+    let lower = summary.to_lowercase();
+    const NOISE_MARKERS: &[&str] = &[
+        "chụp ảnh màn hình",
+        "chụp và gửi ảnh",
+        "ảnh màn hình jpeg",
+        "chuyển chế độ ảnh",
+        "requestthumb",
+        "setstreammode",
+        "refresh-thumb",
+        "stream-mode",
+        "remoteinput",
+        "setbubble",
+        "bong bóng giao tiếp",
+        "điều khiển chuột",
+        "điều khiển bàn phím",
+        "di chuyển chuột",
+    ];
+    NOISE_MARKERS.iter().any(|m| lower.contains(m))
+}
+
+/// Classify one agent `ActionAck` for the activity log: `None` for
+/// routine noise, otherwise `(kind, detail)`. Collect acks are enriched
+/// by the caller (file count/folder) and do not pass through here.
+pub fn ack_activity(ok: bool, summary: &str) -> Option<(&'static str, String)> {
+    if ack_is_routine_noise(ok, summary) {
+        return None;
+    }
+    let lower = summary.to_lowercase();
+    let kind = if !ok {
+        "ack-error"
+    } else if lower.contains("mở khóa") {
+        "unlock"
+    } else if lower.contains("khóa màn hình") || lower.contains("đã khóa") {
+        "lock"
+    } else if lower.contains("tắt máy") {
+        "power-shutdown"
+    } else if lower.contains("khởi động lại") {
+        "power-restart"
+    } else if lower.contains("thu") && lower.contains("tệp") {
+        "collect"
+    } else if lower.contains("gửi tệp") || lower.contains("nhận tệp") || lower.contains("đã lưu tệp") {
+        "send-file"
+    } else if lower.contains("điểm danh") {
+        "checkin"
+    } else {
+        "ack"
+    };
+    Some((kind, summary.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!("qlpm_records_{tag}_{nanos}"))
+    }
+
+    fn at(date: &str, time: &str) -> LocalDateTime {
+        LocalDateTime::new(date, time).unwrap()
+    }
+
+    #[test]
+    fn checkin_upserts_same_machine_day_and_teacher_can_fix_name() {
+        let dir = temp_dir("attendance");
+        let store = RecordsStore::new(dir.clone());
+        let first = store
+            .record_checkin(
+                "Phòng Tin học 1",
+                "MAY01",
+                "07",
+                "HS07",
+                "Nguyen Van A",
+                "7A9",
+                &at("2026-12-27", "08:58:00"),
+            )
+            .unwrap();
+        assert_eq!(first.period, "Tiết 3 (sáng)");
+        assert_eq!(first.checked_at, "2026-12-27T08:58:00");
+
+        // Same machine re-checks in later with the corrected spelling:
+        // one row, same id, first checked_at kept, updated_at moves.
+        let again = store
+            .record_checkin(
+                "Phòng Tin học 1",
+                "MAY01",
+                "07",
+                "HS07",
+                "Nguyễn Văn A",
+                "",
+                &at("2026-12-27", "09:05:00"),
+            )
+            .unwrap();
+        assert_eq!(again.id, first.id);
+        assert_eq!(again.checked_at, first.checked_at);
+        assert_eq!(again.updated_at, "2026-12-27T09:05:00");
+        assert_eq!(again.class_name, "7A9", "blank re-check-in class keeps saved class");
+        assert_eq!(store.list_attendance("2026-12-27").unwrap().len(), 1);
+
+        // Another machine + another room on the same date both list.
+        store
+            .record_checkin("Phòng Tin học 1", "MAY02", "08", "HS08", "Trần Thị B", "7A9", &at("2026-12-27", "08:59:00"))
+            .unwrap();
+        store
+            .record_checkin("Phòng Tin học 2", "MAY01", "01", "HS01", "Lê Văn C", "8A11", &at("2026-12-27", "13:02:00"))
+            .unwrap();
+        assert_eq!(store.list_attendance("2026-12-27").unwrap().len(), 3);
+        assert!(dir.join("DiemDanh/Phòng Tin học 1/2026-12-27.tsv").exists());
+
+        // Teacher fixes a mistyped name/class by id...
+        let fixed = store
+            .update_attendance(&first.id, Some("Nguyễn Văn An"), Some("7A10"), &at("2026-12-27", "09:10:00"))
+            .unwrap();
+        assert_eq!(fixed.student_name, "Nguyễn Văn An");
+        assert_eq!(fixed.class_name, "7A10");
+        // ...and a fresh store over the same dir (server restart) sees it.
+        let reopened = RecordsStore::new(dir.clone());
+        let listed = reopened.list_attendance("2026-12-27").unwrap();
+        let row = listed.iter().find(|e| e.id == first.id).unwrap();
+        assert_eq!(row.student_name, "Nguyễn Văn An");
+        assert_eq!(row.class_name, "7A10");
+        assert_eq!(row.machine_number, "07");
+        assert_eq!(row.user_name, "HS07");
+
+        // Bad updates are clear errors, never silent writes.
+        assert!(store.update_attendance("khong-co", Some("X"), None, &at("2026-12-27", "09:11:00")).is_err());
+        assert!(store.update_attendance(&first.id, Some("  "), None, &at("2026-12-27", "09:11:00")).is_err());
+        assert!(store.update_attendance(&first.id, None, None, &at("2026-12-27", "09:11:00")).is_err());
+        assert!(store.list_attendance("2026-02-30").is_err());
+        assert!(store.list_attendance("../../etc").is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn attendance_and_activity_csv_have_bom_and_escape_fields() {
+        let dir = temp_dir("csv");
+        let store = RecordsStore::new(dir.clone());
+        store
+            .record_checkin("Phòng 1", "MAY01", "07", "HS07", "=Nguyễn, \"Văn\" A", "7A9", &at("2026-12-27", "07:01:00"))
+            .unwrap();
+        let csv = store.attendance_csv("2026-12-27").unwrap();
+        assert_eq!(&csv[..3], &[0xEF, 0xBB, 0xBF], "UTF-8 BOM for Excel");
+        let text = String::from_utf8(csv[3..].to_vec()).unwrap();
+        assert!(text.starts_with("Ngày,Phòng,Lớp,Tiết,"), "{text}");
+        assert!(text.contains("Tiết 1 (sáng)"), "{text}");
+        // Formula-injection guard + quote/comma escaping.
+        assert!(text.contains("\"'=Nguyễn, \"\"Văn\"\" A\""), "{text}");
+
+        store
+            .append_activity(&ActivityEntry {
+                at: "2026-12-27T07:02:00".into(),
+                room: "Phòng 1".into(),
+                machine_id: "MAY01".into(),
+                machine_number: "07".into(),
+                student_name: "Nguyễn Văn A (7A9)".into(),
+                kind: "hand-raise".into(),
+                detail: "✋ Giơ tay".into(),
+            })
+            .unwrap();
+        // Tab/newline inside a detail can never split the TSV row.
+        store
+            .append_activity(&ActivityEntry {
+                at: "2026-12-27T07:03:00".into(),
+                room: "Phòng 1".into(),
+                machine_id: "MAY01".into(),
+                machine_number: "07".into(),
+                student_name: "Nguyễn Văn A (7A9)".into(),
+                kind: "message".into(),
+                detail: "dòng 1\tdòng 2\n=SUM(A1)".into(),
+            })
+            .unwrap();
+        let reopened = RecordsStore::new(dir.clone());
+        let entries = reopened.list_activity("2026-12-27").unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[1].detail, "dòng 1\tdòng 2\n=SUM(A1)");
+        let csv = reopened.activity_csv("2026-12-27").unwrap();
+        assert_eq!(&csv[..3], &[0xEF, 0xBB, 0xBF]);
+        let text = String::from_utf8(csv[3..].to_vec()).unwrap();
+        assert!(text.contains("Giơ tay"), "{text}");
+        assert!(dir.join("NhatKyHoatDong/Phòng 1/2026-12-27.tsv").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn period_inference_and_date_validation() {
+        assert_eq!(period_for_time(6, 45), "Tiết 1 (sáng)"); // 15' early
+        assert_eq!(period_for_time(7, 44), "Tiết 1 (sáng)");
+        assert_eq!(period_for_time(7, 50), "Tiết 2 (sáng)");
+        assert_eq!(period_for_time(8, 45), "Tiết 3 (sáng)"); // break, early
+        assert_eq!(period_for_time(11, 19), "Tiết 5 (sáng)");
+        assert_eq!(period_for_time(12, 0), ""); // lunch: no guess
+        assert_eq!(period_for_time(13, 0), "Tiết 1 (chiều)");
+        assert_eq!(period_for_time(17, 19), "Tiết 5 (chiều)");
+        assert_eq!(period_for_time(19, 30), "");
+        assert!(validate_date("2026-12-27"));
+        assert!(validate_date("2024-02-29"));
+        assert!(!validate_date("2026-02-29"));
+        assert!(!validate_date("27-12-2026"));
+        assert!(!validate_date("2026-13-01"));
+    }
+
+    #[test]
+    fn ack_activity_filters_routine_noise_but_keeps_meaningful_events() {
+        // Normal screenshot/stream/remote-input/bubble acks: not logged.
+        assert!(ack_activity(true, "Đã chụp và gửi ảnh màn hình 320x180 JPEG (1234 bytes)").is_none());
+        assert!(ack_activity(true, "Đã chuyển chế độ ảnh sang HD 1280x720").is_none());
+        assert!(ack_activity(true, "RequestThumb ok").is_none());
+        assert!(ack_activity(true, "RemoteInput: di chuyển chuột").is_none());
+        assert!(ack_activity(true, "SetBubble: bong bóng giao tiếp đã cập nhật").is_none());
+        // Failures and meaningful results are logged with a kind.
+        assert_eq!(ack_activity(false, "Chụp ảnh màn hình thất bại").unwrap().0, "ack-error");
+        assert_eq!(ack_activity(true, "Đã khóa màn hình").unwrap().0, "lock");
+        assert_eq!(ack_activity(true, "Đã mở khóa màn hình").unwrap().0, "unlock");
+        assert_eq!(ack_activity(true, "Sẽ tắt máy sau 10 giây").unwrap().0, "power-shutdown");
+        assert_eq!(ack_activity(true, "Đã thu 3 tệp (100 bytes)").unwrap().0, "collect");
+    }
+}

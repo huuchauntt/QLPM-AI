@@ -280,7 +280,24 @@
     .overlay-head strong { color: #0f4c5c; font-size: .9rem; display: inline-flex; align-items: center; gap: 6px; }
     .overlay-close { padding: 5px 9px; border-radius: 7px; background: #e9f2f6; color: #136c82; font-weight: 700; font-size: 12px; cursor: pointer; }
     #rooms-panel { position: fixed; top: 54px; right: 10px; width: min(740px, 95vw); max-height: calc(100dvh - 68px); overflow-y: auto; z-index: 70; box-shadow: 0 16px 40px rgba(15, 76, 92, .26); }
-    #left-sidebar { position: fixed; top: 104px; left: 10px; width: 234px; max-height: calc(100dvh - 118px); overflow-y: auto; z-index: 57; box-shadow: 0 16px 40px rgba(15, 76, 92, .22); }
+    /* Filter sidebar is a real flex column: opening it pushes the grid right,
+       hiding it returns the full width (no overlay over the grid). */
+    #left-sidebar { position: relative; flex: 0 0 234px; min-height: 0; overflow-y: auto; }
+    #left-sidebar.hidden { display: none; }
+    #btn-filter-edge { position: fixed; left: 0; top: 50%; transform: translateY(-50%); z-index: 66; width: 22px; height: 64px; border-radius: 0 10px 10px 0; background: #209fbd; color: #ffffff; font-size: 18px; font-weight: 800; cursor: pointer; box-shadow: 2px 2px 10px rgba(15,76,92,.3); display: flex; align-items: center; justify-content: center; }
+    #btn-filter-edge:hover { background: #136c82; }
+    /* Rubber-band multi-select on the grid: never select text while dragging */
+    #pc-grid-root, #pc-grid-root .pc-card { user-select: none; -webkit-user-select: none; }
+    #pc-grid-root input, #pc-grid-root textarea, #pc-grid-root select { user-select: text; -webkit-user-select: text; }
+    #pc-grid-root img { -webkit-user-drag: none; }
+    #rubber-band { position: fixed; z-index: 64; border: 1.5px dashed #209fbd; background: rgba(32,159,189,.16); border-radius: 6px; pointer-events: none; display: none; }
+    .pc-card.rubber-hit { outline: 3px solid #209fbd; outline-offset: 1px; }
+    #attendance-panel.overlay-panel { width: min(880px, 96vw); }
+    .att-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    .att-table th, .att-table td { border-bottom: 1px solid #e2eef1; padding: 4px 6px; text-align: left; vertical-align: middle; }
+    .att-table th { color: #136c82; background: #f3f7f9; white-space: nowrap; }
+    .att-table input[type="text"] { width: 100%; min-width: 90px; border: 1px solid #cde3e9; border-radius: 6px; background: #ffffff; padding: 3px 6px; font-size: 12px; }
+    .att-scroll { max-height: 300px; overflow-y: auto; border: 1px solid #e2eef1; border-radius: 8px; }
     #right-drawer { position: fixed; top: 104px; right: 10px; width: min(332px, 94vw); max-height: calc(100dvh - 118px); overflow-y: auto; z-index: 57; }
     .collect-result.show { position: fixed; right: 12px; bottom: 40px; z-index: 56; max-width: min(560px, 94vw); box-shadow: 0 14px 34px rgba(15, 76, 92, .24); }
     .statusbar { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; background: #ffffff; border: 1px solid #d9ebf0; border-radius: 8px; padding: 3px 10px; font-size: 12px; color: #475569; min-height: 26px; }
@@ -412,10 +429,9 @@
           <button id="btn-firewall-repair" onclick="repairFirewall()" class="menu-item" title="Mở cổng điều khiển trên tường lửa Windows của máy giáo viên (có thể hiện hộp thoại quyền UAC, hãy bấm Yes)"><svg class="ic " aria-hidden="true"><use href="#i-shield"></use></svg>Sửa tường lửa</button>
           <div class="menu-sep"></div>
           <button id="btn-focus" onclick="toggleFocusMode()" class="menu-item" title="Ẩn các bảng phụ để mở rộng tối đa lưới giám sát"><svg class="ic " aria-hidden="true"><use href="#i-eye"></use></svg>Tập trung giám sát</button>
-          <button id="btn-toggle-left" onclick="toggleLeftSidebar()" class="menu-item" title="Ẩn/Hiện menu chức năng và bộ lọc"><svg class="ic " aria-hidden="true"><use href="#i-menu"></use></svg>Menu chức năng &amp; bộ lọc</button>
-          <button id="btn-toggle-right" onclick="toggleRightDrawer()" class="menu-item" title="Mở/Đóng bảng chi tiết máy và nhật ký"><svg class="ic " aria-hidden="true"><use href="#i-panel"></use></svg>Chi tiết máy &amp; nhật ký</button>
+          <button id="btn-toggle-right" onclick="toggleRightDrawer()" class="menu-item" title="Mở/Đóng bảng chi tiết máy đang chọn (thông tin, sửa số máy, sửa tên điểm danh)"><svg class="ic " aria-hidden="true"><use href="#i-panel"></use></svg>Chi tiết máy &amp; nhật ký</button>
           <div class="menu-sep"></div>
-          <button data-keep-open="1" onclick="toggleServerDetail(event)" class="menu-item"><svg class="ic " aria-hidden="true"><use href="#i-info"></use></svg>Chi tiết...</button>
+          <button data-keep-open="1" onclick="toggleServerDetail(event)" class="menu-item" title="Xem chi tiết kết nối Server LAN và số liệu tổng quan của cả phòng"><svg class="ic " aria-hidden="true"><use href="#i-info"></use></svg>Chi tiết...</button>
           <div id="server-detail" class="server-detail hidden">
             <div id="server-detail-text">Chưa kết nối Live Server.</div>
             <div class="detail-kpis">
@@ -435,7 +451,7 @@
         <strong><svg class="ic " aria-hidden="true"><use href="#i-building"></use></svg> Hồ sơ phòng</strong>
         <span>Bấm tên phòng để chuyển phòng ngay. Mã phòng không hiện lại vì bảo mật.</span>
         <span style="flex:1"></span>
-        <button class="overlay-close" onclick="toggleRoomsPanel()"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-x"></use></svg>Đóng</button>
+        <button class="overlay-close" onclick="toggleRoomsPanel()" title="Đóng bảng hồ sơ phòng"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-x"></use></svg>Đóng</button>
       </div>
       <div id="rooms-list" class="rooms-list"></div>
       <div class="rooms-form">
@@ -452,8 +468,8 @@
           <input id="room-code-show" type="checkbox" onchange="toggleRoomCodeVisibility(this)" /> Hiện mã phòng
         </label>
         <div class="rooms-actions">
-          <button id="btn-room-save" onclick="saveRoomProfile()"><svg class="ic " aria-hidden="true"><use href="#i-plus"></use></svg>Tạo phòng</button>
-          <button id="btn-room-cancel-edit" class="hidden" onclick="cancelRoomEdit()">Hủy sửa</button>
+          <button id="btn-room-save" onclick="saveRoomProfile()" title="Lưu hồ sơ phòng với tên và mã phòng thầy tự chọn"><svg class="ic " aria-hidden="true"><use href="#i-plus"></use></svg>Tạo phòng</button>
+          <button id="btn-room-cancel-edit" class="hidden" onclick="cancelRoomEdit()" title="Hủy sửa hồ sơ phòng, giữ nguyên thông tin cũ">Hủy sửa</button>
         </div>
       </div>
       <p id="rooms-status" role="status"></p>
@@ -470,39 +486,39 @@
       <div class="menu-wrap">
         <button class="menu-btn" data-menu-btn="menu-monitor" aria-haspopup="true" aria-expanded="false" title="Nhóm lệnh Giám sát"><svg class="ic " aria-hidden="true"><use href="#i-monitor"></use></svg>Giám sát<svg class="ic ic-sm" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
         <div id="menu-monitor" class="menu-panel hidden" role="menu" aria-label="Giám sát">
-          <button class="menu-item primary" data-action="poll-live"><svg class="ic " aria-hidden="true"><use href="#i-refresh"></use></svg>Quét lại ngay</button>
-          <button onclick="openRemoteModal(inspectedUid)" class="menu-item"><svg class="ic " aria-hidden="true"><use href="#i-search"></use></svg>Xem máy đang chọn</button>
-          <button id="btn-exam" onclick="toggleExamMode()" class="menu-item"><svg class="ic " aria-hidden="true"><use href="#i-clock"></use></svg>Chế độ Thi</button>
+          <button class="menu-item primary" data-action="poll-live" title="Quét lại trạng thái và ảnh màn hình của cả phòng ngay"><svg class="ic " aria-hidden="true"><use href="#i-refresh"></use></svg>Quét lại ngay</button>
+          <button id="btn-exam" onclick="toggleExamMode()" class="menu-item" title="Bật/tắt chế độ Thi cho cả phòng: đếm ngược, khóa Internet và USB, hết giờ tự thu bài"><svg class="ic " aria-hidden="true"><use href="#i-clock"></use></svg>Chế độ Thi</button>
           <div class="menu-sep"></div>
-          <button id="btn-edit-layout" onclick="toggleEditLayout()" class="menu-item"><svg class="ic " aria-hidden="true"><use href="#i-layout"></use></svg>Sắp xếp dãy &amp; số máy</button>
-          <button onclick="toggleSelectAll()" id="btn-select-all" class="menu-item"><svg class="ic " aria-hidden="true"><use href="#i-check"></use></svg>Chọn tất cả (0)</button>
-          <button onclick="clearSelection()" id="btn-clear-selection" class="menu-item"><svg class="ic " aria-hidden="true"><use href="#i-x"></use></svg>Bỏ chọn · Cả phòng</button>
+          <button id="btn-edit-layout" onclick="toggleEditLayout()" class="menu-item" title="Sắp xếp dãy, vị trí và số máy trên sơ đồ cả phòng"><svg class="ic " aria-hidden="true"><use href="#i-layout"></use></svg>Sắp xếp dãy &amp; số máy</button>
+          <button onclick="toggleSelectAll()" id="btn-select-all" class="menu-item" title="Chọn tất cả máy trực tuyến trong phòng (bấm lại để bỏ chọn tất cả)"><svg class="ic " aria-hidden="true"><use href="#i-check"></use></svg>Chọn tất cả (0)</button>
+          <button onclick="clearSelection()" id="btn-clear-selection" class="menu-item" title="Bỏ chọn mọi máy; lệnh tiếp theo áp dụng cho cả phòng"><svg class="ic " aria-hidden="true"><use href="#i-x"></use></svg>Bỏ chọn · Cả phòng</button>
         </div>
       </div>
       <div class="menu-wrap">
         <button class="menu-btn" data-menu-btn="menu-present" aria-haspopup="true" aria-expanded="false" title="Nhóm lệnh Trình chiếu"><svg class="ic " aria-hidden="true"><use href="#i-presentation"></use></svg>Trình chiếu<svg class="ic ic-sm" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
         <div id="menu-present" class="menu-panel hidden" role="menu" aria-label="Trình chiếu">
-          <button onclick="applyAction('broadcast_teacher')" class="menu-item primary"><svg class="ic " aria-hidden="true"><use href="#i-presentation"></use></svg>Chiếu màn hình GV</button>
-          <button onclick="applyAction('exhibit_student')" class="menu-item"><svg class="ic " aria-hidden="true"><use href="#i-star"></use></svg>Chiếu bài bạn</button>
+          <button onclick="applyAction('broadcast_teacher')" class="menu-item primary" title="Chiếu màn hình giáo viên tới máy đã chọn (chưa chọn: cả phòng)"><svg class="ic " aria-hidden="true"><use href="#i-presentation"></use></svg>Chiếu màn hình GV</button>
+          <button onclick="applyAction('exhibit_student')" class="menu-item" title="Chiếu màn hình máy đang chọn làm bài mẫu cho cả lớp"><svg class="ic " aria-hidden="true"><use href="#i-star"></use></svg>Chiếu bài bạn</button>
         </div>
       </div>
       <div class="menu-wrap">
         <button class="menu-btn" data-menu-btn="menu-control" aria-haspopup="true" aria-expanded="false" title="Nhóm lệnh Điều khiển"><svg class="ic " aria-hidden="true"><use href="#i-sliders"></use></svg>Điều khiển<svg class="ic ic-sm" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
         <div id="menu-control" class="menu-panel hidden" role="menu" aria-label="Điều khiển">
-          <button onclick="openRemoteModal(inspectedUid, true)" class="menu-item primary"><svg class="ic " aria-hidden="true"><use href="#i-cursor"></use></svg>Điều khiển HD</button>
           <button onclick="openLaunchFleetModal()" class="menu-item" title="Mở đồng loạt 1 ứng dụng bất kỳ trên TẤT CẢ các máy học sinh"><svg class="ic " aria-hidden="true"><use href="#i-apps"></use></svg>Mở 1 App (Cả phòng)</button>
           <button onclick="closeAllAppsFleet()" class="menu-item danger" title="Tắt toàn bộ ứng dụng học sinh đang mở trên TẤT CẢ các máy (giữ nguyên Windows &amp; MayTram)"><svg class="ic " aria-hidden="true"><use href="#i-ban"></use></svg>Tắt hết App (Cả phòng)</button>
-          <button onclick="applyAction('clear_desktop')" class="menu-item"><svg class="ic " aria-hidden="true"><use href="#i-monitor-off"></use></svg>Clear Desktop</button>
-          <button onclick="applyAction('game3d')" class="menu-item"><svg class="ic " aria-hidden="true"><use href="#i-gamepad"></use></svg>Game 3D</button>
+          <button onclick="applyAction('clear_desktop')" class="menu-item" title="Dọn Desktop an toàn trên máy đã chọn (chưa chọn: cả phòng), giữ nguyên shortcut dạy học"><svg class="ic " aria-hidden="true"><use href="#i-monitor-off"></use></svg>Clear Desktop</button>
+          <button onclick="applyAction('game3d')" class="menu-item" title="Bật/tắt trò chơi 3D trên máy đã chọn (chưa chọn: cả phòng)"><svg class="ic " aria-hidden="true"><use href="#i-gamepad"></use></svg>Game 3D</button>
         </div>
       </div>
       <div class="menu-wrap">
         <button class="menu-btn" data-menu-btn="menu-lock" aria-haspopup="true" aria-expanded="false" title="Nhóm lệnh Khóa"><svg class="ic " aria-hidden="true"><use href="#i-lock"></use></svg>Khóa<svg class="ic ic-sm" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
         <div id="menu-lock" class="menu-panel hidden" role="menu" aria-label="Khóa">
-          <button onclick="applyAction('lock')" class="menu-item"><svg class="ic " aria-hidden="true"><use href="#i-lock"></use></svg>Khóa</button>
-          <button onclick="applyAction('unlock')" class="menu-item"><svg class="ic " aria-hidden="true"><use href="#i-unlock"></use></svg>Mở khóa</button>
-          <button onclick="applyAction('blank')" class="menu-item"><svg class="ic " aria-hidden="true"><use href="#i-eye-off"></use></svg>Che màn</button>
-          <button id="btn-usb" onclick="toggleUsbLock()" class="menu-item"><svg class="ic " aria-hidden="true"><use href="#i-plug"></use></svg>USB: Mở</button>
+          <button id="btn-internet-lock" onclick="setClassroomRule('internet_lock', true)" class="menu-item primary" title="Khóa Internet trên máy đã chọn (chưa chọn: cả phòng), áp dụng ngay không hỏi lại"><svg class="ic " aria-hidden="true"><use href="#i-globe"></use></svg>Khóa Internet</button>
+          <button id="btn-internet-unlock" onclick="setClassroomRule('internet_lock', false)" class="menu-item" title="Mở Internet trên máy đã chọn (chưa chọn: cả phòng), áp dụng ngay không hỏi lại"><svg class="ic " aria-hidden="true"><use href="#i-wifi"></use></svg>Mở Internet</button>
+          <div id="internet-lock-status" class="menu-note" role="status">Internet: chưa rõ trạng thái</div>
+          <div class="menu-sep"></div>
+          <button onclick="applyAction('blank')" class="menu-item" title="Che/bỏ che màn hình máy đã chọn (chưa chọn: cả phòng) để học sinh chú ý nghe giảng"><svg class="ic " aria-hidden="true"><use href="#i-eye-off"></use></svg>Che màn</button>
+          <button id="btn-usb" onclick="toggleUsbLock()" class="menu-item" title="Khóa/mở cổng USB lưu trữ trên cả phòng"><svg class="ic " aria-hidden="true"><use href="#i-plug"></use></svg>USB: Mở</button>
         </div>
       </div>
       <div class="menu-wrap">
@@ -510,28 +526,27 @@
         <div id="menu-files" class="menu-panel hidden" role="menu" aria-label="Gửi và thu bài">
           <button onclick="applyAction('send_file')" class="menu-item" title="Gửi vào Desktop\BaiTap và tự mở trên máy học sinh"><svg class="ic " aria-hidden="true"><use href="#i-upload"></use></svg>Gửi bài</button>
           <button onclick="applyAction('collect')" class="menu-item" title="Thu từ Desktop\NopBai"><svg class="ic " aria-hidden="true"><use href="#i-download"></use></svg>Thu bài</button>
-          <button onclick="openCollectedFolder()" class="menu-item"><svg class="ic " aria-hidden="true"><use href="#i-folder"></use></svg>Mở thư mục bài đã thu</button>
+          <button onclick="openCollectedFolder()" class="menu-item" title="Mở thư mục bài đã thu trên máy giáo viên"><svg class="ic " aria-hidden="true"><use href="#i-folder"></use></svg>Mở thư mục bài đã thu</button>
         </div>
       </div>
       <div class="menu-wrap">
         <button class="menu-btn" data-menu-btn="menu-checkin" aria-haspopup="true" aria-expanded="false" title="Nhóm lệnh Điểm danh"><svg class="ic " aria-hidden="true"><use href="#i-clipboard-check"></use></svg>Điểm danh<svg class="ic ic-sm" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
         <div id="menu-checkin" class="menu-panel hidden" role="menu" aria-label="Điểm danh">
-          <button onclick="applyAction('checkin')" class="menu-item" title="Bật hộp thoại để học sinh tự gõ Họ tên và Lớp đầu tiết"><svg class="ic " aria-hidden="true"><use href="#i-clipboard-check"></use></svg>Điểm danh</button>
-          <button onclick="applyAction('checkin_cancel')" class="menu-item"><svg class="ic " aria-hidden="true"><use href="#i-x"></use></svg>Hủy điểm danh</button>
+          <button onclick="applyAction('checkin_cancel')" class="menu-item" title="Hủy hộp thoại điểm danh đang chờ trên máy đã chọn (chưa chọn: cả phòng)"><svg class="ic " aria-hidden="true"><use href="#i-x"></use></svg>Hủy điểm danh</button>
         </div>
       </div>
       <div class="menu-wrap">
         <button class="menu-btn" data-menu-btn="menu-chat" aria-haspopup="true" aria-expanded="false" title="Nhóm lệnh Số máy, bong bóng và giao tiếp"><svg class="ic " aria-hidden="true"><use href="#i-message"></use></svg>Giao tiếp<svg class="ic ic-sm" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
         <div id="menu-chat" class="menu-panel menu-right hidden" role="menu" aria-label="Số máy, bong bóng và giao tiếp">
-          <button onclick="focusTeacherMessage()" class="menu-item"><svg class="ic " aria-hidden="true"><use href="#i-message"></use></svg>Thông báo GV</button>
-          <button onclick="focusBubbleSettings()" class="menu-item"><svg class="ic " aria-hidden="true"><use href="#i-bubble"></use></svg>Bong bóng &amp; giao tiếp</button>
+          <button onclick="focusTeacherMessage()" class="menu-item" title="Soạn thông báo gửi tới máy đã chọn (chưa chọn: cả phòng)"><svg class="ic " aria-hidden="true"><use href="#i-message"></use></svg>Thông báo GV</button>
+          <button onclick="focusBubbleSettings()" class="menu-item" title="Bật/tắt bong bóng số máy, khóa bong bóng và mở/đóng giao tiếp cho máy đã chọn (chưa chọn: cả phòng)"><svg class="ic " aria-hidden="true"><use href="#i-bubble"></use></svg>Bong bóng &amp; giao tiếp</button>
           <button onclick="clearHandScope()" class="menu-item" title="Hạ tay cho máy đã chọn; chưa chọn máy nào thì hạ tay cả phòng"><svg class="ic " aria-hidden="true"><use href="#i-hand"></use></svg>Hạ tay / Đã xử lý</button>
         </div>
       </div>
       <div class="menu-wrap">
         <button class="menu-btn" data-menu-btn="menu-rules" aria-haspopup="true" aria-expanded="false" title="Nhóm lệnh Quy tắc lớp học"><svg class="ic " aria-hidden="true"><use href="#i-shield"></use></svg>Quy tắc<svg class="ic ic-sm" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
         <div id="menu-rules" class="menu-panel menu-right hidden" role="menu" aria-label="Quy tắc lớp học">
-          <button onclick="focusRulesPanel()" class="menu-item"><svg class="ic " aria-hidden="true"><use href="#i-shield"></use></svg>Bật / tắt quy tắc</button>
+          <button onclick="focusRulesPanel()" class="menu-item" title="Mở panel Quy tắc: SafeGuard, từ khóa nhạy cảm, giả lập/game và Cốc Cốc (khóa mặc định, thầy tắt được tại đây)"><svg class="ic " aria-hidden="true"><use href="#i-shield"></use></svg>Bật / tắt quy tắc</button>
           <div id="rules-ribbon-status" class="menu-note">Chưa áp dụng</div>
         </div>
       </div>
@@ -548,7 +563,7 @@
     <div id="collect-result" class="collect-result" role="status" aria-live="polite"></div>
 
     <section id="communication-panel" class="teacher-panel overlay-panel hidden" aria-label="Thông báo, bong bóng số máy và giao tiếp">
-      <div class="overlay-head"><strong><svg class="ic " aria-hidden="true"><use href="#i-message"></use></svg>Giao tiếp</strong><button class="overlay-close" onclick="closeOverlayPanel('communication-panel')"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-x"></use></svg>Đóng</button></div>
+      <div class="overlay-head"><strong><svg class="ic " aria-hidden="true"><use href="#i-message"></use></svg>Giao tiếp</strong><button class="overlay-close" onclick="closeOverlayPanel('communication-panel')" title="Đóng panel Giao tiếp"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-x"></use></svg>Đóng</button></div>
       <div class="teacher-panel-grid">
         <div>
           <h2><svg class="ic " aria-hidden="true"><use href="#i-message"></use></svg> Thông báo một chiều / Trả lời</h2>
@@ -562,7 +577,7 @@
             </label>
           </div>
           <div class="panel-actions">
-            <button class="panel-btn panel-btn-primary" onclick="sendTeacherMessage()">Gửi thông báo / Trả lời</button>
+            <button class="panel-btn panel-btn-primary" onclick="sendTeacherMessage()" title="Gửi thông báo tới máy đã chọn (chưa chọn: cả phòng)">Gửi thông báo / Trả lời</button>
             <span id="message-scope" class="panel-note" style="margin-top:0"></span>
           </div>
         </div>
@@ -571,15 +586,14 @@
           <div class="panel-note" style="margin-top:0">Bong bóng chỉ hiện <strong>số máy</strong> và nút <strong>giơ tay</strong>. Sửa số máy bằng nút bút chì trên thẻ máy.</div>
           <div id="communication-summary" class="communication-summary" role="status" aria-live="polite"></div>
           <div class="panel-actions" style="margin-top:0">
-            <button id="btn-bubble-on" class="panel-btn panel-btn-primary" onclick="setBubbleEnabled(true)">Bật bong bóng</button>
-            <button class="panel-btn" onclick="setBubbleEnabled(false)">Tắt bong bóng</button>
+            <button id="btn-bubble-on" class="panel-btn panel-btn-primary" onclick="setBubbleEnabled(true)" title="Bật bong bóng số máy và giơ tay trên máy đã chọn (chưa chọn: cả phòng)">Bật bong bóng</button>
+            <button class="panel-btn" onclick="setBubbleEnabled(false)" title="Tắt bong bóng số máy trên máy đã chọn (chưa chọn: cả phòng); cũng đóng giao tiếp">Tắt bong bóng</button>
             <button class="panel-btn panel-btn-warn" onclick="setBubbleLocked(true)" title="Học sinh không tự tắt/thu gọn bong bóng"><svg class="ic " aria-hidden="true"><use href="#i-lock"></use></svg>Khóa bong bóng</button>
-            <button class="panel-btn" onclick="setBubbleLocked(false)"><svg class="ic " aria-hidden="true"><use href="#i-unlock"></use></svg>Mở khóa bong bóng</button>
+            <button class="panel-btn" onclick="setBubbleLocked(false)" title="Mở khóa bong bóng: học sinh tự thu gọn được, áp dụng máy đã chọn (chưa chọn: cả phòng)"><svg class="ic " aria-hidden="true"><use href="#i-unlock"></use></svg>Mở khóa bong bóng</button>
           </div>
           <div class="panel-actions">
             <button class="panel-btn panel-btn-primary" onclick="setChatEnabled(true)" title="Cho phép máy đã chọn/cả phòng gửi tin nhắn lại cho giáo viên"><svg class="ic " aria-hidden="true"><use href="#i-message"></use></svg>Mở giao tiếp</button>
             <button class="panel-btn panel-btn-danger" onclick="setChatEnabled(false)" title="Đóng nhắn tin tự do; học sinh chỉ còn giơ tay"><svg class="ic " aria-hidden="true"><use href="#i-message-off"></use></svg>Đóng giao tiếp</button>
-            <button class="panel-btn panel-btn-warn" onclick="clearHandScope()"><svg class="ic " aria-hidden="true"><use href="#i-hand"></use></svg>Hạ tay / Đã xử lý</button>
           </div>
           <div class="panel-note">Áp dụng cho máy đã chọn, chưa chọn thì cả phòng. Tắt bong bóng cũng đóng giao tiếp.</div>
           <div style="margin-top:.55rem">
@@ -595,77 +609,67 @@
       <div class="flex flex-wrap items-center justify-between gap-2">
         <h2 style="margin:0"><svg class="ic " aria-hidden="true"><use href="#i-shield"></use></svg> Quy tắc lớp học</h2>
         <span id="rules-scope" class="panel-note" style="margin-top:0"></span>
-        <button class="overlay-close" onclick="closeOverlayPanel('rules-panel')"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-x"></use></svg>Đóng</button>
+        <button class="overlay-close" onclick="closeOverlayPanel('rules-panel')" title="Đóng panel Quy tắc lớp học"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-x"></use></svg>Đóng</button>
       </div>
-      <div class="panel-note" style="margin:.35rem 0 .6rem">Áp dụng cho máy đã chọn, chưa chọn thì cả phòng.</div>
+      <div class="panel-note" style="margin:.35rem 0 .6rem">Áp dụng cho máy đã chọn, chưa chọn thì cả phòng. <strong>SafeGuard (khóa phần mềm/giả lập/game, từ khóa nhạy cảm, Cốc Cốc) đang khóa mặc định</strong> — áp dụng ngay không hỏi lại; thầy tắt được từng quy tắc tại đây khi cần. Khóa/Mở Internet nằm trong menu <strong>Khóa</strong> trên thanh lệnh.</div>
       <div class="rules-grid">
-        <div class="rule-row">
-          <div class="rule-head"><span class="rule-name"><svg class="ic " aria-hidden="true"><use href="#i-globe"></use></svg> Khóa Internet</span><span id="rule-status-internet_lock" class="rule-status">Chưa rõ</span></div>
-          <div class="rule-desc">Chặn Internet trong giờ học/kiểm tra (kể cả SGK online, OLM).</div>
-          <div class="rule-actions">
-            <button data-rule-btn="internet_lock:true" onclick="setClassroomRule('internet_lock', true)">Bật khóa</button>
-            <button data-rule-btn="internet_lock:false" onclick="setClassroomRule('internet_lock', false)">Tắt khóa</button>
-          </div>
-        </div>
         <div class="rule-row">
           <div class="rule-head"><span class="rule-name"><svg class="ic " aria-hidden="true"><use href="#i-ban"></use></svg> Khóa phần mềm / ứng dụng</span><span id="rule-status-app_lock" class="rule-status">Chưa rõ</span></div>
           <div class="rule-desc">Đóng/chặn game, giả lập, ứng dụng ngoài bài học.</div>
           <div class="rule-actions">
-            <button data-rule-btn="app_lock:true" onclick="setClassroomRule('app_lock', true)">Bật khóa</button>
-            <button data-rule-btn="app_lock:false" onclick="setClassroomRule('app_lock', false)">Tắt khóa</button>
+            <button data-rule-btn="app_lock:true" onclick="setClassroomRule('app_lock', true)" title="Bật khóa phần mềm/giả lập/game trên máy đã chọn (chưa chọn: cả phòng), áp dụng ngay không hỏi lại">Bật khóa</button>
+            <button data-rule-btn="app_lock:false" onclick="setClassroomRule('app_lock', false)" title="Tắt khóa phần mềm/giả lập/game trên máy đã chọn (chưa chọn: cả phòng)">Tắt khóa</button>
           </div>
         </div>
         <div class="rule-row">
           <div class="rule-head"><span class="rule-name"><svg class="ic " aria-hidden="true"><use href="#i-eye-off"></use></svg> Từ khóa nhạy cảm</span><span id="rule-status-sensitive_keywords" class="rule-status">Chưa rõ</span></div>
           <div class="rule-desc">Chặn nội dung nhạy cảm, 18+, bạo lực. Nên giữ bật.</div>
           <div class="rule-actions">
-            <button data-rule-btn="sensitive_keywords:true" onclick="setClassroomRule('sensitive_keywords', true)">Bật lọc</button>
-            <button data-rule-btn="sensitive_keywords:false" onclick="setClassroomRule('sensitive_keywords', false)">Tắt lọc</button>
+            <button data-rule-btn="sensitive_keywords:true" onclick="setClassroomRule('sensitive_keywords', true)" title="Bật lọc từ khóa nhạy cảm trên máy đã chọn (chưa chọn: cả phòng), áp dụng ngay không hỏi lại">Bật lọc</button>
+            <button data-rule-btn="sensitive_keywords:false" onclick="setClassroomRule('sensitive_keywords', false)" title="Tắt lọc từ khóa nhạy cảm trên máy đã chọn (chưa chọn: cả phòng)">Tắt lọc</button>
           </div>
         </div>
         <div class="rule-row">
           <div class="rule-head"><span class="rule-name"><svg class="ic " aria-hidden="true"><use href="#i-globe"></use></svg> Khóa nền / trình duyệt Cốc Cốc</span><span id="rule-status-coccoc_lock" class="rule-status">Chưa rõ</span></div>
           <div class="rule-desc">Chặn Cốc Cốc chạy nền, sidebar, cửa sổ nổi PiP.</div>
           <div class="rule-actions">
-            <button data-rule-btn="coccoc_lock:true" onclick="setClassroomRule('coccoc_lock', true)">Bật khóa</button>
-            <button data-rule-btn="coccoc_lock:false" onclick="setClassroomRule('coccoc_lock', false)">Tắt khóa</button>
+            <button data-rule-btn="coccoc_lock:true" onclick="setClassroomRule('coccoc_lock', true)" title="Bật khóa Cốc Cốc chạy nền trên máy đã chọn (chưa chọn: cả phòng), áp dụng ngay không hỏi lại">Bật khóa</button>
+            <button data-rule-btn="coccoc_lock:false" onclick="setClassroomRule('coccoc_lock', false)" title="Tắt khóa Cốc Cốc chạy nền trên máy đã chọn (chưa chọn: cả phòng)">Tắt khóa</button>
           </div>
         </div>
       </div>
-      <div class="rules-warning" style="margin-top:.65rem"><svg class="ic " aria-hidden="true"><use href="#i-alert"></use></svg> Khóa phần mềm/Cốc Cốc có thể đóng nhầm app bài học chưa lưu. Thử trên 1 máy trước, nhắc học sinh lưu bài.</div>
+      <div class="rules-warning" style="margin-top:.65rem"><svg class="ic " aria-hidden="true"><use href="#i-alert"></use></svg> Khóa phần mềm/Cốc Cốc đang khóa mặc định và có thể đóng nhầm app bài học chưa lưu — nhắc học sinh lưu bài, tắt quy tắc tại đây nếu app bài học bị đóng nhầm.</div>
       <div id="rules-status" class="panel-status" role="status" aria-live="polite"></div>
     </section>
 
-    <!-- 3. Workspace: machine grid is the main area; sidebar/detail are overlays -->
+    <button id="btn-filter-edge" onclick="toggleLeftSidebar()" aria-expanded="false" title="Mở bộ lọc giám sát (đẩy lưới máy sang phải)">›</button>
+
+    <!-- Attendance & activity log panel (overlay, closable) -->
+    <section id="attendance-panel" class="teacher-panel overlay-panel hidden" aria-label="Điểm danh và nhật ký tiết">
+      <div class="overlay-head">
+        <strong><svg class="ic " aria-hidden="true"><use href="#i-clipboard-check"></use></svg>Điểm danh &amp; Nhật ký tiết</strong>
+        <button class="overlay-close" onclick="closeOverlayPanel('attendance-panel')" title="Đóng panel Điểm danh &amp; Nhật ký tiết"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-x"></use></svg>Đóng</button>
+      </div>
+      <div class="panel-actions" style="margin-top:0">
+        <label style="flex-direction:row;align-items:center;gap:.4rem">Ngày
+          <input id="attendance-date" type="date" onchange="loadAttendancePanel()" title="Chọn ngày xem điểm danh và nhật ký" style="border:1px solid #cde3e9;border-radius:.55rem;background:#f8fbfc;padding:.4rem .55rem" />
+        </label>
+        <button class="panel-btn panel-btn-primary" onclick="loadAttendancePanel()" title="Tải lại bảng điểm danh và nhật ký của ngày đã chọn"><svg class="ic " aria-hidden="true"><use href="#i-refresh"></use></svg>Làm mới</button>
+        <button class="panel-btn" onclick="exportAttendanceCsv('attendance')" title="Tải file CSV điểm danh của ngày đã chọn về máy giáo viên"><svg class="ic " aria-hidden="true"><use href="#i-download"></use></svg>Xuất CSV điểm danh</button>
+        <button class="panel-btn" onclick="exportAttendanceCsv('activity-log')" title="Tải file CSV nhật ký hoạt động của ngày đã chọn về máy giáo viên"><svg class="ic " aria-hidden="true"><use href="#i-download"></use></svg>Xuất CSV nhật ký</button>
+      </div>
+      <div id="attendance-status" class="panel-status" role="status" aria-live="polite"></div>
+      <h2 style="margin-top:.6rem">Bảng điểm danh <span class="panel-note">(sửa Họ tên / Lớp rồi bấm Lưu từng dòng)</span></h2>
+      <div class="att-scroll"><div id="attendance-table">Chưa tải dữ liệu.</div></div>
+      <h2 style="margin-top:.7rem">Nhật ký hoạt động</h2>
+      <div class="att-scroll"><div id="activity-log-table">Chưa tải dữ liệu.</div></div>
+    </section>
+
+    <!-- 3. Workspace: filter sidebar (flex, pushes grid) + machine grid -->
     <div class="workspace">
 
       <!-- LEFT COMPACT SIDEBAR (Collapsible) -->
-      <aside id="left-sidebar" class="hidden bg-[#ffffff] rounded-xl border border-[#d9ebf0] card-shadow p-2.5 space-y-3">
-        <div>
-          <div class="text-xs font-bold uppercase tracking-wider text-[#64748b] px-2 mb-1.5">Chức năng</div>
-          <nav class="space-y-1">
-            <button data-tab="monitor" onclick="switchTab('monitor')" class="nav-item w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-[#209fbd] text-[#ffffff] cursor-pointer">
-              <svg class="ic ic-sm" aria-hidden="true"><use href="#i-monitor"></use></svg> Giám sát phòng máy
-            </button>
-            <button data-tab="present" onclick="switchTab('present')" class="nav-item w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-medium text-[#334155] hover:bg-[#a6d9e5]/35 cursor-pointer">
-              <svg class="ic ic-sm" aria-hidden="true"><use href="#i-presentation"></use></svg> Trình chiếu &amp; Camera
-            </button>
-            <button data-tab="policy" onclick="switchTab('policy')" class="nav-item w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-medium text-[#334155] hover:bg-[#a6d9e5]/35 cursor-pointer">
-              <svg class="ic ic-sm" aria-hidden="true"><use href="#i-shield"></use></svg> Web, Ứng dụng &amp; USB
-            </button>
-            <button data-tab="exam" onclick="switchTab('exam')" class="nav-item w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-medium text-[#334155] hover:bg-[#a6d9e5]/35 cursor-pointer">
-              <svg class="ic ic-sm" aria-hidden="true"><use href="#i-clipboard-check"></use></svg> Kiểm tra &amp; Thu bài
-            </button>
-            <button data-tab="ai_game" onclick="switchTab('ai_game')" class="nav-item w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-medium text-[#334155] hover:bg-[#a6d9e5]/35 cursor-pointer">
-              <svg class="ic ic-sm" aria-hidden="true"><use href="#i-gamepad"></use></svg> Trắc nghiệm AI &amp; Game 3D
-            </button>
-            <button data-tab="reports" onclick="switchTab('reports')" class="nav-item w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-medium text-[#334155] hover:bg-[#a6d9e5]/35 cursor-pointer">
-              <svg class="ic ic-sm" aria-hidden="true"><use href="#i-sheet"></use></svg> Sổ điểm &amp; Báo cáo
-            </button>
-          </nav>
-        </div>
-
-        <hr class="border-[#e2eef1]" />
+      <aside id="left-sidebar" class="hidden bg-[#ffffff] rounded-xl border border-[#d9ebf0] card-shadow p-2.5 space-y-3" aria-label="Bộ lọc giám sát">
 
         <!-- Dynamic Filter Panel (Auto-syncs with user's custom rows!) -->
         <div class="space-y-2.5 text-xs">
@@ -710,9 +714,17 @@
             <select id="row-select" onchange="renderGrid()" class="w-full rounded-lg border border-[#cde3e9] bg-[#f8fbfc] px-2 py-1.5 text-xs text-[#1e293b]"></select>
           </div>
 
-          <button onclick="clearFilters()" class="w-full py-1.5 rounded-lg bg-[#a6d9e5]/50 hover:bg-[#a6d9e5]/80 text-[#0f4c5c] font-semibold text-xs cursor-pointer">
+          <button onclick="clearFilters()" title="Xóa mọi bộ lọc trạng thái và dãy, hiện lại toàn bộ máy trong phòng" class="w-full py-1.5 rounded-lg bg-[#a6d9e5]/50 hover:bg-[#a6d9e5]/80 text-[#0f4c5c] font-semibold text-xs cursor-pointer">
             Xóa bộ lọc
           </button>
+        </div>
+
+        <hr class="border-[#e2eef1]" />
+        <div class="space-y-1.5 text-xs">
+          <button onclick="openAttendancePanel()" title="Mở bảng điểm danh và nhật ký tiết theo ngày: sửa tên học sinh, xuất CSV" class="w-full text-left px-2.5 py-2 rounded-lg bg-[#ffd467] text-[#1e293b] font-bold cursor-pointer">
+            <svg class="ic ic-sm" aria-hidden="true"><use href="#i-clipboard-check"></use></svg> Điểm danh &amp; Nhật ký tiết
+          </button>
+          <div class="text-[#64748b] px-1">Xem/sửa điểm danh, nhật ký hoạt động và xuất CSV theo ngày.</div>
         </div>
       </aside>
 
@@ -727,9 +739,9 @@
               <span class="text-[#334155] font-medium">Kéo-thả trực tiếp thẻ máy để đổi thứ tự, hoặc sửa tên/số máy &amp; dãy ngay trên từng thẻ.</span>
             </div>
             <div class="flex items-center gap-1.5">
-              <button onclick="saveLayoutToStorage(true)" class="ribbon-btn px-2.5 py-1 rounded-lg bg-[#209fbd] text-[#ffffff] font-bold cursor-pointer"><svg class="ic " aria-hidden="true"><use href="#i-save"></use></svg>Lưu sơ đồ</button>
-              <button onclick="resetDefaultLayout()" class="ribbon-btn px-2.5 py-1 rounded-lg bg-[#f3f7f9] border border-[#cde3e9] text-[#334155] font-semibold cursor-pointer"><svg class="ic " aria-hidden="true"><use href="#i-refresh"></use></svg>Mặc định</button>
-              <button onclick="toggleEditLayout()" class="ribbon-btn px-2.5 py-1 rounded-lg bg-[#ffd467] text-[#1e293b] font-bold cursor-pointer"><svg class="ic " aria-hidden="true"><use href="#i-check"></use></svg>Xong</button>
+              <button onclick="saveLayoutToStorage(true)" title="Lưu sơ đồ dãy và vị trí máy của cả phòng" class="ribbon-btn px-2.5 py-1 rounded-lg bg-[#209fbd] text-[#ffffff] font-bold cursor-pointer"><svg class="ic " aria-hidden="true"><use href="#i-save"></use></svg>Lưu sơ đồ</button>
+              <button onclick="resetDefaultLayout()" title="Khôi phục sơ đồ mặc định 2 dãy cho cả phòng" class="ribbon-btn px-2.5 py-1 rounded-lg bg-[#f3f7f9] border border-[#cde3e9] text-[#334155] font-semibold cursor-pointer"><svg class="ic " aria-hidden="true"><use href="#i-refresh"></use></svg>Mặc định</button>
+              <button onclick="toggleEditLayout()" title="Kết thúc chỉnh sơ đồ và lưu lại dãy, vị trí máy" class="ribbon-btn px-2.5 py-1 rounded-lg bg-[#ffd467] text-[#1e293b] font-bold cursor-pointer"><svg class="ic " aria-hidden="true"><use href="#i-check"></use></svg>Xong</button>
             </div>
           </div>
 
@@ -740,7 +752,7 @@
               <div id="rows-manager-list" class="flex flex-wrap gap-1.5"></div>
               <div class="flex items-center gap-1.5 pt-1">
                 <input id="new-row-name" type="text" placeholder="VD: Dãy 3, Dãy Cửa sổ..." class="flex-1 rounded-lg border border-[#cde3e9] bg-[#ffffff] px-2.5 py-1 text-xs" />
-                <button onclick="addCustomRow()" class="ribbon-btn px-2.5 py-1 rounded-lg bg-[#209fbd] text-[#ffffff] font-semibold cursor-pointer whitespace-nowrap"><svg class="ic " aria-hidden="true"><use href="#i-plus"></use></svg>Thêm dãy</button>
+                <button onclick="addCustomRow()" title="Thêm một dãy máy mới vào sơ đồ phòng" class="ribbon-btn px-2.5 py-1 rounded-lg bg-[#209fbd] text-[#ffffff] font-semibold cursor-pointer whitespace-nowrap"><svg class="ic " aria-hidden="true"><use href="#i-plus"></use></svg>Thêm dãy</button>
               </div>
             </div>
 
@@ -754,8 +766,8 @@
                 <label class="flex items-center gap-1">Bắt đầu:
                   <input id="renumber-start" type="number" value="1" min="1" class="w-14 rounded border border-[#cde3e9] bg-[#ffffff] px-1.5 py-1 text-xs font-mono" />
                 </label>
-                <button onclick="autoRenumberStations()" class="ribbon-btn px-2.5 py-1 rounded-lg bg-[#a6d9e5] text-[#0f4c5c] font-bold cursor-pointer"><svg class="ic " aria-hidden="true"><use href="#i-hash"></use></svg>Đánh số lại</button>
-                <button onclick="addNewStation()" class="ribbon-btn px-2.5 py-1 rounded-lg bg-[#ffd467] text-[#1e293b] font-bold cursor-pointer"><svg class="ic " aria-hidden="true"><use href="#i-plus"></use></svg>Thêm máy</button>
+                <button onclick="autoRenumberStations()" title="Đánh số lại toàn bộ máy theo thứ tự trên sơ đồ" class="ribbon-btn px-2.5 py-1 rounded-lg bg-[#a6d9e5] text-[#0f4c5c] font-bold cursor-pointer"><svg class="ic " aria-hidden="true"><use href="#i-hash"></use></svg>Đánh số lại</button>
+                <button onclick="addNewStation()" title="Thêm một máy vào sơ đồ phòng" class="ribbon-btn px-2.5 py-1 rounded-lg bg-[#ffd467] text-[#1e293b] font-bold cursor-pointer"><svg class="ic " aria-hidden="true"><use href="#i-plus"></use></svg>Thêm máy</button>
               </div>
               <div class="text-[#64748b]">Kéo-thả thẻ để xếp vị trí, rồi <strong>Đánh số lại</strong> — số máy được lưu phía server, lần sau tự hiện lại. Sửa riêng từng máy bằng nút bút chì trên thẻ.</div>
             </div>
@@ -768,9 +780,10 @@
             <div class="flex flex-wrap items-center gap-2">
               <span class="font-bold text-[#1e293b]">Lưới màn hình trực tiếp</span>
               <span id="grid-count" class="px-2 py-0.5 rounded-full bg-[#a6d9e5]/45 text-[#136c82] font-semibold">12 máy</span>
+              <span class="text-[#64748b]" title="Kéo chuột từ vùng trống trên lưới để khoanh chọn nhiều máy; giữ Ctrl khi kéo/bấm để cộng thêm vào lựa chọn">Kéo chuột trên lưới để chọn nhiều máy · Ctrl+kéo cộng thêm</span>
               <div class="inline-flex rounded-lg border border-[#cde3e9] overflow-hidden">
-                <button id="mode-grouped" onclick="setViewMode('grouped')" class="px-2.5 py-1 bg-[#209fbd] text-[#ffffff] font-semibold cursor-pointer">Theo từng dãy</button>
-                <button id="mode-flat" onclick="setViewMode('flat')" class="px-2.5 py-1 bg-[#ffffff] text-[#334155] font-medium cursor-pointer">Lưới liền mạch</button>
+                <button id="mode-grouped" onclick="setViewMode('grouped')" title="Hiện lưới máy theo từng dãy, có nút chọn cả dãy" class="px-2.5 py-1 bg-[#209fbd] text-[#ffffff] font-semibold cursor-pointer">Theo từng dãy</button>
+                <button id="mode-flat" onclick="setViewMode('flat')" title="Hiện toàn bộ máy thành một lưới liền mạch" class="px-2.5 py-1 bg-[#ffffff] text-[#334155] font-medium cursor-pointer">Lưới liền mạch</button>
               </div>
             </div>
 
@@ -809,22 +822,16 @@
 
           <div id="insp-screen" class="rounded-lg border border-[#d9ebf0] p-2.5 bg-[#f8fbfc] space-y-2"></div>
 
-          <div class="grid grid-cols-2 gap-1.5 text-xs">
-            <button onclick="openRemoteModal(inspectedId)" class="ribbon-btn col-span-2 py-1.5 px-2 rounded-lg bg-[#209fbd] text-[#ffffff] font-bold cursor-pointer" style="justify-content:center">
-              <svg class="ic " aria-hidden="true"><use href="#i-cursor"></use></svg>Xem &amp; Điều khiển HD
+          <div class="space-y-1.5 text-xs">
+            <button onclick="editInspectedMachineNumber()" title="Sửa số máy của máy đang xem (lưu lại cho các lần sau)" class="ribbon-btn w-full py-1.5 px-2 rounded-lg bg-[#e9f2f6] text-[#136c82] font-semibold cursor-pointer" style="justify-content:center">
+              <svg class="ic " aria-hidden="true"><use href="#i-pencil"></use></svg>Sửa số máy
             </button>
-            <button onclick="inspectorAction('exhibit')" class="ribbon-btn py-1.5 px-2 rounded-lg bg-[#a6d9e5] text-[#0f4c5c] font-semibold cursor-pointer">
-              <svg class="ic " aria-hidden="true"><use href="#i-star"></use></svg>Chiếu bài bạn
-            </button>
-            <button onclick="inspectorAction('lock_toggle')" class="ribbon-btn py-1.5 px-2 rounded-lg bg-[#fdb666] text-[#1e293b] font-semibold cursor-pointer">
-              <svg class="ic " aria-hidden="true"><use href="#i-lock"></use></svg>Khóa / Mở máy
-            </button>
-            <button onclick="inspectorAction('lower_hand')" class="ribbon-btn py-1.5 px-2 rounded-lg bg-[#ffd467] text-[#1e293b] font-semibold cursor-pointer">
-              <svg class="ic " aria-hidden="true"><use href="#i-hand"></use></svg>Hạ tay / Đã xử lý
-            </button>
-            <button id="insp-chat-btn" onclick="inspectorAction('chat')" class="ribbon-btn py-1.5 px-2 rounded-lg bg-[#f3f7f9] border border-[#cde3e9] text-[#1e293b] font-semibold cursor-pointer">
-              <svg class="ic " aria-hidden="true"><use href="#i-message"></use></svg>Gửi thông báo một chiều
-            </button>
+            <label class="block font-semibold text-[#475569]" for="insp-student-name">Tên học sinh điểm danh</label>
+            <div class="flex gap-1.5">
+              <input id="insp-student-name" type="text" maxlength="120" autocomplete="off" title="Họ tên học sinh điểm danh tại máy đang xem" class="flex-1 min-w-0 rounded-lg border border-[#cde3e9] bg-[#f8fbfc] px-2 py-1.5 text-xs" />
+              <button onclick="saveInspectorStudentName()" title="Lưu tên học sinh điểm danh cho máy đang xem (cập nhật bản ghi điểm danh hôm nay nếu có)" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#209fbd] text-[#ffffff] font-bold cursor-pointer">Lưu tên</button>
+            </div>
+            <div class="text-[#64748b]">Lệnh điều khiển máy nằm trên thanh lệnh phía trên (áp dụng máy đã chọn, chưa chọn: cả phòng).</div>
           </div>
         </div>
 
@@ -857,10 +864,10 @@
           </div>
         </div>
         <div class="flex flex-wrap items-center gap-2 text-xs">
-          <button id="rm-view-btn" class="remote-mode-btn px-3 py-1.5 rounded-lg bg-[#ffffff] text-[#136c82] font-bold cursor-pointer" aria-pressed="true" onclick="setRemoteControl(false)"><svg class="ic " aria-hidden="true"><use href="#i-eye"></use></svg>Chỉ xem</button>
-          <button id="rm-ctrl-btn" class="remote-mode-btn px-3 py-1.5 rounded-lg bg-[#ffd467] text-[#1e293b] font-bold cursor-pointer" aria-pressed="false" onclick="setRemoteControl(true)"><svg class="ic " aria-hidden="true"><use href="#i-cursor"></use></svg>Điều khiển</button>
+          <button id="rm-view-btn" title="Chỉ xem màn hình máy học sinh, không gửi chuột/phím" class="remote-mode-btn px-3 py-1.5 rounded-lg bg-[#ffffff] text-[#136c82] font-bold cursor-pointer" aria-pressed="true" onclick="setRemoteControl(false)"><svg class="ic " aria-hidden="true"><use href="#i-eye"></use></svg>Chỉ xem</button>
+          <button id="rm-ctrl-btn" title="Điều khiển chuột và bàn phím của máy học sinh đang xem" class="remote-mode-btn px-3 py-1.5 rounded-lg bg-[#ffd467] text-[#1e293b] font-bold cursor-pointer" aria-pressed="false" onclick="setRemoteControl(true)"><svg class="ic " aria-hidden="true"><use href="#i-cursor"></use></svg>Điều khiển</button>
           <button onclick="sendRemoteEscape()" class="px-3 py-1.5 rounded-lg bg-[#ffffff]/20 hover:bg-[#ffffff]/30 text-[#ffffff] font-bold cursor-pointer" title="Gửi phím Esc tới máy học sinh">Gửi Esc</button>
-          <button onclick="closeRemoteModal()" class="ribbon-btn px-3 py-1.5 rounded-lg bg-[#fdb666] text-[#1e293b] font-bold cursor-pointer"><svg class="ic " aria-hidden="true"><use href="#i-x"></use></svg>Thoát điều khiển / Đóng</button>
+          <button onclick="closeRemoteModal()" title="Thoát điều khiển và đóng cửa sổ màn hình máy học sinh" class="ribbon-btn px-3 py-1.5 rounded-lg bg-[#fdb666] text-[#1e293b] font-bold cursor-pointer"><svg class="ic " aria-hidden="true"><use href="#i-x"></use></svg>Thoát điều khiển / Đóng</button>
         </div>
       </div>
       <div class="p-4 bg-[#f3f7f9] space-y-3">
@@ -872,9 +879,9 @@
         <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
           <div id="rm-apps" class="flex flex-wrap items-center gap-1.5"></div>
           <div class="flex items-center gap-2">
-            <button onclick="refreshRemoteThumb()" class="ribbon-btn px-3 py-1.5 rounded-lg bg-[#ffffff] border border-[#cde3e9] text-[#136c82] font-semibold cursor-pointer"><svg class="ic " aria-hidden="true"><use href="#i-refresh"></use></svg>Làm mới ảnh</button>
-            <button onclick="inspectorAction('exhibit'); closeRemoteModal();" class="ribbon-btn px-3 py-1.5 rounded-lg bg-[#209fbd] text-[#ffffff] font-semibold cursor-pointer"><svg class="ic " aria-hidden="true"><use href="#i-star"></use></svg>Chiếu bài bạn</button>
-            <button onclick="captureRemoteSnapshot()" class="ribbon-btn px-3 py-1.5 rounded-lg bg-[#a6d9e5] text-[#0f4c5c] font-semibold cursor-pointer"><svg class="ic " aria-hidden="true"><use href="#i-camera"></use></svg>Chụp ảnh</button>
+            <button onclick="refreshRemoteThumb()" title="Làm mới ảnh màn hình của máy học sinh đang xem" class="ribbon-btn px-3 py-1.5 rounded-lg bg-[#ffffff] border border-[#cde3e9] text-[#136c82] font-semibold cursor-pointer"><svg class="ic " aria-hidden="true"><use href="#i-refresh"></use></svg>Làm mới ảnh</button>
+            <button onclick="inspectorAction('exhibit'); closeRemoteModal();" title="Chiếu màn hình máy đang xem làm bài mẫu cho cả lớp rồi đóng cửa sổ này" class="ribbon-btn px-3 py-1.5 rounded-lg bg-[#209fbd] text-[#ffffff] font-semibold cursor-pointer"><svg class="ic " aria-hidden="true"><use href="#i-star"></use></svg>Chiếu bài bạn</button>
+            <button onclick="captureRemoteSnapshot()" title="Chụp và lưu ảnh màn hình máy học sinh đang xem" class="ribbon-btn px-3 py-1.5 rounded-lg bg-[#a6d9e5] text-[#0f4c5c] font-semibold cursor-pointer"><svg class="ic " aria-hidden="true"><use href="#i-camera"></use></svg>Chụp ảnh</button>
           </div>
         </div>
       </div>
@@ -894,12 +901,12 @@
       <div class="p-4 space-y-3">
         <div class="font-bold text-[#136c82]">Chọn nhanh phần mềm dạy học (1 chạm):</div>
         <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
-          <button onclick="launchOneAppFleet('word', 'Microsoft Word', 'word', 'WINWORD.EXE')" class="p-2.5 rounded-xl border border-[#d9ebf0] hover:border-[#209fbd] bg-[#f8fbfc] font-bold text-[#1e293b] cursor-pointer text-left"><svg class="ic " aria-hidden="true"><use href="#i-file"></use></svg> Word</button>
-          <button onclick="launchOneAppFleet('excel', 'Microsoft Excel', 'excel', 'EXCEL.EXE')" class="p-2.5 rounded-xl border border-[#d9ebf0] hover:border-[#209fbd] bg-[#f8fbfc] font-bold text-[#1e293b] cursor-pointer text-left"><svg class="ic " aria-hidden="true"><use href="#i-sheet"></use></svg> Excel</button>
-          <button onclick="launchOneAppFleet('ppt', 'PowerPoint', 'ppt', 'POWERPNT.EXE')" class="p-2.5 rounded-xl border border-[#d9ebf0] hover:border-[#209fbd] bg-[#f8fbfc] font-bold text-[#1e293b] cursor-pointer text-left"><svg class="ic " aria-hidden="true"><use href="#i-presentation"></use></svg> PowerPoint</button>
-          <button onclick="launchOneAppFleet('python', 'Python IDLE', 'python', 'pythonw.exe')" class="p-2.5 rounded-xl border border-[#d9ebf0] hover:border-[#209fbd] bg-[#f8fbfc] font-bold text-[#1e293b] cursor-pointer text-left"><svg class="ic " aria-hidden="true"><use href="#i-code"></use></svg> Python IDLE</button>
-          <button onclick="launchOneAppFleet('scratch', 'Scratch 3', 'scratch', 'Scratch 3.exe')" class="p-2.5 rounded-xl border border-[#d9ebf0] hover:border-[#209fbd] bg-[#f8fbfc] font-bold text-[#1e293b] cursor-pointer text-left"><svg class="ic " aria-hidden="true"><use href="#i-blocks"></use></svg> Scratch 3</button>
-          <button onclick="launchOneAppFleet('paint', 'Paint / Notepad', 'word', 'mspaint.exe')" class="p-2.5 rounded-xl border border-[#d9ebf0] hover:border-[#209fbd] bg-[#f8fbfc] font-bold text-[#1e293b] cursor-pointer text-left"><svg class="ic " aria-hidden="true"><use href="#i-palette"></use></svg> Paint</button>
+          <button onclick="launchOneAppFleet('word', 'Microsoft Word', 'word', 'WINWORD.EXE')" title="Mở Microsoft Word trên tất cả máy học sinh đang trực tuyến trong phòng" class="p-2.5 rounded-xl border border-[#d9ebf0] hover:border-[#209fbd] bg-[#f8fbfc] font-bold text-[#1e293b] cursor-pointer text-left"><svg class="ic " aria-hidden="true"><use href="#i-file"></use></svg> Word</button>
+          <button onclick="launchOneAppFleet('excel', 'Microsoft Excel', 'excel', 'EXCEL.EXE')" title="Mở Microsoft Excel trên tất cả máy học sinh đang trực tuyến trong phòng" class="p-2.5 rounded-xl border border-[#d9ebf0] hover:border-[#209fbd] bg-[#f8fbfc] font-bold text-[#1e293b] cursor-pointer text-left"><svg class="ic " aria-hidden="true"><use href="#i-sheet"></use></svg> Excel</button>
+          <button onclick="launchOneAppFleet('ppt', 'PowerPoint', 'ppt', 'POWERPNT.EXE')" title="Mở PowerPoint trên tất cả máy học sinh đang trực tuyến trong phòng" class="p-2.5 rounded-xl border border-[#d9ebf0] hover:border-[#209fbd] bg-[#f8fbfc] font-bold text-[#1e293b] cursor-pointer text-left"><svg class="ic " aria-hidden="true"><use href="#i-presentation"></use></svg> PowerPoint</button>
+          <button onclick="launchOneAppFleet('python', 'Python IDLE', 'python', 'pythonw.exe')" title="Mở Python IDLE trên tất cả máy học sinh đang trực tuyến trong phòng" class="p-2.5 rounded-xl border border-[#d9ebf0] hover:border-[#209fbd] bg-[#f8fbfc] font-bold text-[#1e293b] cursor-pointer text-left"><svg class="ic " aria-hidden="true"><use href="#i-code"></use></svg> Python IDLE</button>
+          <button onclick="launchOneAppFleet('scratch', 'Scratch 3', 'scratch', 'Scratch 3.exe')" title="Mở Scratch 3 trên tất cả máy học sinh đang trực tuyến trong phòng" class="p-2.5 rounded-xl border border-[#d9ebf0] hover:border-[#209fbd] bg-[#f8fbfc] font-bold text-[#1e293b] cursor-pointer text-left"><svg class="ic " aria-hidden="true"><use href="#i-blocks"></use></svg> Scratch 3</button>
+          <button onclick="launchOneAppFleet('paint', 'Paint / Notepad', 'word', 'mspaint.exe')" title="Mở Paint / Notepad trên tất cả máy học sinh đang trực tuyến trong phòng" class="p-2.5 rounded-xl border border-[#d9ebf0] hover:border-[#209fbd] bg-[#f8fbfc] font-bold text-[#1e293b] cursor-pointer text-left"><svg class="ic " aria-hidden="true"><use href="#i-palette"></use></svg> Paint</button>
         </div>
 
         <hr class="border-[#e2eef1]" />
@@ -908,7 +915,7 @@
           <label class="block font-bold text-[#136c82]" for="custom-app-input">Hoặc nhập tên phần mềm / đường dẫn .EXE / địa chỉ bài học:</label>
           <div class="flex gap-2">
             <input id="custom-app-input" type="text" placeholder="VD: notepad.exe, C:\Program Files\Pascal\fpc.exe hoặc https://olm.vn" class="flex-1 rounded-lg border border-[#cde3e9] bg-[#f8fbfc] px-3 py-2 text-xs text-[#1e293b]" />
-            <button onclick="launchCustomAppFleet()" class="px-3.5 py-2 rounded-lg bg-[#209fbd] text-[#ffffff] font-bold cursor-pointer whitespace-nowrap">Phát cả phòng</button>
+            <button onclick="launchCustomAppFleet()" title="Mở phần mềm/địa chỉ đã nhập trên tất cả máy học sinh đang trực tuyến trong phòng" class="px-3.5 py-2 rounded-lg bg-[#209fbd] text-[#ffffff] font-bold cursor-pointer whitespace-nowrap">Phát cả phòng</button>
           </div>
           <label class="inline-flex items-center gap-2 text-[#475569] cursor-pointer">
             <input id="launch-maximize" type="checkbox" checked class="accent-[#209fbd]" />
@@ -1030,7 +1037,7 @@
       if (detail) detail.classList.toggle("hidden");
     }
     function openOverlayPanel(id) {
-      ["communication-panel", "rules-panel"].forEach(x => {
+      ["communication-panel", "rules-panel", "attendance-panel"].forEach(x => {
         const el = document.getElementById(x);
         if (el) el.classList.toggle("hidden", x !== id);
       });
@@ -1214,11 +1221,13 @@
       sensitive_keywords: "Từ khóa nhạy cảm",
       coccoc_lock: "Khóa nền / trình duyệt Cốc Cốc"
     };
-    // Desired state shown in the rules panel. Sensitive-keyword filtering
-    // defaults on; the locks default off so a first click never kills a
-    // learning app the teacher did not ask to close. Station-reported
-    // values (when the server sends them) override this via sync below.
-    let classroomRulesState = { internet_lock: false, app_lock: false, sensitive_keywords: true, coccoc_lock: false };
+    // SafeGuard rules are locked by default: app/emulator/game lock,
+    // sensitive-keyword filtering and CocCoc background lock start ON and
+    // are applied without any confirmation; the teacher can turn each off
+    // in the Rules panel. Internet lock is separate (menu Khoa) and starts
+    // off. Station-reported values override this via sync below.
+    const DEFAULT_LOCKED_RULE_KEYS = ["app_lock", "sensitive_keywords", "coccoc_lock"];
+    let classroomRulesState = { internet_lock: false, app_lock: true, sensitive_keywords: true, coccoc_lock: true };
     let classroomRulesKnown = false; // true once applied here or reported unanimously by stations
     let classroomRulesBusy = false;
     let lastCollectResult = null;
@@ -1436,7 +1445,7 @@
           ${warn ? `<div>Học sinh có thể chưa đặt file vào <code>Desktop\\NopBai</code>. Hãy nhắc học sinh đặt đúng thư mục rồi thu lại.</div>` : ""}
           ${result.note ? `<div>${escapeHtml(result.note)}</div>` : ""}
         </div>
-        <span style="display:inline-flex;gap:.4rem"><button class="panel-btn panel-btn-primary" onclick="openCollectedFolder()">${icon("folder")}Mở thư mục bài đã thu</button><button class="panel-btn" onclick="document.getElementById('collect-result').className='collect-result'">${icon("x", "ic-sm")}Đóng</button></span>`;
+        <span style="display:inline-flex;gap:.4rem"><button class="panel-btn panel-btn-primary" onclick="openCollectedFolder()" title="Mở thư mục bài đã thu trên máy giáo viên">${icon("folder")}Mở thư mục bài đã thu</button><button class="panel-btn" onclick="document.getElementById('collect-result').className='collect-result'" title="Đóng thông báo kết quả thu bài">${icon("x", "ic-sm")}Đóng</button></span>`;
     }
 
     async function openCollectedFolder() {
@@ -1478,7 +1487,7 @@
           ? `Đã chọn ${selectedOnline}/${online.length} máy`
           : `Cả phòng · ${online.length} online`;
       }
-      if (chip) chip.title = full + ". Nhấp thẻ: chọn 1 máy · Tích ô/Ctrl+nhấp: chọn nhiều · Shift+nhấp: chọn một khoảng · Bỏ chọn: áp dụng cả phòng";
+      if (chip) chip.title = full + ". Nhấp thẻ: chọn 1 máy · Kéo chuột trên lưới: khoanh chọn nhiều máy · Ctrl+kéo/Ctrl+nhấp: cộng thêm · Shift+nhấp: chọn một khoảng · Bỏ chọn: áp dụng cả phòng";
       const scope = document.getElementById("message-scope");
       if (scope) scope.textContent = `Phạm vi hiện tại: ${commandScopeText()}`;
       updateCommunicationPanel();
@@ -1515,7 +1524,7 @@
 
     function focusRulesPanel() {
       openOverlayPanel("rules-panel");
-      const btn = document.querySelector('[data-rule-btn="internet_lock:true"]');
+      const btn = document.querySelector('[data-rule-btn="app_lock:true"]');
       if (btn) setTimeout(() => btn.focus(), 80);
       updateSelectionUI();
     }
@@ -1823,12 +1832,13 @@
         const reported = targets.map(s => ruleValueOf(s, key)).filter(v => v !== null);
         const onCount = reported.filter(Boolean).length;
         let text, cls, effectiveOn, effectiveOff;
+        const isDefaultLocked = DEFAULT_LOCKED_RULE_KEYS.includes(key);
         if (!targets.length) {
-          text = "Chưa có máy trực tuyến"; cls = "rule-status";
+          text = isDefaultLocked && classroomRulesState[key] ? "Đang khóa mặc định" : "Chưa có máy trực tuyến"; cls = "rule-status";
           effectiveOn = classroomRulesState[key]; effectiveOff = !effectiveOn;
         } else if (reported.length === targets.length) {
-          if (onCount === targets.length) { text = `Đang bật · ${onCount}/${targets.length} máy`; cls = "rule-status on"; }
-          else if (onCount === 0) { text = `Đang tắt · 0/${targets.length} máy`; cls = "rule-status off"; }
+          if (onCount === targets.length) { text = isDefaultLocked ? `Đang khóa mặc định · ${onCount}/${targets.length} máy` : `Đang bật · ${onCount}/${targets.length} máy`; cls = "rule-status on"; }
+          else if (onCount === 0) { text = isDefaultLocked ? `Đang tắt (mặc định: khóa) · 0/${targets.length} máy` : `Đang tắt · 0/${targets.length} máy`; cls = "rule-status off"; }
           else { text = `Bật ở ${onCount}/${targets.length} máy`; cls = "rule-status mixed"; }
           effectiveOn = onCount === targets.length;
           effectiveOff = onCount === 0;
@@ -1840,7 +1850,9 @@
         } else {
           effectiveOn = !!classroomRulesState[key];
           effectiveOff = !effectiveOn;
-          text = `${effectiveOn ? "Đang bật" : "Đang tắt"} theo panel · ${classroomRulesKnown ? "đã áp dụng lần gần nhất" : "chưa áp dụng"}`;
+          text = isDefaultLocked && effectiveOn
+            ? `Đang khóa mặc định · ${targets.length} máy trong phạm vi`
+            : `${effectiveOn ? "Đang bật" : "Đang tắt"} theo panel · ${classroomRulesKnown ? "đã áp dụng lần gần nhất" : "chưa áp dụng"}`;
           cls = effectiveOn ? "rule-status on" : "rule-status off";
         }
         if (statusEl) { statusEl.textContent = text; statusEl.className = cls; }
@@ -1855,9 +1867,27 @@
       const ribbon = document.getElementById("rules-ribbon-status");
       if (ribbon) {
         const onLabels = CLASS_RULE_KEYS.filter(k => classroomRulesState[k]).map(k => CLASS_RULE_LABELS[k]);
-        ribbon.textContent = classroomRulesKnown
-          ? (onLabels.length ? `Đang bật: ${onLabels.join(", ")}` : "Không quy tắc nào đang bật")
-          : "Chưa áp dụng";
+        ribbon.textContent = onLabels.length ? `Đang khóa/bật: ${onLabels.join(", ")}` : "Không quy tắc nào đang bật";
+      }
+      // Internet lock/unlock lives in menu Khoa; show scope status there.
+      const netStatus = document.getElementById("internet-lock-status");
+      if (netStatus) {
+        const scopeLabel = selectedUids.size > 0 && !selectAllExplicit ? "máy đã chọn" : "cả phòng";
+        const reported = targets.map(st => ruleValueOf(st, "internet_lock")).filter(v => v !== null);
+        const onCount = reported.filter(Boolean).length;
+        let netText;
+        if (!targets.length) netText = "Internet: chưa có máy trực tuyến";
+        else if (reported.length === targets.length && onCount === targets.length) netText = `Internet: đang khóa tất cả (${onCount}/${targets.length} ${scopeLabel})`;
+        else if (reported.length === targets.length && onCount === 0) netText = `Internet: đang mở tất cả (0/${targets.length} ${scopeLabel} bị khóa)`;
+        else if (reported.length > 0) netText = `Internet: hỗn hợp — khóa ở ${onCount}/${reported.length} máy đã báo (${scopeLabel})`;
+        else netText = classroomRulesState.internet_lock
+          ? `Internet: đang khóa theo lần áp dụng gần nhất (${scopeLabel})`
+          : `Internet: đang mở (${scopeLabel})`;
+        netStatus.textContent = netText;
+        const lockBtn = document.getElementById("btn-internet-lock");
+        const unlockBtn = document.getElementById("btn-internet-unlock");
+        if (lockBtn) { lockBtn.disabled = classroomRulesBusy; lockBtn.setAttribute("aria-pressed", reported.length && onCount === reported.length ? "true" : "false"); }
+        if (unlockBtn) { unlockBtn.disabled = classroomRulesBusy; unlockBtn.setAttribute("aria-pressed", reported.length && onCount === 0 ? "true" : "false"); }
       }
     }
 
@@ -2086,11 +2116,13 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
         const editBtn = document.createElement("button");
         editBtn.className = "room-tool";
         editBtn.textContent = "Sửa";
+        editBtn.title = `Sửa tên/mã của hồ sơ phòng "${room.name}"`;
         editBtn.onclick = () => startRoomEdit(room);
         chip.appendChild(editBtn);
         const deleteBtn = document.createElement("button");
         deleteBtn.className = "room-tool room-delete";
         deleteBtn.textContent = "Xóa";
+        deleteBtn.title = `Xóa hồ sơ phòng "${room.name}" khỏi danh sách`;
         deleteBtn.onclick = () => deleteRoomProfile(room);
         chip.appendChild(deleteBtn);
         list.appendChild(chip);
@@ -2783,8 +2815,21 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
     }
 
     // === LAYOUT FOCUS & DRAWERS ===
+    function setLeftSidebarVisible(visible) {
+      const sidebar = document.getElementById("left-sidebar");
+      const edge = document.getElementById("btn-filter-edge");
+      if (sidebar) sidebar.classList.toggle("hidden", !visible);
+      if (edge) {
+        edge.textContent = visible ? "‹" : "›";
+        edge.setAttribute("aria-expanded", visible ? "true" : "false");
+        edge.title = visible
+          ? "Ẩn bộ lọc giám sát (trả toàn bộ chiều rộng cho lưới máy)"
+          : "Mở bộ lọc giám sát (đẩy lưới máy sang phải)";
+      }
+    }
     function toggleLeftSidebar() {
-      document.getElementById("left-sidebar").classList.toggle("hidden");
+      const sidebar = document.getElementById("left-sidebar");
+      setLeftSidebarVisible(sidebar.classList.contains("hidden"));
     }
 
     function toggleRightDrawer(forceOpen = null) {
@@ -2800,7 +2845,7 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
       const right = document.getElementById("right-drawer");
       const btn = document.getElementById("btn-focus");
       if (focusMode) {
-        left.classList.add("hidden");
+        setLeftSidebarVisible(false);
         right.classList.add("hidden");
         closeOverlayPanel("communication-panel");
         closeOverlayPanel("rules-panel");
@@ -3282,7 +3327,7 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
       const signalActions = hasStudentSignal(s) && !offline ? `
         <div class="station-actions">
           <button data-action="hand-clear" data-uid="${safeUid}" title="Hạ tay và đánh dấu đã xử lý cho máy này">${icon("hand")}Hạ tay / Đã xử lý</button>
-          ${s.student_message ? `<button data-action="reply-student" data-uid="${safeUid}">${icon(s.chat_enabled ? "reply" : "message")}${s.chat_enabled ? "Trả lời" : "Gửi thông báo"}</button>` : ""}
+          ${s.student_message ? `<button data-action="reply-student" data-uid="${safeUid}" title="Trả lời/gửi thông báo cho riêng máy này">${icon(s.chat_enabled ? "reply" : "message")}${s.chat_enabled ? "Trả lời" : "Gửi thông báo"}</button>` : ""}
         </div>` : "";
       // The number editor only appears after clicking the pencil button;
       // the saved number itself is always shown (also when offline).
@@ -3367,9 +3412,9 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
           <p class="text-[#475569] max-w-xl mx-auto">Trên máy học sinh: mở <code>CaiDat_QLPM_AI.exe</code>, <strong>Quét phòng</strong>, chọn phòng${roomName ? ` <strong>${escapeHtml(roomName)}</strong>` : " của thầy"}, nhập <strong>mã phòng</strong>, <strong>Kiểm tra kết nối</strong> rồi <strong>Cài đặt</strong>.</p>
           ${firewallHint}
           <div class="pt-1 flex justify-center gap-2">
-            <button data-action="poll-live" class="ribbon-btn px-3 py-1.5 rounded-lg bg-[#209fbd] text-[#ffffff] font-bold cursor-pointer">${icon("refresh")}Quét lại ngay</button>
-            <button data-action="firewall-repair" class="ribbon-btn px-3 py-1.5 rounded-lg bg-[#fdb666] text-[#1e293b] font-bold cursor-pointer">${icon("shield")}Sửa tường lửa</button>
-            <button data-action="demo-preview" class="ribbon-btn px-3 py-1.5 rounded-lg bg-[#ffd467] text-[#1e293b] font-bold cursor-pointer">${icon("apps")}Xem thử 12 máy mẫu</button>
+            <button data-action="poll-live" title="Quét lại kết nối máy học sinh trong cả phòng ngay" class="ribbon-btn px-3 py-1.5 rounded-lg bg-[#209fbd] text-[#ffffff] font-bold cursor-pointer">${icon("refresh")}Quét lại ngay</button>
+            <button data-action="firewall-repair" title="Mở cổng điều khiển trên tường lửa Windows của máy giáo viên (bấm Yes nếu Windows hỏi UAC)" class="ribbon-btn px-3 py-1.5 rounded-lg bg-[#fdb666] text-[#1e293b] font-bold cursor-pointer">${icon("shield")}Sửa tường lửa</button>
+            <button data-action="demo-preview" title="Xem giao diện với 12 máy mẫu (không phải máy thật trong phòng)" class="ribbon-btn px-3 py-1.5 rounded-lg bg-[#ffd467] text-[#1e293b] font-bold cursor-pointer">${icon("apps")}Xem thử 12 máy mẫu</button>
           </div>
         </div>`;
         // Do not rewrite identical empty-state HTML on every 2.5s poll:
@@ -3412,6 +3457,7 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
               <div class="flex items-center gap-2">
                 <span class="px-2 py-0.5 rounded-md bg-[#209fbd] text-[#ffffff] font-bold">${safeRow}</span>
                 <span class="text-[#64748b]">${rowStations.length} máy</span>
+                <button data-action="select-row" data-row="${safeRow}" title="Chọn tất cả máy trực tuyến trong ${safeRow} (giữ Ctrl khi bấm để cộng thêm vào lựa chọn hiện tại)" class="px-2 py-0.5 rounded-md bg-[#e9f2f6] text-[#136c82] font-semibold cursor-pointer">Chọn dãy</button>
               </div>
               ${editLayoutMode ? `<span class="text-[#209fbd] font-medium">Thả thẻ máy vào đây để chuyển sang ${safeRow}</span>` : ""}
             </div>
@@ -3564,10 +3610,10 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
       inspectedUid = s.uid;
       inspectedId = s.id;
       document.getElementById("insp-id").textContent = stationNumberLabel(s);
-      const inspChatBtn = document.getElementById("insp-chat-btn");
-      if (inspChatBtn) {
-        setBtnLabel(inspChatBtn, s.chat_enabled ? "reply" : "message",
-          s.chat_enabled ? "Trả lời tin nhắn" : "Gửi thông báo một chiều");
+      const inspNameInput = document.getElementById("insp-student-name");
+      if (inspNameInput && document.activeElement !== inspNameInput) {
+        const rawStudent = String(s.student || "").trim();
+        inspNameInput.value = rawStudent && !/^\(.*\)$/.test(rawStudent) ? rawStudent : "";
       }
       const appList = s.runningApps.length
         ? s.runningApps.map(a => `<span class="px-1.5 py-0.5 rounded bg-[#ffffff] border border-[#d9ebf0] text-[#334155]">${escapeHtml(a)}</span>`).join("")
@@ -4445,7 +4491,7 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
         <div class="p-3.5 rounded-xl border border-[#d9ebf0] bg-[#f8fbfc] space-y-2">
           <div class="font-bold text-[#209fbd]">${icon("presentation")} Trình chiếu màn hình &amp; Chiếu bài bạn</div>
           <p class="text-[#475569]">Phát luồng màn hình mã hóa qua LAN tới tối đa 40 máy, tùy chọn khóa phím/chuột học sinh khi giảng mẫu.</p>
-          <button onclick="switchTab('monitor'); applyAction('broadcast_teacher')" class="px-3 py-1.5 rounded-lg bg-[#209fbd] text-[#ffffff] font-semibold cursor-pointer">Bật Trình chiếu GV</button>
+          <p class="text-[#64748b]">Bật trình chiếu ở menu <strong>Trình chiếu</strong> trên thanh lệnh.</p>
         </div>
         <div class="p-3.5 rounded-xl border border-[#d9ebf0] bg-[#f8fbfc] space-y-2">
           <div class="font-bold text-[#136c82]">${icon("camera")} Giám sát Camera máy trạm (PiP)</div>
@@ -4458,11 +4504,7 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
             <div class="font-bold text-[#0f4c5c] text-sm">${icon("shield")} Lá chắn Chạy nền Tự động (Always-On SafeGuard)</div>
             <div class="text-[#334155] mt-0.5">Tự động kích hoạt ngay khi Máy trạm khởi động — Tự đóng app/tab, <strong>tự khóa máy</strong>, <strong>báo tức thời về máy GV</strong> và <strong>lưu nhật ký tự động</strong>.</div>
           </div>
-          <div class="flex flex-wrap items-center gap-1.5">
-            <button onclick="simulateViolation('roblox')" class="px-2.5 py-1.5 rounded-lg bg-[#fdb666] text-[#1e293b] font-bold cursor-pointer">${icon("zap", "ic-sm")} Thử HS mở Roblox</button>
-            <button onclick="simulateViolation('coccoc_tiktok')" class="px-2.5 py-1.5 rounded-lg bg-[#ffd467] text-[#1e293b] font-bold cursor-pointer">${icon("zap", "ic-sm")} Thử Cốc Cốc chạy nền TikTok</button>
-            <button onclick="simulateViolation('adult')" class="px-2.5 py-1.5 rounded-lg bg-[#209fbd] text-[#ffffff] font-bold cursor-pointer">${icon("zap", "ic-sm")} Thử từ khóa nhạy cảm</button>
-          </div>
+          <span class="px-2 py-0.5 rounded bg-[#209fbd] text-[#ffffff] font-bold">Đang khóa mặc định</span>
         </div>
 
         <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -4485,7 +4527,7 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
           <div class="p-3 rounded-xl border border-[#209fbd] bg-[#f8fbfc] space-y-1.5 md:col-span-2">
             <div class="flex items-center justify-between flex-wrap gap-2">
               <span class="font-bold text-[#136c82]">${icon("lock")} Khóa triệt để Cốc Cốc (Chống chạy nền &amp; lách TikTok/Sidebar/PiP)</span>
-              <button onclick="switchTab('monitor'); focusRulesPanel()" class="ribbon-btn px-2.5 py-1 rounded-lg bg-[#209fbd] text-[#ffffff] font-bold cursor-pointer">${icon("shield")}Mở Quy tắc lớp học (Khóa Internet / Cốc Cốc)</button>
+              <span class="text-[#64748b]">Bật/tắt ở menu <strong>Quy tắc</strong>; Khóa/Mở Internet ở menu <strong>Khóa</strong>.</span>
             </div>
             <div class="grid grid-cols-1 sm:grid-cols-4 gap-2 pt-1 text-[#334155]">
               <div class="p-2 rounded-lg bg-[#ffffff] border border-[#d9ebf0]"><strong>Lớp 1 · Firewall:</strong> Chặn cả TCP &amp; UDP 443 (QUIC) của <code>browser.exe</code>, giữ nguyên dải IP LAN máy GV.</div>
@@ -4498,50 +4540,18 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
         </div>
       </div>`,
       exam: `<div class="p-3.5 rounded-xl border border-[#ffd467] bg-[#ffd467]/15 space-y-2 text-xs">
-        <div class="flex items-center justify-between"><strong class="text-[#1e293b]">Thi thực hành Đề Chẵn / Lẻ tự động theo số máy</strong><button onclick="switchTab('monitor'); toggleExamMode()" class="px-3 py-1.5 rounded-lg bg-[#209fbd] text-[#ffffff] font-semibold cursor-pointer">Bật / Tắt Chế độ Thi</button></div>
+        <div class="flex items-center justify-between"><strong class="text-[#1e293b]">Thi thực hành Đề Chẵn / Lẻ tự động theo số máy</strong><span class="text-[#64748b]">Bật/tắt ở menu <strong>Giám sát &gt; Chế độ Thi</strong>.</span></div>
         <p class="text-[#334155]">Tự chia đề Chẵn/Lẻ theo thứ tự số máy giáo viên đã sắp xếp, đếm ngược trực tiếp, khóa Web/USB và tự động thu bài (giới hạn 500 MB).</p>
       </div>`,
       ai_game: `<div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
         <div class="p-3.5 rounded-xl border border-[#d9ebf0] bg-[#f8fbfc] space-y-1.5"><div class="font-bold text-[#209fbd]">${icon("star")} Tạo câu hỏi AI (Gemini Native Rust HTTP)</div><p>Dán đoạn trích SGK → xuất JSON chung cho Ngân hàng đề và 6 Game 3D.</p></div>
-        <div class="p-3.5 rounded-xl border border-[#d9ebf0] bg-[#f8fbfc] space-y-2"><div class="font-bold text-[#136c82]">${icon("gamepad")} 6 Game 3D HTML5 mượt 60 FPS</div><p>Đua xe · Đại dương · Rừng xanh · Cưỡi rồng · Phi thuyền · Fansipan 3.143m + Rung chuông vàng · Lật mảnh ghép.</p><button onclick="switchTab('monitor'); applyAction('game3d')" class="px-3 py-1.5 rounded-lg bg-[#ffd467] text-[#1e293b] font-bold cursor-pointer">Thử phát Fansipan 3D</button></div>
+        <div class="p-3.5 rounded-xl border border-[#d9ebf0] bg-[#f8fbfc] space-y-2"><div class="font-bold text-[#136c82]">${icon("gamepad")} 6 Game 3D HTML5 mượt 60 FPS</div><p>Đua xe · Đại dương · Rừng xanh · Cưỡi rồng · Phi thuyền · Fansipan 3.143m + Rung chuông vàng · Lật mảnh ghép.</p><p class="text-[#64748b]">Phát game ở menu <strong>Điều khiển &gt; Game 3D</strong>.</p></div>
       </div>`,
       reports: `<div class="p-3.5 rounded-xl border border-[#d9ebf0] bg-[#f8fbfc] space-y-2 text-xs">
         <div class="font-bold text-[#1e293b]">Sổ điểm vnEdu / SMAS &amp; Báo cáo Hoạt động Ngày</div>
         <p class="text-[#475569]">Nhập danh sách lớp từ Excel/CSV, quy đổi điểm trò chơi thang 10 và xuất Nhật ký (.CSV) / Báo cáo In (.HTML/PDF) theo bảng màu 5 màu.</p>
       </div>`
     };
-
-    function simulateViolation(kind) {
-      const s = stations.find(x => x.uid === "s4") || stations[0];
-      if (!s) {
-        addLog("alert", "Chưa có máy học sinh nào để mô phỏng vi phạm");
-        return;
-      }
-      s.alert = true;
-      s.locked = true;
-      s.status = "alert";
-      s.violationsCount = (s.violationsCount || 0) + 1;
-      let msg = "";
-      if (kind === "roblox") {
-        s.appName = "Chặn Roblox";
-        s.app = "Đã diệt RobloxPlayerBeta.exe & Khóa máy";
-        msg = `[TỰ KHÓA] ${s.id} (${s.student}) mở Roblox (RobloxPlayerBeta.exe) → Đã đóng tiến trình, khóa máy & lưu nhật ký`;
-      } else if (kind === "coccoc_tiktok") {
-        s.appName = "Chặn Cốc Cốc";
-        s.app = "Đã diệt tiến trình nền browser.exe (TikTok Sidebar)";
-        msg = `[TỰ KHÓA] ${s.id} (${s.student}) mở TikTok trên thẻ nền Cốc Cốc → Đã diệt cây browser.exe, khóa máy & lưu nhật ký`;
-      } else {
-        s.appName = "Chặn 18+/Nhạy cảm";
-        s.app = "Phát hiện từ khóa nhạy cảm (18+) → Tự khóa";
-        msg = `[TỰ KHÓA] ${s.id} (${s.student}) truy cập từ khóa nhạy cảm/18+ → Đã chặn, khóa máy & lưu nhật ký`;
-      }
-      inspectedUid = s.uid;
-      inspectedId = s.id;
-      addLog("alert", msg);
-      toggleRightDrawer(true);
-      switchTab("monitor");
-      renderGrid();
-    }
 
     function switchTab(tab) {
       document.querySelectorAll(".nav-item").forEach(btn => {
@@ -4562,9 +4572,245 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
       }
     }
 
+
+    // === Row selection, inspector edits, attendance & activity log ===
+    function selectRow(rowName, ev) {
+      const rowStations = stations.filter(st => st.row === rowName && st.status !== "offline");
+      if (!rowStations.length) {
+        addLog("info", `${rowName} chưa có máy trực tuyến để chọn`);
+        return;
+      }
+      if (ev && (ev.ctrlKey || ev.metaKey)) rowStations.forEach(st => selectedUids.add(st.uid));
+      else selectedUids = new Set(rowStations.map(st => st.uid));
+      selectAllExplicit = false;
+      inspectedUid = rowStations[0].uid;
+      inspectedId = rowStations[0].id;
+      lastClickedUid = rowStations[0].uid;
+      renderGrid();
+    }
+
+    function editInspectedMachineNumber() {
+      const st = stations.find(x => x.uid === inspectedUid);
+      if (!st) return;
+      editingNumberUid = st.uid;
+      renderGrid();
+      setTimeout(() => {
+        const card = document.querySelector(`[data-card-uid="${st.uid}"]`);
+        if (card) card.scrollIntoView({ block: "center", behavior: "smooth" });
+        const input = document.querySelector(`[data-field="machine-number"][data-uid="${st.uid}"]`);
+        if (input) { input.focus(); input.select(); }
+      }, 60);
+    }
+
+    function todayLocalDate() {
+      const now = new Date();
+      const pad = n => String(n).padStart(2, "0");
+      return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+    }
+
+    async function saveInspectorStudentName() {
+      const st = stations.find(x => x.uid === inspectedUid);
+      const input = document.getElementById("insp-student-name");
+      if (!st || !input) return;
+      const name = input.value.trim();
+      if (!name) { addLog("alert", "Tên học sinh điểm danh đang trống, chưa lưu"); return; }
+      st.student = name;
+      let savedToServer = false;
+      if (liveMode && !forceDemoPreview && st.machineId) {
+        try {
+          const data = await fetchJsonWithTimeout(
+            `${API_BASE}/api/attendance?date=${encodeURIComponent(todayLocalDate())}`, 8000);
+          const entries = Array.isArray(data.entries) ? data.entries : [];
+          const entry = entries.filter(e => String(e.machine_id) === String(st.machineId)).pop();
+          if (entry && entry.id !== undefined) {
+            await postApi(`/api/attendance/update?id=${encodeURIComponent(entry.id)}` +
+              `&student_name=${encodeURIComponent(name)}&class_name=${encodeURIComponent(entry.class_name || "")}`);
+            savedToServer = true;
+          }
+        } catch (err) {
+          addLog("alert", `Đã sửa tên hiển thị cho ${stationNumberLabel(st)} nhưng chưa cập nhật được bản ghi điểm danh: ${err.message}`);
+          renderGrid();
+          return;
+        }
+      }
+      addLog("info", savedToServer
+        ? `Đã lưu tên điểm danh "${name}" cho ${stationNumberLabel(st)}`
+        : `Đã sửa tên hiển thị "${name}" cho ${stationNumberLabel(st)} (chưa có bản ghi điểm danh hôm nay trên server)`);
+      renderGrid();
+    }
+
+    function attendanceDateValue() {
+      const input = document.getElementById("attendance-date");
+      if (input && !input.value) input.value = todayLocalDate();
+      return input ? input.value : todayLocalDate();
+    }
+
+    function openAttendancePanel() {
+      attendanceDateValue();
+      openOverlayPanel("attendance-panel");
+      loadAttendancePanel();
+    }
+
+    function formatAttTime(value) {
+      return String(value || "").replace("T", " ").slice(0, 19);
+    }
+
+    async function loadAttendancePanel() {
+      const date = attendanceDateValue();
+      const attBox = document.getElementById("attendance-table");
+      const logBox = document.getElementById("activity-log-table");
+      setPanelStatus("attendance-status", `Đang tải điểm danh và nhật ký ngày ${date}...`, "ok");
+      try {
+        const [att, log] = await Promise.all([
+          fetchJsonWithTimeout(`${API_BASE}/api/attendance?date=${encodeURIComponent(date)}`, 8000),
+          fetchJsonWithTimeout(`${API_BASE}/api/activity-log?date=${encodeURIComponent(date)}`, 8000)
+        ]);
+        const entries = Array.isArray(att.entries) ? att.entries : [];
+        attBox.innerHTML = entries.length ? `<table class="att-table"><thead><tr>
+          <th>Tiết</th><th>Máy</th><th>Họ tên học sinh</th><th>Lớp</th><th>User máy</th><th>Giờ điểm danh</th><th></th>
+          </tr></thead><tbody>${entries.map(e => `<tr>
+            <td>${escapeHtml(e.period ?? "")}</td>
+            <td>${escapeHtml(e.machine_number || e.machine_id || "")}</td>
+            <td><input type="text" data-att-field="student_name" data-att-id="${escapeHtml(e.id)}" value="${escapeHtml(e.student_name || "")}" title="Sửa họ tên học sinh của bản ghi điểm danh này" /></td>
+            <td><input type="text" data-att-field="class_name" data-att-id="${escapeHtml(e.id)}" value="${escapeHtml(e.class_name || "")}" title="Sửa lớp của bản ghi điểm danh này" style="min-width:56px" /></td>
+            <td>${escapeHtml(e.user_name || "")}</td>
+            <td>${escapeHtml(formatAttTime(e.checked_at))}</td>
+            <td><button class="panel-btn panel-btn-primary" data-action="attendance-save" data-id="${escapeHtml(e.id)}" title="Lưu họ tên và lớp đã sửa cho bản ghi điểm danh này">Lưu</button></td>
+          </tr>`).join("")}</tbody></table>`
+          : `<div class="panel-note">Chưa có bản ghi điểm danh nào ngày ${escapeHtml(date)}.</div>`;
+        const logEntries = Array.isArray(log.entries) ? log.entries : [];
+        logBox.innerHTML = logEntries.length ? `<table class="att-table"><thead><tr>
+          <th>Thời gian</th><th>Máy</th><th>Học sinh</th><th>Loại</th><th>Chi tiết</th>
+          </tr></thead><tbody>${logEntries.map(e => `<tr>
+            <td>${escapeHtml(formatAttTime(e.at))}</td>
+            <td>${escapeHtml(e.machine_number || e.machine_id || "")}</td>
+            <td>${escapeHtml(e.student_name || "")}</td>
+            <td>${escapeHtml(e.kind || "")}</td>
+            <td>${escapeHtml(e.detail || "")}</td>
+          </tr>`).join("")}</tbody></table>`
+          : `<div class="panel-note">Chưa có nhật ký hoạt động nào ngày ${escapeHtml(date)}.</div>`;
+        setPanelStatus("attendance-status",
+          `Ngày ${date}: ${entries.length} bản ghi điểm danh, ${logEntries.length} dòng nhật ký.`, "ok");
+      } catch (err) {
+        attBox.innerHTML = `<div class="panel-note">Chưa tải được bảng điểm danh.</div>`;
+        logBox.innerHTML = `<div class="panel-note">Chưa tải được nhật ký hoạt động.</div>`;
+        setPanelStatus("attendance-status",
+          `Không tải được điểm danh/nhật ký ngày ${date}: ${err.message}. Kiểm tra Server LAN rồi bấm Làm mới.`, "error");
+      }
+    }
+
+    async function saveAttendanceEntry(id) {
+      const nameInput = document.querySelector(`[data-att-field="student_name"][data-att-id="${id}"]`);
+      const classInput = document.querySelector(`[data-att-field="class_name"][data-att-id="${id}"]`);
+      if (!nameInput || !classInput) return;
+      try {
+        await postApi(`/api/attendance/update?id=${encodeURIComponent(id)}` +
+          `&student_name=${encodeURIComponent(nameInput.value.trim())}` +
+          `&class_name=${encodeURIComponent(classInput.value.trim())}`);
+        setPanelStatus("attendance-status", "Đã lưu sửa điểm danh, đang tải lại bảng...", "ok");
+        await loadAttendancePanel();
+      } catch (err) {
+        setPanelStatus("attendance-status", `Không lưu được sửa điểm danh: ${err.message}`, "error");
+      }
+    }
+
+    async function exportAttendanceCsv(kind) {
+      const date = attendanceDateValue();
+      const isAtt = kind === "attendance";
+      try {
+        const res = await fetch(
+          `${API_BASE}/api/${isAtt ? "attendance" : "activity-log"}/export?date=${encodeURIComponent(date)}`,
+          { headers: authHeaders(), cache: "no-store" });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `${isAtt ? "diem-danh" : "nhat-ky"}-${date}.csv`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 4000);
+        setPanelStatus("attendance-status",
+          `Đã tải CSV ${isAtt ? "điểm danh" : "nhật ký"} ngày ${date}.`, "ok");
+      } catch (err) {
+        setPanelStatus("attendance-status",
+          `Không xuất được CSV ${isAtt ? "điểm danh" : "nhật ký"} ngày ${date}: ${err.message}`, "error");
+      }
+    }
+
+    // === Rubber-band multi-select: drag on empty grid area (or across cards)
+    // to khoanh-chon many machines. Plain click still selects one machine,
+    // Ctrl+click / Ctrl+drag adds to the current selection. Dragging never
+    // triggers card buttons/checkboxes: interactive targets are excluded
+    // and the click after a real drag is suppressed. ===
+    let suppressNextGridClick = false;
+    function bindRubberBandSelection() {
+      const root = document.getElementById("pc-grid-root");
+      if (!root || root.dataset.rubberBound) return;
+      root.dataset.rubberBound = "1";
+      let band = document.getElementById("rubber-band");
+      if (!band) {
+        band = document.createElement("div");
+        band.id = "rubber-band";
+        document.body.appendChild(band);
+      }
+      let drag = null;
+      root.addEventListener("pointerdown", (ev) => {
+        if (ev.button !== 0 || editLayoutMode) return;
+        if (ev.target.closest("button, input, select, textarea, a, [data-edit-bar], [data-machine-number-editor]")) return;
+        drag = {
+          startX: ev.clientX, startY: ev.clientY,
+          additive: !!(ev.ctrlKey || ev.metaKey),
+          base: new Set(selectedUids), moved: false
+        };
+        ev.preventDefault(); // no text selection / image drag while khoanh-chon
+      });
+      window.addEventListener("pointermove", (ev) => {
+        if (!drag) return;
+        const x1 = Math.min(drag.startX, ev.clientX), x2 = Math.max(drag.startX, ev.clientX);
+        const y1 = Math.min(drag.startY, ev.clientY), y2 = Math.max(drag.startY, ev.clientY);
+        if (!drag.moved && (x2 - x1 > 6 || y2 - y1 > 6)) drag.moved = true;
+        if (!drag.moved) return;
+        band.style.display = "block";
+        band.style.left = x1 + "px"; band.style.top = y1 + "px";
+        band.style.width = (x2 - x1) + "px"; band.style.height = (y2 - y1) + "px";
+        root.querySelectorAll("[data-card-uid]").forEach(card => {
+          const r = card.getBoundingClientRect();
+          const hit = r.left < x2 && r.right > x1 && r.top < y2 && r.bottom > y1;
+          card.classList.toggle("rubber-hit", hit);
+        });
+      });
+      window.addEventListener("pointerup", (ev) => {
+        if (!drag) return;
+        const finished = drag;
+        drag = null;
+        band.style.display = "none";
+        const hitUids = Array.from(root.querySelectorAll(".pc-card.rubber-hit"))
+          .map(card => card.dataset.cardUid);
+        root.querySelectorAll(".rubber-hit").forEach(card => card.classList.remove("rubber-hit"));
+        if (!finished.moved) return; // plain click: delegated handler selects
+        suppressNextGridClick = true;
+        setTimeout(() => { suppressNextGridClick = false; }, 350);
+        selectedUids = finished.additive
+          ? new Set([...finished.base, ...hitUids])
+          : new Set(hitUids);
+        selectAllExplicit = false;
+        const first = stations.find(st => selectedUids.has(st.uid));
+        if (first) { inspectedUid = first.uid; inspectedId = first.id; lastClickedUid = first.uid; }
+        renderGrid();
+      });
+    }
+
     // --- Event delegation: machine data travels in data-* attributes and is
     // read back via dataset, never interpolated into inline handler code. ---
     document.addEventListener("click", (ev) => {
+      if (suppressNextGridClick && ev.target.closest("#pc-grid-root")) {
+        suppressNextGridClick = false;
+        ev.preventDefault();
+        ev.stopPropagation();
+        return;
+      }
       const menuBtn = ev.target.closest("[data-menu-btn]");
       if (menuBtn) {
         ev.stopPropagation();
@@ -4613,6 +4859,8 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
           case "move-station": ev.stopPropagation(); moveStation(uid, Number(actionEl.dataset.delta || 0)); return;
           case "remove-station": ev.stopPropagation(); removeStation(uid); return;
           case "delete-row": deleteRow(Number(actionEl.dataset.rowIdx)); return;
+          case "select-row": ev.stopPropagation(); selectRow(actionEl.dataset.row || "", ev); return;
+          case "attendance-save": saveAttendanceEntry(actionEl.dataset.id || ""); return;
           case "poll-live": pollLiveServer(true); return;
           case "firewall-repair": repairFirewall(); return;
           case "demo-preview": switchToDemoPreview(); return;
@@ -4649,8 +4897,8 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
         const rooms = document.getElementById("rooms-panel");
         if (rooms) rooms.classList.add("hidden");
         toggleRightDrawer(false);
-        const left = document.getElementById("left-sidebar");
-        if (left) left.classList.add("hidden");
+        closeOverlayPanel("attendance-panel");
+        setLeftSidebarVisible(false);
       }
     });
     document.addEventListener("change", (ev) => {
@@ -4694,6 +4942,7 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
     });
 
     syncRowControls();
+    bindRubberBandSelection();
     bindRemoteInput();
     updateCommunicationPanel();
     renderRulesPanel();
