@@ -1,6 +1,16 @@
-//! Hard Internet lock for Cốc Cốc / Chromium browsers (C8/C9 rewrite).
+//! Hard Internet / Cốc Cốc locks for Chromium browsers (C8/C9 rewrite).
 //!
-//! Model: when (and only when) the teacher enables hard lock, the agent
+//! `SetRules` has two distinct browser scopes:
+//! - `internet_lock`: every known browser is blocked outside the teacher LAN
+//!   and Chromium policies are written for Cốc Cốc, Chrome and Edge.
+//! - `coccoc_lock`: only Cốc Cốc (`browser.exe`) gets the outside-LAN
+//!   firewall block and Cốc Cốc policies (background mode off, DoH/QUIC off,
+//!   URL blocklist, ...); other browsers and learning apps are untouched.
+//! Internet scope is a superset of Cốc Cốc scope. The session layer tracks
+//! the two desired/applied states separately and reconciles the effective
+//! scope, so turning one off never silently removes the other.
+//!
+//! Model: when (and only when) the teacher enables a lock, the agent
 //!   1. backs up the current registry policy values to a file beside the agent
 //!      config, then writes Chromium policies (background mode off, DoH off,
 //!      QUIC off, URLBlocklist, ...);
@@ -28,6 +38,9 @@
 use std::path::PathBuf;
 
 pub const FIREWALL_RULE_PREFIX: &str = "QLPM_Block_Browser_";
+/// Rule prefix for the Cốc Cốc-only scope. Distinct from the Internet scope
+/// so plans/acks/tests can tell the two locks apart; rollback deletes both.
+pub const COCCOC_FIREWALL_RULE_PREFIX: &str = "QLPM_Block_CocCocOnly_";
 /// Legacy allow rule from v1.1; always cleaned up on apply/rollback.
 pub const LEGACY_ALLOW_RULE: &str = "QLPM_Allow_Teacher_LAN";
 
@@ -71,8 +84,46 @@ pub struct RegistryPolicyEntry {
     pub value_data: String,
 }
 
+/// Effective browser-lock scope. `Internet` is a superset of `CocCoc`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BrowserLockScope {
+    Internet,
+    CocCoc,
+}
+
+impl BrowserLockScope {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Internet => "khóa Internet cứng",
+            Self::CocCoc => "khóa nền/trình duyệt Cốc Cốc",
+        }
+    }
+
+    fn firewall_rule_prefix(self) -> &'static str {
+        match self {
+            Self::Internet => FIREWALL_RULE_PREFIX,
+            Self::CocCoc => COCCOC_FIREWALL_RULE_PREFIX,
+        }
+    }
+
+    fn includes_browser_label(self, label: &str) -> bool {
+        match self {
+            Self::Internet => true,
+            Self::CocCoc => label.starts_with("CocCoc"),
+        }
+    }
+
+    fn includes_policy_root(self, root: &str) -> bool {
+        match self {
+            Self::Internet => true,
+            Self::CocCoc => root.contains(r"Policies\CocCoc\"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CocCocLockPlan {
+    pub scope: BrowserLockScope,
     pub hard_lock: bool,
     /// Validated, normalized teacher LAN subnet (`a.b.c.d/prefix`).
     pub teacher_lan_subnet: String,
@@ -200,9 +251,16 @@ pub fn derive_lan_subnet_from_ip(ip_or_addr: &str) -> String {
 // Plan construction
 // ---------------------------------------------------------------------------
 
-fn registry_policies_for(blocked_domains: &[String]) -> Vec<RegistryPolicyEntry> {
+fn registry_policies_for_scope(
+    blocked_domains: &[String],
+    scope: BrowserLockScope,
+) -> Vec<RegistryPolicyEntry> {
     let mut policies = Vec::new();
-    for root in CHROMIUM_POLICY_ROOTS {
+    for root in CHROMIUM_POLICY_ROOTS
+        .iter()
+        .copied()
+        .filter(|root| scope.includes_policy_root(root))
+    {
         for (name, ty, data) in [
             ("BackgroundModeEnabled", "REG_DWORD", "0"),
             ("DnsOverHttpsMode", "REG_SZ", "off"),
@@ -238,6 +296,10 @@ fn registry_policies_for(blocked_domains: &[String]) -> Vec<RegistryPolicyEntry>
     policies
 }
 
+fn registry_policies_for(blocked_domains: &[String]) -> Vec<RegistryPolicyEntry> {
+    registry_policies_for_scope(blocked_domains, BrowserLockScope::Internet)
+}
+
 /// Expand a browser path template. `%LOCALAPPDATA%` resolves to the current
 /// console session user's profile first (C9), not the agent account's.
 fn expand_browser_path(template: &str) -> Option<String> {
@@ -267,40 +329,32 @@ fn firewall_delete_commands() -> Vec<Vec<String>> {
         format!("name={LEGACY_ALLOW_RULE}"),
     ]];
     for (label, _) in BROWSER_EXECUTABLES {
-        for proto in ["TCP", "UDP"] {
-            commands.push(vec![
-                "netsh.exe".into(),
-                "advfirewall".into(),
-                "firewall".into(),
-                "delete".into(),
-                "rule".into(),
-                format!("name={FIREWALL_RULE_PREFIX}{label}_{proto}"),
-            ]);
+        for prefix in [FIREWALL_RULE_PREFIX, COCCOC_FIREWALL_RULE_PREFIX] {
+            for proto in ["TCP", "UDP"] {
+                commands.push(vec![
+                    "netsh.exe".into(),
+                    "advfirewall".into(),
+                    "firewall".into(),
+                    "delete".into(),
+                    "rule".into(),
+                    format!("name={prefix}{label}_{proto}"),
+                ]);
+            }
         }
     }
     commands
 }
 
-/// Build the hard-lock plan. The subnet is strictly validated (C8); an invalid
-/// subnet is an error, never interpolated into a command.
-pub fn build_coccoc_lock_plan(
+/// Build an apply plan for one effective browser-lock scope. The subnet is
+/// strictly validated (C8); an invalid subnet is an error, never
+/// interpolated into a command.
+pub fn build_browser_lock_plan(
     blocked_domains: &[String],
     teacher_lan_subnet: &str,
-    hard_internet_lock: bool,
+    scope: BrowserLockScope,
 ) -> Result<CocCocLockPlan, String> {
     let (network, prefix) = parse_ipv4_cidr(teacher_lan_subnet)?;
     let subnet = format_cidr(network, prefix);
-
-    if !hard_internet_lock {
-        return Ok(CocCocLockPlan {
-            hard_lock: false,
-            teacher_lan_subnet: subnet,
-            registry_policies: Vec::new(),
-            firewall_add_commands: Vec::new(),
-            firewall_delete_commands: firewall_delete_commands(),
-            kill_image_names: Vec::new(),
-        });
-    }
 
     let complement = cidr_complement(network, prefix);
     let remote_ip_list = complement
@@ -311,7 +365,11 @@ pub fn build_coccoc_lock_plan(
 
     let mut firewall_add_commands = Vec::new();
     if !complement.is_empty() {
-        for (label, template) in BROWSER_EXECUTABLES {
+        for (label, template) in BROWSER_EXECUTABLES
+            .iter()
+            .copied()
+            .filter(|(label, _)| scope.includes_browser_label(label))
+        {
             let Some(exe_path) = expand_browser_path(template) else {
                 continue;
             };
@@ -326,7 +384,7 @@ pub fn build_coccoc_lock_plan(
                     "firewall".into(),
                     "add".into(),
                     "rule".into(),
-                    format!("name={FIREWALL_RULE_PREFIX}{label}_{proto}"),
+                    format!("name={}{label}_{proto}", scope.firewall_rule_prefix()),
                     "dir=out".into(),
                     "action=block".into(),
                     format!("program={exe_path}"),
@@ -339,12 +397,67 @@ pub fn build_coccoc_lock_plan(
     }
 
     Ok(CocCocLockPlan {
+        scope,
         hard_lock: true,
         teacher_lan_subnet: subnet,
-        registry_policies: registry_policies_for(blocked_domains),
+        registry_policies: registry_policies_for_scope(blocked_domains, scope),
         firewall_add_commands,
         firewall_delete_commands: firewall_delete_commands(),
-        kill_image_names: BROWSER_IMAGE_NAMES.iter().map(|s| s.to_string()).collect(),
+        kill_image_names: match scope {
+            BrowserLockScope::Internet => {
+                BROWSER_IMAGE_NAMES.iter().map(|s| s.to_string()).collect()
+            }
+            // Cốc Cốc-only scope must not close Chrome/Edge/Firefox or any
+            // learning application.
+            BrowserLockScope::CocCoc => vec!["browser.exe".to_string()],
+        },
+    })
+}
+
+/// Full rollback plan: delete both scopes' firewall rules and restore every
+/// Chromium policy QLPM may have written (including URLBlocklist values, so
+/// the no-backup fallback can recognise and remove QLPM's exact values).
+pub fn build_browser_lock_rollback_plan(
+    blocked_domains: &[String],
+    teacher_lan_subnet: &str,
+) -> Result<CocCocLockPlan, String> {
+    let (network, prefix) = parse_ipv4_cidr(teacher_lan_subnet)?;
+    Ok(CocCocLockPlan {
+        scope: BrowserLockScope::Internet,
+        hard_lock: false,
+        teacher_lan_subnet: format_cidr(network, prefix),
+        registry_policies: registry_policies_for(blocked_domains),
+        firewall_add_commands: Vec::new(),
+        firewall_delete_commands: firewall_delete_commands(),
+        kill_image_names: Vec::new(),
+    })
+}
+
+/// Backwards-compatible hard-Internet plan builder. `true` is Internet scope;
+/// `false` is the legacy empty unlock plan (callers that need a real rollback
+/// should use [`build_browser_lock_rollback_plan`] so URLBlocklist policy
+/// values are included in the fallback cleanup).
+pub fn build_coccoc_lock_plan(
+    blocked_domains: &[String],
+    teacher_lan_subnet: &str,
+    hard_internet_lock: bool,
+) -> Result<CocCocLockPlan, String> {
+    if hard_internet_lock {
+        return build_browser_lock_plan(
+            blocked_domains,
+            teacher_lan_subnet,
+            BrowserLockScope::Internet,
+        );
+    }
+    let (network, prefix) = parse_ipv4_cidr(teacher_lan_subnet)?;
+    Ok(CocCocLockPlan {
+        scope: BrowserLockScope::Internet,
+        hard_lock: false,
+        teacher_lan_subnet: format_cidr(network, prefix),
+        registry_policies: Vec::new(),
+        firewall_add_commands: Vec::new(),
+        firewall_delete_commands: firewall_delete_commands(),
+        kill_image_names: Vec::new(),
     })
 }
 
@@ -567,6 +680,26 @@ mod exec {
         }
     }
 
+    fn remove_policy_if_qlpm_value(pol: &RegistryPolicyEntry) -> Result<bool, String> {
+        let Some((ty, data)) = reg_query(&pol.hive_key, &pol.value_name) else {
+            return Ok(false);
+        };
+        let data_matches = if pol.value_type == "REG_DWORD" {
+            let current = u32::from_str_radix(data.trim().trim_start_matches("0x"), 16)
+                .unwrap_or(u32::MAX);
+            let ours = pol.value_data.parse::<u32>().unwrap_or(u32::MAX - 1);
+            ty == pol.value_type && current == ours
+        } else {
+            ty == pol.value_type && data == pol.value_data
+        };
+        if data_matches {
+            reg_delete_value(&pol.hive_key, &pol.value_name)?;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
     pub fn restore_registry(plan: &CocCocLockPlan) -> Result<String, String> {
         let backup_path = policy_backup_path();
         let mut errors = Vec::new();
@@ -589,10 +722,27 @@ mod exec {
                     errors.push(e);
                 }
             }
+            // A Cốc Cốc-only backup can be narrower than a later Internet
+            // plan (or vice versa after an interrupted transition). Restore
+            // backed-up values exactly, then remove only QLPM's exact values
+            // for plan policies the backup does not cover.
+            let mut removed_uncovered = 0usize;
+            for pol in &plan.registry_policies {
+                let covered = entries.iter().any(|entry| {
+                    entry.hive_key == pol.hive_key && entry.value_name == pol.value_name
+                });
+                if !covered {
+                    match remove_policy_if_qlpm_value(pol) {
+                        Ok(true) => removed_uncovered += 1,
+                        Ok(false) => {}
+                        Err(e) => errors.push(e),
+                    }
+                }
+            }
             if errors.is_empty() {
                 let _ = std::fs::remove_file(&backup_path);
                 return Ok(format!(
-                    "đã khôi phục {} giá trị policy từ bản sao lưu",
+                    "đã khôi phục {} giá trị policy từ bản sao lưu và gỡ {removed_uncovered} giá trị QLPM không có trong bản sao lưu",
                     entries.len()
                 ));
             }
@@ -601,21 +751,10 @@ mod exec {
 
         let mut removed = 0usize;
         for pol in &plan.registry_policies {
-            if let Some((ty, data)) = reg_query(&pol.hive_key, &pol.value_name) {
-                let data_matches = if pol.value_type == "REG_DWORD" {
-                    let current = u32::from_str_radix(data.trim().trim_start_matches("0x"), 16)
-                        .unwrap_or(u32::MAX);
-                    let ours = pol.value_data.parse::<u32>().unwrap_or(u32::MAX - 1);
-                    ty == pol.value_type && current == ours
-                } else {
-                    ty == pol.value_type && data == pol.value_data
-                };
-                if data_matches {
-                    match reg_delete_value(&pol.hive_key, &pol.value_name) {
-                        Ok(()) => removed += 1,
-                        Err(e) => errors.push(e),
-                    }
-                }
+            match remove_policy_if_qlpm_value(pol) {
+                Ok(true) => removed += 1,
+                Ok(false) => {}
+                Err(e) => errors.push(e),
             }
         }
         if errors.is_empty() {
@@ -629,9 +768,32 @@ mod exec {
 
     pub fn apply(plan: &CocCocLockPlan) -> Result<String, String> {
         let backup_path = policy_backup_path();
-        if !backup_path.is_file() {
-            let mut entries = Vec::new();
-            for pol in &plan.registry_policies {
+        // Merge, never blindly reuse, an existing backup: upgrading from
+        // Cốc Cốc-only to Internet must add Chrome/Edge originals before
+        // overwriting them, while preserving the older Cốc Cốc originals
+        // already in the file. A corrupt backup aborts before any change.
+        let mut entries = if backup_path.is_file() {
+            let raw = std::fs::read_to_string(&backup_path).map_err(|e| {
+                format!(
+                    "Không đọc được file sao lưu policy '{}': {e} — hủy áp dụng khóa.",
+                    backup_path.display()
+                )
+            })?;
+            parse_registry_backup(&raw).map_err(|e| {
+                format!(
+                    "File sao lưu policy '{}' không hợp lệ ({e}) — hủy áp dụng khóa để tránh ghi policy không khôi phục được.",
+                    backup_path.display()
+                )
+            })?
+        } else {
+            Vec::new()
+        };
+        let mut backup_changed = !backup_path.is_file();
+        for pol in &plan.registry_policies {
+            let covered = entries.iter().any(|entry| {
+                entry.hive_key == pol.hive_key && entry.value_name == pol.value_name
+            });
+            if !covered {
                 let current = reg_query(&pol.hive_key, &pol.value_name);
                 entries.push(RegistryBackupEntry {
                     hive_key: pol.hive_key.clone(),
@@ -639,7 +801,10 @@ mod exec {
                     value_type: current.as_ref().map(|(ty, _)| ty.clone()),
                     value_data: current.map(|(_, data)| data),
                 });
+                backup_changed = true;
             }
+        }
+        if backup_changed {
             std::fs::write(&backup_path, serialize_registry_backup(&entries)).map_err(|e| {
                 format!(
                     "Không ghi được file sao lưu policy '{}': {e} — hủy áp dụng khóa để tránh ghi policy không khôi phục được.",
@@ -686,7 +851,8 @@ mod exec {
         }
 
         let mut msg = format!(
-            "Đã áp dụng khóa Internet cứng: {} policy registry (đã sao lưu giá trị cũ), {} rule firewall chặn ngoài subnet {} cho trình duyệt.",
+            "Đã áp dụng {}: {} policy registry (đã sao lưu giá trị cũ), {} rule firewall chặn ngoài subnet {}.",
+            plan.scope.label(),
             plan.registry_policies.len(),
             plan.firewall_add_commands.len(),
             plan.teacher_lan_subnet
@@ -714,7 +880,7 @@ mod exec {
         let deleted = delete_firewall_rules(plan)?;
         let restored = restore_registry(plan)?;
         Ok(format!(
-            "Đã gỡ khóa Internet cứng: xóa {deleted} rule firewall; {restored}."
+            "Đã gỡ khóa trình duyệt (Internet/Cốc Cốc): xóa {deleted} rule firewall; {restored}."
         ))
     }
 }
@@ -724,7 +890,7 @@ mod exec {
 pub fn apply_lock_plan(plan: &CocCocLockPlan) -> Result<String, String> {
     if !plan.hard_lock {
         return Ok(
-            "Khóa Internet cứng đang tắt: không ghi policy/firewall nào.".to_string(),
+            "Khóa trình duyệt đang tắt: không ghi policy/firewall nào.".to_string(),
         );
     }
     #[cfg(windows)]
@@ -734,7 +900,8 @@ pub fn apply_lock_plan(plan: &CocCocLockPlan) -> Result<String, String> {
     #[cfg(not(windows))]
     {
         Ok(format!(
-            "[Dry-run non-Windows] Sẵn sàng áp dụng khóa Internet cứng: {} policy (kèm sao lưu), {} rule firewall chặn ngoài subnet {}.",
+            "[Dry-run non-Windows] Sẵn sàng áp dụng {}: {} policy (kèm sao lưu), {} rule firewall chặn ngoài subnet {}.",
+            plan.scope.label(),
             plan.registry_policies.len(),
             plan.firewall_add_commands.len(),
             plan.teacher_lan_subnet
@@ -855,6 +1022,79 @@ mod tests {
         assert!(apply_lock_plan(&unlock).unwrap().contains("không ghi policy"));
 
         assert!(build_coccoc_lock_plan(&domains, "192.168.1.0/24 & calc", true).is_err());
+    }
+
+    #[test]
+    fn coccoc_scope_is_distinct_from_internet_scope_and_rollback_covers_both() {
+        let domains = vec!["tiktok.com".to_string(), "roblox.com".to_string()];
+        let coccoc = build_browser_lock_plan(
+            &domains,
+            "192.168.1.0/24",
+            BrowserLockScope::CocCoc,
+        )
+        .unwrap();
+        assert_eq!(coccoc.scope, BrowserLockScope::CocCoc);
+        assert_eq!(coccoc.kill_image_names, vec!["browser.exe"]);
+        assert!(!coccoc.registry_policies.is_empty());
+        assert!(coccoc
+            .registry_policies
+            .iter()
+            .all(|p| p.hive_key.contains(r"Policies\CocCoc\")));
+        assert!(coccoc.registry_policies.iter().any(|p| {
+            p.value_name == "BackgroundModeEnabled" && p.value_data == "0"
+        }));
+        assert!(!coccoc.firewall_add_commands.is_empty());
+        for argv in &coccoc.firewall_add_commands {
+            let joined = argv.join(" ");
+            assert!(joined.contains(COCCOC_FIREWALL_RULE_PREFIX), "{joined}");
+            assert!(joined.to_ascii_lowercase().contains("browser.exe"), "{joined}");
+            for untouched in ["chrome.exe", "msedge.exe", "firefox.exe", "winword.exe", "scratch"] {
+                assert!(
+                    !joined.to_ascii_lowercase().contains(untouched),
+                    "CocCoc-only plan must not touch {untouched}: {joined}"
+                );
+            }
+        }
+
+        let internet = build_browser_lock_plan(
+            &domains,
+            "192.168.1.0/24",
+            BrowserLockScope::Internet,
+        )
+        .unwrap();
+        assert_eq!(internet.scope, BrowserLockScope::Internet);
+        assert!(internet.kill_image_names.iter().any(|n| n == "chrome.exe"));
+        assert!(internet
+            .registry_policies
+            .iter()
+            .any(|p| p.hive_key.contains(r"Policies\Google\Chrome")));
+        assert!(internet
+            .registry_policies
+            .iter()
+            .any(|p| p.hive_key.contains(r"Policies\Microsoft\Edge")));
+        assert!(internet.firewall_add_commands.iter().all(|argv| {
+            argv.join(" ").contains(FIREWALL_RULE_PREFIX)
+                && !argv.join(" ").contains(COCCOC_FIREWALL_RULE_PREFIX)
+        }));
+        assert!(internet.registry_policies.len() > coccoc.registry_policies.len());
+        assert!(internet.firewall_add_commands.len() > coccoc.firewall_add_commands.len());
+
+        let rollback = build_browser_lock_rollback_plan(&domains, "192.168.1.0/24").unwrap();
+        assert!(!rollback.hard_lock);
+        assert!(rollback.firewall_add_commands.is_empty());
+        assert!(rollback.kill_image_names.is_empty());
+        // Rollback fallback must know URLBlocklist values for every root.
+        for root in CHROMIUM_POLICY_ROOTS {
+            assert!(rollback.registry_policies.iter().any(|p| {
+                p.hive_key == format!(r"{root}\URLBlocklist") && p.value_data == "tiktok.com"
+            }));
+        }
+        for prefix in [FIREWALL_RULE_PREFIX, COCCOC_FIREWALL_RULE_PREFIX] {
+            assert!(rollback
+                .firewall_delete_commands
+                .iter()
+                .any(|argv| argv.join(" ").contains(prefix)));
+        }
     }
 
     #[test]

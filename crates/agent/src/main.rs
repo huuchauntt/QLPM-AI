@@ -8,10 +8,12 @@
 
 pub mod actions;
 pub mod capture;
+pub mod classroom_ui;
 pub mod coccoc_lock;
 pub mod config;
 pub mod jpeg;
 pub mod net_client;
+pub mod remote_input;
 pub mod safeguard;
 pub mod screen_lock;
 pub mod tray;

@@ -11,7 +11,11 @@ use qlpm_common::protocol::{
     clean_display_text, sanitize_limited_text, validate_machine_id, write_frame,
     SafetyViolationEvent, ViolationCategory, MAX_FRAME_BYTES,
 };
-use qlpm_common::wire::{agent_proof, teacher_proof, AgentPacket, SecureSession, TeacherPacket};
+use qlpm_common::wire::{
+    agent_proof, teacher_proof, AgentPacket, SecureSession, TeacherPacket,
+    STUDENT_EVENT_CLEAR, STUDENT_EVENT_DONE, STUDENT_EVENT_MESSAGE, STUDENT_EVENT_NEED_HELP,
+    STUDENT_EVENT_RAISE_HAND,
+};
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::io::{self, Read, Write};
@@ -50,6 +54,42 @@ pub struct ConnectedStationSnapshot {
     pub violations_count: usize,
     pub collected_files: Vec<String>,
     pub last_ack: Option<(u64, bool, String)>,
+    /// Student bubble state (StudentEvent): raised hand / needs help / done.
+    pub hand: bool,
+    pub help: bool,
+    pub done: bool,
+    /// Latest free-text message from the student bubble ("" when none).
+    pub student_message: String,
+    /// UTC ISO timestamp of the latest StudentEvent ("" when none yet).
+    pub student_event_at: String,
+    /// True between RequestCheckIn and StudentCheckIn/cancel/disconnect.
+    pub checkin_pending: bool,
+    /// Directory of the most recent homework collection for this station
+    /// (`data_dir/BaiDaThu/<room>/<date>/<HHmmss>_<machine_id>`), "" if none.
+    pub collected_dir: String,
+    /// Human summary of the most recent CollectFiles ack ("" if none).
+    pub last_collect_summary: String,
+    /// Teacher-assigned machine number shown on the student bubble
+    /// (persisted per room+machine; "" when not assigned yet).
+    pub machine_number: String,
+    pub bubble_enabled: bool,
+    pub bubble_locked: bool,
+    /// Student chat box open? Default off; hand-raise works regardless.
+    pub chat_enabled: bool,
+    /// Per-rule SafeGuard toggles last sent to this station.
+    pub internet_lock: bool,
+    pub app_lock: bool,
+    pub sensitive_keywords: bool,
+    pub coccoc_lock: bool,
+}
+
+/// One in-flight homework collection, grouped by (station, request_id) so
+/// every FileCollected of the same request lands in a single directory.
+#[derive(Debug, Clone)]
+struct CollectSession {
+    dir: Option<PathBuf>,
+    file_count: usize,
+    total_bytes: u64,
 }
 
 struct StationState {
@@ -73,6 +113,24 @@ struct StationState {
     violations_count: usize,
     collected_files: Vec<String>,
     last_ack: Option<(u64, bool, String)>,
+    hand: bool,
+    help: bool,
+    done: bool,
+    student_message: String,
+    student_event_at: String,
+    checkin_pending: bool,
+    collected_dir: String,
+    last_collect_summary: String,
+    machine_number: String,
+    bubble_enabled: bool,
+    bubble_locked: bool,
+    chat_enabled: bool,
+    internet_lock: bool,
+    app_lock: bool,
+    sensitive_keywords: bool,
+    coccoc_lock: bool,
+    /// In-flight collections by request_id (dir created on first file).
+    collect_sessions: BTreeMap<u64, CollectSession>,
     ready: bool,
     writer: Arc<Mutex<StationWriter>>,
 }
@@ -110,6 +168,22 @@ impl StationState {
             violations_count: self.violations_count,
             collected_files: self.collected_files.clone(),
             last_ack: self.last_ack.clone(),
+            hand: self.hand,
+            help: self.help,
+            done: self.done,
+            student_message: self.student_message.clone(),
+            student_event_at: self.student_event_at.clone(),
+            checkin_pending: self.checkin_pending,
+            collected_dir: self.collected_dir.clone(),
+            last_collect_summary: self.last_collect_summary.clone(),
+            machine_number: self.machine_number.clone(),
+            bubble_enabled: self.bubble_enabled,
+            bubble_locked: self.bubble_locked,
+            chat_enabled: self.chat_enabled,
+            internet_lock: self.internet_lock,
+            app_lock: self.app_lock,
+            sensitive_keywords: self.sensitive_keywords,
+            coccoc_lock: self.coccoc_lock,
         }
     }
 }
@@ -152,6 +226,15 @@ struct ServerShared {
     probe_seen: Mutex<BTreeMap<String, Instant>>,
     log_mutex: Mutex<()>,
     layout_mutex: Mutex<()>,
+    /// Most recent collection directory across all stations (for the
+    /// "open collected folder" API); survives station disconnects.
+    latest_collected_dir: Mutex<Option<PathBuf>>,
+    /// Teacher-assigned machine numbers keyed by (room_name, machine_id),
+    /// persisted to `data_dir/machine_numbers.tsv`.
+    machine_numbers: Mutex<BTreeMap<(String, String), String>>,
+    /// Last logged violation per (machine, category, rule) for dedupe, so
+    /// a repeated detection does not flood the violation log/CSV.
+    violation_dedupe: Mutex<BTreeMap<String, Instant>>,
 }
 
 pub struct TeacherServer;
@@ -198,6 +281,7 @@ impl TeacherServer {
             .set_nonblocking(true)
             .map_err(|e| format!("Không đặt được nonblocking cho TCP listener: {e}"))?;
 
+        let machine_numbers = load_machine_numbers(&data_dir);
         let shared = Arc::new(ServerShared {
             bound_tcp_port,
             active_room: RwLock::new(ActiveRoom {
@@ -216,6 +300,9 @@ impl TeacherServer {
             probe_seen: Mutex::new(BTreeMap::new()),
             log_mutex: Mutex::new(()),
             layout_mutex: Mutex::new(()),
+            latest_collected_dir: Mutex::new(None),
+            machine_numbers: Mutex::new(machine_numbers),
+            violation_dedupe: Mutex::new(BTreeMap::new()),
         });
 
         // Optional UDP discovery: periodic signed beacon broadcast plus a
@@ -407,7 +494,217 @@ impl TeacherServerHandle {
                 .map(|st| Arc::clone(&st.writer))
                 .ok_or_else(|| format!("Máy trạm '{machine_id}' không đang kết nối"))?
         };
-        write_teacher_packet(&writer, packet)
+        write_teacher_packet(&writer, packet)?;
+        apply_sent_packet_side_effects(&self.shared, &[machine_id.to_string()], packet);
+        Ok(())
+    }
+
+    /// Directory the "open collected folder" action should open: the most
+    /// recent collection directory (`BaiDaThu/<room>/<date>/<HHmmss>_<id>`),
+    /// or the `BaiDaThu` root when nothing has been collected yet. The root
+    /// is created so Explorer always has a real folder to open. The path is
+    /// derived only from server state/disk, never from client input.
+    pub fn collected_open_target(&self) -> PathBuf {
+        let root = self.shared.data_dir.join("BaiDaThu");
+        let latest = self
+            .shared
+            .latest_collected_dir
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .filter(|p| p.is_dir())
+            .or_else(|| newest_collected_dir_on_disk(&root));
+        match latest {
+            Some(dir) => dir,
+            None => {
+                let _ = fs::create_dir_all(&root);
+                root
+            }
+        }
+    }
+
+    /// Assign/edit the machine number of one station in the active room.
+    /// Persisted per room+machine (survives restarts/reconnects) and
+    /// pushed to the station immediately when it is online. Returns how
+    /// many stations received the update (0 when offline; still saved).
+    pub fn assign_machine_number(&self, machine_id: &str, number: &str) -> Result<usize, String> {
+        if !validate_machine_id(machine_id) {
+            return Err(format!("Mã máy không hợp lệ: {machine_id}"));
+        }
+        let number = validate_machine_number(number)?;
+        let room_name = self.room_name();
+        {
+            let mut numbers = self
+                .shared
+                .machine_numbers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            numbers.insert((room_name, machine_id.to_string()), number.clone());
+            save_machine_numbers(&self.shared.data_dir, &numbers)?;
+        }
+        let current = {
+            let mut guard = self.shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+            guard.get_mut(machine_id).map(|st| {
+                st.machine_number = number.clone();
+                (st.ready, st.bubble_enabled, st.bubble_locked, st.chat_enabled)
+            })
+        };
+        match current {
+            Some((true, enabled, locked, chat_enabled)) => {
+                let packet = TeacherPacket::SetBubble {
+                    request_id: 0,
+                    enabled,
+                    locked,
+                    machine_number: number,
+                    chat_enabled,
+                };
+                match self.send_to_station(machine_id, &packet) {
+                    Ok(()) => Ok(1),
+                    Err(_) => Ok(0), // saved; applied on next connect
+                }
+            }
+            _ => Ok(0),
+        }
+    }
+
+    /// Send SetBubble to the given stations (`None` = all ready). Each
+    /// station keeps its own persisted machine number unless
+    /// `machine_number` overrides it. Returns stations reached.
+    pub fn send_bubble(
+        &self,
+        machine_ids: Option<&[String]>,
+        request_id: u64,
+        enabled: bool,
+        locked: bool,
+        machine_number: Option<&str>,
+        chat_enabled: bool,
+    ) -> Result<usize, String> {
+        let override_number = match machine_number {
+            Some(raw) if !raw.trim().is_empty() => Some(validate_machine_number(raw)?),
+            _ => None,
+        };
+        let targets: Vec<String> = match machine_ids {
+            Some(ids) => ids.to_vec(),
+            None => self
+                .connected_stations()
+                .iter()
+                .map(|s| s.machine_id.clone())
+                .collect(),
+        };
+        let room_name = self.room_name();
+        let mut sent = 0usize;
+        let mut errors = Vec::new();
+        for id in targets {
+            let number = override_number.clone().unwrap_or_else(|| {
+                machine_number_for(&self.shared, &room_name, &id)
+            });
+            let packet = TeacherPacket::SetBubble {
+                request_id,
+                enabled,
+                locked,
+                machine_number: number,
+                chat_enabled,
+            };
+            match self.send_to_station(&id, &packet) {
+                Ok(()) => sent += 1,
+                Err(err) => errors.push(format!("{id}: {err}")),
+            }
+        }
+        if sent == 0 && !errors.is_empty() {
+            Err(errors.join("; "))
+        } else {
+            Ok(sent)
+        }
+    }
+
+    /// Teacher handled the raised hand(s): clear hand/help/done/message
+    /// on each reached station and show a confirmation message there.
+    /// `None` targets = all ready stations. Returns stations reached.
+    pub fn clear_hand_and_notify(
+        &self,
+        machine_ids: Option<&[String]>,
+        request_id: u64,
+    ) -> Result<usize, String> {
+        let targets: Vec<String> = match machine_ids {
+            Some(ids) => ids.to_vec(),
+            None => self
+                .connected_stations()
+                .iter()
+                .map(|s| s.machine_id.clone())
+                .collect(),
+        };
+        let packet = TeacherPacket::ShowMessage {
+            request_id,
+            title: "Giáo viên đã ghi nhận".to_string(),
+            text: "Thầy/cô đã ghi nhận yêu cầu của em.".to_string(),
+        };
+        let mut sent = 0usize;
+        let mut errors = Vec::new();
+        for id in targets {
+            match self.send_to_station(&id, &packet) {
+                Ok(()) => {
+                    sent += 1;
+                    let mut guard = self.shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(st) = guard.get_mut(&id) {
+                        st.hand = false;
+                        st.help = false;
+                        st.done = false;
+                        st.student_message.clear();
+                    }
+                }
+                Err(err) => errors.push(format!("{id}: {err}")),
+            }
+        }
+        if sent == 0 && !errors.is_empty() {
+            Err(errors.join("; "))
+        } else {
+            Ok(sent)
+        }
+    }
+
+    /// Send a partial per-rule SafeGuard update (`None` targets = all
+    /// ready stations; `None` rule = keep that station's current state).
+    /// Each station receives one full SetRules (tag 118) merged from its
+    /// own current rule state, and its stored state updates on success.
+    pub fn send_rules(
+        &self,
+        machine_ids: Option<&[String]>,
+        request_id: u64,
+        internet_lock: Option<bool>,
+        app_lock: Option<bool>,
+        sensitive_keywords: Option<bool>,
+        coccoc_lock: Option<bool>,
+    ) -> Result<usize, String> {
+        let snapshots = self.connected_stations();
+        let targets: Vec<String> = match machine_ids {
+            Some(ids) => ids.to_vec(),
+            None => snapshots.iter().map(|s| s.machine_id.clone()).collect(),
+        };
+        let mut sent = 0usize;
+        let mut errors = Vec::new();
+        for id in targets {
+            let current = snapshots.iter().find(|s| s.machine_id == id);
+            let packet = TeacherPacket::SetRules {
+                request_id,
+                internet_lock: internet_lock
+                    .unwrap_or_else(|| current.map(|s| s.internet_lock).unwrap_or(false)),
+                app_lock: app_lock
+                    .unwrap_or_else(|| current.map(|s| s.app_lock).unwrap_or(true)),
+                sensitive_keywords: sensitive_keywords
+                    .unwrap_or_else(|| current.map(|s| s.sensitive_keywords).unwrap_or(true)),
+                coccoc_lock: coccoc_lock
+                    .unwrap_or_else(|| current.map(|s| s.coccoc_lock).unwrap_or(true)),
+            };
+            match self.send_to_station(&id, &packet) {
+                Ok(()) => sent += 1,
+                Err(err) => errors.push(format!("{id}: {err}")),
+            }
+        }
+        if sent == 0 && !errors.is_empty() {
+            Err(errors.join("; "))
+        } else {
+            Ok(sent)
+        }
     }
 
     pub fn send_to_all(&self, packet: &TeacherPacket) -> Result<usize, String> {
@@ -424,18 +721,20 @@ impl TeacherServerHandle {
             return Ok(0);
         }
 
-        let mut sent = 0usize;
+        let mut sent_ids = Vec::new();
         let mut errors = Vec::new();
         for (id, writer) in targets {
             match write_teacher_packet(&writer, packet) {
-                Ok(()) => sent += 1,
+                Ok(()) => sent_ids.push(id),
                 Err(err) => errors.push(format!("{id}: {err}")),
             }
         }
 
-        if sent == 0 && !errors.is_empty() {
+        if sent_ids.is_empty() && !errors.is_empty() {
             Err(format!("Không gửi được gói tin tới máy nào: {}", errors.join("; ")))
         } else {
+            let sent = sent_ids.len();
+            apply_sent_packet_side_effects(&self.shared, &sent_ids, packet);
             Ok(sent)
         }
     }
@@ -482,6 +781,348 @@ fn record_connection_event_kind(shared: &ServerShared, peer_addr: &str, machine_
         kind: kind.to_string(),
         reason: reason.to_string(),
     });
+}
+
+/// Station-state side effects of a packet that was actually written to the
+/// given stations: check-in pending flag and homework-collection session
+/// registration. Applied only to stations the packet reached, so a failed
+/// send never leaves a station stuck in "waiting for check-in".
+fn apply_sent_packet_side_effects(shared: &ServerShared, machine_ids: &[String], packet: &TeacherPacket) {
+    match packet {
+        TeacherPacket::RequestCheckIn { .. } => {
+            set_checkin_pending(shared, machine_ids, true);
+        }
+        TeacherPacket::CancelCheckIn { .. } => {
+            set_checkin_pending(shared, machine_ids, false);
+        }
+        TeacherPacket::CollectFiles { request_id, .. } => {
+            let mut guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+            for id in machine_ids {
+                if let Some(st) = guard.get_mut(id) {
+                    st.collect_sessions.entry(*request_id).or_insert(CollectSession {
+                        dir: None,
+                        file_count: 0,
+                        total_bytes: 0,
+                    });
+                }
+            }
+        }
+        TeacherPacket::SetBubble {
+            enabled,
+            locked,
+            machine_number,
+            chat_enabled,
+            ..
+        } => {
+            let room_name = active_room_snapshot(shared).name;
+            let mut numbers_changed = false;
+            {
+                let mut guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+                for id in machine_ids {
+                    if let Some(st) = guard.get_mut(id) {
+                        st.bubble_enabled = *enabled;
+                        st.bubble_locked = *locked;
+                        // Mirror agent: disabling the bubble closes chat.
+                        st.chat_enabled = *enabled && *chat_enabled;
+                        if !machine_number.trim().is_empty() {
+                            st.machine_number = machine_number.trim().to_string();
+                        }
+                    }
+                }
+            }
+            if !machine_number.trim().is_empty() {
+                let mut numbers = shared
+                    .machine_numbers
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                for id in machine_ids {
+                    let key = (room_name.clone(), id.clone());
+                    if numbers.get(&key).map(|v| v.as_str()) != Some(machine_number.trim()) {
+                        numbers.insert(key, machine_number.trim().to_string());
+                        numbers_changed = true;
+                    }
+                }
+                if numbers_changed {
+                    let _ = save_machine_numbers(&shared.data_dir, &numbers);
+                }
+            }
+        }
+        TeacherPacket::SetHardInternetLock { enabled, .. } => {
+            let mut guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+            for id in machine_ids {
+                if let Some(st) = guard.get_mut(id) {
+                    st.internet_lock = *enabled;
+                }
+            }
+        }
+        TeacherPacket::SetRules {
+            internet_lock,
+            app_lock,
+            sensitive_keywords,
+            coccoc_lock,
+            ..
+        } => {
+            let mut guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+            for id in machine_ids {
+                if let Some(st) = guard.get_mut(id) {
+                    st.internet_lock = *internet_lock;
+                    st.app_lock = *app_lock;
+                    st.sensitive_keywords = *sensitive_keywords;
+                    st.coccoc_lock = *coccoc_lock;
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn set_checkin_pending(shared: &ServerShared, machine_ids: &[String], pending: bool) {
+    let mut guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+    for id in machine_ids {
+        if let Some(st) = guard.get_mut(id) {
+            st.checkin_pending = pending;
+        }
+    }
+}
+
+/// Validate a teacher-assigned machine number (bubble label): 1..=20
+/// chars of letters/digits/space/`-`/`_`, trimmed. Returns the cleaned
+/// value. (20 matches the wire limit MAX_MACHINE_NUMBER_CHARS.)
+pub fn validate_machine_number(raw: &str) -> Result<String, String> {
+    let cleaned = raw.trim().to_string();
+    if cleaned.is_empty() || cleaned.chars().count() > 20 {
+        return Err("Số máy phải có 1 đến 20 ký tự.".to_string());
+    }
+    if !cleaned
+        .chars()
+        .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_'))
+    {
+        return Err("Số máy chỉ gồm chữ, số, khoảng trắng, '-' hoặc '_'.".to_string());
+    }
+    Ok(cleaned)
+}
+
+fn machine_numbers_path(data_dir: &std::path::Path) -> PathBuf {
+    data_dir.join("machine_numbers.tsv")
+}
+
+fn escape_tsv_field(raw: &str) -> String {
+    raw.replace('\\', "\\\\")
+        .replace('\t', "\\t")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
+}
+
+fn unescape_tsv_field(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('t') => out.push('\t'),
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some(other) => out.push(other),
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Load persisted (room, machine_id) -> machine_number assignments.
+/// Missing/corrupt lines are skipped; a missing file means none assigned.
+fn load_machine_numbers(data_dir: &std::path::Path) -> BTreeMap<(String, String), String> {
+    let mut map = BTreeMap::new();
+    let Ok(text) = fs::read_to_string(machine_numbers_path(data_dir)) else {
+        return map;
+    };
+    for line in text.lines() {
+        let fields: Vec<&str> = line.split('\t').collect();
+        if fields.len() != 3 {
+            continue;
+        }
+        let room = unescape_tsv_field(fields[0]);
+        let machine = unescape_tsv_field(fields[1]);
+        if validate_machine_id(&machine) {
+            if let Ok(number) = validate_machine_number(&unescape_tsv_field(fields[2])) {
+                map.insert((room, machine), number);
+            }
+        }
+    }
+    map
+}
+
+fn save_machine_numbers(
+    data_dir: &std::path::Path,
+    map: &BTreeMap<(String, String), String>,
+) -> Result<(), String> {
+    fs::create_dir_all(data_dir)
+        .map_err(|e| format!("Không tạo được thư mục dữ liệu: {e}"))?;
+    let mut text = String::new();
+    for ((room, machine), number) in map {
+        text.push_str(&format!(
+            "{}\t{}\t{}\n",
+            escape_tsv_field(room),
+            escape_tsv_field(machine),
+            escape_tsv_field(number)
+        ));
+    }
+    let tmp = data_dir.join("machine_numbers.tsv.tmp");
+    let dest = machine_numbers_path(data_dir);
+    fs::write(&tmp, text.as_bytes())
+        .map_err(|e| format!("Không ghi được tệp số máy tạm: {e}"))?;
+    fs::rename(&tmp, &dest).map_err(|e| format!("Không lưu được số máy: {e}"))?;
+    Ok(())
+}
+
+fn machine_number_for(shared: &ServerShared, room_name: &str, machine_id: &str) -> String {
+    shared
+        .machine_numbers
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&(room_name.to_string(), machine_id.to_string()))
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Append one entry to the classroom event log served at `/api/acks`
+/// (the teacher UI renders these as log lines).
+fn push_classroom_log(shared: &ServerShared, machine_id: &str, request_id: u64, ok: bool, summary: String) {
+    let mut acks = shared.global_acks.lock().unwrap_or_else(|e| e.into_inner());
+    if acks.len() >= MAX_GLOBAL_ACKS {
+        acks.remove(0);
+    }
+    acks.push((machine_id.to_string(), request_id, ok, summary));
+}
+
+/// Routine screenshot/stream/remote-input acknowledgments must not flood
+/// the classroom log: the keepalive RequestThumb alone acks every ~10 s
+/// per station, and remote mouse moves ack continuously. Only successful
+/// routine acks are filtered — failures/warnings always reach the log,
+/// and `last_ack` on the station is still updated by the caller.
+fn ack_is_routine_noise(ok: bool, summary: &str) -> bool {
+    if !ok {
+        return false;
+    }
+    let lower = summary.to_lowercase();
+    const NOISE_MARKERS: &[&str] = &[
+        "chụp ảnh màn hình",
+        "chụp và gửi ảnh",
+        "ảnh màn hình jpeg",
+        "chuyển chế độ ảnh",
+        "requestthumb",
+        "setstreammode",
+        "refresh-thumb",
+        "stream-mode",
+        "remoteinput",
+        "setbubble",
+        "bong bóng giao tiếp",
+        "điều khiển chuột",
+        "điều khiển bàn phím",
+        "di chuyển chuột",
+    ];
+    NOISE_MARKERS.iter().any(|m| lower.contains(m))
+}
+
+/// Apply one StudentEvent (bubble) to the station state. Returns the
+/// classroom-log line for meaningful events (hand/help/done/message);
+/// clearing state and unknown kinds stay out of the log. Messages are
+/// only accepted while chat_enabled; hand-raise is always accepted.
+fn apply_student_event(st: &mut StationState, kind: u8, text: &str) -> Option<(bool, String)> {
+    let who = if st.student_name.trim().is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", st.student_name.trim())
+    };
+    // Hand/help/done are always accepted; attached text only counts as a
+    // student message while chat is enabled for this station.
+    let text = if st.chat_enabled { text } else { "" };
+    let with_text = |base: String| {
+        if text.is_empty() {
+            base
+        } else {
+            format!("{base}: {text}")
+        }
+    };
+    let log_line = match kind {
+        STUDENT_EVENT_RAISE_HAND => {
+            st.hand = true;
+            if !text.is_empty() {
+                st.student_message = text.to_string();
+            }
+            Some((true, with_text(format!("✋ Giơ tay{who}"))))
+        }
+        STUDENT_EVENT_DONE => {
+            st.done = true;
+            if !text.is_empty() {
+                st.student_message = text.to_string();
+            }
+            Some((true, with_text(format!("✅ Đã làm xong{who}"))))
+        }
+        STUDENT_EVENT_NEED_HELP => {
+            st.help = true;
+            if !text.is_empty() {
+                st.student_message = text.to_string();
+            }
+            Some((true, with_text(format!("🆘 Cần hỗ trợ{who}"))))
+        }
+        STUDENT_EVENT_MESSAGE => {
+            if !st.chat_enabled {
+                // Chat is off for this station: drop the message, keep a
+                // light warning in the classroom log, change no state.
+                return Some((
+                    false,
+                    format!("⚠ Tin nhắn học sinh{who} bị bỏ qua vì giao tiếp đang tắt cho máy này."),
+                ));
+            }
+            st.student_message = text.to_string();
+            if text.is_empty() {
+                None
+            } else {
+                Some((true, format!("💬 Tin nhắn học sinh{who}: {text}")))
+            }
+        }
+        STUDENT_EVENT_CLEAR => {
+            st.hand = false;
+            st.help = false;
+            st.done = false;
+            st.student_message.clear();
+            None
+        }
+        _ => return None,
+    };
+    st.student_event_at = utc_timestamp_iso();
+    log_line
+}
+
+/// Newest `BaiDaThu/<room>/<YYYY-MM-DD>/<HHmmss>_<machine_id>` directory
+/// already on disk (e.g. collected before a server restart), by mtime.
+fn newest_collected_dir_on_disk(root: &std::path::Path) -> Option<PathBuf> {
+    let mut best: Option<(SystemTime, PathBuf)> = None;
+    let rooms = fs::read_dir(root).ok()?;
+    for room in rooms.flatten() {
+        let Ok(dates) = fs::read_dir(room.path()) else { continue };
+        for date in dates.flatten() {
+            let Ok(sessions) = fs::read_dir(date.path()) else { continue };
+            for session in sessions.flatten() {
+                let path = session.path();
+                if !path.is_dir() {
+                    continue;
+                }
+                let mtime = session
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .unwrap_or(UNIX_EPOCH);
+                if best.as_ref().map(|(t, _)| mtime > *t).unwrap_or(true) {
+                    best = Some((mtime, path));
+                }
+            }
+        }
+    }
+    best.map(|(_, p)| p)
 }
 
 /// Classify a failed pre-Hello handshake read into a teacher-readable
@@ -903,6 +1544,26 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                     violations_count: 0,
                     collected_files: Vec::new(),
                     last_ack: None,
+                    hand: false,
+                    help: false,
+                    done: false,
+                    student_message: String::new(),
+                    student_event_at: String::new(),
+                    checkin_pending: false,
+                    collected_dir: String::new(),
+                    last_collect_summary: String::new(),
+                    machine_number: machine_number_for(&shared, &room.name, &machine_id),
+                    bubble_enabled: false,
+                    bubble_locked: false,
+                    chat_enabled: false,
+                    // Defaults mirror the agent's always-on SafeGuard:
+                    // hard internet lock off until the teacher enables it,
+                    // app/keyword/CocCoc guards on.
+                    internet_lock: false,
+                    app_lock: true,
+                    sensitive_keywords: true,
+                    coccoc_lock: true,
+                    collect_sessions: BTreeMap::new(),
                     ready: false,
                     writer: Arc::clone(&writer),
                 },
@@ -970,6 +1631,30 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
             if st.conn_id == conn_id {
                 st.ready = true;
             }
+        }
+    }
+
+    // On (re)connect, push the bubble with the persisted machine number
+    // for this room+machine; chat starts disabled every session (hand
+    // raise still works), bubble itself shown and unlocked by default.
+    {
+        let packet = TeacherPacket::SetBubble {
+            request_id: 0,
+            enabled: true,
+            locked: false,
+            machine_number: machine_number_for(&shared, &room.name, &machine_id),
+            chat_enabled: false,
+        };
+        if write_teacher_packet(&writer, &packet).is_ok() {
+            apply_sent_packet_side_effects(&shared, &[machine_id.clone()], &packet);
+        } else {
+            record_connection_event_kind(
+                &shared,
+                &peer_addr,
+                &machine_id,
+                "warning",
+                "Máy đã kết nối nhưng không gửi được trạng thái bong bóng/số máy ban đầu.",
+            );
         }
     }
 
@@ -1102,20 +1787,25 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                 }
             }
             AgentPacket::FileCollected {
+                request_id,
                 relative_path,
                 data,
-                ..
             } => {
-                if let Ok(saved_path) =
-                    save_collected_file(&shared.data_dir, &machine_id, &relative_path, &data)
-                {
-                    let mut guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
-                    if let Some(st) = guard.get_mut(&machine_id) {
-                        if st.conn_id == conn_id && st.collected_files.len() < 1_000 {
-                            st.collected_files
-                                .push(saved_path.to_string_lossy().into_owned());
-                        }
-                    }
+                if let Err(err) = handle_file_collected(
+                    &shared,
+                    &machine_id,
+                    conn_id,
+                    request_id,
+                    &relative_path,
+                    &data,
+                ) {
+                    push_classroom_log(
+                        &shared,
+                        &machine_id,
+                        request_id,
+                        false,
+                        format!("Thu bài lỗi: không lưu được tệp '{relative_path}': {err}"),
+                    );
                 }
             }
             AgentPacket::ActionAck {
@@ -1124,20 +1814,54 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                 summary,
             } => {
                 let summary = clean_display_text(&summary, 512);
+                // A CollectFiles ack gets an enriched summary (file count,
+                // bytes, destination folder; a clear warning on 0 files).
+                let mut log_entry: Option<(bool, String)> = None;
                 {
                     let mut guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(st) = guard.get_mut(&machine_id) {
                         if st.conn_id == conn_id {
                             st.last_ack = Some((request_id, ok, summary.clone()));
+                            if let Some(session) = st.collect_sessions.remove(&request_id) {
+                                let (log_ok, enriched) =
+                                    collect_ack_summary(ok, &summary, &session);
+                                if let Some(dir) = &session.dir {
+                                    st.collected_dir = dir.to_string_lossy().into_owned();
+                                }
+                                st.last_collect_summary = enriched.clone();
+                                log_entry = Some((log_ok, enriched));
+                            } else if let Some(count) = parse_collect_ack_count(&summary) {
+                                // Ack without a registered session (e.g. the
+                                // request predates this server run): still
+                                // surface the 0-file warning clearly.
+                                let (log_ok, enriched) = if ok && count == 0 {
+                                    (
+                                        false,
+                                        format!(
+                                            "⚠ Thu được 0 tệp: thư mục nộp bài trống hoặc chưa có bài. ({summary})"
+                                        ),
+                                    )
+                                } else {
+                                    (ok, summary.clone())
+                                };
+                                st.last_collect_summary = enriched.clone();
+                                log_entry = Some((log_ok, enriched));
+                            }
                         }
                     }
                 }
-                {
-                    let mut acks = shared.global_acks.lock().unwrap_or_else(|e| e.into_inner());
-                    if acks.len() >= MAX_GLOBAL_ACKS {
-                        acks.remove(0);
+                match log_entry {
+                    Some((log_ok, enriched)) => {
+                        push_classroom_log(&shared, &machine_id, request_id, log_ok, enriched);
                     }
-                    acks.push((machine_id.clone(), request_id, ok, summary));
+                    None => {
+                        // Classroom log: only meaningful events. Routine
+                        // screenshot/stream/remote-input acks stay out
+                        // (last_ack above still records them).
+                        if !ack_is_routine_noise(ok, &summary) {
+                            push_classroom_log(&shared, &machine_id, request_id, ok, summary);
+                        }
+                    }
                 }
             }
             AgentPacket::SafetyViolation {
@@ -1173,27 +1897,54 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                     auto_locked,
                     process_terminated: auto_locked,
                 };
-                {
-                    let mut vlist = shared
-                        .recent_violations
+                // Dedupe: the same machine+category+rule within 60 s is
+                // one meaningful log entry (count/lock state above still
+                // update). Learning-app detections arrive warn-only
+                // (auto_locked=false) from the agent and stay that way.
+                let dedupe_key = format!(
+                    "{}|{}|{}",
+                    machine_id, category_code, event.matched_rule
+                );
+                let is_duplicate = {
+                    let mut seen = shared
+                        .violation_dedupe
                         .lock()
                         .unwrap_or_else(|e| e.into_inner());
-                    if vlist.len() >= MAX_RECENT_VIOLATIONS {
-                        vlist.remove(0);
+                    let dup = seen
+                        .get(&dedupe_key)
+                        .map(|t| t.elapsed() < Duration::from_secs(60))
+                        .unwrap_or(false);
+                    if !dup {
+                        seen.insert(dedupe_key, Instant::now());
                     }
-                    vlist.push(event.clone());
+                    dup
+                };
+                if !is_duplicate {
+                    {
+                        let mut vlist = shared
+                            .recent_violations
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        if vlist.len() >= MAX_RECENT_VIOLATIONS {
+                            vlist.remove(0);
+                        }
+                        vlist.push(event.clone());
+                    }
+                    let _log_guard = shared.log_mutex.lock().unwrap_or_else(|e| e.into_inner());
+                    let _ = violation_log::append_violation_csv(
+                        &shared.data_dir.join("logs"),
+                        "live",
+                        &event,
+                    );
                 }
-                let _log_guard = shared.log_mutex.lock().unwrap_or_else(|e| e.into_inner());
-                let _ = violation_log::append_violation_csv(
-                    &shared.data_dir.join("logs"),
-                    "live",
-                    &event,
-                );
             }
             AgentPacket::StudentCheckIn {
                 student_name,
                 class_name,
             } => {
+                // Any StudentCheckIn answer ends the pending state, even
+                // if the name itself turns out unusable.
+                set_checkin_pending(&shared, &[machine_id.clone()], false);
                 let (Some(student_name), Some(class_name)) = (
                     sanitize_limited_text(&student_name, 128),
                     sanitize_limited_text(&class_name, 128),
@@ -1214,26 +1965,40 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                     }
                 }
                 if !display_name.is_empty() {
-                    let mut acks = shared.global_acks.lock().unwrap_or_else(|e| e.into_inner());
-                    if acks.len() >= MAX_GLOBAL_ACKS {
-                        acks.remove(0);
-                    }
-                    acks.push((
-                        machine_id.clone(),
+                    push_classroom_log(
+                        &shared,
+                        &machine_id,
                         0,
                         true,
                         format!("Điểm danh: {display_name}"),
-                    ));
+                    );
+                }
+            }
+            AgentPacket::StudentEvent { kind, text } => {
+                let text = clean_display_text(&text, 500);
+                let log_line = {
+                    let mut guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+                    match guard.get_mut(&machine_id) {
+                        Some(st) if st.conn_id == conn_id => {
+                            apply_student_event(st, kind, &text)
+                        }
+                        _ => None,
+                    }
+                };
+                if let Some((log_ok, line)) = log_line {
+                    push_classroom_log(&shared, &machine_id, 0, log_ok, line);
                 }
             }
         }
     }
 
     // Remove station only if this connection is still the active one.
+    // Disconnect also ends any pending check-in for this station.
     {
         let mut guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(st) = guard.get(&machine_id) {
+        if let Some(st) = guard.get_mut(&machine_id) {
             if st.conn_id == conn_id {
+                st.checkin_pending = false;
                 guard.remove(&machine_id);
             }
         }
@@ -1266,7 +2031,7 @@ pub fn sanitize_basename(raw_path: &str) -> String {
     }
 }
 
-/// Sanitize a machine ID so it can safely be used as a single directory component under `ThuBai/`.
+/// Sanitize a machine ID so it can safely be used as a single directory component under `BaiDaThu/`.
 pub fn sanitize_machine_dir(machine_id: &str) -> String {
     let cleaned = sanitize_component_chars(machine_id);
     if !cleaned.chars().any(char::is_alphanumeric) {
@@ -1298,25 +2063,193 @@ fn sanitize_component_chars(raw: &str) -> String {
         .to_string()
 }
 
-fn save_collected_file(
-    data_dir: &PathBuf,
+/// Sanitize an untrusted collected `relative_path` into safe path
+/// segments, preserving subdirectories (`Nhom1/BaiLam.docx`) while
+/// dropping `.`/`..`/empty segments and Windows-reserved names, so the
+/// result can never escape the session directory.
+fn sanitize_relative_segments(relative_path: &str) -> Vec<String> {
+    const RESERVED: &[&str] = &[
+        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7",
+        "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    ];
+    let mut segments: Vec<String> = relative_path
+        .split(['/', '\\'])
+        .map(|seg| seg.trim())
+        .filter(|seg| !seg.is_empty() && *seg != "." && *seg != "..")
+        .map(sanitize_component_chars)
+        .filter(|seg| !seg.is_empty())
+        .take(16)
+        .map(|seg| {
+            let stem = seg.split('.').next().unwrap_or("").to_ascii_uppercase();
+            if RESERVED.contains(&stem.as_str()) {
+                format!("_{seg}")
+            } else {
+                seg
+            }
+        })
+        .collect();
+    if segments.is_empty() || !segments.last().map(|s| s.chars().any(char::is_alphanumeric)).unwrap_or(false) {
+        segments.push("collected_file.bin".to_string());
+    }
+    segments
+}
+
+/// `data_dir/BaiDaThu/<room>/<YYYY-MM-DD>/<HHmmss>_<machine_id>` for one
+/// collection session. Room/machine are sanitized to single components.
+fn collected_session_dir(
+    data_dir: &std::path::Path,
+    room_name: &str,
     machine_id: &str,
+    date_ymd: &str,
+    time_hms: &str,
+) -> PathBuf {
+    let room = sanitize_component_chars(room_name.trim());
+    let room = if room.chars().any(char::is_alphanumeric) {
+        room
+    } else {
+        "PhongTinHoc".to_string()
+    };
+    data_dir
+        .join("BaiDaThu")
+        .join(room)
+        .join(date_ymd)
+        .join(format!("{time_hms}_{}", sanitize_machine_dir(machine_id)))
+}
+
+fn save_collected_file_to(
+    session_dir: &std::path::Path,
     relative_path: &str,
     data: &[u8],
 ) -> Result<PathBuf, String> {
-    let safe_machine = sanitize_machine_dir(machine_id);
-    let safe_file = sanitize_basename(relative_path);
-    let dest_dir = data_dir.join("ThuBai").join(&safe_machine);
-    fs::create_dir_all(&dest_dir)
-        .map_err(|e| format!("Không tạo được thư mục thu bài '{}': {e}", dest_dir.display()))?;
-
-    let dest_path = dest_dir.join(&safe_file);
-    if dest_path.parent() != Some(dest_dir.as_path()) {
+    let segments = sanitize_relative_segments(relative_path);
+    let mut dest_path = session_dir.to_path_buf();
+    for seg in &segments {
+        dest_path.push(seg);
+    }
+    if !dest_path.starts_with(session_dir) {
         return Err("Đường dẫn tệp thu bài không hợp lệ".to_string());
+    }
+    if let Some(parent) = dest_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| {
+            format!("Không tạo được thư mục thu bài '{}': {e}", parent.display())
+        })?;
     }
     fs::write(&dest_path, data)
         .map_err(|e| format!("Không ghi được tệp thu bài '{}': {e}", dest_path.display()))?;
     Ok(dest_path)
+}
+
+/// Save one FileCollected into its (station, request_id) session directory,
+/// creating the directory on the first file, and update station/shared
+/// collection state. All files of the same request share one directory.
+fn handle_file_collected(
+    shared: &ServerShared,
+    machine_id: &str,
+    conn_id: u64,
+    request_id: u64,
+    relative_path: &str,
+    data: &[u8],
+) -> Result<PathBuf, String> {
+    let room_name = active_room_snapshot(shared).name;
+    let session_dir = {
+        let mut guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+        let st = guard
+            .get_mut(machine_id)
+            .filter(|st| st.conn_id == conn_id)
+            .ok_or_else(|| "Máy trạm không còn kết nối".to_string())?;
+        let session = st.collect_sessions.entry(request_id).or_insert(CollectSession {
+            dir: None,
+            file_count: 0,
+            total_bytes: 0,
+        });
+        if session.dir.is_none() {
+            let (date_ymd, time_hms) = local_date_time_strings();
+            session.dir = Some(collected_session_dir(
+                &shared.data_dir,
+                &room_name,
+                machine_id,
+                &date_ymd,
+                &time_hms,
+            ));
+        }
+        session.dir.clone().unwrap()
+    };
+
+    let saved_path = save_collected_file_to(&session_dir, relative_path, data)?;
+
+    {
+        let mut guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(st) = guard.get_mut(machine_id) {
+            if st.conn_id == conn_id {
+                if let Some(session) = st.collect_sessions.get_mut(&request_id) {
+                    session.file_count += 1;
+                    session.total_bytes = session.total_bytes.saturating_add(data.len() as u64);
+                }
+                st.collected_dir = session_dir.to_string_lossy().into_owned();
+                if st.collected_files.len() < 1_000 {
+                    st.collected_files
+                        .push(saved_path.to_string_lossy().into_owned());
+                }
+            }
+        }
+    }
+    {
+        let mut latest = shared
+            .latest_collected_dir
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *latest = Some(session_dir);
+    }
+    Ok(saved_path)
+}
+
+/// Enriched CollectFiles ack summary from the server-side session stats.
+/// Returns `(log_ok, summary)`; 0 files is a clear warning (log_ok=false)
+/// even though the agent ack itself succeeded.
+fn collect_ack_summary(ok: bool, agent_summary: &str, session: &CollectSession) -> (bool, String) {
+    let dir_text = session
+        .dir
+        .as_ref()
+        .map(|d| d.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if !ok {
+        if session.file_count > 0 {
+            return (
+                false,
+                format!(
+                    "Thu bài thất bại một phần: {agent_summary} (đã nhận {} tệp, {} bytes vào '{dir_text}')",
+                    session.file_count, session.total_bytes
+                ),
+            );
+        }
+        return (false, format!("Thu bài thất bại: {agent_summary}"));
+    }
+    if session.file_count == 0 {
+        return (
+            false,
+            format!(
+                "⚠ Thu được 0 tệp: thư mục nộp bài trống hoặc chưa có bài. ({agent_summary})"
+            ),
+        );
+    }
+    (
+        true,
+        format!(
+            "Đã thu {} tệp ({} bytes) vào '{dir_text}'",
+            session.file_count, session.total_bytes
+        ),
+    )
+}
+
+/// Parse `Đã thu <n> tệp ...` agent summaries (fallback when no session
+/// was registered for the ack's request_id).
+fn parse_collect_ack_count(summary: &str) -> Option<usize> {
+    let rest = summary.strip_prefix("Đã thu ")?;
+    let (num, tail) = rest.split_once(' ')?;
+    if !tail.starts_with("tệp") {
+        return None;
+    }
+    num.parse::<usize>().ok()
 }
 
 fn violation_category_from_code(code: u8) -> ViolationCategory {
@@ -1335,6 +2268,12 @@ fn utc_timestamp_iso() -> String {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
+    let (year, m, d, hour, minute, second) = datetime_parts_from_unix(secs);
+    format!("{year:04}-{m:02}-{d:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
+
+/// (year, month, day, hour, minute, second) in UTC for a Unix timestamp.
+fn datetime_parts_from_unix(secs: u64) -> (i64, u64, u64, u64, u64, u64) {
     let days = (secs / 86_400) as i64;
     let rem = secs % 86_400;
     let hour = rem / 3_600;
@@ -1353,7 +2292,56 @@ fn utc_timestamp_iso() -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = if m <= 2 { y + 1 } else { y };
 
-    format!("{year:04}-{m:02}-{d:02}T{hour:02}:{minute:02}:{second:02}Z")
+    (year, m, d, hour, minute, second)
+}
+
+/// Local ("YYYY-MM-DD", "HHmmss") for collection folder names, so the
+/// teacher finds today's homework under today's local date. Windows uses
+/// GetLocalTime; other platforms (tests/dev) fall back to UTC.
+fn local_date_time_strings() -> (String, String) {
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct SystemTimeWin {
+            year: u16,
+            month: u16,
+            day_of_week: u16,
+            day: u16,
+            hour: u16,
+            minute: u16,
+            second: u16,
+            milliseconds: u16,
+        }
+        extern "system" {
+            fn GetLocalTime(system_time: *mut SystemTimeWin);
+        }
+        let mut st = SystemTimeWin {
+            year: 0,
+            month: 0,
+            day_of_week: 0,
+            day: 0,
+            hour: 0,
+            minute: 0,
+            second: 0,
+            milliseconds: 0,
+        };
+        unsafe { GetLocalTime(&mut st) };
+        if st.year > 0 {
+            return (
+                format!("{:04}-{:02}-{:02}", st.year, st.month, st.day),
+                format!("{:02}{:02}{:02}", st.hour, st.minute, st.second),
+            );
+        }
+    }
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let (year, m, d, hour, minute, second) = datetime_parts_from_unix(secs);
+    (
+        format!("{year:04}-{m:02}-{d:02}"),
+        format!("{hour:02}{minute:02}{second:02}"),
+    )
 }
 
 #[cfg(test)]
@@ -1437,9 +2425,15 @@ mod tests {
     }
 
     fn recv_teacher(stream: &mut TcpStream, session: &mut SecureSession) -> TeacherPacket {
-        let frame = read_frame(stream).unwrap();
-        let pt = session.open(&frame).unwrap();
-        TeacherPacket::decode(&pt).unwrap()
+        // Skip the automatic SetBubble pushed on (re)connect.
+        loop {
+            let frame = read_frame(stream).unwrap();
+            let pt = session.open(&frame).unwrap();
+            let packet = TeacherPacket::decode(&pt).unwrap();
+            if !matches!(packet, TeacherPacket::SetBubble { .. }) {
+                return packet;
+            }
+        }
     }
 
     #[test]
@@ -1691,9 +2685,28 @@ mod tests {
         assert_eq!(server.latest_thumb("MAY04"), Some(bmp_bytes));
         assert_eq!(snap.last_ack, Some((10, true, "Đã gửi 1 tệp bài làm".to_string())));
 
-        let expected_file = dir.join("ThuBai").join("MAY04").join("BaiLam_Huy.docx");
-        assert!(expected_file.exists());
+        // Collected into BaiDaThu/<room>/<YYYY-MM-DD>/<HHmmss>_MAY04/ with
+        // the traversal in relative_path stripped to the basename.
+        assert!(
+            snap.collected_dir.contains("BaiDaThu"),
+            "collected_dir: {}",
+            snap.collected_dir
+        );
+        assert!(snap.collected_dir.ends_with("_MAY04"), "{}", snap.collected_dir);
+        assert!(
+            snap.last_collect_summary.contains("Đã thu 1 tệp"),
+            "{}",
+            snap.last_collect_summary
+        );
+        let expected_file = PathBuf::from(&snap.collected_dir)
+            .join("etc")
+            .join("BaiLam_Huy.docx");
+        assert!(expected_file.exists(), "{}", expected_file.display());
         assert_eq!(fs::read(&expected_file).unwrap(), file_payload);
+        assert_eq!(
+            server.collected_open_target(),
+            PathBuf::from(&snap.collected_dir)
+        );
         let csv_path = dir.join("logs").join("violations_live.csv");
         assert!(csv_path.exists());
 
@@ -1788,11 +2801,20 @@ mod tests {
         assert_eq!(server.room_name(), "Phòng Tin học 2");
         assert!(server.connected_stations().is_empty());
         old_client.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
-        let mut one = [0u8; 1];
-        assert!(
-            matches!(old_client.read(&mut one), Ok(0) | Err(_)),
-            "old-room station socket must be closed by the switch"
-        );
+        // Drain any queued frame (auto SetBubble), then the socket must
+        // reach EOF/error: the switch closed it.
+        let mut closed = false;
+        let mut buf = [0u8; 4096];
+        for _ in 0..10 {
+            match old_client.read(&mut buf) {
+                Ok(0) | Err(_) => {
+                    closed = true;
+                    break;
+                }
+                Ok(_) => continue,
+            }
+        }
+        assert!(closed, "old-room station socket must be closed by the switch");
         assert!(server.connection_events().iter().any(|e| e.kind == "room-switch"));
 
         // Scan now sees only the new room; beacon verifies with new key.
@@ -1834,6 +2856,326 @@ mod tests {
         assert_eq!(server.connected_stations().len(), 1);
         assert!(server.switch_room("Phòng X", "short").is_err());
         assert_eq!(server.room_name(), "Phòng Tin học 2");
+
+        server.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn routine_ack_noise_filter_keeps_errors_and_important_events() {
+        // Screenshot/stream/remote-input successes are log noise...
+        assert!(ack_is_routine_noise(true, "Đã chụp và gửi ảnh màn hình 320x180 JPEG (1234 bytes)"));
+        assert!(ack_is_routine_noise(true, "Đã chuyển chế độ ảnh sang HD 1280x720 (q=72, 700ms, 999 bytes)"));
+        assert!(ack_is_routine_noise(true, "RequestThumb ok"));
+        assert!(ack_is_routine_noise(true, "SetStreamMode ok"));
+        assert!(ack_is_routine_noise(true, "RemoteInput: di chuyển chuột"));
+        // ...but failures and important commands always reach the log.
+        assert!(!ack_is_routine_noise(false, "Đã chụp và gửi ảnh màn hình thất bại"));
+        assert!(!ack_is_routine_noise(false, "SetStreamMode lỗi"));
+        assert!(!ack_is_routine_noise(true, "Đã khóa màn hình"));
+        assert!(!ack_is_routine_noise(true, "Đã thu 3 tệp (100 bytes) từ 'NopBai'"));
+        assert!(!ack_is_routine_noise(true, "Đã mở khóa khẩn cấp tại chỗ bằng mật khẩu giáo viên"));
+        assert!(!ack_is_routine_noise(true, "Điểm danh: Nguyễn Văn A (7A9)"));
+    }
+
+    #[test]
+    fn collected_paths_sanitize_and_group_by_session() {
+        assert_eq!(
+            sanitize_relative_segments("Nhom1/BaiLam.docx"),
+            vec!["Nhom1".to_string(), "BaiLam.docx".to_string()]
+        );
+        assert_eq!(
+            sanitize_relative_segments("../../etc/passwd"),
+            vec!["etc".to_string(), "passwd".to_string()]
+        );
+        assert_eq!(
+            sanitize_relative_segments(r"C:\Windows\..\Bai.docx"),
+            vec!["C_".to_string(), "Windows".to_string(), "Bai.docx".to_string()]
+        );
+        assert_eq!(sanitize_relative_segments(""), vec!["collected_file.bin".to_string()]);
+        assert_eq!(sanitize_relative_segments("CON.docx"), vec!["_CON.docx".to_string()]);
+
+        let base = temp_data_dir("collectpath");
+        let session = collected_session_dir(&base, "Phòng Tin/1", "MAY01", "2026-12-26", "093015");
+        assert_eq!(
+            session,
+            base.join("BaiDaThu")
+                .join("Phòng Tin_1")
+                .join("2026-12-26")
+                .join("093015_MAY01")
+        );
+        let saved = save_collected_file_to(&session, "../Nhom2/Bai.docx", b"data").unwrap();
+        assert_eq!(saved, session.join("Nhom2").join("Bai.docx"));
+        assert_eq!(fs::read(&saved).unwrap(), b"data");
+        let _ = fs::remove_dir_all(&base);
+
+        // 0-file and failure summaries.
+        let empty = CollectSession { dir: None, file_count: 0, total_bytes: 0 };
+        let (ok, summary) = collect_ack_summary(true, "Đã thu 0 tệp (0 bytes) từ 'NopBai'", &empty);
+        assert!(!ok && summary.contains("⚠") && summary.contains("0 tệp"), "{summary}");
+        let (ok, summary) = collect_ack_summary(false, "Không tìm thấy thư mục", &empty);
+        assert!(!ok && summary.contains("thất bại"), "{summary}");
+        assert_eq!(parse_collect_ack_count("Đã thu 12 tệp (3 bytes) từ 'NopBai'"), Some(12));
+        assert_eq!(parse_collect_ack_count("Đã khóa màn hình"), None);
+    }
+
+    #[test]
+    fn student_event_checkin_pending_log_filter_and_collect_grouping() {
+        let dir = temp_data_dir("classroom");
+        let server = TeacherServer::start_with_room_name(
+            "127.0.0.1", 0, 0, TEST_SECRET.into(), "Phòng Tin 1".into(), dir.clone(),
+        )
+        .unwrap();
+        let port = server.bound_tcp_port();
+        let (mut client, mut session) = connect_agent(port, TEST_SECRET, "MAY01", "HS MAY01");
+        assert!(wait_until(1000, || server.connected_stations().len() == 1));
+        let snap = |server: &TeacherServerHandle| server.connected_stations()[0].clone();
+
+        // Check-in: pending on send, cleared by StudentCheckIn.
+        server
+            .send_to_station("MAY01", &TeacherPacket::RequestCheckIn { request_id: 1, prompt: "Tên?".into() })
+            .unwrap();
+        assert!(snap(&server).checkin_pending);
+        assert!(matches!(recv_teacher(&mut client, &mut session), TeacherPacket::RequestCheckIn { .. }));
+        send_agent(&mut client, &mut session, &AgentPacket::StudentCheckIn {
+            student_name: "Nguyễn Văn A".into(),
+            class_name: "7A9".into(),
+        });
+        assert!(wait_until(1000, || !snap(&server).checkin_pending
+            && snap(&server).student_name.contains("Nguyễn Văn A")));
+        assert!(server.recent_acks().iter().any(|(_, _, ok, s)| *ok && s.contains("Điểm danh")));
+
+        // Check-in again, then cancel: pending cleared on cancel send.
+        server
+            .send_to_station("MAY01", &TeacherPacket::RequestCheckIn { request_id: 2, prompt: "Tên?".into() })
+            .unwrap();
+        assert!(snap(&server).checkin_pending);
+        server
+            .send_to_station("MAY01", &TeacherPacket::CancelCheckIn { request_id: 3 })
+            .unwrap();
+        assert!(!snap(&server).checkin_pending);
+        let _ = recv_teacher(&mut client, &mut session);
+        assert!(matches!(recv_teacher(&mut client, &mut session), TeacherPacket::CancelCheckIn { .. }));
+
+        // Chat defaults off: message dropped with a light warning, but
+        // hand-raise is always accepted (attached text ignored).
+        assert!(!snap(&server).chat_enabled && snap(&server).bubble_enabled);
+        send_agent(&mut client, &mut session, &AgentPacket::StudentEvent {
+            kind: STUDENT_EVENT_MESSAGE,
+            text: "Tin nhan khi chat tat".into(),
+        });
+        assert!(wait_until(1000, || server
+            .recent_acks()
+            .iter()
+            .any(|(_, _, ok, text)| !ok && text.contains("giao tiếp đang tắt"))));
+        assert!(snap(&server).student_message.is_empty());
+        send_agent(&mut client, &mut session, &AgentPacket::StudentEvent {
+            kind: STUDENT_EVENT_RAISE_HAND,
+            text: "text khi chat tat".into(),
+        });
+        assert!(wait_until(1000, || snap(&server).hand));
+        assert!(snap(&server).student_message.is_empty());
+        // Teacher enables chat, then clears the hand via hand-clear.
+        server.send_bubble(Some(&["MAY01".to_string()]), 50, true, false, None, true).unwrap();
+        assert!(snap(&server).chat_enabled);
+        server.clear_hand_and_notify(Some(&["MAY01".to_string()]), 51).unwrap();
+        assert!(!snap(&server).hand);
+        // Drain bubble + confirmation packets (recv_teacher skips bubble).
+        assert!(matches!(recv_teacher(&mut client, &mut session), TeacherPacket::ShowMessage { .. }));
+
+        // StudentEvent: hand/help/done/message state + log, then clear.
+        send_agent(&mut client, &mut session, &AgentPacket::StudentEvent {
+            kind: STUDENT_EVENT_RAISE_HAND,
+            text: "Em chưa hiểu bài 3".into(),
+        });
+        assert!(wait_until(1000, || {
+            let s = snap(&server);
+            s.hand && s.student_message == "Em chưa hiểu bài 3" && !s.student_event_at.is_empty()
+        }));
+        assert!(server.recent_acks().iter().any(|(_, _, _, s)| s.contains("Giơ tay")));
+        send_agent(&mut client, &mut session, &AgentPacket::StudentEvent { kind: STUDENT_EVENT_NEED_HELP, text: String::new() });
+        send_agent(&mut client, &mut session, &AgentPacket::StudentEvent { kind: STUDENT_EVENT_DONE, text: String::new() });
+        send_agent(&mut client, &mut session, &AgentPacket::StudentEvent {
+            kind: STUDENT_EVENT_MESSAGE,
+            text: "Em nộp bài rồi ạ".into(),
+        });
+        assert!(wait_until(1000, || {
+            let s = snap(&server);
+            s.help && s.done && s.student_message == "Em nộp bài rồi ạ"
+        }));
+        send_agent(&mut client, &mut session, &AgentPacket::StudentEvent { kind: STUDENT_EVENT_CLEAR, text: String::new() });
+        assert!(wait_until(1000, || {
+            let s = snap(&server);
+            !s.hand && !s.help && !s.done && s.student_message.is_empty()
+        }));
+
+        // Routine thumb ack: last_ack updates, classroom log does not.
+        let log_len = server.recent_acks().len();
+        send_agent(&mut client, &mut session, &AgentPacket::ActionAck {
+            request_id: 0,
+            ok: true,
+            summary: "Đã chụp và gửi ảnh màn hình 320x180 JPEG (100 bytes)".into(),
+        });
+        assert!(wait_until(1000, || snap(&server).last_ack.as_ref().map(|a| a.0) == Some(0)));
+        assert_eq!(server.recent_acks().len(), log_len, "thumb ack must not enter the log");
+        // The same summary as a failure does enter the log.
+        send_agent(&mut client, &mut session, &AgentPacket::ActionAck {
+            request_id: 9,
+            ok: false,
+            summary: "Chụp ảnh màn hình thất bại".into(),
+        });
+        assert!(wait_until(1000, || server.recent_acks().len() == log_len + 1));
+
+        // Collect: two files of one request share one session directory.
+        server
+            .send_to_station("MAY01", &TeacherPacket::CollectFiles {
+                request_id: 42,
+                source_dir: "NopBai".into(),
+                max_bytes: 1_000_000,
+            })
+            .unwrap();
+        let _ = recv_teacher(&mut client, &mut session);
+        send_agent(&mut client, &mut session, &AgentPacket::FileCollected {
+            request_id: 42,
+            relative_path: "Nhom1/Bai1.docx".into(),
+            data: b"abc".to_vec(),
+        });
+        send_agent(&mut client, &mut session, &AgentPacket::FileCollected {
+            request_id: 42,
+            relative_path: "../../Bai2.docx".into(),
+            data: b"de".to_vec(),
+        });
+        send_agent(&mut client, &mut session, &AgentPacket::ActionAck {
+            request_id: 42,
+            ok: true,
+            summary: "Đã thu 2 tệp (5 bytes) từ 'NopBai'".into(),
+        });
+        assert!(wait_until(1500, || snap(&server).last_collect_summary.contains("Đã thu 2 tệp")));
+        let s = snap(&server);
+        assert!(s.collected_dir.contains("BaiDaThu"), "{}", s.collected_dir);
+        assert!(s.collected_dir.contains("Phòng Tin 1"), "{}", s.collected_dir);
+        assert!(s.collected_dir.ends_with("_MAY01"), "{}", s.collected_dir);
+        assert!(s.last_collect_summary.contains("5 bytes"), "{}", s.last_collect_summary);
+        assert!(s.last_collect_summary.contains(&s.collected_dir), "{}", s.last_collect_summary);
+        assert!(PathBuf::from(&s.collected_dir).join("Nhom1").join("Bai1.docx").exists());
+        assert!(PathBuf::from(&s.collected_dir).join("Bai2.docx").exists());
+        assert_eq!(server.collected_open_target(), PathBuf::from(&s.collected_dir));
+
+        // Collect with 0 files: clear warning, previous dir kept.
+        server
+            .send_to_station("MAY01", &TeacherPacket::CollectFiles {
+                request_id: 43,
+                source_dir: "NopBai".into(),
+                max_bytes: 1_000_000,
+            })
+            .unwrap();
+        let _ = recv_teacher(&mut client, &mut session);
+        send_agent(&mut client, &mut session, &AgentPacket::ActionAck {
+            request_id: 43,
+            ok: true,
+            summary: "Đã thu 0 tệp (0 bytes) từ 'NopBai'".into(),
+        });
+        assert!(wait_until(1000, || snap(&server).last_collect_summary.contains("0 tệp")));
+        let s2 = snap(&server);
+        assert!(s2.last_collect_summary.contains("⚠"), "{}", s2.last_collect_summary);
+        assert_eq!(s2.collected_dir, s.collected_dir);
+        assert!(server
+            .recent_acks()
+            .iter()
+            .any(|(_, id, ok, text)| *id == 43 && !ok && text.contains("0 tệp")));
+
+        server.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn machine_number_persists_per_room_and_bubble_pushed_on_reconnect() {
+        let dir = temp_data_dir("machinenum");
+        let server = TeacherServer::start_with_room_name(
+            "127.0.0.1", 0, 0, TEST_SECRET.into(), "Phòng Tin 1".into(), dir.clone(),
+        )
+        .unwrap();
+        let port = server.bound_tcp_port();
+
+        // Assign while offline: saved, nothing sent.
+        assert_eq!(server.assign_machine_number("MAY07", "07").unwrap(), 0);
+        assert!(server.assign_machine_number("MAY07", "").is_err());
+        assert!(server.assign_machine_number("MAY07", "07<script>").is_err());
+        assert!(dir.join("machine_numbers.tsv").exists());
+
+        // Connect: bubble auto-pushed with saved number, chat off.
+        let (mut client, mut session) = connect_agent(port, TEST_SECRET, "MAY07", "HS MAY07");
+        assert!(wait_until(1000, || server.connected_stations().len() == 1));
+        let frame = read_frame(&mut client).unwrap();
+        let packet = TeacherPacket::decode(&session.open(&frame).unwrap()).unwrap();
+        assert_eq!(
+            packet,
+            TeacherPacket::SetBubble {
+                request_id: 0,
+                enabled: true,
+                locked: false,
+                machine_number: "07".into(),
+                chat_enabled: false,
+            }
+        );
+        let snap = server.connected_stations()[0].clone();
+        assert_eq!(snap.machine_number, "07");
+        assert!(snap.bubble_enabled && !snap.chat_enabled);
+        // Rule defaults mirror always-on SafeGuard.
+        assert!(!snap.internet_lock && snap.app_lock && snap.sensitive_keywords && snap.coccoc_lock);
+
+        // Edit while online: pushed immediately, snapshot updated.
+        assert_eq!(server.assign_machine_number("MAY07", "07B").unwrap(), 1);
+        let frame = read_frame(&mut client).unwrap();
+        let packet = TeacherPacket::decode(&session.open(&frame).unwrap()).unwrap();
+        assert!(matches!(packet, TeacherPacket::SetBubble { ref machine_number, .. } if machine_number == "07B"));
+        assert_eq!(server.connected_stations()[0].machine_number, "07B");
+
+        // Rules: partial update merges into one full SetRules (tag 118)
+        // per station; stored state follows what was sent.
+        server
+            .send_rules(Some(&["MAY07".to_string()]), 60, Some(true), None, Some(false), None)
+            .unwrap();
+        let frame = read_frame(&mut client).unwrap();
+        let packet = TeacherPacket::decode(&session.open(&frame).unwrap()).unwrap();
+        assert_eq!(
+            packet,
+            TeacherPacket::SetRules {
+                request_id: 60,
+                internet_lock: true,
+                app_lock: true,
+                sensitive_keywords: false,
+                coccoc_lock: true,
+            }
+        );
+        let snap = server.connected_stations()[0].clone();
+        assert!(snap.internet_lock && !snap.sensitive_keywords && snap.app_lock && snap.coccoc_lock);
+        // Toggling the remaining rules works the same way.
+        server
+            .send_rules(Some(&["MAY07".to_string()]), 61, None, Some(false), None, Some(false))
+            .unwrap();
+        let frame = read_frame(&mut client).unwrap();
+        let packet = TeacherPacket::decode(&session.open(&frame).unwrap()).unwrap();
+        assert_eq!(
+            packet,
+            TeacherPacket::SetRules {
+                request_id: 61,
+                internet_lock: true,
+                app_lock: false,
+                sensitive_keywords: false,
+                coccoc_lock: false,
+            }
+        );
+        let snap = server.connected_stations()[0].clone();
+        assert!(snap.internet_lock && !snap.app_lock && !snap.sensitive_keywords && !snap.coccoc_lock);
+
+        // Persistence survives a fresh load from disk, scoped by room.
+        let loaded = load_machine_numbers(&dir);
+        assert_eq!(
+            loaded.get(&("Phòng Tin 1".to_string(), "MAY07".to_string())).map(|v| v.as_str()),
+            Some("07B")
+        );
+        assert!(!loaded.contains_key(&("Phòng Khác".to_string(), "MAY07".to_string())));
 
         server.shutdown();
         let _ = fs::remove_dir_all(&dir);

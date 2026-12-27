@@ -26,6 +26,14 @@
 //! - `POST /api/action/refresh-thumb[?targets=...]` -> `TeacherPacket::RequestThumb`
 //! - `POST /api/action/stream-mode?mode=hd|thumb[&targets=...]` -> `TeacherPacket::SetStreamMode`
 //! - `POST /api/action/checkin[?prompt=...][&targets=...]` -> `TeacherPacket::RequestCheckIn`
+//! - `POST /api/action/checkin-cancel[?targets=...]` -> `TeacherPacket::CancelCheckIn`
+//! - `POST /api/action/remote-input?kind=1..7[&x=&y=&button=&wheel=&key=&modifiers=&text=][&targets=...]` -> `TeacherPacket::RemoteInput` (move kind=1 uses request_id 0)
+//! - `POST /api/action/bubble?enabled=true|false[&locked=][&machine_number=][&chat_enabled=][&targets=...]` -> `TeacherPacket::SetBubble`
+//! - `POST /api/action/message?text=...[&title=...][&targets=...]` -> `TeacherPacket::ShowMessage`
+//! - `POST /api/action/open-collected` -> open newest `BaiDaThu/...` folder in Explorer (server-derived path only)
+//! - `POST /api/action/machine-number?number=07&targets=MAY01` -> assign/persist one station's machine number
+//! - `POST /api/action/hand-clear[?targets=...]` -> clear hand/help/done/message + confirmation ShowMessage
+//! - `POST /api/action/rules[?internet_lock=][&app_lock=][&sensitive_keywords=][&coccoc_lock=][&targets=...]` -> `TeacherPacket::SetRules` tag 118 (partial update merged per station)
 //! - `POST /api/action/wol?macs=AA:BB:CC:DD:EE:FF,...[&broadcast=255.255.255.255]` -> UDP Wake-on-LAN
 //! - `POST /api/action/send-file?filename=<name>[&subdir=BaiTap][&targets=...]` (raw body) -> `TeacherPacket::PushFile`
 //! - `GET /api/rooms` -> room profiles (`id`, `name`, `active` only — never the code or derived key)
@@ -34,11 +42,16 @@
 //! - `POST /api/rooms/<id>/edit` JSON `{name, code?}` -> edit (renaming requires re-entering the code)
 //! - `POST /api/rooms/<id>/delete` JSON `{confirm:true}` -> delete (UI confirms first)
 
-use crate::lan_server::{ConnectedStationSnapshot, TeacherServerHandle};
+use crate::lan_server::{validate_machine_number, ConnectedStationSnapshot, TeacherServerHandle};
 use crate::rooms::{RoomStore, RoomSummary};
 use qlpm_common::crypto::{ct_eq, hex_encode, random_bytes};
 use qlpm_common::protocol::{validate_machine_id, SafetyViolationEvent, MAX_COLLECT_BYTES};
-use qlpm_common::wire::TeacherPacket;
+use qlpm_common::wire::{
+    TeacherPacket, MAX_REMOTE_INPUT_TEXT_CHARS,
+    MAX_SHOW_MESSAGE_TEXT_CHARS, MAX_SHOW_MESSAGE_TITLE_CHARS, REMOTE_INPUT_BUTTON_DOWN,
+    REMOTE_INPUT_BUTTON_UP, REMOTE_INPUT_KEY_DOWN, REMOTE_INPUT_KEY_UP, REMOTE_INPUT_MOVE,
+    REMOTE_INPUT_TEXT, REMOTE_INPUT_WHEEL,
+};
 use qlpm_common::wol;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -698,6 +711,152 @@ fn handle_http_connection(
             };
             respond_action_result(&mut stream, req_id, dispatch_packet(&server, query, &packet));
         }
+        ("POST", "/api/action/checkin-cancel") => {
+            let req_id = next_req_id.fetch_add(1, Ordering::SeqCst);
+            let packet = TeacherPacket::CancelCheckIn { request_id: req_id };
+            // dispatch -> lan_server clears checkin_pending for stations reached.
+            respond_action_result(&mut stream, req_id, dispatch_packet(&server, query, &packet));
+        }
+        ("POST", "/api/action/remote-input") => {
+            let req_id = next_req_id.fetch_add(1, Ordering::SeqCst);
+            match build_remote_input_packet(query, req_id) {
+                Ok(packet) => {
+                    let packet_req_id = packet_request_id(&packet);
+                    respond_action_result(
+                        &mut stream,
+                        packet_req_id,
+                        dispatch_packet(&server, query, &packet),
+                    );
+                }
+                Err(message) => respond_bad_request(&mut stream, &message),
+            }
+        }
+        ("POST", "/api/action/bubble") => {
+            let req_id = next_req_id.fetch_add(1, Ordering::SeqCst);
+            match (parse_bubble_params(query), parse_targets(query)) {
+                (Ok(params), Ok(targets)) => {
+                    let res = server
+                        .send_bubble(
+                            targets.as_option(),
+                            req_id,
+                            params.enabled,
+                            params.locked,
+                            params.machine_number.as_deref(),
+                            params.chat_enabled,
+                        )
+                        .map_err(ActionError::server_error);
+                    respond_action_result(&mut stream, req_id, res);
+                }
+                (Err(message), _) => respond_bad_request(&mut stream, &message),
+                (_, Err(err)) => respond_action_result(&mut stream, req_id, Err(err)),
+            }
+        }
+        ("POST", "/api/action/machine-number") => {
+            let req_id = next_req_id.fetch_add(1, Ordering::SeqCst);
+            let number = query.and_then(|q| query_param(q, "number"));
+            match (number, parse_targets(query)) {
+                (Some(number), Ok(ParsedTargets::List(ids))) if ids.len() == 1 => {
+                    let machine_id = ids[0].clone();
+                    match validate_machine_number(&number)
+                        .and_then(|n| server.assign_machine_number(&machine_id, &n).map(|sent| (n, sent)))
+                    {
+                        Ok((number, sent)) => {
+                            let json = format!(
+                                r#"{{"ok":true,"request_id":{req_id},"sent":{sent},"machine_id":"{}","machine_number":"{}","saved":true}}"#,
+                                json_escape(&machine_id),
+                                json_escape(&number)
+                            );
+                            let _ = write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", json.as_bytes());
+                        }
+                        Err(message) => respond_bad_request(&mut stream, &message),
+                    }
+                }
+                (Some(_), Ok(_)) => respond_bad_request(
+                    &mut stream,
+                    "machine-number requires exactly one machine in targets (not targets=all)",
+                ),
+                (None, _) => respond_bad_request(
+                    &mut stream,
+                    "Missing required query parameter: number",
+                ),
+                (_, Err(err)) => respond_action_result(&mut stream, req_id, Err(err)),
+            }
+        }
+        ("POST", "/api/action/hand-clear") => {
+            let req_id = next_req_id.fetch_add(1, Ordering::SeqCst);
+            match parse_targets(query) {
+                Ok(targets) => {
+                    let res = server
+                        .clear_hand_and_notify(targets.as_option(), req_id)
+                        .map_err(ActionError::server_error);
+                    respond_action_result(&mut stream, req_id, res);
+                }
+                Err(err) => respond_action_result(&mut stream, req_id, Err(err)),
+            }
+        }
+        ("POST", "/api/action/rules") => {
+            let req_id = next_req_id.fetch_add(1, Ordering::SeqCst);
+            match (parse_rules_params(query), parse_targets(query)) {
+                (Ok(params), Ok(targets)) => {
+                    let res = server
+                        .send_rules(
+                            targets.as_option(),
+                            req_id,
+                            params.internet_lock,
+                            params.app_lock,
+                            params.sensitive_keywords,
+                            params.coccoc_lock,
+                        )
+                        .map_err(ActionError::server_error);
+                    respond_action_result(&mut stream, req_id, res);
+                }
+                (Err(message), _) => respond_bad_request(&mut stream, &message),
+                (_, Err(err)) => respond_action_result(&mut stream, req_id, Err(err)),
+            }
+        }
+        ("POST", "/api/action/message") => {
+            let req_id = next_req_id.fetch_add(1, Ordering::SeqCst);
+            match build_message_packet(query, req_id) {
+                Ok(packet) => {
+                    respond_action_result(&mut stream, req_id, dispatch_packet(&server, query, &packet));
+                }
+                Err(message) => respond_bad_request(&mut stream, &message),
+            }
+        }
+        ("POST", "/api/action/open-collected") => {
+            // Path is derived only from server state/disk (newest
+            // BaiDaThu session, else the BaiDaThu root). Any client-sent
+            // path parameter is deliberately ignored.
+            let target = server.collected_open_target();
+            match open_folder_in_explorer(&target) {
+                Ok(opened) => {
+                    let json = format!(
+                        r#"{{"ok":true,"path":"{}","opened":{}}}"#,
+                        json_escape(&target.to_string_lossy()),
+                        opened
+                    );
+                    let _ = write_http_response(
+                        &mut stream,
+                        "200 OK",
+                        "application/json; charset=utf-8",
+                        json.as_bytes(),
+                    );
+                }
+                Err(message) => {
+                    let json = format!(
+                        r#"{{"ok":false,"path":"{}","error":"{}"}}"#,
+                        json_escape(&target.to_string_lossy()),
+                        json_escape(&message)
+                    );
+                    let _ = write_http_response(
+                        &mut stream,
+                        "500 Internal Server Error",
+                        "application/json; charset=utf-8",
+                        json.as_bytes(),
+                    );
+                }
+            }
+        }
         ("POST", "/api/action/wol") => {
             let macs_raw = query
                 .and_then(|q| query_param(q, "macs"))
@@ -796,11 +955,23 @@ impl ActionError {
     }
 }
 
-fn dispatch_packet(
-    server: &TeacherServerHandle,
-    query: Option<&str>,
-    packet: &TeacherPacket,
-) -> Result<usize, ActionError> {
+/// Explicit action targets: `targets=all` or a list of machine ids.
+enum ParsedTargets {
+    All,
+    List(Vec<String>),
+}
+
+impl ParsedTargets {
+    /// `None` for all-stations helpers in lan_server.
+    fn as_option(&self) -> Option<&[String]> {
+        match self {
+            ParsedTargets::All => None,
+            ParsedTargets::List(ids) => Some(ids),
+        }
+    }
+}
+
+fn parse_targets(query: Option<&str>) -> Result<ParsedTargets, ActionError> {
     // Targets are mandatory and explicit: only `targets=all` means the whole
     // room. Missing/empty targets are a client error, never "everyone".
     let raw_targets = query.and_then(|q| query_param(q, "targets").or_else(|| query_param(q, "target")));
@@ -821,7 +992,7 @@ fn dispatch_packet(
         ));
     }
     if targets.len() == 1 && targets[0].eq_ignore_ascii_case("all") {
-        return server.send_to_all(packet).map_err(ActionError::server_error);
+        return Ok(ParsedTargets::All);
     }
     if targets.iter().any(|t| t.eq_ignore_ascii_case("all")) {
         return Err(ActionError::bad_request(
@@ -833,19 +1004,31 @@ fn dispatch_packet(
             "Invalid machine_id in targets: {invalid}"
         )));
     }
+    Ok(ParsedTargets::List(targets))
+}
 
-    let mut sent = 0usize;
-    let mut errors = Vec::new();
-    for id in targets {
-        match server.send_to_station(&id, packet) {
-            Ok(()) => sent += 1,
-            Err(err) => errors.push(format!("{id}: {err}")),
+fn dispatch_packet(
+    server: &TeacherServerHandle,
+    query: Option<&str>,
+    packet: &TeacherPacket,
+) -> Result<usize, ActionError> {
+    match parse_targets(query)? {
+        ParsedTargets::All => server.send_to_all(packet).map_err(ActionError::server_error),
+        ParsedTargets::List(targets) => {
+            let mut sent = 0usize;
+            let mut errors = Vec::new();
+            for id in targets {
+                match server.send_to_station(&id, packet) {
+                    Ok(()) => sent += 1,
+                    Err(err) => errors.push(format!("{id}: {err}")),
+                }
+            }
+            if sent == 0 && !errors.is_empty() {
+                Err(ActionError::server_error(errors.join("; ")))
+            } else {
+                Ok(sent)
+            }
         }
-    }
-    if sent == 0 && !errors.is_empty() {
-        Err(ActionError::server_error(errors.join("; ")))
-    } else {
-        Ok(sent)
     }
 }
 
@@ -876,6 +1059,232 @@ fn respond_action_result(
                 body.as_bytes(),
             );
         }
+    }
+}
+
+fn respond_bad_request(stream: &mut TcpStream, message: &str) {
+    let body = format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(message));
+    let _ = write_http_response(
+        stream,
+        "400 Bad Request",
+        "application/json; charset=utf-8",
+        body.as_bytes(),
+    );
+}
+
+fn packet_request_id(packet: &TeacherPacket) -> u64 {
+    match packet {
+        TeacherPacket::RemoteInput { request_id, .. }
+        | TeacherPacket::SetBubble { request_id, .. }
+        | TeacherPacket::ShowMessage { request_id, .. }
+        | TeacherPacket::CancelCheckIn { request_id } => *request_id,
+        _ => 0,
+    }
+}
+
+fn parse_bool_param(query: Option<&str>, key: &str) -> Result<Option<bool>, String> {
+    match query
+        .and_then(|q| query_param(q, key))
+        .map(|v| v.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        None => Ok(None),
+        Some("1" | "true" | "yes" | "on") => Ok(Some(true)),
+        Some("0" | "false" | "no" | "off") => Ok(Some(false)),
+        Some(_) => Err(format!("Invalid query parameter: {key}=true|false")),
+    }
+}
+
+fn parse_u16_param(query: Option<&str>, key: &str) -> Result<Option<u16>, String> {
+    match query.and_then(|q| query_param(q, key)) {
+        None => Ok(None),
+        Some(raw) => raw
+            .trim()
+            .parse::<u16>()
+            .map(Some)
+            .map_err(|_| format!("Invalid query parameter: {key} must be an integer 0..=65535")),
+    }
+}
+
+fn check_text_len(field: &str, text: &str, max_chars: usize) -> Result<(), String> {
+    if text.chars().count() > max_chars {
+        return Err(format!(
+            "Query parameter {field} exceeds {max_chars} characters"
+        ));
+    }
+    Ok(())
+}
+
+/// Build a validated RemoteInput packet from query parameters.
+/// kind: 1=move (request_id forced to 0), 2/3=button down/up, 4=wheel,
+/// 5/6=key down/up, 7=text. x/y are permille 0..=1000, button 0..=2,
+/// modifiers is a 4-bit mask (Shift/Ctrl/Alt/Win).
+fn build_remote_input_packet(query: Option<&str>, request_id: u64) -> Result<TeacherPacket, String> {
+    let kind = parse_u16_param(query, "kind")?
+        .ok_or_else(|| "Missing required query parameter: kind (1..7)".to_string())?;
+    if !(REMOTE_INPUT_MOVE as u16..=REMOTE_INPUT_TEXT as u16).contains(&kind) {
+        return Err("Invalid query parameter: kind must be 1..7".to_string());
+    }
+    let kind = kind as u8;
+
+    let x = parse_u16_param(query, "x")?;
+    let y = parse_u16_param(query, "y")?;
+    let needs_xy = matches!(
+        kind,
+        REMOTE_INPUT_MOVE | REMOTE_INPUT_BUTTON_DOWN | REMOTE_INPUT_BUTTON_UP | REMOTE_INPUT_WHEEL
+    );
+    if needs_xy && (x.is_none() || y.is_none()) {
+        return Err("Missing required query parameters: x and y (permille 0..=1000)".to_string());
+    }
+    let x = x.unwrap_or(0);
+    let y = y.unwrap_or(0);
+    if x > 1000 || y > 1000 {
+        return Err("Invalid query parameters: x and y must be permille 0..=1000".to_string());
+    }
+
+    let button = parse_u16_param(query, "button")?.unwrap_or(0);
+    if button > 2 {
+        return Err("Invalid query parameter: button must be 0 (left), 1 (right) or 2 (middle)".to_string());
+    }
+
+    let wheel = match query.and_then(|q| query_param(q, "wheel")) {
+        None => 0i16,
+        Some(raw) => raw
+            .trim()
+            .parse::<i16>()
+            .map_err(|_| "Invalid query parameter: wheel must be an integer -32768..=32767".to_string())?,
+    };
+    if kind == REMOTE_INPUT_WHEEL && wheel == 0 {
+        return Err("Missing or invalid query parameter: wheel must be non-zero for kind=4".to_string());
+    }
+
+    let key_code = parse_u16_param(query, "key")?
+        .or(parse_u16_param(query, "key_code")?)
+        .unwrap_or(0);
+    if matches!(kind, REMOTE_INPUT_KEY_DOWN | REMOTE_INPUT_KEY_UP) && !(1..=255).contains(&key_code) {
+        return Err("Missing or invalid query parameter: key (Windows virtual-key code 1..=255)".to_string());
+    }
+
+    let modifiers = parse_u16_param(query, "modifiers")?.unwrap_or(0);
+    if modifiers > 0x0F {
+        return Err("Invalid query parameter: modifiers must be a 4-bit mask 0..=15".to_string());
+    }
+
+    let text = query
+        .and_then(|q| query_param(q, "text"))
+        .unwrap_or_default();
+    check_text_len("text", &text, MAX_REMOTE_INPUT_TEXT_CHARS)?;
+    if kind == REMOTE_INPUT_TEXT && text.is_empty() {
+        return Err("Missing required query parameter: text for kind=7".to_string());
+    }
+
+    Ok(TeacherPacket::RemoteInput {
+        // Move is fire-and-forget at pointer rate: request_id 0, no ack.
+        request_id: if kind == REMOTE_INPUT_MOVE { 0 } else { request_id },
+        kind,
+        x,
+        y,
+        button: button as u8,
+        wheel,
+        key_code,
+        modifiers: modifiers as u8,
+        text,
+    })
+}
+
+/// Validated bubble parameters. `machine_number` is an override; when
+/// absent each station keeps its persisted number (see lan_server
+/// `send_bubble`). Chat defaults to off.
+struct BubbleParams {
+    enabled: bool,
+    locked: bool,
+    machine_number: Option<String>,
+    chat_enabled: bool,
+}
+
+fn parse_bubble_params(query: Option<&str>) -> Result<BubbleParams, String> {
+    let enabled = parse_bool_param(query, "enabled")?
+        .ok_or_else(|| "Missing required query parameter: enabled=true|false".to_string())?;
+    let locked = parse_bool_param(query, "locked")?.unwrap_or(false);
+    let chat_enabled = parse_bool_param(query, "chat_enabled")?.unwrap_or(false);
+    let machine_number = match query.and_then(|q| query_param(q, "machine_number")) {
+        Some(raw) if !raw.trim().is_empty() => Some(validate_machine_number(&raw)?),
+        _ => None,
+    };
+    Ok(BubbleParams {
+        enabled,
+        locked,
+        machine_number,
+        chat_enabled,
+    })
+}
+
+/// Partial per-rule SafeGuard update; at least one rule must be present.
+/// Unspecified rules keep each station's current state when merged in
+/// lan_server `send_rules`.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct RulesParams {
+    internet_lock: Option<bool>,
+    app_lock: Option<bool>,
+    sensitive_keywords: Option<bool>,
+    coccoc_lock: Option<bool>,
+}
+
+fn parse_rules_params(query: Option<&str>) -> Result<RulesParams, String> {
+    let params = RulesParams {
+        internet_lock: parse_bool_param(query, "internet_lock")?,
+        app_lock: parse_bool_param(query, "app_lock")?,
+        sensitive_keywords: parse_bool_param(query, "sensitive_keywords")?,
+        coccoc_lock: parse_bool_param(query, "coccoc_lock")?,
+    };
+    if params == RulesParams::default() {
+        return Err(
+            "Missing query parameters: set at least one of internet_lock, app_lock, sensitive_keywords, coccoc_lock (true|false)"
+                .to_string(),
+        );
+    }
+    Ok(params)
+}
+
+/// Build a validated ShowMessage packet (`text` is required, title has a
+/// teacher-friendly default).
+fn build_message_packet(query: Option<&str>, request_id: u64) -> Result<TeacherPacket, String> {
+    let text = query
+        .and_then(|q| query_param(q, "text"))
+        .unwrap_or_default();
+    if text.trim().is_empty() {
+        return Err("Missing required query parameter: text".to_string());
+    }
+    check_text_len("text", &text, MAX_SHOW_MESSAGE_TEXT_CHARS)?;
+    let title = query
+        .and_then(|q| query_param(q, "title"))
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "Thông báo từ giáo viên".to_string());
+    check_text_len("title", &title, MAX_SHOW_MESSAGE_TITLE_CHARS)?;
+    Ok(TeacherPacket::ShowMessage {
+        request_id,
+        title,
+        text,
+    })
+}
+
+/// Open a server-derived folder in Windows Explorer. Returns whether a
+/// folder window was actually launched (false on non-Windows dev/test
+/// builds, where the path is still reported to the UI). Explorer exits
+/// with code 1 even on success, so only spawn errors are failures.
+fn open_folder_in_explorer(path: &std::path::Path) -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        std::process::Command::new("explorer")
+            .arg(path)
+            .spawn()
+            .map(|_| true)
+            .map_err(|e| format!("Không mở được Explorer cho '{}': {e}", path.display()))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Ok(false)
     }
 }
 
@@ -1441,7 +1850,7 @@ pub fn serialize_stations_json(stations: &[ConnectedStationSnapshot]) -> String 
             None => "null".to_string(),
         };
         out.push_str(&format!(
-            r#"{{"machine_id":"{}","hostname":"{}","student_name":"{}","mac_address":"{}","peer_addr":"{}","active_app":"{}","window_title":"{}","cpu_pct":{},"ram_pct":{},"locked":{},"running_apps":{},"has_thumb":{},"thumb_size":{},"thumb_format":"{}","thumb_seq":{},"violations_count":{},"collected_files":{},"last_ack":{}}}"#,
+            r#"{{"machine_id":"{}","hostname":"{}","student_name":"{}","mac_address":"{}","peer_addr":"{}","active_app":"{}","window_title":"{}","cpu_pct":{},"ram_pct":{},"locked":{},"running_apps":{},"has_thumb":{},"thumb_size":{},"thumb_format":"{}","thumb_seq":{},"violations_count":{},"collected_files":{},"last_ack":{},"hand":{},"help":{},"done":{},"student_message":"{}","student_event_at":"{}","checkin_pending":{},"collected_dir":"{}","last_collect_summary":"{}","machine_number":"{}","bubble_enabled":{},"bubble_locked":{},"chat_enabled":{},"internet_lock":{},"app_lock":{},"sensitive_keywords":{},"coccoc_lock":{}}}"#,
             json_escape(&st.machine_id),
             json_escape(&st.hostname),
             json_escape(&st.student_name),
@@ -1460,6 +1869,22 @@ pub fn serialize_stations_json(stations: &[ConnectedStationSnapshot]) -> String 
             st.violations_count,
             serialize_string_array(&st.collected_files),
             last_ack_json,
+            st.hand,
+            st.help,
+            st.done,
+            json_escape(&st.student_message),
+            json_escape(&st.student_event_at),
+            st.checkin_pending,
+            json_escape(&st.collected_dir),
+            json_escape(&st.last_collect_summary),
+            json_escape(&st.machine_number),
+            st.bubble_enabled,
+            st.bubble_locked,
+            st.chat_enabled,
+            st.internet_lock,
+            st.app_lock,
+            st.sensitive_keywords,
+            st.coccoc_lock,
         ));
     }
     out.push(']');
@@ -1708,8 +2133,14 @@ mod tests {
         let all_targets =
             authed_request(http_port, &token, "POST", "/api/action/lock?targets=all", b"");
         assert!(all_targets.starts_with("HTTP/1.1 200 OK"), "{all_targets}");
-        let frame = read_frame(&mut agent).unwrap();
-        let pkt = TeacherPacket::decode(&session.open(&frame).unwrap()).unwrap();
+        // Skip the automatic SetBubble pushed on connect.
+        let pkt = loop {
+            let frame = read_frame(&mut agent).unwrap();
+            let pkt = TeacherPacket::decode(&session.open(&frame).unwrap()).unwrap();
+            if !matches!(pkt, TeacherPacket::SetBubble { .. }) {
+                break pkt;
+            }
+        };
         assert!(matches!(pkt, TeacherPacket::SetScreenLock { locked: true, .. }));
 
         // Power without mode -> 400 (no default shutdown).
@@ -1915,6 +2346,277 @@ mod tests {
         );
         assert!(deleted.starts_with("HTTP/1.1 200 OK"), "{deleted}");
         assert_eq!(server.room_name(), "Phòng Tin học 1");
+
+        http_shutdown.store(true, Ordering::SeqCst);
+        server.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn new_action_packet_validation() {
+        // RemoteInput: move forces request_id 0, others keep it.
+        let mv = build_remote_input_packet(Some("kind=1&x=500&y=250&targets=MAY01"), 77).unwrap();
+        assert_eq!(
+            mv,
+            TeacherPacket::RemoteInput {
+                request_id: 0, kind: 1, x: 500, y: 250, button: 0,
+                wheel: 0, key_code: 0, modifiers: 0, text: String::new(),
+            }
+        );
+        let key = build_remote_input_packet(Some("kind=5&key=65&modifiers=3"), 78).unwrap();
+        assert!(matches!(key, TeacherPacket::RemoteInput { request_id: 78, key_code: 65, modifiers: 3, .. }));
+        let txt = build_remote_input_packet(Some("kind=7&text=Hello%20class"), 79).unwrap();
+        assert!(matches!(txt, TeacherPacket::RemoteInput { kind: 7, ref text, .. } if text == "Hello class"));
+        // Invalid inputs are rejected, never clamped silently.
+        for bad in [
+            "x=1&y=2",                    // missing kind
+            "kind=0&x=1&y=2",
+            "kind=8&x=1&y=2",
+            "kind=1&x=1001&y=2",          // permille out of range
+            "kind=1&y=2",                 // missing x for move
+            "kind=2&x=1&y=2&button=3",
+            "kind=4&x=1&y=2&wheel=0",
+            "kind=4&x=1&y=2&wheel=abc",
+            "kind=5",                     // missing key
+            "kind=5&key=0",
+            "kind=5&key=65&modifiers=16",
+            "kind=7",                     // missing text
+            "kind=abc&x=1&y=2",
+        ] {
+            assert!(build_remote_input_packet(Some(bad), 1).is_err(), "must reject: {bad}");
+        }
+        let long_text = format!("kind=7&text={}", "a".repeat(MAX_REMOTE_INPUT_TEXT_CHARS + 1));
+        assert!(build_remote_input_packet(Some(&long_text), 1).is_err());
+
+        // Bubble: enabled required, machine number validated, chat off by default.
+        assert!(parse_bubble_params(Some("locked=true")).is_err());
+        assert!(parse_bubble_params(Some("enabled=maybe")).is_err());
+        assert!(parse_bubble_params(Some("enabled=true&chat_enabled=maybe")).is_err());
+        assert!(parse_bubble_params(Some("enabled=true&machine_number=07%3Cscript%3E")).is_err());
+        let bubble = parse_bubble_params(Some("enabled=true&locked=true&machine_number=07&chat_enabled=true")).unwrap();
+        assert!(bubble.enabled && bubble.locked && bubble.chat_enabled);
+        assert_eq!(bubble.machine_number.as_deref(), Some("07"));
+        let bubble = parse_bubble_params(Some("enabled=false")).unwrap();
+        assert!(!bubble.enabled && !bubble.locked && !bubble.chat_enabled && bubble.machine_number.is_none());
+        let long_number = format!("enabled=true&machine_number={}", "7".repeat(21));
+        assert!(parse_bubble_params(Some(&long_number)).is_err());
+
+        // Rules: at least one rule, each boolean.
+        assert!(parse_rules_params(Some("targets=all")).is_err());
+        assert!(parse_rules_params(Some("app_lock=maybe")).is_err());
+        let rules = parse_rules_params(Some("internet_lock=true&sensitive_keywords=false")).unwrap();
+        assert_eq!(rules.internet_lock, Some(true));
+        assert_eq!(rules.sensitive_keywords, Some(false));
+        assert_eq!(rules.app_lock, None);
+
+        // Message: text required, title defaults.
+        assert!(build_message_packet(Some("title=Hi"), 1).is_err());
+        assert!(build_message_packet(Some("text=%20%20"), 1).is_err());
+        let msg = build_message_packet(Some("text=Chao%20ca%20lop"), 6).unwrap();
+        assert!(matches!(msg, TeacherPacket::ShowMessage { ref title, ref text, .. }
+            if title == "Thông báo từ giáo viên" && text == "Chao ca lop"));
+        let long_title = format!("text=x&title={}", "a".repeat(MAX_SHOW_MESSAGE_TITLE_CHARS + 1));
+        assert!(build_message_packet(Some(&long_title), 1).is_err());
+    }
+
+    #[test]
+    fn classroom_action_apis_dispatch_and_validate() {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("qlpm_http_classroom_{nanos}"));
+        fs::create_dir_all(&dir).unwrap();
+        let html_path = dir.join("index.html");
+        fs::write(&html_path, "<html><head></head><body><script>const T=\"__QLPM_TOKEN__\";</script></body></html>").unwrap();
+        let server = TeacherServer::start("127.0.0.1", 0, 0, TEST_SECRET.into(), dir.clone()).unwrap();
+        let tcp_port = server.bound_tcp_port();
+
+        let mut agent = TcpStream::connect(("127.0.0.1", tcp_port)).unwrap();
+        agent.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let server_nonce = match TeacherPacket::read_from(&mut agent).unwrap() {
+            TeacherPacket::Challenge { server_nonce } => server_nonce,
+            other => panic!("Expected Challenge, got {other:?}"),
+        };
+        let agent_nonce = hex_encode(&random_bytes(16));
+        AgentPacket::Hello {
+            machine_id: "MAY01".into(),
+            hostname: "LAB-01".into(),
+            student_name: "HS MAY01".into(),
+            mac_address: "AA:BB:CC:DD:EE:11".into(),
+            agent_nonce: agent_nonce.clone(),
+            proof: agent_proof(TEST_SECRET, &agent_nonce, &server_nonce, "MAY01"),
+        }
+        .write_to(&mut agent)
+        .unwrap();
+        agent.flush().unwrap();
+        assert!(matches!(TeacherPacket::read_from(&mut agent).unwrap(), TeacherPacket::Welcome { accepted: true, .. }));
+        let mut session = SecureSession::new(TEST_SECRET, &agent_nonce, &server_nonce, false);
+        let recv_teacher = |agent: &mut TcpStream, session: &mut SecureSession| loop {
+            // Skip the automatic SetBubble pushed on (re)connect.
+            let frame = read_frame(agent).unwrap();
+            let packet = TeacherPacket::decode(&session.open(&frame).unwrap()).unwrap();
+            if !matches!(packet, TeacherPacket::SetBubble { .. }) {
+                break packet;
+            }
+        };
+        let recv_any = |agent: &mut TcpStream, session: &mut SecureSession| {
+            let frame = read_frame(agent).unwrap();
+            TeacherPacket::decode(&session.open(&frame).unwrap()).unwrap()
+        };
+        for _ in 0..100 {
+            if server.connected_stations().len() == 1 { break; }
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        let (http_port, http_shutdown) =
+            start_http_bridge("127.0.0.1:0", server.clone(), html_path, None, None).unwrap();
+        let index_resp = String::from_utf8_lossy(&http_request(
+            http_port,
+            format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{http_port}\r\nConnection: close\r\n\r\n").as_bytes(),
+        ))
+        .into_owned();
+        let token = index_resp
+            .split("const T=\"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .expect("token embedded")
+            .to_string();
+
+        // Stations JSON carries the new classroom fields with defaults.
+        let stations = authed_request(http_port, &token, "GET", "/api/stations", b"");
+        for field in [
+            "\"hand\":false", "\"help\":false", "\"done\":false",
+            "\"student_message\":\"\"", "\"student_event_at\":\"\"",
+            "\"checkin_pending\":false", "\"collected_dir\":\"\"",
+            "\"last_collect_summary\":\"\"",
+        ] {
+            assert!(stations.contains(field), "stations missing {field}: {stations}");
+        }
+
+        // Check-in then cancel toggles checkin_pending.
+        let resp = authed_request(http_port, &token, "POST", "/api/action/checkin?targets=MAY01", b"");
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+        assert!(matches!(recv_teacher(&mut agent, &mut session), TeacherPacket::RequestCheckIn { .. }));
+        let stations = authed_request(http_port, &token, "GET", "/api/stations", b"");
+        assert!(stations.contains("\"checkin_pending\":true"), "{stations}");
+        let resp = authed_request(http_port, &token, "POST", "/api/action/checkin-cancel?targets=MAY01", b"");
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+        assert!(matches!(recv_teacher(&mut agent, &mut session), TeacherPacket::CancelCheckIn { .. }));
+        let stations = authed_request(http_port, &token, "GET", "/api/stations", b"");
+        assert!(stations.contains("\"checkin_pending\":false"), "{stations}");
+        // Targets stay mandatory for the new actions too.
+        let resp = authed_request(http_port, &token, "POST", "/api/action/checkin-cancel", b"");
+        assert!(resp.starts_with("HTTP/1.1 400"), "{resp}");
+
+        // Remote input move: request_id 0 in response and packet.
+        let resp = authed_request(
+            http_port, &token, "POST",
+            "/api/action/remote-input?kind=1&x=500&y=500&targets=MAY01", b"",
+        );
+        assert!(resp.contains("\"request_id\":0"), "{resp}");
+        assert!(matches!(
+            recv_teacher(&mut agent, &mut session),
+            TeacherPacket::RemoteInput { request_id: 0, kind: 1, x: 500, y: 500, .. }
+        ));
+        let resp = authed_request(
+            http_port, &token, "POST",
+            "/api/action/remote-input?kind=9&x=1&y=2&targets=MAY01", b"",
+        );
+        assert!(resp.starts_with("HTTP/1.1 400"), "{resp}");
+
+        // Machine number: exactly one target, persisted, pushed to station.
+        let resp = authed_request(
+            http_port, &token, "POST",
+            "/api/action/machine-number?number=07&targets=all", b"",
+        );
+        assert!(resp.starts_with("HTTP/1.1 400"), "{resp}");
+        let resp = authed_request(
+            http_port, &token, "POST",
+            "/api/action/machine-number?number=07&targets=MAY01", b"",
+        );
+        assert!(resp.contains("\"machine_number\":\"07\""), "{resp}");
+        assert!(resp.contains("\"saved\":true"), "{resp}");
+        // Bubble + message dispatch. Bubble keeps the assigned number when
+        // machine_number is not given, and can open chat.
+        let resp = authed_request(
+            http_port, &token, "POST",
+            "/api/action/bubble?enabled=true&locked=true&chat_enabled=true&targets=MAY01", b"",
+        );
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+        let stations = authed_request(http_port, &token, "GET", "/api/stations", b"");
+        for field in [
+            "\"machine_number\":\"07\"", "\"bubble_enabled\":true",
+            "\"bubble_locked\":true", "\"chat_enabled\":true",
+            "\"internet_lock\":false", "\"app_lock\":true",
+            "\"sensitive_keywords\":true", "\"coccoc_lock\":true",
+        ] {
+            assert!(stations.contains(field), "stations missing {field}: {stations}");
+        }
+        // Hand-clear sends a confirmation ShowMessage.
+        let resp = authed_request(
+            http_port, &token, "POST", "/api/action/hand-clear?targets=MAY01", b"",
+        );
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+        // Partial rules update: every rule toggles via SetRules tag 118,
+        // unspecified rules keep the station's current state.
+        let resp = authed_request(
+            http_port, &token, "POST",
+            "/api/action/rules?internet_lock=true&app_lock=false&sensitive_keywords=false&coccoc_lock=false&targets=MAY01", b"",
+        );
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+        let stations = authed_request(http_port, &token, "GET", "/api/stations", b"");
+        assert!(stations.contains("\"internet_lock\":true"), "{stations}");
+        assert!(stations.contains("\"app_lock\":false"), "{stations}");
+        assert!(stations.contains("\"sensitive_keywords\":false"), "{stations}");
+        assert!(stations.contains("\"coccoc_lock\":false"), "{stations}");
+        // Partial re-enable keeps the other rules as they were.
+        let resp = authed_request(
+            http_port, &token, "POST",
+            "/api/action/rules?app_lock=true&targets=MAY01", b"",
+        );
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+        let stations = authed_request(http_port, &token, "GET", "/api/stations", b"");
+        assert!(stations.contains("\"app_lock\":true"), "{stations}");
+        assert!(stations.contains("\"internet_lock\":true"), "{stations}");
+        assert!(stations.contains("\"coccoc_lock\":false"), "{stations}");
+        let resp = authed_request(
+            http_port, &token, "POST", "/api/action/rules?targets=MAY01", b"",
+        );
+        assert!(resp.starts_with("HTTP/1.1 400"), "{resp}");
+        // Drain queued packets: number push, bubble, hand-clear
+        // confirmation, rules x2 (auto-bubble was skipped earlier).
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            seen.push(format!("{:?}", recv_any(&mut agent, &mut session)));
+        }
+        let seen = seen.join(" | ");
+        assert!(seen.contains("machine_number: \"07\""), "{seen}");
+        assert!(seen.contains("chat_enabled: true"), "{seen}");
+        assert!(seen.contains("ShowMessage"), "{seen}");
+        assert!(seen.contains("SetRules"), "{seen}");
+        let resp = authed_request(
+            http_port, &token, "POST",
+            "/api/action/message?title=Thong%20bao&text=Chao%20ca%20lop&targets=all", b"",
+        );
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+        assert!(matches!(
+            recv_teacher(&mut agent, &mut session),
+            TeacherPacket::ShowMessage { ref text, .. } if text == "Chao ca lop"
+        ));
+        let resp = authed_request(http_port, &token, "POST", "/api/action/message?targets=MAY01", b"");
+        assert!(resp.starts_with("HTTP/1.1 400"), "{resp}");
+
+        // Open-collected: server-derived BaiDaThu root, client path ignored.
+        let resp = authed_request(
+            http_port, &token, "POST",
+            "/api/action/open-collected?path=/etc/passwd", b"",
+        );
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+        assert!(resp.contains("BaiDaThu"), "{resp}");
+        assert!(!resp.contains("/etc/passwd"), "{resp}");
+        assert!(dir.join("BaiDaThu").is_dir());
+
+        // New routes still require the token.
+        let resp = authed_request(http_port, "deadbeef", "POST", "/api/action/open-collected", b"");
+        assert!(resp.starts_with("HTTP/1.1 401"), "{resp}");
 
         http_shutdown.store(true, Ordering::SeqCst);
         server.shutdown();

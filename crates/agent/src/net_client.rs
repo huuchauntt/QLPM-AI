@@ -21,11 +21,16 @@
 //!   so a hung write cannot block heartbeat/commands (C12).
 
 use crate::actions;
+use crate::classroom_ui;
+use crate::remote_input;
 use crate::capture::{capture_screen_jpeg, capture_state_jpeg};
 use crate::coccoc_lock::{
-    apply_lock_plan, build_coccoc_lock_plan, derive_lan_subnet_from_ip, rollback_firewall_lock,
+    apply_lock_plan, build_browser_lock_plan, build_browser_lock_rollback_plan,
+    derive_lan_subnet_from_ip, rollback_firewall_lock, BrowserLockScope,
 };
-use crate::safeguard::{ForgivenRules, GuardAction, SafeGuardEngine, ViolationCooldowns};
+use crate::safeguard::{
+    ForgivenRules, GuardAction, SafeGuardEngine, SafeGuardRuleToggles, ViolationCooldowns,
+};
 use crate::screen_lock::{shared_controller, ScreenLockController};
 use crate::win_os::{self, StudentPaths};
 use qlpm_common::crypto::{ct_eq, hex_encode, random_bytes};
@@ -122,12 +127,386 @@ impl Default for StreamConfig {
     }
 }
 
+/// Bốn quy tắc lớp học giáo viên mong muốn trong phiên này. Mặc định khớp
+/// teacher-core (`internet_lock=false`, ba quy tắc còn lại `true`).
+///
+/// Đây là trạng thái *mong muốn*: riêng khóa trình duyệt còn có trạng thái
+/// *đã áp dụng thật* ở vòng lệnh, vì firewall/policy có thể lỗi. Khi lỗi,
+/// trạng thái mong muốn vẫn được giữ để lần gửi `SetRules` sau thử lại,
+/// nhưng ACK phải nói rõ phần chưa áp dụng được.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ClassroomRules {
+    internet_lock: bool,
+    app_lock: bool,
+    sensitive_keywords: bool,
+    coccoc_lock: bool,
+}
+
+impl Default for ClassroomRules {
+    fn default() -> Self {
+        Self {
+            internet_lock: false,
+            app_lock: true,
+            sensitive_keywords: true,
+            coccoc_lock: true,
+        }
+    }
+}
+
+impl ClassroomRules {
+    fn safeguard_toggles(self) -> SafeGuardRuleToggles {
+        SafeGuardRuleToggles {
+            app_lock: self.app_lock,
+            sensitive_keywords: self.sensitive_keywords,
+        }
+    }
+}
+
+/// Trạng thái khóa trình duyệt đã áp dụng thật trong phiên. `None` ở vòng
+/// lệnh nghĩa là chưa biết (đầu phiên mới: firewall/policy của phiên trước
+/// có thể còn tồn tại), nên gói `SetRules`/`SetHardInternetLock` đầu tiên
+/// phải reconcile thật thay vì giả định đang tắt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct AppliedBrowserLock {
+    internet_lock: bool,
+    coccoc_lock: bool,
+}
+
+impl AppliedBrowserLock {
+    fn effective_scope(self) -> Option<BrowserLockScope> {
+        effective_browser_scope(self.internet_lock, self.coccoc_lock)
+    }
+}
+
+fn effective_browser_scope(
+    internet_lock: bool,
+    coccoc_lock: bool,
+) -> Option<BrowserLockScope> {
+    if internet_lock {
+        // Internet scope is a superset of Cốc Cốc scope.
+        Some(BrowserLockScope::Internet)
+    } else if coccoc_lock {
+        Some(BrowserLockScope::CocCoc)
+    } else {
+        None
+    }
+}
+
+type BrowserLockReconcileResult =
+    Result<(Option<AppliedBrowserLock>, String), (Option<AppliedBrowserLock>, String)>;
+
+/// Reconcile desired Internet/Cốc Cốc flags with the applied effective scope.
+///
+/// The operation closures are injected so transition/failure recovery can be
+/// unit-tested without touching Windows firewall/registry:
+/// - same effective scope: no OS operation (e.g. adding `coccoc_lock` while
+///   Internet lock already covers Cốc Cốc, or removing it while Internet
+///   lock remains on);
+/// - Cốc Cốc -> Internet: apply the superset plan;
+/// - Internet -> Cốc Cốc: full rollback, then apply Cốc Cốc-only;
+/// - any scope -> off: full rollback;
+/// - unknown initial state: always apply/rollback once, so a lock left by a
+///   previous session cannot survive an "all off" packet unnoticed.
+/// On apply failure after a known scope was active, the previous scope is
+/// re-applied; if that also fails the applied state becomes unknown (`None`)
+/// rather than claiming a state we cannot prove.
+fn reconcile_browser_lock_with_ops(
+    current: Option<AppliedBrowserLock>,
+    desired_internet_lock: bool,
+    desired_coccoc_lock: bool,
+    mut apply_scope: impl FnMut(BrowserLockScope) -> Result<String, String>,
+    mut rollback: impl FnMut() -> Result<String, String>,
+) -> BrowserLockReconcileResult {
+    let desired = AppliedBrowserLock {
+        internet_lock: desired_internet_lock,
+        coccoc_lock: desired_coccoc_lock,
+    };
+    let target_scope = desired.effective_scope();
+
+    let Some(current_applied) = current else {
+        return match target_scope {
+            None => match rollback() {
+                Ok(msg) => Ok((
+                    Some(AppliedBrowserLock::default()),
+                    format!(
+                        "Đầu phiên chưa rõ trạng thái khóa trình duyệt cũ nên đã rollback để chắc chắn tắt cả Internet/Cốc Cốc: {msg}"
+                    ),
+                )),
+                Err(err) => Err((None, err)),
+            },
+            Some(scope) => match apply_scope(scope) {
+                Ok(msg) => Ok((Some(desired), msg)),
+                Err(err) => match rollback() {
+                    Ok(rb) => Err((
+                        Some(AppliedBrowserLock::default()),
+                        format!("{err}; đã rollback dọn trạng thái dở dang: {rb}"),
+                    )),
+                    Err(rb_err) => Err((
+                        None,
+                        format!("{err}; rollback dọn trạng thái cũng lỗi: {rb_err}"),
+                    )),
+                },
+            },
+        };
+    };
+
+    let current_scope = current_applied.effective_scope();
+    if current_scope == target_scope {
+        return Ok((
+            Some(desired),
+            match target_scope {
+                None => {
+                    "Khóa Internet và khóa Cốc Cốc đều đang tắt; không cần rollback lại."
+                        .to_string()
+                }
+                Some(scope) => format!(
+                    "Giữ nguyên {} đang áp dụng; không ghi lại policy/firewall và không đóng lại trình duyệt.",
+                    scope.label()
+                ),
+            },
+        ));
+    }
+
+    match (current_scope, target_scope) {
+        // Off -> scope, or Cốc Cốc -> Internet superset.
+        (None, Some(scope)) | (Some(BrowserLockScope::CocCoc), Some(scope))
+            if scope == BrowserLockScope::Internet || current_scope.is_none() =>
+        {
+            match apply_scope(scope) {
+                Ok(msg) => Ok((Some(desired), msg)),
+                Err(err) => {
+                    if let Some(previous_scope) = current_scope {
+                        match apply_scope(previous_scope) {
+                            Ok(restored) => Err((
+                                Some(current_applied),
+                                format!(
+                                    "{err}; đã áp dụng lại {} trước đó: {restored}",
+                                    previous_scope.label()
+                                ),
+                            )),
+                            Err(restore_err) => Err((
+                                None,
+                                format!(
+                                    "{err}; áp dụng lại {} trước đó cũng lỗi: {restore_err}",
+                                    previous_scope.label()
+                                ),
+                            )),
+                        }
+                    } else {
+                        Err((Some(current_applied), err))
+                    }
+                }
+            }
+        }
+        // Internet -> Cốc Cốc-only: the superset must be rolled back first,
+        // otherwise Chrome/Edge/Firefox rules and policies would remain.
+        (Some(BrowserLockScope::Internet), Some(BrowserLockScope::CocCoc)) => {
+            let rollback_msg = match rollback() {
+                Ok(msg) => msg,
+                Err(err) => return Err((Some(current_applied), err)),
+            };
+            match apply_scope(BrowserLockScope::CocCoc) {
+                Ok(msg) => Ok((
+                    Some(desired),
+                    format!(
+                        "Đã gỡ khóa Internet cứng nhưng giữ khóa Cốc Cốc riêng. Rollback: {rollback_msg} Áp dụng Cốc Cốc: {msg}"
+                    ),
+                )),
+                Err(err) => match apply_scope(BrowserLockScope::Internet) {
+                    Ok(restored) => Err((
+                        Some(current_applied),
+                        format!(
+                            "Gỡ Internet xong nhưng áp dụng khóa Cốc Cốc riêng thất bại ({err}); đã áp dụng lại khóa Internet cứng trước đó: {restored}"
+                        ),
+                    )),
+                    Err(restore_err) => Err((
+                        None,
+                        format!(
+                            "Gỡ Internet xong nhưng áp dụng khóa Cốc Cốc riêng thất bại ({err}); áp dụng lại khóa Internet trước đó cũng lỗi: {restore_err}"
+                        ),
+                    )),
+                },
+            }
+        }
+        // Any scope -> off.
+        (Some(_), None) => match rollback() {
+            Ok(msg) => Ok((Some(AppliedBrowserLock::default()), msg)),
+            Err(err) => Err((Some(current_applied), err)),
+        },
+        _ => Err((
+            Some(current_applied),
+            "Chuyển trạng thái khóa trình duyệt không hợp lệ.".to_string(),
+        )),
+    }
+}
+
+/// Production browser-lock reconciliation using the existing firewall +
+/// registry-policy mechanism. In dry-run mode no OS state is touched, but
+/// the returned applied state still follows the same transition rules so
+/// session tests can verify sequencing and ACK wording.
+fn reconcile_browser_lock(
+    current: Option<AppliedBrowserLock>,
+    desired_internet_lock: bool,
+    desired_coccoc_lock: bool,
+    blocked_domains: &[String],
+    subnet: &str,
+    execute_os_actions: bool,
+) -> BrowserLockReconcileResult {
+    reconcile_browser_lock_with_ops(
+        current,
+        desired_internet_lock,
+        desired_coccoc_lock,
+        |scope| {
+            let plan = build_browser_lock_plan(blocked_domains, subnet, scope)?;
+            if execute_os_actions {
+                apply_lock_plan(&plan)
+            } else {
+                Ok(format!(
+                    "[Dry-run] Sẵn sàng áp dụng {}: {} policy registry kèm sao lưu, {} rule firewall chặn ngoài subnet {}, đóng {}.",
+                    scope.label(),
+                    plan.registry_policies.len(),
+                    plan.firewall_add_commands.len(),
+                    plan.teacher_lan_subnet,
+                    if plan.kill_image_names.is_empty() {
+                        "không trình duyệt nào".to_string()
+                    } else {
+                        plan.kill_image_names.join(", ")
+                    }
+                ))
+            }
+        },
+        || {
+            let plan = build_browser_lock_rollback_plan(blocked_domains, subnet)?;
+            if execute_os_actions {
+                rollback_firewall_lock(&plan)
+            } else {
+                Ok(format!(
+                    "[Dry-run] Sẵn sàng gỡ {} rule firewall của cả khóa Internet/Cốc Cốc và khôi phục {} policy registry từ bản sao lưu.",
+                    plan.firewall_delete_commands.len(),
+                    plan.registry_policies.len()
+                ))
+            }
+        },
+    )
+}
+
+fn on_off(value: bool) -> &'static str {
+    if value {
+        "bật"
+    } else {
+        "tắt"
+    }
+}
+
+/// Build the per-rule `SetRules` ACK. Desired and actually-applied browser
+/// states are spelled out separately; a browser/firewall/policy failure or a
+/// disabled SafeGuard master switch makes the ACK `ok=false` with the real
+/// reason instead of a fake success.
+fn set_rules_ack_summary(
+    rules: ClassroomRules,
+    applied: Option<AppliedBrowserLock>,
+    browser_detail: &str,
+    browser_ok: bool,
+    always_on_safeguard: bool,
+    background_scanner_running: bool,
+    execute_os_actions: bool,
+) -> (bool, String) {
+    let internet_part = match (rules.internet_lock, applied) {
+        (true, Some(a)) if a.internet_lock => {
+            "internet_lock=bật (đã áp dụng khóa mọi trình duyệt ngoài LAN)".to_string()
+        }
+        (true, Some(_)) => {
+            "internet_lock=bật theo yêu cầu nhưng CHƯA áp dụng được".to_string()
+        }
+        (true, None) => {
+            "internet_lock=bật theo yêu cầu nhưng trạng thái áp dụng chưa rõ do lỗi".to_string()
+        }
+        (false, Some(a)) if !a.internet_lock => {
+            "internet_lock=tắt (không khóa mọi trình duyệt)".to_string()
+        }
+        (false, Some(_)) => {
+            "internet_lock=tắt theo yêu cầu nhưng vẫn đang áp dụng do lỗi gỡ/chuyển trạng thái"
+                .to_string()
+        }
+        (false, None) => {
+            "internet_lock=tắt theo yêu cầu nhưng trạng thái áp dụng chưa rõ do lỗi".to_string()
+        }
+    };
+    let coccoc_part = match (rules.coccoc_lock, applied) {
+        (true, Some(a)) if a.coccoc_lock && a.internet_lock => {
+            "coccoc_lock=bật (đã áp dụng, nằm trong khóa Internet cứng)".to_string()
+        }
+        (true, Some(a)) if a.coccoc_lock => {
+            "coccoc_lock=bật (đã áp dụng riêng cho Cốc Cốc/browser.exe, không đóng trình duyệt khác hay app học tập)"
+                .to_string()
+        }
+        (true, Some(_)) => {
+            "coccoc_lock=bật theo yêu cầu nhưng CHƯA áp dụng được".to_string()
+        }
+        (true, None) => {
+            "coccoc_lock=bật theo yêu cầu nhưng trạng thái áp dụng chưa rõ do lỗi".to_string()
+        }
+        (false, Some(a)) if !a.coccoc_lock && a.internet_lock => {
+            "coccoc_lock=tắt riêng, nhưng Cốc Cốc vẫn bị chặn bởi internet_lock".to_string()
+        }
+        (false, Some(a)) if !a.coccoc_lock => {
+            "coccoc_lock=tắt (đã rollback khóa Cốc Cốc riêng)".to_string()
+        }
+        (false, Some(_)) => {
+            "coccoc_lock=tắt theo yêu cầu nhưng vẫn đang áp dụng do lỗi gỡ/chuyển trạng thái"
+                .to_string()
+        }
+        (false, None) => {
+            "coccoc_lock=tắt theo yêu cầu nhưng trạng thái áp dụng chưa rõ do lỗi".to_string()
+        }
+    };
+    let app_part = if rules.app_lock && !always_on_safeguard {
+        "app_lock=bật theo yêu cầu nhưng CHƯA thực thi vì always_on_safeguard=false trong cấu hình agent"
+            .to_string()
+    } else if rules.app_lock && execute_os_actions && !background_scanner_running {
+        "app_lock=bật theo yêu cầu nhưng CHƯA thực thi vì background scanner không chạy trong phiên này"
+            .to_string()
+    } else if rules.app_lock {
+        "app_lock=bật (background scanner chặn game/giả lập/phần mềm cấm; app học tập chỉ cảnh báo, không giết/khóa)"
+            .to_string()
+    } else {
+        "app_lock=tắt (background scanner không chặn ứng dụng/phần mềm cấm)".to_string()
+    };
+    let sensitive_part = if rules.sensitive_keywords && !always_on_safeguard {
+        "sensitive_keywords=bật theo yêu cầu nhưng CHƯA thực thi vì always_on_safeguard=false trong cấu hình agent"
+            .to_string()
+    } else if rules.sensitive_keywords && execute_os_actions && !background_scanner_running {
+        "sensitive_keywords=bật theo yêu cầu nhưng CHƯA thực thi vì background scanner không chạy trong phiên này"
+            .to_string()
+    } else if rules.sensitive_keywords {
+        "sensitive_keywords=bật (quét từ khóa nhạy cảm trên tiêu đề foreground; app học tập chỉ cảnh báo, không giết/khóa)"
+            .to_string()
+    } else {
+        "sensitive_keywords=tắt (không quét từ khóa nhạy cảm trên tiêu đề foreground)".to_string()
+    };
+    let safeguard_ok = (!rules.app_lock && !rules.sensitive_keywords)
+        || (always_on_safeguard && (!execute_os_actions || background_scanner_running));
+    let ok = browser_ok && safeguard_ok;
+    let summary = format!(
+        "{}SetRules: {}; {}; {}; {}; {} trình duyệt: {}",
+        if execute_os_actions { "" } else { "[Dry-run] " },
+        internet_part,
+        app_part,
+        sensitive_part,
+        coccoc_part,
+        if browser_ok { "chi tiết" } else { "lỗi" },
+        browser_detail
+    );
+    (ok, summary)
+}
+
 struct SharedSessionState {
     active_app: String,
     window_title: String,
     student_name: String,
     running_apps: Vec<String>,
     stream_cfg: StreamConfig,
+    rules: ClassroomRules,
 }
 
 /// Discover the teacher actively (probe + signed beacon reply) and
@@ -247,6 +626,42 @@ fn spawn_writer(
 
 fn write_packet(writer: &Arc<SessionWriter>, packet: &AgentPacket) -> Result<(), String> {
     writer.write_packet(packet)
+}
+
+/// Callback cho bong bóng/panel: gửi StudentEvent qua writer của phiên này.
+fn event_sender(writer: &Arc<SessionWriter>) -> classroom_ui::EventSender {
+    let writer = Arc::clone(writer);
+    Arc::new(move |kind: u8, text: String| {
+        let (kind, text) = classroom_ui::validate_student_event(kind, &text)?;
+        // Giáo viên chưa mở/đã đóng chat thì agent từ chối gửi tin nhắn,
+        // kể cả khi panel cũ còn mở trên máy học sinh. Giơ tay luôn được.
+        classroom_ui::ensure_can_send_event(kind)?;
+        write_packet(&writer, &AgentPacket::StudentEvent { kind, text })
+    })
+}
+
+/// Callback điểm danh: chỉ Ok khi StudentCheckIn đã vào hàng đợi ghi thành
+/// công — cửa sổ điểm danh dựa vào đó để quyết định đóng hay giữ lại.
+fn submit_checkin(
+    writer: &Arc<SessionWriter>,
+    shared: &Arc<Mutex<SharedSessionState>>,
+) -> classroom_ui::SubmitCheckIn {
+    let writer = Arc::clone(writer);
+    let shared = Arc::clone(shared);
+    Arc::new(move |student_name: String, class_name: String| {
+        write_packet(
+            &writer,
+            &AgentPacket::StudentCheckIn {
+                student_name: student_name.clone(),
+                class_name: class_name.clone(),
+            },
+        )?;
+        if let Ok(mut st) = shared.lock() {
+            st.student_name = format!("{student_name} ({class_name})");
+            st.window_title = format!("{} — {}", st.active_app, st.student_name);
+        }
+        Ok(())
+    })
 }
 
 fn send_heartbeat(
@@ -594,6 +1009,7 @@ pub fn run_agent_session_with_options(
         student_name: student_name.to_string(),
         running_apps: vec!["MayTram.exe".to_string(), "explorer.exe".to_string()],
         stream_cfg: init_cfg.clone(),
+        rules: ClassroomRules::default(),
     }));
 
     // Notify server immediately if teacher unlocks locally via Ctrl+Alt+Shift+U.
@@ -677,8 +1093,12 @@ pub fn run_agent_session_with_options(
                             break;
                         }
 
-                        // A. SafeGuard scan (C7): title/keyword rules judge only
-                        //    the foreground window; learning apps warn only;
+                        // A. SafeGuard scan (C7 + SetRules toggles): title/
+                        //    keyword rules judge only the foreground window;
+                        //    app_lock and sensitive_keywords are read fresh
+                        //    from shared session state on every scan, so a
+                        //    teacher toggle takes effect on the next scan
+                        //    without reconnecting. Learning apps warn only;
                         //    forgiven rule+title and cooldown suppress repeats;
                         //    only the single offending process is terminated.
                         if execute_os
@@ -691,18 +1111,33 @@ pub fn run_agent_session_with_options(
                                 let visible_apps = extract_visible_app_names(&procs);
                                 let foreground = win_os::get_foreground_app();
                                 let foreground_pid = win_os::get_foreground_pid();
-                                let student_now = if let Ok(mut st) = bg_shared.lock() {
-                                    st.running_apps = visible_apps;
-                                    if let Some((exe, title)) = &foreground {
-                                        st.active_app = exe.clone();
-                                        st.window_title = title.clone();
-                                    }
-                                    st.student_name.clone()
-                                } else {
-                                    String::new()
-                                };
+                                let (student_now, safeguard_toggles) =
+                                    if let Ok(mut st) = bg_shared.lock() {
+                                        st.running_apps = visible_apps;
+                                        if let Some((exe, title)) = &foreground {
+                                            st.active_app = exe.clone();
+                                            st.window_title = title.clone();
+                                        }
+                                        (
+                                            st.student_name.clone(),
+                                            st.rules.safeguard_toggles(),
+                                        )
+                                    } else {
+                                        (String::new(), SafeGuardRuleToggles::default())
+                                    };
 
-                                for proc_info in &procs {
+                                // Both toggles off: still refresh running
+                                // apps/heartbeat above, but do not judge or
+                                // terminate anything.
+                                let scan_procs: &[crate::safeguard::ProcessSnapshot] =
+                                    if safeguard_toggles.app_lock
+                                        || safeguard_toggles.sensitive_keywords
+                                    {
+                                        &procs
+                                    } else {
+                                        &[]
+                                    };
+                                for proc_info in scan_procs {
                                     if proc_info.pid == own_pid
                                         || proc_info.exe_name.eq_ignore_ascii_case("maytram.exe")
                                         || actions::is_protected_process(&proc_info.exe_name)
@@ -727,13 +1162,15 @@ pub fn run_agent_session_with_options(
                                     } else {
                                         proc_info
                                     };
-                                    let Some(finding) = sg.inspect_process_classified(
-                                        proc_ref,
-                                        is_foreground,
-                                        &bg_machine_id,
-                                        &student_now,
-                                        &win_os::current_unix_secs().to_string(),
-                                    ) else {
+                                    let Some(finding) = sg
+                                        .inspect_process_classified_with_rules(
+                                            proc_ref,
+                                            is_foreground,
+                                            safeguard_toggles,
+                                            &bg_machine_id,
+                                            &student_now,
+                                            &win_os::current_unix_secs().to_string(),
+                                        ) else {
                                         continue;
                                     };
                                     let now = Instant::now();
@@ -838,6 +1275,12 @@ pub fn run_agent_session_with_options(
     //    the worker returns to discovery with backoff (C12).
     let mut commands_handled = 0usize;
     let safeguard = SafeGuardEngine::default();
+    // Desired rules live in shared state (background scanner reads them);
+    // applied browser-lock state is command-loop local. `None` = unknown at
+    // session start, forcing one real reconcile on the first rules packet.
+    let background_scanner_running = bg_handle.is_some();
+    let mut applied_browser_lock: Option<AppliedBrowserLock> = None;
+    let mut browser_lock_subnet = derived_subnet.clone();
 
     'command_loop: loop {
         if let Some(limit) = max_commands {
@@ -959,50 +1402,151 @@ pub fn run_agent_session_with_options(
             }
 
             TeacherPacket::RequestCheckIn { request_id, prompt } => {
-                let summary = if options.execute_os_actions {
-                    let writer_ci = Arc::clone(&writer);
-                    let shared_ci = Arc::clone(&shared);
-                    let prompt_copy = if prompt.trim().is_empty() {
-                        "Vui lòng nhập Họ và tên + Lớp của em:".to_string()
-                    } else {
-                        prompt
-                    };
-                    let _ = thread::Builder::new()
-                        .name("qlpm-checkin-dlg".to_string())
-                        .spawn(move || {
-                            if let Some((name, class_name)) =
-                                win_os::prompt_student_checkin(&prompt_copy)
-                            {
-                                let display = if class_name.is_empty() {
-                                    name.clone()
-                                } else {
-                                    format!("{name} ({class_name})")
-                                };
-                                if let Ok(mut st) = shared_ci.lock() {
-                                    st.student_name = display;
-                                }
-                                let _ = write_packet(
-                                    &writer_ci,
-                                    &AgentPacket::StudentCheckIn {
-                                        student_name: name,
-                                        class_name,
-                                    },
-                                );
-                            }
-                        });
-                    "Đã hiển thị hộp thoại điểm danh cho học sinh".to_string()
-                } else {
-                    "Đã ghi nhận yêu cầu điểm danh (chế độ mô phỏng)".to_string()
+                // Điểm danh native Win32 (classroom_ui), không PowerShell,
+                // không chặn command loop. Giáo viên chủ động yêu cầu nên
+                // cửa sổ hiện cả khi màn hình đang khóa (timer đưa lên trước).
+                let (ok, summary) = match classroom_ui::request_checkin(
+                    &prompt,
+                    submit_checkin(&writer, &shared),
+                    event_sender(&writer),
+                    options.execute_os_actions,
+                ) {
+                    Ok(summary) => (true, summary),
+                    Err(err) => (false, err),
                 };
                 write_packet(
                     &writer,
                     &AgentPacket::ActionAck {
                         request_id,
-                        ok: true,
+                        ok,
                         summary: summary.clone(),
                     },
                 )?;
                 push_log(&mut log_lines, format!("[#{request_id}] RequestCheckIn -> {summary}"));
+                commands_handled += 1;
+            }
+
+            TeacherPacket::CancelCheckIn { request_id } => {
+                let (ok, summary) = match classroom_ui::cancel_checkin(options.execute_os_actions)
+                {
+                    Ok(summary) => (true, summary),
+                    Err(err) => (false, err),
+                };
+                write_packet(
+                    &writer,
+                    &AgentPacket::ActionAck {
+                        request_id,
+                        ok,
+                        summary: summary.clone(),
+                    },
+                )?;
+                push_log(&mut log_lines, format!("[#{request_id}] CancelCheckIn -> {summary}"));
+                commands_handled += 1;
+            }
+
+            TeacherPacket::RemoteInput {
+                request_id,
+                kind,
+                x,
+                y,
+                button,
+                wheel,
+                key_code,
+                modifiers,
+                text,
+            } => {
+                // Move không ack (request_id=0) để tránh ngập; down/up/wheel/
+                // key/text ack khi có request_id. Đang khóa màn hình: từ chối
+                // mọi thao tác, ack nêu rõ lý do (move chỉ ghi log).
+                let (ok, summary) =
+                    match remote_input::plan_remote_input(
+                        kind, x, y, button, wheel, key_code, modifiers, &text,
+                    ) {
+                        Err(err) => (false, err),
+                        Ok(plan) => {
+                            if screen_lock.is_locked() || options.execute_os_actions {
+                                match remote_input::execute_remote_input(
+                                    &plan,
+                                    screen_lock.is_locked(),
+                                ) {
+                                    Ok(summary) => (true, summary),
+                                    Err(err) => (false, err),
+                                }
+                            } else {
+                                (true, format!("{} (chế độ mô phỏng)", plan.summary()))
+                            }
+                        }
+                    };
+                if remote_input::ack_needed(kind, request_id) {
+                    write_packet(
+                        &writer,
+                        &AgentPacket::ActionAck {
+                            request_id,
+                            ok,
+                            summary: summary.clone(),
+                        },
+                    )?;
+                }
+                push_log(
+                    &mut log_lines,
+                    format!("[#{request_id}] RemoteInput kind={kind} ok={ok} -> {summary}"),
+                );
+                commands_handled += 1;
+            }
+
+            TeacherPacket::SetBubble {
+                request_id,
+                enabled,
+                locked,
+                machine_number,
+                chat_enabled,
+            } => {
+                let (ok, summary) = match classroom_ui::set_bubble(
+                    enabled,
+                    locked,
+                    &machine_number,
+                    chat_enabled,
+                    event_sender(&writer),
+                    options.execute_os_actions,
+                ) {
+                    Ok(summary) => (true, summary),
+                    Err(err) => (false, err),
+                };
+                write_packet(
+                    &writer,
+                    &AgentPacket::ActionAck {
+                        request_id,
+                        ok,
+                        summary: summary.clone(),
+                    },
+                )?;
+                push_log(&mut log_lines, format!("[#{request_id}] SetBubble -> {summary}"));
+                commands_handled += 1;
+            }
+
+            TeacherPacket::ShowMessage {
+                request_id,
+                title,
+                text,
+            } => {
+                let (ok, summary) = match classroom_ui::show_message(
+                    &title,
+                    &text,
+                    event_sender(&writer),
+                    options.execute_os_actions,
+                ) {
+                    Ok(summary) => (true, summary),
+                    Err(err) => (false, err),
+                };
+                write_packet(
+                    &writer,
+                    &AgentPacket::ActionAck {
+                        request_id,
+                        ok,
+                        summary: summary.clone(),
+                    },
+                )?;
+                push_log(&mut log_lines, format!("[#{request_id}] ShowMessage -> {summary}"));
                 commands_handled += 1;
             }
 
@@ -1331,16 +1875,58 @@ pub fn run_agent_session_with_options(
                 filename,
                 data,
             } => {
-                let res = resolve_student_folder(&paths, &dest_subdir).and_then(|dest_dir| {
-                    actions::receive_teacher_file(&dest_dir, &filename, &data)
+                // Bảo đảm Desktop\BaiTap + Desktop\NopBai tồn tại, lưu tệp,
+                // làm mới Explorer, mở thư mục chọn sẵn tệp và hiện thông báo
+                // rõ cho học sinh. Ack ghi đường dẫn đầy đủ.
+                let res = win_os::ensure_student_folders(&paths).and_then(|()| {
+                    resolve_student_folder(&paths, &dest_subdir).and_then(|dest_dir| {
+                        actions::receive_teacher_file(&dest_dir, &filename, &data)
+                    })
                 });
                 match res {
                     Ok(saved_path) => {
+                        let mut notes: Vec<String> = Vec::new();
+                        if options.execute_os_actions {
+                            win_os::notify_explorer_changed(&paths.desktop);
+                            win_os::notify_explorer_changed(&paths.baitap);
+                            win_os::notify_explorer_changed(&paths.nopbai);
+                            win_os::notify_explorer_changed(&saved_path);
+                            if screen_lock.is_locked() {
+                                notes.push(
+                                    "màn hình đang khóa nên chưa mở thư mục/thông báo"
+                                        .to_string(),
+                                );
+                            } else {
+                                match win_os::open_folder_select_file(&saved_path) {
+                                    Ok(msg) => notes.push(msg),
+                                    Err(err) => notes.push(err),
+                                }
+                                let notice = format!(
+                                    "Giáo viên vừa gửi tệp '{}' vào {}. Em mở tệp để làm bài,                                      làm xong đặt file vào Desktop\\NopBai ({}) để giáo viên thu bài.",
+                                    filename,
+                                    saved_path.display(),
+                                    paths.nopbai.display()
+                                );
+                                if let Err(err) = classroom_ui::show_message(
+                                    "Bài tập mới từ giáo viên",
+                                    &notice,
+                                    event_sender(&writer),
+                                    true,
+                                ) {
+                                    notes.push(format!("chưa hiện được thông báo: {err}"));
+                                }
+                            }
+                        }
                         let summary = format!(
-                            "Đã nhận tệp '{}' ({} bytes) vào '{}'",
+                            "Đã nhận tệp '{}' ({} bytes) vào '{}'{}",
                             filename,
                             data.len(),
-                            saved_path.display()
+                            saved_path.display(),
+                            if notes.is_empty() {
+                                String::new()
+                            } else {
+                                format!("; {}", notes.join("; "))
+                            }
                         );
                         write_packet(
                             &writer,
@@ -1372,11 +1958,59 @@ pub fn run_agent_session_with_options(
                 source_dir,
                 max_bytes,
             } => {
-                let res = resolve_student_folder(&paths, &source_dir).and_then(|src_path| {
-                    actions::collect_student_files(&src_path, max_bytes)
-                        .map(|report| (src_path, report))
+                // Bảo đảm Desktop\NopBai (và BaiTap) tồn tại trước khi thu.
+                let res = win_os::ensure_student_folders(&paths).and_then(|()| {
+                    resolve_student_folder(&paths, &source_dir).and_then(|src_path| {
+                        actions::collect_student_files(&src_path, max_bytes)
+                            .map(|report| (src_path, report))
+                    })
                 });
                 match res {
+                    Ok((src_path, report)) if report.files.is_empty() => {
+                        // 0 tệp: ack ok=false cảnh báo rõ, đồng thời nhắc học
+                        // sinh đặt file vào Desktop\NopBai.
+                        let is_nopbai = src_path == paths.nopbai;
+                        let summary = if is_nopbai {
+                            format!(
+                                "Học sinh chưa đặt file vào Desktop\\NopBai (thư mục '{}' đang trống) — chưa thu được tệp nào",
+                                src_path.display()
+                            )
+                        } else {
+                            format!(
+                                "Thư mục thu bài '{}' đang trống — chưa thu được tệp nào",
+                                src_path.display()
+                            )
+                        };
+                        if options.execute_os_actions && !screen_lock.is_locked() {
+                            win_os::notify_explorer_changed(&paths.nopbai);
+                            let notice = if is_nopbai {
+                                format!(
+                                    "Giáo viên đang thu bài nhưng thư mục Desktop\\NopBai ({}) đang trống.                                      Em đặt file bài làm vào thư mục đó rồi báo giáo viên thu lại nhé.",
+                                    paths.nopbai.display()
+                                )
+                            } else {
+                                format!(
+                                    "Giáo viên đang thu bài nhưng thư mục {} đang trống.                                      Em đặt file bài làm vào đó rồi báo giáo viên thu lại nhé.",
+                                    src_path.display()
+                                )
+                            };
+                            let _ = classroom_ui::show_message(
+                                "Giáo viên đang thu bài",
+                                &notice,
+                                event_sender(&writer),
+                                true,
+                            );
+                        }
+                        write_packet(
+                            &writer,
+                            &AgentPacket::ActionAck {
+                                request_id,
+                                ok: false,
+                                summary: summary.clone(),
+                            },
+                        )?;
+                        push_log(&mut log_lines, format!("[#{request_id}] CollectFiles EMPTY -> {summary}"));
+                    }
                     Ok((src_path, mut report)) => {
                         report.files.sort_by(|a, b| a.0.cmp(&b.0));
                         let mut sent_files = 0usize;
@@ -1424,8 +2058,15 @@ pub fn run_agent_session_with_options(
                             push_log(&mut log_lines, format!("[#{request_id}] CollectFiles FAILED -> {err}"));
                         } else {
                             let summary = format!(
-                                "Đã thu {} tệp ({} bytes) từ '{}'",
-                                sent_files, sent_bytes, source_dir
+                                "Đã thu {} tệp ({} bytes) từ '{}'{}",
+                                sent_files,
+                                sent_bytes,
+                                src_path.display(),
+                                if report.truncated_by_500mb_cap {
+                                    " (một số tệp bị bỏ qua do vượt giới hạn dung lượng thu bài)"
+                                } else {
+                                    ""
+                                }
                             );
                             write_packet(
                                 &writer,
@@ -1526,59 +2167,134 @@ pub fn run_agent_session_with_options(
                 } else {
                     teacher_lan_subnet
                 };
-                // C8/C9: subnet strictly validated; apply/rollback check every
-                // netsh/reg exit code and report real failures.
-                let result = build_coccoc_lock_plan(&safeguard.blocked_domains, &subnet, enabled)
-                    .and_then(|plan| {
-                        if options.execute_os_actions {
-                            if enabled {
-                                apply_lock_plan(&plan)
-                            } else {
-                                rollback_firewall_lock(&plan)
-                            }
-                        } else if enabled {
-                            Ok(format!(
-                                "[Dry-run] Sẵn sàng áp dụng khóa Internet cứng ({} policy kèm sao lưu, {} rule firewall chặn ngoài subnet {}, đóng {} trình duyệt).",
-                                plan.registry_policies.len(),
-                                plan.firewall_add_commands.len(),
-                                plan.teacher_lan_subnet,
-                                plan.kill_image_names.len()
-                            ))
-                        } else {
-                            Ok(format!(
-                                "[Dry-run] Sẵn sàng gỡ {} rule firewall và khôi phục policy registry từ bản sao lưu.",
-                                plan.firewall_delete_commands.len()
-                            ))
+                browser_lock_subnet = subnet.clone();
+                // Legacy packet only changes Internet lock. Preserve the
+                // Cốc Cốc state that is actually applied (not merely desired
+                // after a failed SetRules), so disabling Internet downgrades
+                // to Cốc Cốc-only instead of silently removing it. Before the
+                // first reconcile the applied Cốc Cốc state is unknown; the
+                // legacy packet itself performs that reconcile.
+                let preserve_coccoc = applied_browser_lock
+                    .map(|applied| applied.coccoc_lock)
+                    .unwrap_or(false);
+                let result = reconcile_browser_lock(
+                    applied_browser_lock,
+                    enabled,
+                    preserve_coccoc,
+                    &safeguard.blocked_domains,
+                    &subnet,
+                    options.execute_os_actions,
+                );
+                let (ok, summary) = match result {
+                    Ok((applied, msg)) => {
+                        applied_browser_lock = applied;
+                        if let Ok(mut st) = shared.lock() {
+                            st.rules.internet_lock = enabled;
                         }
-                    });
-                match result {
-                    Ok(msg) => {
-                        let summary =
-                            format!("HardInternetLock(enabled={enabled}, subnet={subnet}): {msg}");
-                        write_packet(
-                            &writer,
-                            &AgentPacket::ActionAck {
-                                request_id,
-                                ok: true,
-                                summary: summary.clone(),
-                            },
-                        )?;
-                        push_log(&mut log_lines, format!("[#{request_id}] SetHardInternetLock -> {summary}"));
+                        (
+                            true,
+                            format!(
+                                "HardInternetLock(enabled={enabled}, subnet={subnet}): {msg} coccoc_lock đã áp dụng={} (được giữ nguyên).",
+                                on_off(preserve_coccoc)
+                            ),
+                        )
                     }
-                    Err(err) => {
-                        write_packet(
-                            &writer,
-                            &AgentPacket::ActionAck {
-                                request_id,
-                                ok: false,
-                                summary: err.clone(),
-                            },
-                        )?;
-                        push_log(&mut log_lines, format!(
-                            "[#{request_id}] SetHardInternetLock FAILED -> {err}"
-                        ));
+                    Err((applied, err)) => {
+                        applied_browser_lock = applied;
+                        if let Ok(mut st) = shared.lock() {
+                            // Desired state is retained so a later packet can
+                            // retry; ACK below reports the real failure.
+                            st.rules.internet_lock = enabled;
+                        }
+                        (
+                            false,
+                            format!(
+                                "HardInternetLock(enabled={enabled}, subnet={subnet}) thất bại: {err} coccoc_lock đã áp dụng trước đó={}.",
+                                on_off(preserve_coccoc)
+                            ),
+                        )
                     }
+                };
+                write_packet(
+                    &writer,
+                    &AgentPacket::ActionAck {
+                        request_id,
+                        ok,
+                        summary: summary.clone(),
+                    },
+                )?;
+                push_log(
+                    &mut log_lines,
+                    format!(
+                        "[#{request_id}] SetHardInternetLock{} -> {summary}",
+                        if ok { "" } else { " FAILED" }
+                    ),
+                );
+                commands_handled += 1;
+            }
+
+            TeacherPacket::SetRules {
+                request_id,
+                internet_lock,
+                app_lock,
+                sensitive_keywords,
+                coccoc_lock,
+            } => {
+                let rules = ClassroomRules {
+                    internet_lock,
+                    app_lock,
+                    sensitive_keywords,
+                    coccoc_lock,
+                };
+                // Store desired state first: the background scanner picks up
+                // app_lock/sensitive_keywords on its next scan even if the
+                // browser firewall/policy transition below fails.
+                {
+                    let mut st = shared.lock().unwrap_or_else(|e| e.into_inner());
+                    st.rules = rules;
                 }
+                let result = reconcile_browser_lock(
+                    applied_browser_lock,
+                    rules.internet_lock,
+                    rules.coccoc_lock,
+                    &safeguard.blocked_domains,
+                    &browser_lock_subnet,
+                    options.execute_os_actions,
+                );
+                let (browser_ok, browser_detail) = match result {
+                    Ok((applied, msg)) => {
+                        applied_browser_lock = applied;
+                        (true, msg)
+                    }
+                    Err((applied, err)) => {
+                        applied_browser_lock = applied;
+                        (false, err)
+                    }
+                };
+                let (ok, summary) = set_rules_ack_summary(
+                    rules,
+                    applied_browser_lock,
+                    &browser_detail,
+                    browser_ok,
+                    options.always_on_safeguard,
+                    background_scanner_running,
+                    options.execute_os_actions,
+                );
+                write_packet(
+                    &writer,
+                    &AgentPacket::ActionAck {
+                        request_id,
+                        ok,
+                        summary: summary.clone(),
+                    },
+                )?;
+                push_log(
+                    &mut log_lines,
+                    format!(
+                        "[#{request_id}] SetRules{} -> {summary}",
+                        if ok { "" } else { " FAILED" }
+                    ),
+                );
                 commands_handled += 1;
             }
 
@@ -1659,6 +2375,13 @@ pub fn run_agent_session_with_options(
     // writer thread exits; shutdown wakes it even mid-write (bounded by the
     // 10 s write timeout regardless).
     screen_lock.clear_on_emergency_unlock();
+    // Gỡ callback + ẩn cửa sổ điểm danh/bong bóng để học sinh không bị kẹt
+    // khi mất phiên; giáo viên kết nối lại sẽ gửi yêu cầu mới.
+    classroom_ui::clear_session_callbacks(options.execute_os_actions);
+    if options.execute_os_actions {
+        // Tránh kẹt phím bổ trợ/nút chuột nếu mất kết nối giữa tổ hợp phím.
+        remote_input::release_all_inputs();
+    }
     let _ = read_stream.shutdown(std::net::Shutdown::Both);
     drop(writer);
     let _ = writer_handle.join();
@@ -2209,6 +2932,599 @@ mod tests {
             b"Cau 1: Lap trinh Rust"
         );
 
+        let _ = fs::remove_dir_all(&workdir);
+    }
+
+    #[test]
+    fn classroom_callbacks_and_new_teacher_packets_e2e() {
+        // --- Callback điểm danh / StudentEvent qua writer (logic thuần) ---
+        let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(8);
+        let writer = Arc::new(SessionWriter {
+            inner: Mutex::new(tx),
+        });
+        let shared = Arc::new(Mutex::new(SharedSessionState {
+            active_app: "Desktop sạch".to_string(),
+            window_title: String::new(),
+            student_name: "Học sinh".to_string(),
+            running_apps: vec![],
+            stream_cfg: StreamConfig::default(),
+            rules: ClassroomRules::default(),
+        }));
+        let submit = submit_checkin(&writer, &shared);
+        submit("Nguyễn Minh Anh".to_string(), "7A9".to_string()).unwrap();
+        assert_eq!(
+            AgentPacket::decode(&rx.recv().unwrap()).unwrap(),
+            AgentPacket::StudentCheckIn {
+                student_name: "Nguyễn Minh Anh".to_string(),
+                class_name: "7A9".to_string(),
+            }
+        );
+        assert_eq!(shared.lock().unwrap().student_name, "Nguyễn Minh Anh (7A9)");
+
+        let send_event = event_sender(&writer);
+        // Chat đang đóng (mặc định): tin nhắn bị agent từ chối, giơ tay được.
+        classroom_ui::set_bubble(true, false, "07", false, event_sender(&writer), false)
+            .unwrap();
+        assert!(send_event(4, "Thầy ơi".to_string()).is_err());
+        assert!(rx.try_recv().is_err(), "rejected message must not be sent");
+        send_event(1, String::new()).unwrap();
+        assert_eq!(
+            AgentPacket::decode(&rx.recv().unwrap()).unwrap(),
+            AgentPacket::StudentEvent { kind: 1, text: String::new() }
+        );
+        // Giáo viên mở chat: tin nhắn gửi được; đóng lại: khóa ngay.
+        classroom_ui::set_bubble(true, false, "07", true, event_sender(&writer), false)
+            .unwrap();
+        send_event(4, "Thầy ơi, em chưa hiểu".to_string()).unwrap();
+        assert!(matches!(
+            AgentPacket::decode(&rx.recv().unwrap()).unwrap(),
+            AgentPacket::StudentEvent { kind: 4, .. }
+        ));
+        classroom_ui::set_bubble(true, false, "07", false, event_sender(&writer), false)
+            .unwrap();
+        assert!(send_event(4, "nữa ạ".to_string()).is_err());
+        classroom_ui::clear_session_callbacks(false);
+
+        // --- Phiên thật với các gói mới ---
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let workdir = temp_session_dir("classroom_e2e");
+        let teacher_workdir = workdir.clone();
+
+        let server = thread::spawn(move || {
+            let (conn, _) = listener.accept().unwrap();
+            let mut teacher = StubTeacher::handshake(conn, true);
+            assert!(matches!(teacher.read(), AgentPacket::Heartbeat { .. }));
+            assert!(matches!(teacher.read(), AgentPacket::ScreenThumb { .. }));
+
+            let ack = |teacher: &mut StubTeacher, id: u64| match teacher.read() {
+                AgentPacket::ActionAck { request_id, ok, summary } => {
+                    assert_eq!(request_id, id);
+                    (ok, summary)
+                }
+                other => panic!("Expected ActionAck #{id}, got {other:?}"),
+            };
+
+            // Điểm danh: mở, mở lại (refresh), hủy từ xa, hủy khi không mở.
+            teacher.send(TeacherPacket::RequestCheckIn {
+                request_id: 20,
+                prompt: "Nhập họ tên và lớp".into(),
+            });
+            assert!(ack(&mut teacher, 20).0);
+            teacher.send(TeacherPacket::RequestCheckIn {
+                request_id: 21,
+                prompt: "Nhập lại nhé".into(),
+            });
+            let (ok, summary) = ack(&mut teacher, 21);
+            assert!(ok && summary.contains("đã mở sẵn"), "{summary}");
+            teacher.send(TeacherPacket::CancelCheckIn { request_id: 22 });
+            let (ok, summary) = ack(&mut teacher, 22);
+            assert!(ok && summary.contains("Đã đóng"), "{summary}");
+            teacher.send(TeacherPacket::CancelCheckIn { request_id: 23 });
+            let (ok, summary) = ack(&mut teacher, 23);
+            assert!(ok && summary.contains("Không có"), "{summary}");
+
+            // Bong bóng số máy, chat đóng rồi mở rồi đóng; thông báo giáo viên.
+            teacher.send(TeacherPacket::SetBubble {
+                request_id: 24,
+                enabled: true,
+                locked: true,
+                machine_number: "07".into(),
+                chat_enabled: false,
+            });
+            let (ok, summary) = ack(&mut teacher, 24);
+            assert!(ok && summary.contains("07") && summary.contains("chỉ giơ tay"), "{summary}");
+            teacher.send(TeacherPacket::ShowMessage {
+                request_id: 25,
+                title: "Thầy thông báo".into(),
+                text: "Cả lớp mở bài 3 nhé".into(),
+            });
+            assert!(ack(&mut teacher, 25).0);
+            teacher.send(TeacherPacket::SetBubble {
+                request_id: 26,
+                enabled: true,
+                locked: true,
+                machine_number: "07".into(),
+                chat_enabled: true,
+            });
+            let (ok, summary) = ack(&mut teacher, 26);
+            assert!(ok && summary.contains("đã mở"), "{summary}");
+
+            // RemoteInput: move không ack (ack tiếp theo phải là của down).
+            teacher.send(TeacherPacket::RemoteInput {
+                request_id: 0, kind: 1, x: 500, y: 500, button: 0,
+                wheel: 0, key_code: 0, modifiers: 0, text: String::new(),
+            });
+            teacher.send(TeacherPacket::RemoteInput {
+                request_id: 27, kind: 2, x: 500, y: 500, button: 0,
+                wheel: 0, key_code: 0, modifiers: 0, text: String::new(),
+            });
+            assert!(ack(&mut teacher, 27).0);
+            teacher.send(TeacherPacket::RemoteInput {
+                request_id: 28, kind: 3, x: 500, y: 500, button: 0,
+                wheel: 0, key_code: 0, modifiers: 0, text: String::new(),
+            });
+            assert!(ack(&mut teacher, 28).0);
+            teacher.send(TeacherPacket::RemoteInput {
+                request_id: 29, kind: 4, x: 500, y: 500, button: 0,
+                wheel: -3, key_code: 0, modifiers: 0, text: String::new(),
+            });
+            assert!(ack(&mut teacher, 29).0);
+            teacher.send(TeacherPacket::RemoteInput {
+                request_id: 30, kind: 5, x: 0, y: 0, button: 0,
+                wheel: 0, key_code: 0x0D, modifiers: 0, text: String::new(),
+            });
+            assert!(ack(&mut teacher, 30).0);
+            teacher.send(TeacherPacket::RemoteInput {
+                request_id: 31, kind: 7, x: 0, y: 0, button: 0,
+                wheel: 0, key_code: 0, modifiers: 0, text: "Xin chào".into(),
+            });
+            assert!(ack(&mut teacher, 31).0);
+            // key_code=0 không hợp lệ -> ack ok=false.
+            teacher.send(TeacherPacket::RemoteInput {
+                request_id: 32, kind: 5, x: 0, y: 0, button: 0,
+                wheel: 0, key_code: 0, modifiers: 0, text: String::new(),
+            });
+            assert!(!ack(&mut teacher, 32).0);
+
+            // Thu bài khi NopBai trống: ack ok=false cảnh báo rõ.
+            teacher.send(TeacherPacket::CollectFiles {
+                request_id: 33,
+                source_dir: "NopBai".into(),
+                max_bytes: 1024 * 1024,
+            });
+            let (ok, summary) = ack(&mut teacher, 33);
+            assert!(!ok && summary.contains("chưa đặt file vào Desktop\\NopBai"), "{summary}");
+            assert!(teacher_workdir.join("NopBai").is_dir());
+            assert!(teacher_workdir.join("BaiTap").is_dir());
+
+            // Gửi bài vào BaiTap: ack đường dẫn đầy đủ.
+            teacher.send(TeacherPacket::PushFile {
+                request_id: 34,
+                dest_subdir: "BaiTap".into(),
+                filename: "De_Bai.txt".into(),
+                data: b"Lam bai 3".to_vec(),
+            });
+            let (ok, summary) = ack(&mut teacher, 34);
+            assert!(ok && summary.contains("BaiTap") && summary.contains("De_Bai.txt"), "{summary}");
+
+            // Học sinh đặt file vào NopBai rồi thu lại: ok, số tệp/dung lượng/nguồn.
+            fs::write(teacher_workdir.join("NopBai").join("bai_lam.txt"), b"bai lam").unwrap();
+            teacher.send(TeacherPacket::CollectFiles {
+                request_id: 35,
+                source_dir: "NopBai".into(),
+                max_bytes: 1024 * 1024,
+            });
+            assert!(matches!(
+                teacher.read(),
+                AgentPacket::FileCollected { request_id: 35, .. }
+            ));
+            let (ok, summary) = ack(&mut teacher, 35);
+            assert!(ok && summary.contains("1 tệp") && summary.contains("7 bytes")
+                && summary.contains("NopBai"), "{summary}");
+
+            // Khóa màn hình: RemoteInput bị từ chối kèm lý do; move không ack.
+            teacher.send(TeacherPacket::SetScreenLock {
+                request_id: 36,
+                locked: true,
+                message: "Nghe giảng".into(),
+            });
+            assert!(matches!(teacher.read(), AgentPacket::Heartbeat { locked: true, .. }));
+            assert!(matches!(teacher.read(), AgentPacket::ScreenThumb { .. }));
+            assert!(ack(&mut teacher, 36).0);
+            teacher.send(TeacherPacket::RemoteInput {
+                request_id: 0, kind: 1, x: 100, y: 100, button: 0,
+                wheel: 0, key_code: 0, modifiers: 0, text: String::new(),
+            });
+            teacher.send(TeacherPacket::RemoteInput {
+                request_id: 37, kind: 2, x: 100, y: 100, button: 0,
+                wheel: 0, key_code: 0, modifiers: 0, text: String::new(),
+            });
+            let (ok, summary) = ack(&mut teacher, 37);
+            assert!(!ok && summary.contains("đang bị khóa"), "{summary}");
+            teacher.send(TeacherPacket::SetScreenLock {
+                request_id: 38,
+                locked: false,
+                message: String::new(),
+            });
+            assert!(matches!(teacher.read(), AgentPacket::Heartbeat { locked: false, .. }));
+            assert!(matches!(teacher.read(), AgentPacket::ScreenThumb { .. }));
+            assert!(ack(&mut teacher, 38).0);
+
+            drop(teacher);
+        });
+
+        let result = run_agent_session(
+            &addr,
+            TEST_SECRET,
+            "MAY-07",
+            "Học Sinh Test",
+            "AA:BB:CC:DD:EE:07",
+            &workdir,
+            None,
+        )
+        .unwrap();
+        server.join().unwrap();
+        assert_eq!(result.commands_handled, 21); // 19 ack + 2 move không ack
+        let _ = fs::remove_dir_all(&workdir);
+    }
+
+    #[test]
+    fn browser_lock_reconcile_distinguishes_scopes_and_recovers_from_failures() {
+        use std::cell::RefCell;
+
+        // Unknown initial state + all off must rollback once: a lock left by
+        // a previous session cannot survive unnoticed.
+        let ops = RefCell::new(Vec::new());
+        let (applied, msg) = reconcile_browser_lock_with_ops(
+            None,
+            false,
+            false,
+            |scope| {
+                ops.borrow_mut().push(format!("apply:{scope:?}"));
+                Ok("applied".into())
+            },
+            || {
+                ops.borrow_mut().push("rollback".into());
+                Ok("rolled back".into())
+            },
+        )
+        .unwrap();
+        assert_eq!(applied, Some(AppliedBrowserLock::default()));
+        assert!(msg.contains("chưa rõ"), "{msg}");
+        assert_eq!(ops.borrow().as_slice(), ["rollback"]);
+
+        // Same effective scope: toggling the covered Cốc Cốc flag while
+        // Internet lock is on performs no OS operation and does not re-kill
+        // browsers.
+        let ops = RefCell::new(Vec::new());
+        let (applied, msg) = reconcile_browser_lock_with_ops(
+            Some(AppliedBrowserLock {
+                internet_lock: true,
+                coccoc_lock: false,
+            }),
+            true,
+            true,
+            |scope| {
+                ops.borrow_mut().push(format!("apply:{scope:?}"));
+                Ok("applied".into())
+            },
+            || {
+                ops.borrow_mut().push("rollback".into());
+                Ok("rolled back".into())
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            applied,
+            Some(AppliedBrowserLock {
+                internet_lock: true,
+                coccoc_lock: true
+            })
+        );
+        assert!(msg.contains("không đóng lại trình duyệt"), "{msg}");
+        assert!(ops.borrow().is_empty());
+
+        // Cốc Cốc -> Internet upgrade failure re-applies Cốc Cốc-only.
+        let ops = RefCell::new(Vec::new());
+        let (applied, err) = reconcile_browser_lock_with_ops(
+            Some(AppliedBrowserLock {
+                internet_lock: false,
+                coccoc_lock: true,
+            }),
+            true,
+            true,
+            |scope| {
+                ops.borrow_mut().push(format!("apply:{scope:?}"));
+                if scope == BrowserLockScope::Internet {
+                    Err("netsh add Internet failed".into())
+                } else {
+                    Ok("coccoc restored".into())
+                }
+            },
+            || Ok("rolled back".into()),
+        )
+        .unwrap_err();
+        assert_eq!(
+            applied,
+            Some(AppliedBrowserLock {
+                internet_lock: false,
+                coccoc_lock: true
+            })
+        );
+        assert!(err.contains("netsh add Internet failed"), "{err}");
+        assert!(err.contains("coccoc restored"), "{err}");
+        assert_eq!(ops.borrow().as_slice(), ["apply:Internet", "apply:CocCoc"]);
+
+        // Internet -> Cốc Cốc: rollback, then Cốc Cốc apply failure restores
+        // the previous Internet scope instead of leaving no lock.
+        let ops = RefCell::new(Vec::new());
+        let (applied, err) = reconcile_browser_lock_with_ops(
+            Some(AppliedBrowserLock {
+                internet_lock: true,
+                coccoc_lock: true,
+            }),
+            false,
+            true,
+            |scope| {
+                ops.borrow_mut().push(format!("apply:{scope:?}"));
+                if scope == BrowserLockScope::CocCoc {
+                    Err("reg add CocCoc failed".into())
+                } else {
+                    Ok("internet restored".into())
+                }
+            },
+            || {
+                ops.borrow_mut().push("rollback".into());
+                Ok("rolled back".into())
+            },
+        )
+        .unwrap_err();
+        assert_eq!(
+            applied,
+            Some(AppliedBrowserLock {
+                internet_lock: true,
+                coccoc_lock: true
+            })
+        );
+        assert!(err.contains("reg add CocCoc failed"), "{err}");
+        assert!(err.contains("internet restored"), "{err}");
+        assert_eq!(
+            ops.borrow().as_slice(),
+            ["rollback", "apply:CocCoc", "apply:Internet"]
+        );
+
+        // Rollback failure keeps the previous applied state for a later retry.
+        let (applied, err) = reconcile_browser_lock_with_ops(
+            Some(AppliedBrowserLock {
+                internet_lock: true,
+                coccoc_lock: true,
+            }),
+            false,
+            false,
+            |_| Ok("applied".into()),
+            || Err("netsh delete failed".into()),
+        )
+        .unwrap_err();
+        assert_eq!(
+            applied,
+            Some(AppliedBrowserLock {
+                internet_lock: true,
+                coccoc_lock: true
+            })
+        );
+        assert!(err.contains("netsh delete failed"), "{err}");
+
+        // Unknown initial state + apply failure cleans up with rollback.
+        let (applied, err) = reconcile_browser_lock_with_ops(
+            None,
+            false,
+            true,
+            |_| Err("apply coccoc failed".into()),
+            || Ok("cleanup rollback".into()),
+        )
+        .unwrap_err();
+        assert_eq!(applied, Some(AppliedBrowserLock::default()));
+        assert!(err.contains("apply coccoc failed"), "{err}");
+        assert!(err.contains("cleanup rollback"), "{err}");
+    }
+
+    #[test]
+    fn set_rules_ack_reports_each_rule_and_real_errors() {
+        assert_eq!(
+            ClassroomRules::default(),
+            ClassroomRules {
+                internet_lock: false,
+                app_lock: true,
+                sensitive_keywords: true,
+                coccoc_lock: true,
+            }
+        );
+        let (ok, summary) = set_rules_ack_summary(
+            ClassroomRules::default(),
+            Some(AppliedBrowserLock {
+                internet_lock: false,
+                coccoc_lock: true,
+            }),
+            "applied coccoc",
+            true,
+            true,
+            true,
+            false,
+        );
+        assert!(ok, "{summary}");
+        for expected in [
+            "[Dry-run] SetRules:",
+            "internet_lock=tắt",
+            "app_lock=bật",
+            "app học tập chỉ cảnh báo",
+            "sensitive_keywords=bật",
+            "tiêu đề foreground",
+            "coccoc_lock=bật",
+            "riêng cho Cốc Cốc/browser.exe",
+            "applied coccoc",
+        ] {
+            assert!(summary.contains(expected), "missing {expected}: {summary}");
+        }
+
+        let (ok, summary) = set_rules_ack_summary(
+            ClassroomRules {
+                internet_lock: true,
+                app_lock: true,
+                sensitive_keywords: false,
+                coccoc_lock: false,
+            },
+            Some(AppliedBrowserLock::default()),
+            "netsh.exe add rule failed: Access is denied",
+            false,
+            false,
+            true,
+            true,
+        );
+        assert!(!ok, "{summary}");
+        for expected in [
+            "internet_lock=bật theo yêu cầu nhưng CHƯA áp dụng được",
+            "app_lock=bật theo yêu cầu nhưng CHƯA thực thi",
+            "always_on_safeguard=false",
+            "sensitive_keywords=tắt",
+            "coccoc_lock=tắt",
+            "lỗi trình duyệt: netsh.exe add rule failed: Access is denied",
+        ] {
+            assert!(summary.contains(expected), "missing {expected}: {summary}");
+        }
+    }
+
+    #[test]
+    fn set_rules_session_e2e_transitions_and_legacy_preserves_coccoc() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let workdir = temp_session_dir("set_rules_e2e");
+
+        let server = thread::spawn(move || {
+            let (conn, _) = listener.accept().unwrap();
+            let mut teacher = StubTeacher::handshake(conn, true);
+            assert!(matches!(teacher.read(), AgentPacket::Heartbeat { .. }));
+            assert!(matches!(teacher.read(), AgentPacket::ScreenThumb { .. }));
+
+            let ack = |teacher: &mut StubTeacher, id: u64| match teacher.read() {
+                AgentPacket::ActionAck {
+                    request_id,
+                    ok,
+                    summary,
+                } => {
+                    assert_eq!(request_id, id);
+                    (ok, summary)
+                }
+                other => panic!("Expected ActionAck #{id}, got {other:?}"),
+            };
+            let rules = |request_id, internet_lock, app_lock, sensitive_keywords, coccoc_lock| {
+                TeacherPacket::SetRules {
+                    request_id,
+                    internet_lock,
+                    app_lock,
+                    sensitive_keywords,
+                    coccoc_lock,
+                }
+            };
+
+            // Defaults from teacher-core: Cốc Cốc-only applies first.
+            teacher.send(rules(40, false, true, true, true));
+            let (ok, summary) = ack(&mut teacher, 40);
+            assert!(ok, "{summary}");
+            assert!(summary.contains("internet_lock=tắt"), "{summary}");
+            assert!(summary.contains("app_lock=bật"), "{summary}");
+            assert!(summary.contains("sensitive_keywords=bật"), "{summary}");
+            assert!(summary.contains("coccoc_lock=bật"), "{summary}");
+            assert!(summary.contains("browser.exe"), "{summary}");
+            assert!(summary.contains("[Dry-run]"), "{summary}");
+
+            // Same rules again: no re-apply / no browser re-kill.
+            teacher.send(rules(41, false, true, true, true));
+            let (ok, summary) = ack(&mut teacher, 41);
+            assert!(ok && summary.contains("Giữ nguyên"), "{summary}");
+            assert!(summary.contains("không đóng lại trình duyệt"), "{summary}");
+
+            // Upgrade to Internet while turning SafeGuard toggles off.
+            teacher.send(rules(42, true, false, false, true));
+            let (ok, summary) = ack(&mut teacher, 42);
+            assert!(ok, "{summary}");
+            assert!(summary.contains("internet_lock=bật (đã áp dụng"), "{summary}");
+            assert!(summary.contains("app_lock=tắt"), "{summary}");
+            assert!(summary.contains("sensitive_keywords=tắt"), "{summary}");
+            assert!(summary.contains("nằm trong khóa Internet"), "{summary}");
+
+            // Internet off + Cốc Cốc on downgrades instead of full unlock.
+            teacher.send(rules(43, false, true, false, true));
+            let (ok, summary) = ack(&mut teacher, 43);
+            assert!(ok, "{summary}");
+            assert!(
+                summary.contains("Đã gỡ khóa Internet cứng nhưng giữ khóa Cốc Cốc riêng"),
+                "{summary}"
+            );
+            assert!(summary.contains("app_lock=bật"), "{summary}");
+            assert!(summary.contains("sensitive_keywords=tắt"), "{summary}");
+
+            // Both browser locks off: full rollback.
+            teacher.send(rules(44, false, true, true, false));
+            let (ok, summary) = ack(&mut teacher, 44);
+            assert!(ok, "{summary}");
+            assert!(summary.contains("coccoc_lock=tắt"), "{summary}");
+            assert!(summary.contains("Sẵn sàng gỡ"), "{summary}");
+
+            // Legacy hard lock on, then SetRules adds Cốc Cốc under it.
+            teacher.send(TeacherPacket::SetHardInternetLock {
+                request_id: 45,
+                enabled: true,
+                teacher_lan_subnet: "AUTO".into(),
+            });
+            let (ok, summary) = ack(&mut teacher, 45);
+            assert!(ok, "{summary}");
+            assert!(summary.contains("coccoc_lock đã áp dụng=tắt"), "{summary}");
+
+            teacher.send(rules(46, true, true, true, true));
+            let (ok, summary) = ack(&mut teacher, 46);
+            assert!(ok && summary.contains("Giữ nguyên"), "{summary}");
+            assert!(summary.contains("nằm trong khóa Internet"), "{summary}");
+
+            // Legacy Internet off must preserve applied Cốc Cốc lock.
+            teacher.send(TeacherPacket::SetHardInternetLock {
+                request_id: 47,
+                enabled: false,
+                teacher_lan_subnet: "AUTO".into(),
+            });
+            let (ok, summary) = ack(&mut teacher, 47);
+            assert!(ok, "{summary}");
+            assert!(
+                summary.contains("giữ khóa Cốc Cốc riêng"),
+                "{summary}"
+            );
+            assert!(summary.contains("coccoc_lock đã áp dụng=bật"), "{summary}");
+
+            // Final all-off rollback.
+            teacher.send(rules(48, false, false, false, false));
+            let (ok, summary) = ack(&mut teacher, 48);
+            assert!(ok, "{summary}");
+            assert!(summary.contains("internet_lock=tắt"), "{summary}");
+            assert!(summary.contains("app_lock=tắt"), "{summary}");
+            assert!(summary.contains("sensitive_keywords=tắt"), "{summary}");
+            assert!(summary.contains("coccoc_lock=tắt"), "{summary}");
+            assert!(summary.contains("Sẵn sàng gỡ"), "{summary}");
+
+            drop(teacher);
+        });
+
+        let result = run_agent_session(
+            &addr,
+            TEST_SECRET,
+            "MAY-08",
+            "Học Sinh Test",
+            "AA:BB:CC:DD:EE:08",
+            &workdir,
+            None,
+        )
+        .unwrap();
+        server.join().unwrap();
+        assert_eq!(result.commands_handled, 9);
         let _ = fs::remove_dir_all(&workdir);
     }
 }

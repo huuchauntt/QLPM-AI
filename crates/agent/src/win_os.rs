@@ -284,6 +284,110 @@ pub fn launch_app_direct(
     }
 }
 
+/// Bảo đảm Desktop, Desktop\BaiTap và Desktop\NopBai tồn tại (tạo nếu thiếu).
+/// Gọi trước PushFile/CollectFiles để học sinh luôn thấy hai thư mục chuẩn.
+pub fn ensure_student_folders(paths: &StudentPaths) -> Result<(), String> {
+    for dir in [&paths.desktop, &paths.baitap, &paths.nopbai] {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("Không tạo được thư mục '{}': {e}", dir.display()))?;
+    }
+    Ok(())
+}
+
+/// Báo Explorer làm mới thư mục/tệp vừa thay đổi (SHChangeNotify), để học sinh
+/// thấy ngay thư mục BaiTap/NopBai và tệp giáo viên vừa gửi trên Desktop.
+pub fn notify_explorer_changed(path: &Path) {
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+        #[link(name = "shell32")]
+        extern "system" {
+            fn SHChangeNotify(event_id: i32, flags: u32, item1: *const c_void, item2: *const c_void);
+        }
+        const SHCNE_UPDATEDIR: i32 = 0x0000_1000;
+        const SHCNE_CREATE: i32 = 0x0000_0002;
+        const SHCNF_PATHW: u32 = 0x0005;
+        const SHCNF_FLUSH: u32 = 0x1000;
+        let wide: Vec<u16> = path
+            .to_string_lossy()
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        unsafe {
+            let event = if path.is_dir() { SHCNE_UPDATEDIR } else { SHCNE_CREATE };
+            SHChangeNotify(event, SHCNF_PATHW | SHCNF_FLUSH, wide.as_ptr() as *const c_void, std::ptr::null());
+            if let Some(parent) = path.parent() {
+                let parent_wide: Vec<u16> = parent
+                    .to_string_lossy()
+                    .encode_utf16()
+                    .chain(std::iter::once(0))
+                    .collect();
+                SHChangeNotify(SHCNE_UPDATEDIR, SHCNF_PATHW | SHCNF_FLUSH, parent_wide.as_ptr() as *const c_void, std::ptr::null());
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+    }
+}
+
+/// Mở Explorer tới thư mục chứa tệp và chọn sẵn tệp (explorer.exe /select,...).
+/// Dùng khi giáo viên gửi bài vào BaiTap để học sinh thấy ngay tệp vừa nhận.
+pub fn open_folder_select_file(file_path: &Path) -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+        #[link(name = "shell32")]
+        extern "system" {
+            fn ShellExecuteW(
+                hwnd: *mut c_void,
+                lp_operation: *const u16,
+                lp_file: *const u16,
+                lp_parameters: *const u16,
+                lp_directory: *const u16,
+                n_show_cmd: i32,
+            ) -> isize;
+        }
+        fn wide(s: &str) -> Vec<u16> {
+            s.encode_utf16().chain(std::iter::once(0)).collect()
+        }
+        let op = wide("open");
+        let explorer = wide("explorer.exe");
+        // /select,"<đường dẫn đầy đủ>" — dấu phẩy + đường dẫn trong ngoặc kép.
+        let params = wide(&format!("/select,{}", quote_windows_arg(&file_path.to_string_lossy())));
+        const SW_SHOWNORMAL: i32 = 1;
+        let rc = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                op.as_ptr(),
+                explorer.as_ptr(),
+                params.as_ptr(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if rc > 32 {
+            Ok(format!(
+                "Đã mở thư mục và chọn sẵn tệp '{}'",
+                file_path.display()
+            ))
+        } else {
+            Err(format!(
+                "Không mở được Explorer tới '{}' (ShellExecuteW mã {rc})",
+                file_path.display()
+            ))
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        Err(format!(
+            "Mở thư mục bằng Explorer chỉ hỗ trợ trên Windows: {}",
+            file_path.display()
+        ))
+    }
+}
+
 /// Pure kill-target validation (C8): never PID <= 4 (Idle/System), never the
 /// agent itself, never a protected/system process by name.
 pub fn validate_kill_pid(pid: u32, own_pid: u32, exe_name: Option<&str>) -> Result<(), String> {
@@ -747,95 +851,6 @@ pub fn session_local_app_data() -> Option<PathBuf> {
         }
     }
     std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
-}
-
-/// Show a compact Windows WinForms check-in dialog asking student for Full Name & Class.
-/// Returns `Some((student_name, class_name))` on confirmation.
-pub fn prompt_student_checkin(prompt: &str) -> Option<(String, String)> {
-    #[cfg(windows)]
-    {
-        let safe_prompt = prompt.replace('\'', "''").replace('\n', " ");
-        let script = format!(
-            r#"
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type -AssemblyName System.Drawing
-$form = New-Object System.Windows.Forms.Form
-$form.Text = 'QLPM-AI v1.1 - Diem danh dau tiet'
-$form.Size = New-Object System.Drawing.Size(390, 215)
-$form.StartPosition = 'CenterScreen'
-$form.TopMost = $true
-$form.FormBorderStyle = 'FixedDialog'
-$form.MaximizeBox = $false
-$form.MinimizeBox = $false
-
-$lbl = New-Object System.Windows.Forms.Label
-$lbl.Location = New-Object System.Drawing.Point(16, 12)
-$lbl.Size = New-Object System.Drawing.Size(344, 24)
-$lbl.Text = '{safe_prompt}'
-$form.Controls.Add($lbl)
-
-$lblN = New-Object System.Windows.Forms.Label
-$lblN.Location = New-Object System.Drawing.Point(16, 44)
-$lblN.Size = New-Object System.Drawing.Size(90, 22)
-$lblN.Text = 'Ho va ten:'
-$form.Controls.Add($lblN)
-
-$txtN = New-Object System.Windows.Forms.TextBox
-$txtN.Location = New-Object System.Drawing.Point(110, 42)
-$txtN.Size = New-Object System.Drawing.Size(246, 24)
-$form.Controls.Add($txtN)
-
-$lblC = New-Object System.Windows.Forms.Label
-$lblC.Location = New-Object System.Drawing.Point(16, 80)
-$lblC.Size = New-Object System.Drawing.Size(90, 22)
-$lblC.Text = 'Lop:'
-$form.Controls.Add($lblC)
-
-$txtC = New-Object System.Windows.Forms.TextBox
-$txtC.Location = New-Object System.Drawing.Point(110, 78)
-$txtC.Size = New-Object System.Drawing.Size(246, 24)
-$form.Controls.Add($txtC)
-
-$btn = New-Object System.Windows.Forms.Button
-$btn.Location = New-Object System.Drawing.Point(246, 120)
-$btn.Size = New-Object System.Drawing.Size(110, 32)
-$btn.Text = 'Xac nhan'
-$btn.DialogResult = [System.Windows.Forms.DialogResult]::OK
-$form.AcceptButton = $btn
-$form.Controls.Add($btn)
-
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-if ($form.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{
-    $n = $txtN.Text.Trim()
-    $c = $txtC.Text.Trim()
-    if ($n -ne '') {{
-        Write-Output "$n|$c"
-    }}
-}}
-"#
-        );
-        let args = vec![
-            "-NoProfile".into(),
-            "-STA".into(),
-            "-WindowStyle".into(),
-            "Hidden".into(),
-            "-Command".into(),
-            script,
-        ];
-        let out = run_hidden_command("powershell.exe", &args).ok()?;
-        let line = out.lines().map(str::trim).find(|l| l.contains('|'))?;
-        let (name, class_name) = line.split_once('|')?;
-        let name = name.trim();
-        if name.is_empty() {
-            return None;
-        }
-        return Some((name.to_string(), class_name.trim().to_string()));
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = prompt;
-        None
-    }
 }
 
 #[cfg(test)]

@@ -130,6 +130,92 @@
     .rooms-actions button:disabled { opacity: 0.6; cursor: wait; }
     #rooms-status { margin-top: 0.5rem; color: #475569; min-height: 1em; }
     #rooms-status.rooms-error { color: #b91c1c; font-weight: 600; }
+
+    /* Command ribbon, station signals, communication and HD control.
+       Custom CSS is intentional: the offline bundle only has utilities
+       that were already present in the page. */
+    .command-ribbon { display:flex; flex-wrap:wrap; gap:.55rem; align-items:stretch; }
+    .command-group { border:1px solid #d9ebf0; background:#f8fbfc; border-radius:.75rem; padding:.45rem; min-width:0; }
+    .command-group-title { font-size:.66rem; line-height:1; font-weight:800; letter-spacing:.06em; text-transform:uppercase; color:#136c82; margin:0 0 .4rem .15rem; }
+    .command-buttons { display:flex; flex-wrap:wrap; gap:.35rem; align-items:center; }
+    .selection-bar { flex:1 1 100%; display:flex; flex-wrap:wrap; align-items:center; gap:.5rem; padding:.45rem .6rem; border-radius:.65rem; background:#e9f2f6; color:#0f4c5c; font-size:.78rem; }
+    .selection-bar strong { color:#0f4c5c; }
+    .selection-bar .selection-hint { color:#64748b; }
+    .station-badges { display:flex; flex-wrap:wrap; gap:.25rem; }
+    .station-badge { display:inline-flex; align-items:center; gap:.2rem; border-radius:9999px; padding:.12rem .45rem; font-size:.68rem; line-height:1.25; font-weight:700; border:1px solid transparent; white-space:nowrap; }
+    .badge-online { background:#dcfce7; color:#166534; border-color:#86efac; }
+    .badge-offline { background:#e2e8f0; color:#475569; border-color:#cbd5e1; }
+    .badge-locked,.badge-alert { background:#ffedd5; color:#9a3412; border-color:#fdba74; }
+    .badge-hand,.badge-checkin { background:#fef3c7; color:#92400e; border-color:#fcd34d; }
+    .badge-selected { background:#dbeafe; color:#1d4ed8; border-color:#93c5fd; }
+    .badge-chat-open { background:#dcfce7; color:#166534; border-color:#86efac; }
+    .badge-chat-closed { background:#f1f5f9; color:#64748b; border-color:#cbd5e1; }
+    .badge-bubble-on { background:#e0f2fe; color:#075985; border-color:#7dd3fc; }
+    .badge-bubble-off { background:#f8fafc; color:#94a3b8; border-color:#e2e8f0; }
+    .badge-rule { background:#fff7ed; color:#9a3412; border-color:#fdba74; }
+    .machine-number-wrap { display:flex; align-items:center; gap:.45rem; min-width:0; }
+    .machine-number-big { min-width:3.1rem; text-align:center; font-size:1.55rem; line-height:1; font-weight:900; letter-spacing:.02em; color:#0f4c5c; background:#e0f2fe; border:2px solid #209fbd; border-radius:.65rem; padding:.28rem .35rem; }
+    .machine-number-big.unset { color:#94a3b8; background:#f8fafc; border-color:#cbd5e1; border-style:dashed; }
+    .machine-number-caption { font-size:.6rem; line-height:1.1; font-weight:800; letter-spacing:.07em; text-transform:uppercase; color:#136c82; text-align:center; margin-top:.16rem; }
+    .machine-number-editor { display:flex; align-items:center; gap:.35rem; background:#f8fbfc; border:1px solid #d9ebf0; border-radius:.6rem; padding:.32rem .4rem; }
+    .machine-number-editor label { font-size:.68rem; font-weight:800; color:#136c82; white-space:nowrap; }
+    .machine-number-editor input { width:4.2rem; min-width:0; border:1px solid #a6d9e5; border-radius:.45rem; background:#ffffff; padding:.28rem .4rem; font-size:.85rem; font-weight:800; text-align:center; color:#0f4c5c; }
+    .machine-number-editor button { cursor:pointer; border-radius:.45rem; padding:.32rem .55rem; font-size:.7rem; font-weight:800; border:1px solid #209fbd; background:#209fbd; color:#ffffff; white-space:nowrap; }
+    .machine-number-editor .machine-number-hint { font-size:.64rem; color:#64748b; line-height:1.25; }
+    .communication-summary { display:flex; flex-wrap:wrap; gap:.35rem; margin:.45rem 0; }
+    .machine-status-list { display:flex; flex-wrap:wrap; gap:.3rem; max-height:7.5rem; overflow-y:auto; padding:.1rem; }
+    .machine-status-chip { border:1px solid #cbd5e1; background:#f8fafc; color:#475569; border-radius:9999px; padding:.14rem .5rem; font-size:.66rem; font-weight:700; white-space:nowrap; }
+    .machine-status-chip.chat-open { border-color:#86efac; background:#f0fdf4; color:#166534; }
+    .machine-status-chip.hand { border-color:#fcd34d; background:#fffbeb; color:#92400e; }
+    .panel-status { display:none; margin-top:.55rem; border-radius:.6rem; padding:.5rem .65rem; line-height:1.45; font-weight:600; }
+    .panel-status.show { display:block; }
+    .panel-status.ok { background:#f0fdf4; border:1px solid #86efac; color:#14532d; }
+    .panel-status.error { background:#fef2f2; border:1px solid #fca5a5; color:#991b1b; }
+    .rules-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(250px,1fr)); gap:.65rem; }
+    .rule-row { border:1px solid #d9ebf0; background:#f8fbfc; border-radius:.75rem; padding:.65rem; display:flex; flex-direction:column; gap:.4rem; }
+    .rule-head { display:flex; align-items:flex-start; justify-content:space-between; gap:.5rem; }
+    .rule-name { font-weight:800; color:#0f4c5c; font-size:.82rem; }
+    .rule-desc { color:#475569; line-height:1.45; }
+    .rule-status { flex-shrink:0; border-radius:9999px; padding:.14rem .55rem; font-size:.66rem; font-weight:800; border:1px solid #cbd5e1; background:#f1f5f9; color:#475569; white-space:nowrap; }
+    .rule-status.on { background:#ffedd5; border-color:#fdba74; color:#9a3412; }
+    .rule-status.off { background:#dcfce7; border-color:#86efac; color:#166534; }
+    .rule-status.mixed { background:#fef3c7; border-color:#fcd34d; color:#92400e; }
+    .rule-actions { display:flex; gap:.4rem; margin-top:auto; }
+    .rule-actions button { flex:1; cursor:pointer; border-radius:.55rem; padding:.45rem .6rem; font-size:.74rem; font-weight:800; border:1px solid #cde3e9; background:#ffffff; color:#136c82; }
+    .rule-actions button.active-on { background:#fdb666; border-color:#fdb666; color:#1e293b; }
+    .rule-actions button.active-off { background:#209fbd; border-color:#209fbd; color:#ffffff; }
+    .rule-actions button:disabled,.panel-btn:disabled { opacity:.55; cursor:wait; }
+    .rules-warning { border:1px solid #fcd34d; background:#fffbeb; color:#92400e; border-radius:.7rem; padding:.55rem .7rem; line-height:1.5; font-weight:600; }
+    .badge-message { background:#fae8ff; color:#86198f; border-color:#f0abfc; }
+    .student-message { border:1px solid #f0abfc; background:#fdf4ff; color:#701a75; border-radius:.55rem; padding:.4rem .5rem; font-size:.72rem; overflow-wrap:anywhere; }
+    .station-actions { display:flex; flex-wrap:wrap; gap:.35rem; }
+    .station-actions button,.panel-btn { cursor:pointer; border-radius:.55rem; padding:.38rem .6rem; font-size:.72rem; font-weight:700; border:1px solid #cde3e9; background:#ffffff; color:#136c82; }
+    .station-actions button:hover,.panel-btn:hover { filter:brightness(.97); }
+    .panel-btn-primary { background:#209fbd; border-color:#209fbd; color:#ffffff; }
+    .panel-btn-warn { background:#ffd467; border-color:#ffd467; color:#1e293b; }
+    .panel-btn-danger { background:#fdb666; border-color:#fdb666; color:#1e293b; }
+    .teacher-panel { background:#ffffff; border:1px solid #d9ebf0; border-radius:.85rem; padding:.75rem; box-shadow:0 2px 8px rgba(32,159,189,.08); font-size:.78rem; }
+    .teacher-panel-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); gap:.75rem; }
+    .teacher-panel h2 { font-size:.82rem; margin:0 0 .45rem; color:#136c82; }
+    .teacher-panel label { display:flex; flex-direction:column; gap:.22rem; font-weight:700; color:#475569; }
+    .teacher-panel input[type="text"],.teacher-panel input[type="number"],.teacher-panel textarea { width:100%; border:1px solid #cde3e9; border-radius:.55rem; background:#f8fbfc; padding:.48rem .6rem; color:#1e293b; font-weight:400; }
+    .teacher-panel textarea { min-height:3.2rem; resize:vertical; }
+    .panel-fields { display:grid; gap:.5rem; }
+    .panel-actions { display:flex; flex-wrap:wrap; gap:.4rem; align-items:center; margin-top:.55rem; }
+    .panel-note { color:#64748b; margin-top:.45rem; line-height:1.45; }
+    .collect-result { display:none; border:1px solid #86efac; background:#f0fdf4; color:#14532d; border-radius:.85rem; padding:.7rem .8rem; font-size:.8rem; }
+    .collect-result.show { display:flex; flex-wrap:wrap; gap:.6rem; align-items:center; justify-content:space-between; }
+    .collect-result.warn { border-color:#fdba74; background:#fff7ed; color:#7c2d12; }
+    .collect-result code { overflow-wrap:anywhere; }
+    #remote-modal .remote-shell { width:min(96vw,1500px); max-height:96vh; display:flex; flex-direction:column; }
+    #rm-viewport { position:relative; height:min(72vh,820px); min-height:320px; background:#0f172a; outline:none; overflow:hidden; }
+    #rm-viewport:focus { box-shadow:0 0 0 3px rgba(255,212,103,.9); }
+    #rm-viewport.remote-controlling { cursor:crosshair; }
+    #rm-screen-img { width:100%; height:100%; object-fit:contain; user-select:none; -webkit-user-drag:none; touch-action:none; }
+    #rm-placeholder { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:#e2e8f0; text-align:center; padding:1rem; }
+    #rm-placeholder > div { width:100%; }
+    .remote-mode-btn[aria-pressed="true"] { background:#fdb666 !important; color:#1e293b !important; }
+    @media (max-width:700px) { #rm-viewport { height:58vh; min-height:260px; } .command-group { flex:1 1 100%; } }
   </style>
 </head>
 <body class="min-h-screen antialiased m-0 p-0">
@@ -195,6 +281,10 @@
           <span class="text-[#64748b]">Bài nộp</span>
           <strong id="kpi-submitted" class="text-[#209fbd]">0/0</strong>
         </div>
+        <div class="bg-[#ffffff] rounded-lg px-2.5 py-1 flex items-center gap-1.5 card-shadow" title="Số máy đang được mở giao tiếp / Số tin nhắn mới từ học sinh">
+          <span class="text-[#64748b]">Giao tiếp mở·Tin</span>
+          <strong id="kpi-signals" class="text-[#86198f]">0·0</strong>
+        </div>
       </div>
 
       <!-- Layout Focus Controls -->
@@ -239,69 +329,209 @@
       <p id="rooms-status" role="status"></p>
     </section>
 
-    <!-- 2. STICKY NETSUPPORT SCHOOL ACTION RIBBON (Always reachable when scrolling 30–40 PCs) -->
-    <div class="sticky top-2 z-30 bg-[#ffffff] rounded-xl border border-[#d9ebf0] card-shadow px-3 py-2 flex flex-wrap items-center gap-1.5">
-      <button onclick="applyAction('lock')" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#fdb666] text-[#1e293b] font-semibold text-xs cursor-pointer">
-        🔒 Khóa
-      </button>
-      <button onclick="applyAction('unlock')" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#a6d9e5]/60 text-[#0f4c5c] font-semibold text-xs cursor-pointer">
-        🔓 Mở khóa
-      </button>
-      <button onclick="applyAction('blank')" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#f3f7f9] border border-[#d9ebf0] text-[#1e293b] font-semibold text-xs cursor-pointer">
-        🖥️ Che màn
-      </button>
-      <div class="h-5 w-px bg-[#e2eef1] hidden sm:block"></div>
-      <button onclick="applyAction('broadcast_teacher')" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#209fbd] text-[#ffffff] font-semibold text-xs cursor-pointer">
-        📡 Chiếu GV
-      </button>
-      <button onclick="applyAction('exhibit_student')" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#a6d9e5] text-[#0f4c5c] font-semibold text-xs cursor-pointer">
-        ⭐ Chiếu bài bạn
-      </button>
-      <div class="h-5 w-px bg-[#e2eef1] hidden sm:block"></div>
-      <button id="btn-exam" onclick="toggleExamMode()" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#ffd467] text-[#1e293b] font-semibold text-xs cursor-pointer">
-        ⏱️ Chế độ Thi
-      </button>
-      <button id="btn-usb" onclick="toggleUsbLock()" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#f3f7f9] border border-[#d9ebf0] text-[#1e293b] font-semibold text-xs cursor-pointer">
-        🔌 USB: Mở
-      </button>
-      <button onclick="closeAllAppsFleet()" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#fdb666] text-[#1e293b] font-bold text-xs cursor-pointer" title="Tắt toàn bộ ứng dụng học sinh đang mở trên TẤT CẢ các máy (giữ nguyên Windows &amp; MayTram)">
-        ⛔ Tắt hết App (Cả phòng)
-      </button>
-      <button onclick="openLaunchFleetModal()" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#209fbd] text-[#ffffff] font-bold text-xs cursor-pointer" title="Mở đồng loạt 1 ứng dụng bất kỳ trên TẤT CẢ các máy học sinh">
-        🚀 Mở 1 App (Cả phòng)
-      </button>
-      <button onclick="applyAction('clear_desktop')" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#a6d9e5]/45 border border-[#a6d9e5] text-[#0f4c5c] font-semibold text-xs cursor-pointer">
-        🧹 Clear Desktop
-      </button>
-      <button onclick="applyAction('send_file')" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#f3f7f9] border border-[#d9ebf0] text-[#1e293b] font-semibold text-xs cursor-pointer">
-        📤 Gửi bài
-      </button>
-      <button onclick="applyAction('collect')" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#f3f7f9] border border-[#d9ebf0] text-[#1e293b] font-semibold text-xs cursor-pointer">
-        📥 Thu bài
-      </button>
-      <div class="h-5 w-px bg-[#e2eef1] hidden sm:block"></div>
-      <button onclick="applyAction('wol_on')" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#209fbd]/15 border border-[#209fbd]/45 text-[#136c82] font-bold text-xs cursor-pointer" title="Gửi gói Magic Packet bật các máy đang tắt">
-        ⚡ Bật máy (WOL)
-      </button>
-      <button onclick="applyAction('power_off')" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#fdb666]/85 text-[#1e293b] font-bold text-xs cursor-pointer" title="Tắt máy học sinh từ xa (cảnh báo 10s)">
-        ⏻ Tắt máy
-      </button>
-      <button onclick="applyAction('checkin')" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#ffd467]/70 border border-[#ffd467] text-[#1e293b] font-semibold text-xs cursor-pointer" title="Bật hộp thoại để học sinh tự gõ Họ tên và Lớp đầu tiết">
-        🪪 Điểm danh HS
-      </button>
-      <button onclick="applyAction('game3d')" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#209fbd]/15 border border-[#209fbd]/40 text-[#136c82] font-semibold text-xs cursor-pointer">
-        🎮 Game 3D
-      </button>
-
-      <div class="ml-auto flex flex-wrap items-center gap-1.5">
-        <button id="btn-edit-layout" onclick="toggleEditLayout()" class="ribbon-btn px-2.5 py-1.5 rounded-lg border border-[#209fbd] bg-[#ffffff] text-[#209fbd] font-bold text-xs cursor-pointer">
-          ✏️ Sắp xếp dãy &amp; số máy
-        </button>
-        <button onclick="toggleSelectAll()" id="btn-select-all" class="px-2.5 py-1.5 rounded-lg bg-[#f3f7f9] border border-[#cde3e9] text-[#1e293b] font-semibold text-xs cursor-pointer">
-          Chọn tất cả (0)
-        </button>
+    <!-- 2. STICKY COMMAND RIBBON: grouped by teaching task. Scope is
+         explicit: one click = one machine, checkboxes/Ctrl = many,
+         no selection (or Select all) = whole room. -->
+    <div class="sticky top-2 z-30 bg-[#ffffff] rounded-xl border border-[#d9ebf0] card-shadow px-3 py-2 command-ribbon" aria-label="Nhóm lệnh điều khiển phòng máy">
+      <div class="selection-bar" role="status" aria-live="polite">
+        <strong id="selection-status">Chưa chọn máy nào — lệnh sẽ áp dụng cho cả phòng</strong>
+        <span class="selection-hint">Nhấp thẻ: chọn 1 máy · Tích ô/Ctrl+nhấp: chọn nhiều · Shift+nhấp: chọn một khoảng · Bỏ chọn: áp dụng cả phòng</span>
+        <span class="ml-auto flex flex-wrap items-center gap-1.5">
+          <button id="btn-edit-layout" onclick="toggleEditLayout()" class="ribbon-btn px-2.5 py-1.5 rounded-lg border border-[#209fbd] bg-[#ffffff] text-[#209fbd] font-bold text-xs cursor-pointer">✏️ Sắp xếp dãy &amp; số máy</button>
+          <button onclick="toggleSelectAll()" id="btn-select-all" class="px-2.5 py-1.5 rounded-lg bg-[#f3f7f9] border border-[#cde3e9] text-[#1e293b] font-semibold text-xs cursor-pointer">Chọn tất cả (0)</button>
+          <button onclick="clearSelection()" id="btn-clear-selection" class="px-2.5 py-1.5 rounded-lg bg-[#ffffff] border border-[#cde3e9] text-[#136c82] font-semibold text-xs cursor-pointer">Bỏ chọn · Cả phòng</button>
+        </span>
       </div>
+
+      <section class="command-group" aria-label="Giám sát">
+        <div class="command-group-title">Giám sát</div>
+        <div class="command-buttons">
+          <button data-action="poll-live" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#209fbd] text-[#ffffff] font-bold text-xs cursor-pointer">🔄 Quét lại ngay</button>
+          <button onclick="openRemoteModal(inspectedUid)" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#a6d9e5] text-[#0f4c5c] font-bold text-xs cursor-pointer">🔍 Xem máy đang chọn</button>
+          <button id="btn-exam" onclick="toggleExamMode()" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#ffd467] text-[#1e293b] font-semibold text-xs cursor-pointer">⏱️ Chế độ Thi</button>
+        </div>
+      </section>
+
+      <section class="command-group" aria-label="Trình chiếu">
+        <div class="command-group-title">Trình chiếu</div>
+        <div class="command-buttons">
+          <button onclick="applyAction('broadcast_teacher')" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#209fbd] text-[#ffffff] font-semibold text-xs cursor-pointer">📡 Chiếu GV</button>
+          <button onclick="applyAction('exhibit_student')" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#a6d9e5] text-[#0f4c5c] font-semibold text-xs cursor-pointer">⭐ Chiếu bài bạn</button>
+        </div>
+      </section>
+
+      <section class="command-group" aria-label="Điều khiển">
+        <div class="command-group-title">Điều khiển</div>
+        <div class="command-buttons">
+          <button onclick="openRemoteModal(inspectedUid, true)" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#fdb666] text-[#1e293b] font-bold text-xs cursor-pointer">🖱️ Điều khiển HD</button>
+          <button onclick="openLaunchFleetModal()" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#209fbd] text-[#ffffff] font-bold text-xs cursor-pointer" title="Mở đồng loạt 1 ứng dụng bất kỳ trên TẤT CẢ các máy học sinh">🚀 Mở 1 App (Cả phòng)</button>
+          <button onclick="closeAllAppsFleet()" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#fdb666] text-[#1e293b] font-bold text-xs cursor-pointer" title="Tắt toàn bộ ứng dụng học sinh đang mở trên TẤT CẢ các máy (giữ nguyên Windows &amp; MayTram)">⛔ Tắt hết App (Cả phòng)</button>
+          <button onclick="applyAction('clear_desktop')" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#a6d9e5]/45 border border-[#a6d9e5] text-[#0f4c5c] font-semibold text-xs cursor-pointer">🧹 Clear Desktop</button>
+          <button onclick="applyAction('game3d')" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#209fbd]/15 border border-[#209fbd]/40 text-[#136c82] font-semibold text-xs cursor-pointer">🎮 Game 3D</button>
+        </div>
+      </section>
+
+      <section class="command-group" aria-label="Khóa">
+        <div class="command-group-title">Khóa</div>
+        <div class="command-buttons">
+          <button onclick="applyAction('lock')" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#fdb666] text-[#1e293b] font-semibold text-xs cursor-pointer">🔒 Khóa</button>
+          <button onclick="applyAction('unlock')" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#a6d9e5]/60 text-[#0f4c5c] font-semibold text-xs cursor-pointer">🔓 Mở khóa</button>
+          <button onclick="applyAction('blank')" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#f3f7f9] border border-[#d9ebf0] text-[#1e293b] font-semibold text-xs cursor-pointer">🖥️ Che màn</button>
+          <button id="btn-usb" onclick="toggleUsbLock()" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#f3f7f9] border border-[#d9ebf0] text-[#1e293b] font-semibold text-xs cursor-pointer">🔌 USB: Mở</button>
+        </div>
+      </section>
+
+      <section class="command-group" aria-label="Gửi và thu bài">
+        <div class="command-group-title">Gửi / Thu bài</div>
+        <div class="command-buttons">
+          <button onclick="applyAction('send_file')" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#f3f7f9] border border-[#d9ebf0] text-[#1e293b] font-semibold text-xs cursor-pointer" title="Gửi vào Desktop\BaiTap và tự mở trên máy học sinh">📤 Gửi bài</button>
+          <button onclick="applyAction('collect')" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#f3f7f9] border border-[#d9ebf0] text-[#1e293b] font-semibold text-xs cursor-pointer" title="Thu từ Desktop\NopBai">📥 Thu bài</button>
+          <button onclick="openCollectedFolder()" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#a6d9e5]/60 text-[#0f4c5c] font-bold text-xs cursor-pointer">📂 Mở thư mục bài đã thu</button>
+        </div>
+      </section>
+
+      <section class="command-group" aria-label="Điểm danh">
+        <div class="command-group-title">Điểm danh</div>
+        <div class="command-buttons">
+          <button onclick="applyAction('checkin')" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#ffd467]/70 border border-[#ffd467] text-[#1e293b] font-semibold text-xs cursor-pointer" title="Bật hộp thoại để học sinh tự gõ Họ tên và Lớp đầu tiết">🪪 Điểm danh</button>
+          <button onclick="applyAction('checkin_cancel')" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#ffffff] border border-[#cde3e9] text-[#136c82] font-semibold text-xs cursor-pointer">✕ Hủy điểm danh</button>
+        </div>
+      </section>
+
+      <section class="command-group" aria-label="Số máy, bong bóng và giao tiếp">
+        <div class="command-group-title">Số máy / Bong bóng / Giao tiếp</div>
+        <div class="command-buttons">
+          <button onclick="focusTeacherMessage()" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#209fbd] text-[#ffffff] font-semibold text-xs cursor-pointer">💬 Thông báo GV</button>
+          <button onclick="focusBubbleSettings()" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#a6d9e5] text-[#0f4c5c] font-semibold text-xs cursor-pointer">🫧 Bong bóng &amp; giao tiếp</button>
+          <button onclick="clearHandScope()" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#ffd467] text-[#1e293b] font-semibold text-xs cursor-pointer" title="Hạ tay cho máy đã chọn; chưa chọn máy nào thì hạ tay cả phòng">✋ Hạ tay / Đã xử lý</button>
+        </div>
+      </section>
+
+      <section class="command-group" aria-label="Quy tắc lớp học">
+        <div class="command-group-title">Quy tắc lớp học</div>
+        <div class="command-buttons">
+          <button onclick="focusRulesPanel()" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#fdb666] text-[#1e293b] font-bold text-xs cursor-pointer">🛡️ Bật / tắt quy tắc</button>
+          <span id="rules-ribbon-status" class="text-xs text-[#64748b] font-semibold">Chưa áp dụng</span>
+        </div>
+      </section>
+
+      <section class="command-group" aria-label="Bật tắt máy">
+        <div class="command-group-title">Bật / Tắt máy</div>
+        <div class="command-buttons">
+          <button onclick="applyAction('wol_on')" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#209fbd]/15 border border-[#209fbd]/45 text-[#136c82] font-bold text-xs cursor-pointer" title="Gửi gói Magic Packet bật các máy đang tắt">⚡ Bật máy (WOL)</button>
+          <button onclick="applyAction('power_off')" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#fdb666]/85 text-[#1e293b] font-bold text-xs cursor-pointer" title="Tắt máy học sinh từ xa (cảnh báo 10s)">⏻ Tắt máy</button>
+        </div>
+      </section>
     </div>
+
+    <div id="collect-result" class="collect-result" role="status" aria-live="polite"></div>
+
+    <section id="communication-panel" class="teacher-panel" aria-label="Thông báo, bong bóng số máy và giao tiếp">
+      <div class="teacher-panel-grid">
+        <div>
+          <h2>💬 Thông báo một chiều từ giáo viên / Trả lời</h2>
+          <div class="panel-note" style="margin-top:0;margin-bottom:.5rem">
+            Mặc định học sinh <strong>không nhắn tin tự do</strong>. Giáo viên luôn gửi được thông báo một chiều;
+            chỉ máy nào được thầy <strong>Mở giao tiếp</strong> mới gửi tin nhắn lại được.
+            Gửi thông báo không tự mở giao tiếp.
+          </div>
+          <div class="panel-fields">
+            <label>Tiêu đề
+              <input id="teacher-message-title" type="text" maxlength="120" value="Thông báo từ giáo viên" autocomplete="off" />
+            </label>
+            <label>Nội dung
+              <textarea id="teacher-message-text" maxlength="1000" placeholder="Ví dụ: Các em lưu bài vào Desktop\NopBai, cần thầy hỗ trợ thì bấm giơ tay trên bong bóng số máy nhé."></textarea>
+            </label>
+          </div>
+          <div class="panel-actions">
+            <button class="panel-btn panel-btn-primary" onclick="sendTeacherMessage()">Gửi thông báo / Trả lời</button>
+            <span id="message-scope" class="panel-note" style="margin-top:0"></span>
+          </div>
+        </div>
+        <div>
+          <h2>🫧 Bong bóng số máy &amp; giơ tay</h2>
+          <div class="panel-note" style="margin-top:0">
+            Bong bóng trên máy học sinh chỉ hiện <strong>số máy do giáo viên đặt</strong> và nút <strong>giơ tay</strong>.
+            Không có nhãn/thông điệp bong bóng tự do, không có nút cần hỗ trợ/đã xong và không nhắn tin khi chưa mở giao tiếp.
+            Đặt/sửa số máy ngay trên từng thẻ máy ở lưới bên dưới (ô nhập + nút Lưu).
+          </div>
+          <div id="communication-summary" class="communication-summary" role="status" aria-live="polite"></div>
+          <div class="panel-actions" style="margin-top:0">
+            <button id="btn-bubble-on" class="panel-btn panel-btn-primary" onclick="setBubbleEnabled(true)">Bật bong bóng</button>
+            <button class="panel-btn" onclick="setBubbleEnabled(false)">Tắt bong bóng</button>
+            <button class="panel-btn panel-btn-warn" onclick="setBubbleLocked(true)" title="Học sinh không tự tắt/thu gọn bong bóng">🔒 Khóa bong bóng</button>
+            <button class="panel-btn" onclick="setBubbleLocked(false)">🔓 Mở khóa bong bóng</button>
+          </div>
+          <div class="panel-actions">
+            <button class="panel-btn panel-btn-primary" onclick="setChatEnabled(true)" title="Cho phép máy đã chọn/cả phòng gửi tin nhắn lại cho giáo viên">💬 Mở giao tiếp</button>
+            <button class="panel-btn panel-btn-danger" onclick="setChatEnabled(false)" title="Đóng nhắn tin tự do; học sinh chỉ còn giơ tay">🚫 Đóng giao tiếp</button>
+            <button class="panel-btn panel-btn-warn" onclick="clearHandScope()">✋ Hạ tay / Đã xử lý</button>
+          </div>
+          <div class="panel-note">
+            Áp dụng cho máy đã chọn; chưa chọn máy nào (hoặc chọn tất cả) thì áp dụng cho cả phòng.
+            Tắt bong bóng cũng đóng giao tiếp. Khóa bong bóng sẽ bật bong bóng nếu đang tắt.
+            Nếu các máy trong phạm vi đang khác trạng thái, một lần áp dụng sẽ đồng bộ chúng về cùng trạng thái bong bóng/giao tiếp.
+          </div>
+          <div style="margin-top:.55rem">
+            <div class="panel-note" style="margin-top:0;font-weight:700;color:#136c82">Trạng thái giao tiếp từng máy trong phạm vi hiện tại</div>
+            <div id="communication-machine-status" class="machine-status-list"></div>
+          </div>
+          <div id="communication-status" class="panel-status" role="status" aria-live="polite"></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="rules-panel" class="teacher-panel" aria-label="Quy tắc lớp học">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h2 style="margin:0">🛡️ Quy tắc lớp học — bật/tắt bằng nhấp chuột</h2>
+        <span id="rules-scope" class="panel-note" style="margin-top:0"></span>
+      </div>
+      <div class="panel-note" style="margin:.35rem 0 .6rem">
+        Mỗi lần bấm Bật/Tắt, cả 4 quy tắc theo trạng thái đang hiện ở panel này sẽ được áp dụng đồng bộ
+        cho máy đã chọn; chưa chọn máy nào thì áp dụng cho cả phòng.
+      </div>
+      <div class="rules-grid">
+        <div class="rule-row">
+          <div class="rule-head"><span class="rule-name">🌐 Khóa Internet</span><span id="rule-status-internet_lock" class="rule-status">Chưa rõ</span></div>
+          <div class="rule-desc">Chặn truy cập Internet trên máy học sinh trong giờ học/kiểm tra. Học sinh sẽ không mở được SGK online, OLM hay trang bài tập trên mạng.</div>
+          <div class="rule-actions">
+            <button data-rule-btn="internet_lock:true" onclick="setClassroomRule('internet_lock', true)">Bật khóa</button>
+            <button data-rule-btn="internet_lock:false" onclick="setClassroomRule('internet_lock', false)">Tắt khóa</button>
+          </div>
+        </div>
+        <div class="rule-row">
+          <div class="rule-head"><span class="rule-name">⛔ Khóa phần mềm / ứng dụng</span><span id="rule-status-app_lock" class="rule-status">Chưa rõ</span></div>
+          <div class="rule-desc">Đóng/chặn phần mềm và ứng dụng ngoài bài học (game, giả lập, ứng dụng giải trí) trên máy học sinh.</div>
+          <div class="rule-actions">
+            <button data-rule-btn="app_lock:true" onclick="setClassroomRule('app_lock', true)">Bật khóa</button>
+            <button data-rule-btn="app_lock:false" onclick="setClassroomRule('app_lock', false)">Tắt khóa</button>
+          </div>
+        </div>
+        <div class="rule-row">
+          <div class="rule-head"><span class="rule-name">🔞 Từ khóa nhạy cảm</span><span id="rule-status-sensitive_keywords" class="rule-status">Chưa rõ</span></div>
+          <div class="rule-desc">Chặn nội dung theo từ khóa nhạy cảm, 18+ và bạo lực trên trình duyệt/tiêu đề cửa sổ. Nên giữ bật trong giờ học.</div>
+          <div class="rule-actions">
+            <button data-rule-btn="sensitive_keywords:true" onclick="setClassroomRule('sensitive_keywords', true)">Bật lọc</button>
+            <button data-rule-btn="sensitive_keywords:false" onclick="setClassroomRule('sensitive_keywords', false)">Tắt lọc</button>
+          </div>
+        </div>
+        <div class="rule-row">
+          <div class="rule-head"><span class="rule-name">🧭 Khóa nền / trình duyệt Cốc Cốc</span><span id="rule-status-coccoc_lock" class="rule-status">Chưa rõ</span></div>
+          <div class="rule-desc">Chặn Cốc Cốc chạy nền, thanh bên (sidebar), cửa sổ nổi PiP và các cách lách qua trình duyệt Cốc Cốc.</div>
+          <div class="rule-actions">
+            <button data-rule-btn="coccoc_lock:true" onclick="setClassroomRule('coccoc_lock', true)">Bật khóa</button>
+            <button data-rule-btn="coccoc_lock:false" onclick="setClassroomRule('coccoc_lock', false)">Tắt khóa</button>
+          </div>
+        </div>
+      </div>
+      <div class="rules-warning" style="margin-top:.65rem">
+        ⚠️ Tránh giết nhầm app học tập: Khóa phần mềm/ứng dụng và Khóa Cốc Cốc có thể đóng cả Scratch, Word/Excel,
+        trình duyệt đang mở bài học hoặc cửa sổ Cốc Cốc học sinh đang làm bài, làm mất nội dung chưa lưu.
+        Thầy kiểm tra đúng máy đã chọn, nên thử trên 1 máy trước khi áp dụng cả phòng, nhắc học sinh lưu bài,
+        và tắt quy tắc ngay nếu app của bài học bị đóng nhầm.
+      </div>
+      <div id="rules-status" class="panel-status" role="status" aria-live="polite"></div>
+    </section>
 
     <!-- 3. MONITOR-FIRST FLEX WORKSPACE (Grid gets 82%–100% width by default!) -->
     <div class="flex flex-col lg:flex-row gap-2.5 items-start">
@@ -353,6 +583,22 @@
             <label class="flex items-center gap-2 cursor-pointer">
               <input type="checkbox" class="status-filter accent-[#209fbd]" value="locked" onchange="renderGrid()" />
               <span>Đang khóa / Che</span>
+            </label>
+            <label class="flex items-center gap-2 cursor-pointer">
+              <input type="checkbox" class="status-filter accent-[#209fbd]" value="chat" onchange="renderGrid()" />
+              <span>Giao tiếp đang mở</span>
+            </label>
+            <label class="flex items-center gap-2 cursor-pointer">
+              <input type="checkbox" class="status-filter accent-[#209fbd]" value="bubble" onchange="renderGrid()" />
+              <span>Bong bóng đang bật</span>
+            </label>
+            <label class="flex items-center gap-2 cursor-pointer">
+              <input type="checkbox" class="status-filter accent-[#209fbd]" value="checkin" onchange="renderGrid()" />
+              <span>Chờ điểm danh</span>
+            </label>
+            <label class="flex items-center gap-2 cursor-pointer">
+              <input type="checkbox" class="status-filter accent-[#209fbd]" value="message" onchange="renderGrid()" />
+              <span>Tin nhắn mới</span>
             </label>
           </div>
 
@@ -408,7 +654,7 @@
                 <button onclick="autoRenumberStations()" class="px-2.5 py-1 rounded-lg bg-[#a6d9e5] text-[#0f4c5c] font-bold cursor-pointer">🔢 Đánh số lại</button>
                 <button onclick="addNewStation()" class="px-2.5 py-1 rounded-lg bg-[#ffd467] text-[#1e293b] font-bold cursor-pointer">➕ Thêm máy</button>
               </div>
-              <div class="text-[#64748b]">Mẹo: Dùng kéo-thả hoặc nút <strong>◀ ▶</strong> trên thẻ để xếp đúng vị trí ngồi thật, rồi bấm <strong>Đánh số lại</strong>.</div>
+              <div class="text-[#64748b]">Mẹo: Dùng kéo-thả hoặc nút <strong>◀ ▶</strong> trên thẻ để xếp đúng vị trí ngồi thật, rồi bấm <strong>Đánh số lại</strong> — số máy bong bóng cũng đổi theo và được lưu phía server. Sửa riêng từng máy bằng ô <strong>Số máy + Lưu</strong> trên thẻ.</div>
             </div>
           </div>
         </section>
@@ -471,10 +717,10 @@
               Khóa / Mở máy
             </button>
             <button onclick="inspectorAction('lower_hand')" class="py-1.5 px-2 rounded-lg bg-[#ffd467] text-[#1e293b] font-semibold cursor-pointer">
-              Đã hỗ trợ tay
+              ✋ Hạ tay / Đã xử lý
             </button>
-            <button onclick="inspectorAction('chat')" class="py-1.5 px-2 rounded-lg bg-[#f3f7f9] border border-[#cde3e9] text-[#1e293b] font-semibold cursor-pointer">
-              Gửi tin nhắn
+            <button id="insp-chat-btn" onclick="inspectorAction('chat')" class="py-1.5 px-2 rounded-lg bg-[#f3f7f9] border border-[#cde3e9] text-[#1e293b] font-semibold cursor-pointer">
+              💬 Gửi thông báo một chiều
             </button>
           </div>
         </div>
@@ -505,7 +751,7 @@
 
   <!-- REMOTE LIVE VIEW & CONTROL MODAL (HD Stream) -->
   <div id="remote-modal" class="hidden fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-3 sm:p-6">
-    <div class="bg-[#ffffff] rounded-2xl border border-[#cde3e9] card-shadow w-full max-w-4xl overflow-hidden">
+    <div class="remote-shell bg-[#ffffff] rounded-2xl border border-[#cde3e9] card-shadow w-full overflow-hidden">
       <div class="bg-[#209fbd] text-[#ffffff] px-4 py-3 flex flex-wrap items-center justify-between gap-2">
         <div class="flex items-center gap-2.5">
           <span class="px-2 py-0.5 rounded bg-[#ffffff] text-[#209fbd] font-bold text-xs" id="rm-id">MÁY 03</span>
@@ -514,17 +760,19 @@
             <div class="text-xs text-[#ffffff]/85" id="rm-sub">Đang mở...</div>
           </div>
         </div>
-        <div class="flex items-center gap-2 text-xs">
-          <button id="rm-ctrl-btn" onclick="toggleRemoteControl()" class="px-3 py-1.5 rounded-lg bg-[#ffd467] text-[#1e293b] font-bold cursor-pointer">
-            🖱️ Chỉ xem (Bấm để Điều khiển)
-          </button>
-          <button onclick="closeRemoteModal()" class="px-3 py-1.5 rounded-lg bg-[#ffffff]/20 hover:bg-[#ffffff]/30 text-[#ffffff] font-bold cursor-pointer">
-            ✕ Đóng
-          </button>
+        <div class="flex flex-wrap items-center gap-2 text-xs">
+          <button id="rm-view-btn" class="remote-mode-btn px-3 py-1.5 rounded-lg bg-[#ffffff] text-[#136c82] font-bold cursor-pointer" aria-pressed="true" onclick="setRemoteControl(false)">👁️ Chỉ xem</button>
+          <button id="rm-ctrl-btn" class="remote-mode-btn px-3 py-1.5 rounded-lg bg-[#ffd467] text-[#1e293b] font-bold cursor-pointer" aria-pressed="false" onclick="setRemoteControl(true)">🖱️ Điều khiển</button>
+          <button onclick="sendRemoteEscape()" class="px-3 py-1.5 rounded-lg bg-[#ffffff]/20 hover:bg-[#ffffff]/30 text-[#ffffff] font-bold cursor-pointer" title="Gửi phím Esc tới máy học sinh">Gửi Esc</button>
+          <button onclick="closeRemoteModal()" class="px-3 py-1.5 rounded-lg bg-[#fdb666] text-[#1e293b] font-bold cursor-pointer">✕ Thoát điều khiển / Đóng</button>
         </div>
       </div>
       <div class="p-4 bg-[#f3f7f9] space-y-3">
-        <div id="rm-viewport" class="rounded-xl overflow-hidden border-2 border-[#209fbd]/35 bg-[#ffffff] card-shadow"></div>
+        <div id="rm-viewport" tabindex="0" role="application" aria-label="Màn hình máy học sinh. Bật Điều khiển rồi dùng chuột và bàn phím tại đây." class="rounded-xl border-2 border-[#209fbd]/35 card-shadow">
+          <img id="rm-screen-img" alt="Màn hình trực tiếp của máy học sinh" draggable="false" />
+          <div id="rm-placeholder">Đang chờ ảnh màn hình HD…</div>
+        </div>
+        <div id="rm-control-status" class="text-xs font-semibold text-[#136c82]" role="status">Chế độ Chỉ xem — ảnh HD cập nhật khoảng 0,65 giây/lần. Bấm Điều khiển để dùng chuột và bàn phím.</div>
         <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
           <div id="rm-apps" class="flex flex-wrap items-center gap-1.5"></div>
           <div class="flex items-center gap-2">
@@ -590,18 +838,18 @@
 
     const DEFAULT_ROWS = ["Dãy 1", "Dãy 2"];
     const DEFAULT_STATIONS = [
-      { uid: "s1", machineId: "MAY01", id: "MÁY 01", row: "Dãy 1", student: "Nguyễn Minh Anh", mac: "AA:BB:CC:DD:EE:01", appType: "python", appName: "Python IDLE", app: "Python IDLE — bai1.py", runningApps: ["pythonw.exe (bai1.py)", "explorer.exe"], cpu: 18, ram: 42, status: "online", hand: false, alert: false, locked: false, blank: false, submitted: true, hasThumb: false, violationsCount: 0, collectedFiles: [], mode: "normal", examSet: "Đề Lẻ" },
-      { uid: "s2", machineId: "MAY02", id: "MÁY 02", row: "Dãy 1", student: "Trần Quốc Bảo", mac: "AA:BB:CC:DD:EE:02", appType: "word", appName: "Word", app: "Word — BaoCao.docx", runningApps: ["WINWORD.EXE (BaoCao.docx)", "UnikeyNT.exe"], cpu: 24, ram: 51, status: "online", hand: false, alert: false, locked: false, blank: false, submitted: true, hasThumb: false, violationsCount: 0, collectedFiles: [], mode: "normal", examSet: "Đề Chẵn" },
-      { uid: "s3", machineId: "MAY03", id: "MÁY 03", row: "Dãy 1", student: "Lê Ngọc Diệp", mac: "AA:BB:CC:DD:EE:03", appType: "scratch", appName: "Scratch 3", app: "Scratch 3 — ThuatToan.sb3", runningApps: ["Scratch 3.exe (ThuatToan.sb3)", "notepad.exe"], cpu: 31, ram: 56, status: "hand", hand: true, alert: false, locked: false, blank: false, submitted: false, hasThumb: false, violationsCount: 0, collectedFiles: [], mode: "normal", examSet: "Đề Lẻ" },
-      { uid: "s4", machineId: "MAY04", id: "MÁY 04", row: "Dãy 1", student: "Phạm Gia Huy", mac: "AA:BB:CC:DD:EE:04", appType: "excel", appName: "Excel", app: "Excel — BangDiem.xlsx", runningApps: ["EXCEL.EXE (BangDiem.xlsx)", "UnikeyNT.exe"], cpu: 15, ram: 39, status: "online", hand: false, alert: false, locked: false, blank: false, submitted: true, hasThumb: false, violationsCount: 0, collectedFiles: [], mode: "normal", examSet: "Đề Chẵn" },
-      { uid: "s5", machineId: "MAY05", id: "MÁY 05", row: "Dãy 1", student: "Võ Tuấn Kiệt", mac: "AA:BB:CC:DD:EE:05", appType: "chrome_blocked", appName: "Chrome", app: "Chrome — [Chặn YouTube]", runningApps: ["chrome.exe (youtube.com — CHẶN)", "WINWORD.EXE"], cpu: 46, ram: 68, status: "alert", hand: false, alert: true, locked: false, blank: false, submitted: false, hasThumb: false, violationsCount: 1, collectedFiles: [], mode: "normal", examSet: "Đề Lẻ" },
-      { uid: "s6", machineId: "MAY06", id: "MÁY 06", row: "Dãy 1", student: "Đặng Thu Hà", mac: "AA:BB:CC:DD:EE:06", appType: "ppt", appName: "PowerPoint", app: "PowerPoint — AnToanMang.pptx", runningApps: ["POWERPNT.EXE (AnToanMang.pptx)"], cpu: 22, ram: 48, status: "online", hand: false, alert: false, locked: false, blank: false, submitted: true, hasThumb: false, violationsCount: 0, collectedFiles: [], mode: "normal", examSet: "Đề Chẵn" },
-      { uid: "s7", machineId: "MAY07", id: "MÁY 07", row: "Dãy 2", student: "Bùi Đức Long", mac: "AA:BB:CC:DD:EE:07", appType: "word", appName: "Đang khóa", app: "Đã khóa màn hình bởi GV", runningApps: ["MayTram.exe (Đang khóa)"], cpu: 9, ram: 33, status: "locked", hand: false, alert: false, locked: true, blank: false, submitted: true, hasThumb: false, violationsCount: 0, collectedFiles: [], mode: "normal", examSet: "Đề Lẻ" },
-      { uid: "s8", machineId: "MAY08", id: "MÁY 08", row: "Dãy 2", student: "Hoàng Thảo My", mac: "AA:BB:CC:DD:EE:08", appType: "python", appName: "Python IDLE", app: "Python IDLE — vonglap.py", runningApps: ["pythonw.exe (vonglap.py)", "chrome.exe (SGK)"], cpu: 19, ram: 44, status: "online", hand: false, alert: false, locked: false, blank: false, submitted: true, hasThumb: false, violationsCount: 0, collectedFiles: [], mode: "normal", examSet: "Đề Chẵn" },
-      { uid: "s9", machineId: "MAY09", id: "MÁY 09", row: "Dãy 2", student: "Ngô Khánh Nam", mac: "AA:BB:CC:DD:EE:09", appType: "word", appName: "Word", app: "Word — ThucHanh8.docx", runningApps: ["WINWORD.EXE (ThucHanh8.docx)"], cpu: 27, ram: 49, status: "hand", hand: true, alert: false, locked: false, blank: false, submitted: false, hasThumb: false, violationsCount: 0, collectedFiles: [], mode: "normal", examSet: "Đề Lẻ" },
-      { uid: "s10", machineId: "MAY10", id: "MÁY 10", row: "Dãy 2", student: "Đỗ Phương Nhi", mac: "AA:BB:CC:DD:EE:10", appType: "excel", appName: "Excel", app: "Excel — HamIF.xlsx", runningApps: ["EXCEL.EXE (HamIF.xlsx)"], cpu: 14, ram: 37, status: "online", hand: false, alert: false, locked: false, blank: false, submitted: true, hasThumb: false, violationsCount: 0, collectedFiles: [], mode: "normal", examSet: "Đề Chẵn" },
-      { uid: "s11", machineId: "MAY11", id: "MÁY 11", row: "Dãy 2", student: "Phan Anh Quân", mac: "AA:BB:CC:DD:EE:11", appType: "scratch", appName: "Scratch 3", app: "Scratch 3 — GameTin7.sb3", runningApps: ["Scratch 3.exe (GameTin7.sb3)"], cpu: 35, ram: 58, status: "online", hand: false, alert: false, locked: false, blank: false, submitted: true, hasThumb: false, violationsCount: 0, collectedFiles: [], mode: "normal", examSet: "Đề Lẻ" },
-      { uid: "s12", machineId: "MAY12", id: "MÁY 12", row: "Dãy 2", student: "(Chưa đăng nhập)", mac: "AA:BB:CC:DD:EE:12", appType: "offline", appName: "Ngoại tuyến", app: "Ngoại tuyến", runningApps: [], cpu: 0, ram: 0, status: "offline", hand: false, alert: false, locked: false, blank: false, submitted: false, hasThumb: false, violationsCount: 0, collectedFiles: [], mode: "normal", examSet: "Đề Chẵn" }
+      { uid: "s1", machineId: "MAY01", machine_number: "01", chat_enabled: false, bubble_enabled: false, bubble_locked: false, id: "MÁY 01", row: "Dãy 1", student: "Nguyễn Minh Anh", mac: "AA:BB:CC:DD:EE:01", appType: "python", appName: "Python IDLE", app: "Python IDLE — bai1.py", runningApps: ["pythonw.exe (bai1.py)", "explorer.exe"], cpu: 18, ram: 42, status: "online", hand: false, alert: false, locked: false, blank: false, submitted: true, hasThumb: false, violationsCount: 0, collectedFiles: [], mode: "normal", examSet: "Đề Lẻ" },
+      { uid: "s2", machineId: "MAY02", machine_number: "02", chat_enabled: false, bubble_enabled: false, bubble_locked: false, id: "MÁY 02", row: "Dãy 1", student: "Trần Quốc Bảo", mac: "AA:BB:CC:DD:EE:02", appType: "word", appName: "Word", app: "Word — BaoCao.docx", runningApps: ["WINWORD.EXE (BaoCao.docx)", "UnikeyNT.exe"], cpu: 24, ram: 51, status: "online", hand: false, alert: false, locked: false, blank: false, submitted: true, hasThumb: false, violationsCount: 0, collectedFiles: [], mode: "normal", examSet: "Đề Chẵn" },
+      { uid: "s3", machineId: "MAY03", machine_number: "03", chat_enabled: false, bubble_enabled: false, bubble_locked: false, id: "MÁY 03", row: "Dãy 1", student: "Lê Ngọc Diệp", mac: "AA:BB:CC:DD:EE:03", appType: "scratch", appName: "Scratch 3", app: "Scratch 3 — ThuatToan.sb3", runningApps: ["Scratch 3.exe (ThuatToan.sb3)", "notepad.exe"], cpu: 31, ram: 56, status: "hand", hand: true, alert: false, locked: false, blank: false, submitted: false, hasThumb: false, violationsCount: 0, collectedFiles: [], mode: "normal", examSet: "Đề Lẻ" },
+      { uid: "s4", machineId: "MAY04", machine_number: "04", chat_enabled: false, bubble_enabled: false, bubble_locked: false, id: "MÁY 04", row: "Dãy 1", student: "Phạm Gia Huy", mac: "AA:BB:CC:DD:EE:04", appType: "excel", appName: "Excel", app: "Excel — BangDiem.xlsx", runningApps: ["EXCEL.EXE (BangDiem.xlsx)", "UnikeyNT.exe"], cpu: 15, ram: 39, status: "online", hand: false, alert: false, locked: false, blank: false, submitted: true, hasThumb: false, violationsCount: 0, collectedFiles: [], mode: "normal", examSet: "Đề Chẵn" },
+      { uid: "s5", machineId: "MAY05", machine_number: "05", chat_enabled: false, bubble_enabled: false, bubble_locked: false, id: "MÁY 05", row: "Dãy 1", student: "Võ Tuấn Kiệt", mac: "AA:BB:CC:DD:EE:05", appType: "chrome_blocked", appName: "Chrome", app: "Chrome — [Chặn YouTube]", runningApps: ["chrome.exe (youtube.com — CHẶN)", "WINWORD.EXE"], cpu: 46, ram: 68, status: "alert", hand: false, alert: true, locked: false, blank: false, submitted: false, hasThumb: false, violationsCount: 1, collectedFiles: [], mode: "normal", examSet: "Đề Lẻ" },
+      { uid: "s6", machineId: "MAY06", machine_number: "06", chat_enabled: false, bubble_enabled: false, bubble_locked: false, id: "MÁY 06", row: "Dãy 1", student: "Đặng Thu Hà", mac: "AA:BB:CC:DD:EE:06", appType: "ppt", appName: "PowerPoint", app: "PowerPoint — AnToanMang.pptx", runningApps: ["POWERPNT.EXE (AnToanMang.pptx)"], cpu: 22, ram: 48, status: "online", hand: false, alert: false, locked: false, blank: false, submitted: true, hasThumb: false, violationsCount: 0, collectedFiles: [], mode: "normal", examSet: "Đề Chẵn" },
+      { uid: "s7", machineId: "MAY07", machine_number: "07", chat_enabled: false, bubble_enabled: false, bubble_locked: false, id: "MÁY 07", row: "Dãy 2", student: "Bùi Đức Long", mac: "AA:BB:CC:DD:EE:07", appType: "word", appName: "Đang khóa", app: "Đã khóa màn hình bởi GV", runningApps: ["MayTram.exe (Đang khóa)"], cpu: 9, ram: 33, status: "locked", hand: false, alert: false, locked: true, blank: false, submitted: true, hasThumb: false, violationsCount: 0, collectedFiles: [], mode: "normal", examSet: "Đề Lẻ" },
+      { uid: "s8", machineId: "MAY08", machine_number: "08", chat_enabled: false, bubble_enabled: false, bubble_locked: false, id: "MÁY 08", row: "Dãy 2", student: "Hoàng Thảo My", mac: "AA:BB:CC:DD:EE:08", appType: "python", appName: "Python IDLE", app: "Python IDLE — vonglap.py", runningApps: ["pythonw.exe (vonglap.py)", "chrome.exe (SGK)"], cpu: 19, ram: 44, status: "online", hand: false, alert: false, locked: false, blank: false, submitted: true, hasThumb: false, violationsCount: 0, collectedFiles: [], mode: "normal", examSet: "Đề Chẵn" },
+      { uid: "s9", machineId: "MAY09", machine_number: "09", chat_enabled: false, bubble_enabled: false, bubble_locked: false, id: "MÁY 09", row: "Dãy 2", student: "Ngô Khánh Nam", mac: "AA:BB:CC:DD:EE:09", appType: "word", appName: "Word", app: "Word — ThucHanh8.docx", runningApps: ["WINWORD.EXE (ThucHanh8.docx)"], cpu: 27, ram: 49, status: "hand", hand: true, alert: false, locked: false, blank: false, submitted: false, hasThumb: false, violationsCount: 0, collectedFiles: [], mode: "normal", examSet: "Đề Lẻ" },
+      { uid: "s10", machineId: "MAY10", machine_number: "10", chat_enabled: false, bubble_enabled: false, bubble_locked: false, id: "MÁY 10", row: "Dãy 2", student: "Đỗ Phương Nhi", mac: "AA:BB:CC:DD:EE:10", appType: "excel", appName: "Excel", app: "Excel — HamIF.xlsx", runningApps: ["EXCEL.EXE (HamIF.xlsx)"], cpu: 14, ram: 37, status: "online", hand: false, alert: false, locked: false, blank: false, submitted: true, hasThumb: false, violationsCount: 0, collectedFiles: [], mode: "normal", examSet: "Đề Chẵn" },
+      { uid: "s11", machineId: "MAY11", machine_number: "11", chat_enabled: false, bubble_enabled: false, bubble_locked: false, id: "MÁY 11", row: "Dãy 2", student: "Phan Anh Quân", mac: "AA:BB:CC:DD:EE:11", appType: "scratch", appName: "Scratch 3", app: "Scratch 3 — GameTin7.sb3", runningApps: ["Scratch 3.exe (GameTin7.sb3)"], cpu: 35, ram: 58, status: "online", hand: false, alert: false, locked: false, blank: false, submitted: true, hasThumb: false, violationsCount: 0, collectedFiles: [], mode: "normal", examSet: "Đề Lẻ" },
+      { uid: "s12", machineId: "MAY12", machine_number: "12", chat_enabled: false, bubble_enabled: false, bubble_locked: false, id: "MÁY 12", row: "Dãy 2", student: "(Chưa đăng nhập)", mac: "AA:BB:CC:DD:EE:12", appType: "offline", appName: "Ngoại tuyến", app: "Ngoại tuyến", runningApps: [], cpu: 0, ram: 0, status: "offline", hand: false, alert: false, locked: false, blank: false, submitted: false, hasThumb: false, violationsCount: 0, collectedFiles: [], mode: "normal", examSet: "Đề Chẵn" }
     ];
 
     let liveMode = false;
@@ -692,6 +940,7 @@
             mac: s.mac || "",
             hostname: s.hostname || "",
             student: s.student || "",
+            machine_number: s.machine_number || "",
             examSet: s.examSet || (idx % 2 === 0 ? "Đề Lẻ" : "Đề Chẵn")
           };
         });
@@ -758,6 +1007,23 @@
     let broadcastMode = null;
     let remoteControlActive = false;
     let draggedUid = null;
+    let lastClickedUid = "";
+    const machineNumberDrafts = {}; // uid -> unsaved text in the card editor (survives poll re-renders)
+    const CLASS_RULE_KEYS = ["internet_lock", "app_lock", "sensitive_keywords", "coccoc_lock"];
+    const CLASS_RULE_LABELS = {
+      internet_lock: "Khóa Internet",
+      app_lock: "Khóa phần mềm / ứng dụng",
+      sensitive_keywords: "Từ khóa nhạy cảm",
+      coccoc_lock: "Khóa nền / trình duyệt Cốc Cốc"
+    };
+    // Desired state shown in the rules panel. Sensitive-keyword filtering
+    // defaults on; the locks default off so a first click never kills a
+    // learning app the teacher did not ask to close. Station-reported
+    // values (when the server sends them) override this via sync below.
+    let classroomRulesState = { internet_lock: false, app_lock: false, sensitive_keywords: true, coccoc_lock: false };
+    let classroomRulesKnown = false; // true once applied here or reported unanimously by stations
+    let classroomRulesBusy = false;
+    let lastCollectResult = null;
 
     const logs = [
       { time: currentHHMM(), type: "info", text: "Khởi động giao diện QLPM-AI v1.1 — Đang kết nối Server LAN..." }
@@ -768,18 +1034,35 @@
       return String(now.getHours()).padStart(2, "0") + ":" + String(now.getMinutes()).padStart(2, "0");
     }
 
+    function isRoutineScreenLog(type, text) {
+      const value = String(text || "");
+      const low = value.toLowerCase();
+      const isError = type === "alert" || /(lỗi|thất bại|không thể|failed|error)/i.test(value);
+      if (isError) return false;
+      return /(chụp (lưu )?ảnh màn hình|ảnh màn hình mới|luồng xem|stream|thumbnail|thumb|screenshot|screen capture|refresh-thumb|stream-mode|live (jpeg|bmp)|hd \(1280|đang mở luồng)/i.test(low);
+    }
+
     function addLog(type, text) {
-      logs.unshift({ time: currentHHMM(), type, text });
-      if (logs.length > 60) logs.length = 60;
       const toast = document.getElementById("status-toast");
       if (toast) toast.textContent = text;
+      // The class log is for teaching events, not the normal screenshot /
+      // thumbnail / HD-stream heartbeat. Errors still pass through.
+      if (isRoutineScreenLog(type, text)) return;
+      const previous = logs[0];
+      if (previous && previous.type === type && previous.text === text && previous.time === currentHHMM()) {
+        renderLogs();
+        return;
+      }
+      logs.unshift({ time: currentHHMM(), type, text });
+      if (logs.length > 60) logs.length = 60;
       renderLogs();
     }
 
     function renderLogs() {
       const el = document.getElementById("event-log");
       if (!el) return;
-      el.innerHTML = logs.slice(0, 18).map(l => {
+      const visible = logs.filter(l => !isRoutineScreenLog(l.type, l.text)).slice(0, 18);
+      el.innerHTML = visible.length ? visible.map(l => {
         const dot = l.type === "alert" ? "bg-[#fdb666]" : l.type === "hand" ? "bg-[#ffd467]" : "bg-[#209fbd]";
         return `<li class="flex items-start gap-2 p-1.5 rounded-lg bg-[#f8fbfc] border border-[#e8f2f5]">
           <span class="w-2 h-2 rounded-full mt-1 shrink-0 ${dot}"></span>
@@ -788,7 +1071,648 @@
             <span class="text-[#1e293b]">${escapeHtml(l.text)}</span>
           </div>
         </li>`;
-      }).join("");
+      }).join("") : `<li class="p-2 rounded-lg bg-[#f8fbfc] border border-[#e8f2f5] text-[#64748b]">Chưa có sự kiện quan trọng.</li>`;
+    }
+
+    // Server fields for the number bubble / communication / rules.
+    // Booleans may arrive as true/false, "true"/"false" or 1/0 while the
+    // server side is being completed; anything unrecognised falls back.
+    function boolValue(value, fallback = false) {
+      if (value === true || value === 1) return true;
+      if (value === false || value === 0) return false;
+      if (typeof value === "string") {
+        const v = value.trim().toLowerCase();
+        if (["true", "1", "yes", "on"].includes(v)) return true;
+        if (["false", "0", "no", "off", ""].includes(v)) return false;
+      }
+      return fallback;
+    }
+    function boolValueOrNull(value) {
+      if (value === null || value === undefined) return null;
+      if (typeof value === "string" && value.trim() === "") return null;
+      return boolValue(value, null);
+    }
+    // Machine number is teacher-assigned text of digits ("7", "07", "12");
+    // keep it exactly as assigned so the bubble and the card agree.
+    function normalizeMachineNumber(value) {
+      if (value === null || value === undefined) return "";
+      const text = String(value).trim();
+      return /^\d{1,6}$/.test(text) ? text : "";
+    }
+    function machineNumberOf(s) {
+      return s ? normalizeMachineNumber(s.machine_number) : "";
+    }
+    // Big card number: the assigned number, else the digits already in the
+    // layout label (marked unset), else a dash.
+    function displayMachineNumber(s) {
+      const assigned = machineNumberOf(s);
+      if (assigned) return assigned;
+      const fromLabel = String((s && s.id) || "").match(/(\d{1,6})\s*$/);
+      return fromLabel ? fromLabel[1] : "—";
+    }
+    function stationNumberLabel(s) {
+      const num = machineNumberOf(s);
+      return num ? `Máy ${num}` : String((s && s.id) || "Máy");
+    }
+    function ruleValueOf(s, key) {
+      if (!s) return null;
+      if (s.rules && typeof s.rules === "object" && key in s.rules) return boolValueOrNull(s.rules[key]);
+      if (s.classroom_rules && typeof s.classroom_rules === "object" && key in s.classroom_rules) return boolValueOrNull(s.classroom_rules[key]);
+      if (key in s) return boolValueOrNull(s[key]);
+      return null;
+    }
+    function normalizeStationRules(station) {
+      const rules = {};
+      CLASS_RULE_KEYS.forEach(key => { rules[key] = ruleValueOf(station, key); });
+      station.rules = rules;
+      CLASS_RULE_KEYS.forEach(key => { if (rules[key] !== null) station[key] = rules[key]; });
+      return rules;
+    }
+
+    function ensureStationSignals(station) {
+      if (!station || typeof station !== "object") return station;
+      station.machine_number = normalizeMachineNumber(
+        station.machine_number ?? station.machineNumber ?? station.number);
+      // Default is closed: no free student messaging until the teacher
+      // opens communication for that machine/room.
+      station.chat_enabled = boolValue(station.chat_enabled ?? station.chatEnabled, false);
+      station.bubble_enabled = boolValue(station.bubble_enabled ?? station.bubbleEnabled, false);
+      station.bubble_locked = boolValue(station.bubble_locked ?? station.bubbleLocked, false);
+      station.hand = !!station.hand;
+      station.student_message = station.student_message && typeof station.student_message === "object"
+        ? String(station.student_message.text || station.student_message.message || station.student_message.content || "")
+        : String(station.student_message || "");
+      station.checkin_pending = !!station.checkin_pending;
+      station.collected_dir = String(station.collected_dir || "");
+      if (!("last_collect_summary" in station)) station.last_collect_summary = null;
+      normalizeStationRules(station);
+      return station;
+    }
+    stations.forEach(ensureStationSignals);
+
+    function stationSignalBadges(s) {
+      ensureStationSignals(s);
+      const badges = [];
+      if (s.status === "offline") badges.push(`<span class="station-badge badge-offline">○ Ngoại tuyến</span>`);
+      else badges.push(`<span class="station-badge badge-online">● Trực tuyến</span>`);
+      if (!machineNumberOf(s)) badges.push(`<span class="station-badge badge-chat-closed">Chưa đặt số máy</span>`);
+      if (s.locked || s.blank) badges.push(`<span class="station-badge badge-locked">🔒 ${s.blank ? "Che màn" : "Đang khóa"}</span>`);
+      if (s.hand) badges.push(`<span class="station-badge badge-hand">✋ Giơ tay</span>`);
+      if (s.status !== "offline") {
+        badges.push(s.bubble_enabled
+          ? `<span class="station-badge badge-bubble-on">🫧 Bong bóng bật${s.bubble_locked ? " · đã khóa" : ""}</span>`
+          : `<span class="station-badge badge-bubble-off">🫧 Bong bóng tắt</span>`);
+        badges.push(s.chat_enabled
+          ? `<span class="station-badge badge-chat-open">💬 Giao tiếp mở</span>`
+          : `<span class="station-badge badge-chat-closed">🚫 Giao tiếp đóng</span>`);
+      }
+      if (s.checkin_pending) badges.push(`<span class="station-badge badge-checkin">🪪 Chờ điểm danh</span>`);
+      if (s.student_message) badges.push(`<span class="station-badge badge-message">💬 Tin nhắn mới</span>`);
+      CLASS_RULE_KEYS.forEach(key => {
+        if (ruleValueOf(s, key) === true) {
+          badges.push(`<span class="station-badge badge-rule">🛡️ ${escapeHtml(CLASS_RULE_LABELS[key])}</span>`);
+        }
+      });
+      if (s.alert) badges.push(`<span class="station-badge badge-alert">⚠ Cảnh báo${s.violationsCount ? ` (${s.violationsCount})` : ""}</span>`);
+      return badges.join("");
+    }
+
+    function hasStudentSignal(s) {
+      ensureStationSignals(s);
+      return !!(s.hand || s.student_message);
+    }
+
+    function formatBytes(bytes) {
+      const value = Number(bytes || 0);
+      if (!Number.isFinite(value) || value <= 0) return "0 B";
+      const units = ["B", "KB", "MB", "GB"];
+      let size = value;
+      let unit = 0;
+      while (size >= 1024 && unit < units.length - 1) { size /= 1024; unit += 1; }
+      return `${size >= 10 || unit === 0 ? Math.round(size) : size.toFixed(1)} ${units[unit]}`;
+    }
+
+    function collectSummaryInfo(station) {
+      if (!station) return { files: 0, bytes: 0, dir: "", text: "", signature: "" };
+      ensureStationSignals(station);
+      const summary = station.last_collect_summary;
+      let files = Array.isArray(station.collectedFiles) ? station.collectedFiles.length : 0;
+      let bytes = 0;
+      let dir = station.collected_dir || "";
+      let text = "";
+      if (typeof summary === "string") {
+        text = summary;
+        const fileMatch = summary.match(/(\d+)\s*(tệp|file|files)/i);
+        if (fileMatch) files = Number(fileMatch[1]);
+        const byteMatch = summary.match(/(\d+(?:[.,]\d+)?)\s*(B|KB|MB|GB)\b/i);
+        if (byteMatch) {
+          const mult = { B: 1, KB: 1024, MB: 1024 ** 2, GB: 1024 ** 3 }[byteMatch[2].toUpperCase()] || 1;
+          bytes = Number(byteMatch[1].replace(",", ".")) * mult;
+        }
+        const dirMatch = summary.match(/[A-Za-z]:\\[^\s,;]+/);
+        if (!dir && dirMatch) dir = dirMatch[0];
+      } else if (summary && typeof summary === "object") {
+        files = Number(summary.file_count ?? summary.fileCount ?? summary.files ?? summary.count ?? summary.total_files ?? summary.totalFiles ?? files) || 0;
+        bytes = Number(summary.total_bytes ?? summary.totalBytes ?? summary.bytes ?? summary.size_bytes ?? summary.sizeBytes ?? summary.total_size ?? summary.totalSize ?? summary.total_size_bytes ?? summary.size ?? 0) || 0;
+        dir = String(summary.collected_dir || summary.collectedDir || summary.dir || summary.path || summary.directory || dir || "");
+        text = String(summary.summary || summary.message || summary.text || "");
+      }
+      if (!bytes && Array.isArray(station.collectedFiles)) {
+        bytes = station.collectedFiles.reduce((sum, item) => {
+          if (item && typeof item === "object") return sum + (Number(item.size_bytes ?? item.bytes ?? item.size ?? 0) || 0);
+          return sum;
+        }, 0);
+      }
+      return { files, bytes, dir, text, signature: JSON.stringify([summary, dir, files, bytes]) };
+    }
+
+    function showCollectResult(result) {
+      lastCollectResult = result;
+      const box = document.getElementById("collect-result");
+      if (!box) return;
+      const files = Number(result.files || 0);
+      const bytes = Number(result.bytes || 0);
+      const dirs = Array.isArray(result.dirs) ? result.dirs.filter(Boolean) : (result.dir ? [result.dir] : []);
+      const warn = files === 0;
+      box.className = `collect-result show${warn ? " warn" : ""}`;
+      box.innerHTML = `<div>
+          <strong>${warn ? "⚠️ Thu bài: 0 tệp" : `📥 Thu bài: ${files} tệp · ${escapeHtml(formatBytes(bytes))}`}</strong>
+          ${result.machines ? `<span> · ${escapeHtml(String(result.machines))} máy đích</span>` : ""}
+          ${dirs.length ? `<div>Thư mục bài đã thu: ${dirs.map(d => `<code>${escapeHtml(d)}</code>`).join(" · ")}</div>` : ""}
+          ${warn ? `<div>Học sinh có thể chưa đặt file vào <code>Desktop\\NopBai</code>. Hãy nhắc học sinh đặt đúng thư mục rồi thu lại.</div>` : ""}
+          ${result.note ? `<div>${escapeHtml(result.note)}</div>` : ""}
+        </div>
+        <button class="panel-btn panel-btn-primary" onclick="openCollectedFolder()">📂 Mở thư mục bài đã thu</button>`;
+    }
+
+    async function openCollectedFolder() {
+      if (liveMode && !forceDemoPreview) {
+        try {
+          const res = await postApi("/api/action/open-collected");
+          const dir = res.collected_dir || res.dir || res.path || (lastCollectResult && lastCollectResult.dirs && lastCollectResult.dirs[0]) || "";
+          addLog("info", dir ? `📂 Đã mở thư mục bài đã thu: ${dir}` : "📂 Đã mở thư mục bài đã thu trên máy giáo viên");
+        } catch (err) {
+          addLog("alert", `Lỗi mở thư mục bài đã thu: ${err.message}`);
+        }
+      } else {
+        addLog("info", "📂 [Demo] Mở thư mục bài đã thu trên máy giáo viên");
+      }
+    }
+
+    function commandScopeText() {
+      const online = stations.filter(s => s.status !== "offline");
+      if (selectAllExplicit) return `cả phòng (${online.length} máy trực tuyến)`;
+      if (selectedUids.size > 0) {
+        const selectedOnline = stations.filter(s => selectedUids.has(s.uid) && s.status !== "offline").length;
+        return `${selectedOnline} máy đã chọn`;
+      }
+      return `cả phòng (${online.length} máy trực tuyến)`;
+    }
+
+    function updateSelectionUI() {
+      const online = stations.filter(s => s.status !== "offline");
+      const selectedOnline = stations.filter(s => selectedUids.has(s.uid) && s.status !== "offline").length;
+      const status = document.getElementById("selection-status");
+      if (status) {
+        status.textContent = selectAllExplicit
+          ? `Đã chọn cả phòng — lệnh áp dụng cho ${online.length} máy trực tuyến`
+          : selectedUids.size > 0
+            ? `Đang chọn ${selectedOnline}/${online.length} máy trực tuyến — lệnh chỉ áp dụng cho máy đã chọn`
+            : `Chưa chọn máy nào — lệnh sẽ áp dụng cho cả phòng (${online.length} máy trực tuyến)`;
+      }
+      const scope = document.getElementById("message-scope");
+      if (scope) scope.textContent = `Phạm vi hiện tại: ${commandScopeText()}`;
+      updateCommunicationPanel();
+      renderRulesPanel();
+      const selectBtn = document.getElementById("btn-select-all");
+      if (selectBtn) {
+        selectBtn.textContent = selectAllExplicit || (selectedUids.size === online.length && online.length > 0)
+          ? `Bỏ chọn tất cả (${selectedUids.size})`
+          : `Chọn tất cả (${selectedUids.size})`;
+      }
+    }
+
+    function clearSelection() {
+      selectedUids.clear();
+      selectAllExplicit = false;
+      lastClickedUid = "";
+      renderGrid();
+    }
+
+    function focusTeacherMessage(uid = "") {
+      if (uid) selectOnlyStation(uid, false);
+      const panel = document.getElementById("communication-panel");
+      if (panel) panel.scrollIntoView({ behavior: "smooth", block: "center" });
+      const input = document.getElementById("teacher-message-text");
+      if (input) setTimeout(() => input.focus(), 80);
+      updateSelectionUI();
+    }
+
+    function focusBubbleSettings() {
+      const panel = document.getElementById("communication-panel");
+      if (panel) panel.scrollIntoView({ behavior: "smooth", block: "center" });
+      const btn = document.getElementById("btn-bubble-on");
+      if (btn) setTimeout(() => btn.focus(), 80);
+      updateSelectionUI();
+    }
+
+    function focusRulesPanel() {
+      const panel = document.getElementById("rules-panel");
+      if (panel) panel.scrollIntoView({ behavior: "smooth", block: "center" });
+      const btn = document.querySelector('[data-rule-btn="internet_lock:true"]');
+      if (btn) setTimeout(() => btn.focus(), 80);
+      updateSelectionUI();
+    }
+
+    function selectOnlyStation(uid, render = true) {
+      const station = stations.find(s => s.uid === uid);
+      if (!station) return null;
+      selectedUids = new Set([uid]);
+      selectAllExplicit = false;
+      inspectedUid = uid;
+      inspectedId = station.id;
+      lastClickedUid = uid;
+      if (render) renderGrid();
+      else updateSelectionUI();
+      return station;
+    }
+
+    async function sendTeacherMessageTo(targets, title, text, explicitTargets = false) {
+      const cleanTitle = String(title || "Thông báo từ giáo viên").trim() || "Thông báo từ giáo viên";
+      const cleanText = String(text || "").trim();
+      if (!cleanText) throw new Error("Nội dung tin nhắn đang trống");
+      if (!liveMode || forceDemoPreview) return { sent: targets.length, demo: true };
+      const tq = explicitTargets
+        ? `targets=${encodeURIComponent(targets.map(s => s.machineId).filter(Boolean).join(","))}`
+        : targetQueryParam(targets);
+      if (!tq || tq === "targets=") throw new Error("Không còn máy đích trực tuyến");
+      return postApi(`/api/action/message?title=${encodeURIComponent(cleanTitle)}&text=${encodeURIComponent(cleanText)}&${tq}`);
+    }
+
+    async function sendTeacherMessage() {
+      const targets = getTargetStations();
+      if (!targets.length) { addLog("alert", "Không gửi tin nhắn: không có máy trực tuyến nào."); return; }
+      const title = document.getElementById("teacher-message-title")?.value || "Thông báo từ giáo viên";
+      const text = document.getElementById("teacher-message-text")?.value || "";
+      if (!String(text).trim()) { addLog("alert", "Hãy nhập nội dung tin nhắn trước khi gửi."); focusTeacherMessage(); return; }
+      try {
+        const res = await sendTeacherMessageTo(targets, title, text);
+        addLog("info", `💬 Đã gửi tin nhắn tới ${res.sent ?? targets.length} máy (${commandScopeText()})`);
+      } catch (err) {
+        addLog("alert", `Lỗi gửi tin nhắn: ${err.message}`);
+      }
+    }
+
+    function setPanelStatus(id, text, kind = "ok") {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.textContent = text || "";
+      el.className = text ? `panel-status show ${kind}` : "panel-status";
+    }
+
+    function summarizeCommunication(targets) {
+      const list = Array.isArray(targets) ? targets : [];
+      list.forEach(ensureStationSignals);
+      return {
+        total: list.length,
+        bubbleOn: list.filter(s => s.bubble_enabled).length,
+        bubbleLocked: list.filter(s => s.bubble_locked).length,
+        chatOpen: list.filter(s => s.chat_enabled).length,
+        hand: list.filter(s => s.hand).length
+      };
+    }
+
+    function updateCommunicationPanel() {
+      const summary = document.getElementById("communication-summary");
+      const list = document.getElementById("communication-machine-status");
+      if (!summary && !list) return;
+      const targets = getTargetStations();
+      const sum = summarizeCommunication(targets);
+      if (summary) {
+        summary.innerHTML = [
+          `<span class="station-badge badge-selected">${escapeHtml(commandScopeText())}</span>`,
+          `<span class="station-badge ${sum.bubbleOn ? "badge-bubble-on" : "badge-bubble-off"}">🫧 Bong bóng bật ${sum.bubbleOn}/${sum.total}${sum.bubbleLocked ? ` · khóa ${sum.bubbleLocked}` : ""}</span>`,
+          `<span class="station-badge ${sum.chatOpen ? "badge-chat-open" : "badge-chat-closed"}">💬 Giao tiếp mở ${sum.chatOpen}/${sum.total}</span>`,
+          `<span class="station-badge badge-hand">✋ Giơ tay ${sum.hand}</span>`
+        ].join("");
+      }
+      if (list) {
+        list.innerHTML = targets.length ? targets.map(s => {
+          ensureStationSignals(s);
+          const cls = s.hand ? "machine-status-chip hand" : (s.chat_enabled ? "machine-status-chip chat-open" : "machine-status-chip");
+          return `<span class="${cls}" title="${escapeHtml(s.student || "")}">${escapeHtml(stationNumberLabel(s))} · giao tiếp ${s.chat_enabled ? "mở" : "đóng"} · bong bóng ${s.bubble_enabled ? "bật" : "tắt"}${s.bubble_locked ? " 🔒" : ""}${s.hand ? " · ✋ giơ tay" : ""}</span>`;
+        }).join("") : `<span class="machine-status-chip">Chưa có máy trực tuyến</span>`;
+      }
+    }
+
+    // One bubble call carries the full desired state for the scope.
+    // Base values preserve the safer side when machines differ: a lock
+    // that exists somewhere is kept, chat only stays open when it is open
+    // everywhere (default closed). Applying therefore synchronises the
+    // scope to one bubble/chat state, as the panel note says.
+    function desiredBubbleState(targets, patch) {
+      const list = Array.isArray(targets) ? targets : [];
+      list.forEach(ensureStationSignals);
+      const state = {
+        enabled: list.some(s => s.bubble_enabled),
+        locked: list.some(s => s.bubble_locked),
+        chat_enabled: list.length > 0 && list.every(s => s.chat_enabled),
+        ...patch
+      };
+      if (state.locked) state.enabled = true;
+      if (state.chat_enabled) state.enabled = true;
+      if (!state.enabled) { state.locked = false; state.chat_enabled = false; }
+      return state;
+    }
+
+    function applyBubbleStateLocal(targets, state) {
+      targets.forEach(s => {
+        ensureStationSignals(s);
+        s.bubble_enabled = !!state.enabled;
+        s.bubble_locked = !!state.locked;
+        s.chat_enabled = !!state.chat_enabled;
+      });
+    }
+
+    async function sendBubbleState(patch, actionLabel) {
+      const targets = getTargetStations();
+      if (!targets.length) {
+        const msg = `Không ${actionLabel}: không có máy trực tuyến nào trong phạm vi hiện tại.`;
+        setPanelStatus("communication-status", msg, "error");
+        addLog("alert", msg);
+        return false;
+      }
+      const state = desiredBubbleState(targets, patch);
+      const scope = commandScopeText();
+      try {
+        let sent = targets.length;
+        if (liveMode && !forceDemoPreview) {
+          const tq = targetQueryParam(targets);
+          if (!tq) throw new Error("Không còn máy đích trực tuyến");
+          const numberPart = targets.length === 1 && machineNumberOf(targets[0])
+            ? `&machine_number=${encodeURIComponent(machineNumberOf(targets[0]))}` : "";
+          const res = await postApi(
+            `/api/action/bubble?enabled=${state.enabled}&locked=${state.locked}${numberPart}&chat_enabled=${state.chat_enabled}&${tq}`);
+          sent = res.sent ?? targets.length;
+        }
+        applyBubbleStateLocal(targets, state);
+        const detail = `bong bóng ${state.enabled ? "bật" : "tắt"}${state.enabled && state.locked ? " (đã khóa)" : ""}, giao tiếp ${state.chat_enabled ? "mở" : "đóng"}`;
+        const msg = `${liveMode && !forceDemoPreview ? "" : "[Demo] "}Đã ${actionLabel} trên ${sent} máy (${scope}): ${detail}.`;
+        setPanelStatus("communication-status", msg, "ok");
+        addLog("info", `🫧 ${msg}`);
+        renderGrid();
+        return true;
+      } catch (err) {
+        const msg = `Lỗi ${actionLabel} (${scope}): ${err.message}. Trạng thái bong bóng/giao tiếp cũ được giữ nguyên.`;
+        setPanelStatus("communication-status", msg, "error");
+        addLog("alert", msg);
+        return false;
+      }
+    }
+
+    function setBubbleEnabled(enabled) {
+      return sendBubbleState({ enabled: !!enabled }, enabled ? "bật bong bóng" : "tắt bong bóng (đóng luôn giao tiếp)");
+    }
+    function setBubbleLocked(locked) {
+      return sendBubbleState(
+        locked ? { enabled: true, locked: true } : { locked: false },
+        locked ? "khóa bong bóng" : "mở khóa bong bóng");
+    }
+    function setChatEnabled(enabled) {
+      return sendBubbleState(
+        enabled ? { enabled: true, chat_enabled: true } : { chat_enabled: false },
+        enabled ? "mở giao tiếp" : "đóng giao tiếp");
+    }
+
+    async function clearHandForTargets(targets, explicitTargets = false) {
+      const list = (Array.isArray(targets) ? targets : []).filter(Boolean);
+      if (!list.length) {
+        const msg = "Không hạ tay được: không có máy trực tuyến nào trong phạm vi hiện tại.";
+        setPanelStatus("communication-status", msg, "error");
+        addLog("alert", msg);
+        return false;
+      }
+      const scope = explicitTargets
+        ? list.map(s => stationNumberLabel(s)).join(", ")
+        : commandScopeText();
+      try {
+        let sent = list.length;
+        if (liveMode && !forceDemoPreview) {
+          const tq = explicitTargets
+            ? `targets=${encodeURIComponent(list.map(s => s.machineId).filter(Boolean).join(","))}`
+            : targetQueryParam(list);
+          if (!tq || tq === "targets=") throw new Error("Không còn máy đích trực tuyến");
+          const res = await postApi(`/api/action/hand-clear?${tq}`);
+          sent = res.sent ?? list.length;
+        }
+        list.forEach(s => {
+          ensureStationSignals(s);
+          s.hand = false;
+          s.student_message = "";
+          if (s.status === "hand") s.status = "online";
+        });
+        const msg = `${liveMode && !forceDemoPreview ? "" : "[Demo] "}Đã hạ tay / đánh dấu đã xử lý cho ${sent} máy (${scope}).`;
+        setPanelStatus("communication-status", msg, "ok");
+        addLog("info", `✋ ${msg}`);
+        renderGrid();
+        return true;
+      } catch (err) {
+        const msg = `Lỗi hạ tay / đã xử lý (${scope}): ${err.message}`;
+        setPanelStatus("communication-status", msg, "error");
+        addLog("alert", msg);
+        return false;
+      }
+    }
+
+    function clearHandScope() {
+      return clearHandForTargets(getTargetStations(), false);
+    }
+
+    async function handleStudentSignal(uid) {
+      const station = stations.find(s => s.uid === uid);
+      if (!station) return false;
+      if (station.status === "offline") {
+        addLog("alert", `Không hạ tay được cho ${stationNumberLabel(station)}: máy đang ngoại tuyến.`);
+        return false;
+      }
+      return clearHandForTargets([station], true);
+    }
+
+    function replyToStudent(uid) {
+      const station = selectOnlyStation(uid, true);
+      if (!station) return;
+      ensureStationSignals(station);
+      const title = document.getElementById("teacher-message-title");
+      if (title) {
+        title.value = station.chat_enabled
+          ? `Trả lời ${stationNumberLabel(station)}`
+          : `Thông báo tới ${stationNumberLabel(station)}`;
+      }
+      if (!station.chat_enabled) {
+        addLog("info", `${stationNumberLabel(station)} đang đóng giao tiếp: tin thầy gửi là thông báo một chiều, học sinh chưa nhắn lại được. Bấm “Mở giao tiếp” nếu muốn học sinh trả lời.`);
+      }
+      focusTeacherMessage(uid);
+    }
+
+    async function saveMachineNumber(uid, rawValue) {
+      const station = stations.find(s => s.uid === uid);
+      if (!station) return false;
+      let raw = rawValue;
+      if (raw === undefined || raw === null) {
+        const input = document.querySelector(`[data-field="machine-number"][data-uid="${uid}"]`);
+        raw = input ? input.value : (machineNumberDrafts[uid] ?? "");
+      }
+      const number = String(raw ?? "").trim();
+      if (!/^\d{1,6}$/.test(number) || Number(number) < 1) {
+        const msg = `Số máy chưa hợp lệ cho ${station.id}: thầy nhập số nguyên từ 1 đến 999999 (ví dụ 7 hoặc 07) rồi bấm Lưu.`;
+        machineNumberDrafts[uid] = number;
+        setPanelStatus("communication-status", msg, "error");
+        addLog("alert", msg);
+        return false;
+      }
+      const duplicate = stations.find(s => s.uid !== uid
+        && machineNumberOf(s) && Number(machineNumberOf(s)) === Number(number));
+      if (duplicate) {
+        const msg = `Số máy ${number} đã được đặt cho ${stationNumberLabel(duplicate)} (${duplicate.student || duplicate.id}). Thầy chọn số khác để bong bóng không trùng nhau.`;
+        machineNumberDrafts[uid] = number;
+        setPanelStatus("communication-status", msg, "error");
+        addLog("alert", msg);
+        return false;
+      }
+      try {
+        if (liveMode && !forceDemoPreview) {
+          if (!station.machineId) throw new Error("Máy chưa có mã máy trạm để lưu số máy phía server");
+          await postApi(`/api/action/machine-number?number=${encodeURIComponent(number)}&targets=${encodeURIComponent(station.machineId)}`);
+        }
+        station.machine_number = number;
+        delete machineNumberDrafts[uid];
+        if (liveMode && !forceDemoPreview) saveLiveMeta(false);
+        else saveLayoutToStorage(false);
+        const msg = `${liveMode && !forceDemoPreview ? "" : "[Demo] "}Đã đặt số máy ${number} cho ${station.id}${station.student ? ` (${station.student})` : ""}; bong bóng trên máy học sinh sẽ hiện số ${number}.`;
+        setPanelStatus("communication-status", msg, "ok");
+        addLog("info", `🔢 ${msg}`);
+        renderGrid();
+        return true;
+      } catch (err) {
+        machineNumberDrafts[uid] = number;
+        const msg = `Lỗi lưu số máy ${number} cho ${station.id}: ${err.message}. Số cũ vẫn giữ nguyên, thầy kiểm tra server rồi bấm Lưu lại.`;
+        setPanelStatus("communication-status", msg, "error");
+        addLog("alert", msg);
+        renderGrid();
+        return false;
+      }
+    }
+
+    // ---- Classroom rules (Khóa Internet / ứng dụng / từ khóa / Cốc Cốc) ----
+    function syncClassroomRulesFromStations() {
+      const online = stations.filter(s => s.status !== "offline");
+      CLASS_RULE_KEYS.forEach(key => {
+        const reported = online.map(s => ruleValueOf(s, key)).filter(v => v !== null);
+        if (reported.length && reported.every(v => v === reported[0])) {
+          classroomRulesState[key] = reported[0];
+          classroomRulesKnown = true;
+        }
+      });
+    }
+
+    function renderRulesPanel() {
+      const scopeEl = document.getElementById("rules-scope");
+      if (!scopeEl && !document.getElementById("rules-ribbon-status")) return;
+      syncClassroomRulesFromStations();
+      const targets = getTargetStations();
+      if (scopeEl) scopeEl.textContent = `Phạm vi hiện tại: ${commandScopeText()}`;
+      CLASS_RULE_KEYS.forEach(key => {
+        const statusEl = document.getElementById(`rule-status-${key}`);
+        const reported = targets.map(s => ruleValueOf(s, key)).filter(v => v !== null);
+        const onCount = reported.filter(Boolean).length;
+        let text, cls, effectiveOn, effectiveOff;
+        if (!targets.length) {
+          text = "Chưa có máy trực tuyến"; cls = "rule-status";
+          effectiveOn = classroomRulesState[key]; effectiveOff = !effectiveOn;
+        } else if (reported.length === targets.length) {
+          if (onCount === targets.length) { text = `Đang bật · ${onCount}/${targets.length} máy`; cls = "rule-status on"; }
+          else if (onCount === 0) { text = `Đang tắt · 0/${targets.length} máy`; cls = "rule-status off"; }
+          else { text = `Bật ở ${onCount}/${targets.length} máy`; cls = "rule-status mixed"; }
+          effectiveOn = onCount === targets.length;
+          effectiveOff = onCount === 0;
+        } else if (reported.length > 0) {
+          text = `Bật ở ${onCount}/${reported.length} máy đã báo`;
+          cls = onCount === 0 ? "rule-status off" : (onCount === reported.length ? "rule-status on" : "rule-status mixed");
+          effectiveOn = onCount === reported.length;
+          effectiveOff = onCount === 0;
+        } else {
+          effectiveOn = !!classroomRulesState[key];
+          effectiveOff = !effectiveOn;
+          text = `${effectiveOn ? "Đang bật" : "Đang tắt"} theo panel · ${classroomRulesKnown ? "đã áp dụng lần gần nhất" : "chưa áp dụng"}`;
+          cls = effectiveOn ? "rule-status on" : "rule-status off";
+        }
+        if (statusEl) { statusEl.textContent = text; statusEl.className = cls; }
+        document.querySelectorAll(`[data-rule-btn^="${key}:"]`).forEach(btn => {
+          const wantOn = btn.dataset.ruleBtn === `${key}:true`;
+          const active = wantOn ? effectiveOn : effectiveOff;
+          btn.className = active ? (wantOn ? "active-on" : "active-off") : "";
+          btn.setAttribute("aria-pressed", active ? "true" : "false");
+          btn.disabled = classroomRulesBusy;
+        });
+      });
+      const ribbon = document.getElementById("rules-ribbon-status");
+      if (ribbon) {
+        const onLabels = CLASS_RULE_KEYS.filter(k => classroomRulesState[k]).map(k => CLASS_RULE_LABELS[k]);
+        ribbon.textContent = classroomRulesKnown
+          ? (onLabels.length ? `Đang bật: ${onLabels.join(", ")}` : "Không quy tắc nào đang bật")
+          : "Chưa áp dụng";
+      }
+    }
+
+    async function setClassroomRule(key, enabled) {
+      if (!CLASS_RULE_KEYS.includes(key) || classroomRulesBusy) return false;
+      const targets = getTargetStations();
+      const label = CLASS_RULE_LABELS[key];
+      if (!targets.length) {
+        const msg = `Không áp dụng được “${label}”: không có máy trực tuyến nào trong phạm vi hiện tại.`;
+        setPanelStatus("rules-status", msg, "error");
+        addLog("alert", msg);
+        return false;
+      }
+      syncClassroomRulesFromStations();
+      const next = { ...classroomRulesState, [key]: !!enabled };
+      const scope = commandScopeText();
+      classroomRulesBusy = true;
+      renderRulesPanel();
+      try {
+        let sent = targets.length;
+        if (liveMode && !forceDemoPreview) {
+          const tq = targetQueryParam(targets);
+          if (!tq) throw new Error("Không còn máy đích trực tuyến");
+          const res = await postApi(
+            `/api/action/rules?internet_lock=${next.internet_lock}&app_lock=${next.app_lock}` +
+            `&sensitive_keywords=${next.sensitive_keywords}&coccoc_lock=${next.coccoc_lock}&${tq}`);
+          sent = res.sent ?? targets.length;
+        }
+        classroomRulesState = next;
+        classroomRulesKnown = true;
+        targets.forEach(s => {
+          ensureStationSignals(s);
+          s.rules = { ...next };
+          CLASS_RULE_KEYS.forEach(k => { s[k] = next[k]; });
+        });
+        const onLabels = CLASS_RULE_KEYS.filter(k => next[k]).map(k => CLASS_RULE_LABELS[k]);
+        const msg = `${liveMode && !forceDemoPreview ? "" : "[Demo] "}Đã ${enabled ? "bật" : "tắt"} “${label}” cho ${sent} máy (${scope}). ` +
+          (onLabels.length ? `Quy tắc đang bật: ${onLabels.join(", ")}.` : "Không quy tắc nào đang bật.");
+        setPanelStatus("rules-status", msg, "ok");
+        addLog(enabled ? "alert" : "info", `🛡️ ${msg}`);
+        renderGrid();
+        return true;
+      } catch (err) {
+        const msg = `Không áp dụng được Quy tắc lớp học “${label}” (${scope}): ${err.message}. ` +
+          `API /api/action/rules có thể chưa sẵn trên server; trạng thái quy tắc cũ được giữ nguyên, thầy thử lại sau khi server cập nhật.`;
+        setPanelStatus("rules-status", msg, "error");
+        addLog("alert", msg);
+        return false;
+      } finally {
+        classroomRulesBusy = false;
+        renderRulesPanel();
+      }
     }
 
     // === LIVE SERVER BRIDGE (QLPM_AI_Server --serve) ===
@@ -1328,6 +2252,29 @@ Thầy dạy nhiều phòng: bấm nút "🏫 Hồ sơ phòng" ở trên, tạo 
         const appTitle = st.window_title || appName;
         const hasViolations = (st.violations_count || 0) > 0;
         const collected = Array.isArray(st.collected_files) ? st.collected_files : [];
+        const studentMessage = st.student_message && typeof st.student_message === "object"
+          ? String(st.student_message.text || st.student_message.message || st.student_message.content || "")
+          : String(st.student_message || "");
+        // Number bubble / communication / rules: trust the server when it
+        // reports a field; while that side is being completed, keep the
+        // last known value instead of flickering back to defaults on
+        // every poll. Chat still defaults closed for a brand-new machine.
+        const hasField = (obj, key) => obj && Object.prototype.hasOwnProperty.call(obj, key)
+          && obj[key] !== null && obj[key] !== undefined;
+        const machineNumber = hasField(st, "machine_number") ? st.machine_number
+          : (hasField(st, "machineNumber") ? st.machineNumber
+            : ((prev && prev.machine_number) || meta.machine_number || ""));
+        const chatEnabled = hasField(st, "chat_enabled") ? st.chat_enabled
+          : (hasField(st, "chatEnabled") ? st.chatEnabled : (prev ? prev.chat_enabled : false));
+        const bubbleEnabled = hasField(st, "bubble_enabled") ? st.bubble_enabled
+          : (hasField(st, "bubbleEnabled") ? st.bubbleEnabled : (prev ? prev.bubble_enabled : false));
+        const bubbleLocked = hasField(st, "bubble_locked") ? st.bubble_locked
+          : (hasField(st, "bubbleLocked") ? st.bubbleLocked : (prev ? prev.bubble_locked : false));
+        const reportedRules = {};
+        CLASS_RULE_KEYS.forEach(key => {
+          reportedRules[key] = ruleValueOf(st, key);
+          if (reportedRules[key] === null && prev) reportedRules[key] = ruleValueOf(prev, key);
+        });
 
         const item = {
           uid: `live_${st.machine_id}`,
@@ -1345,7 +2292,16 @@ Thầy dạy nhiều phòng: bấm nút "🏫 Hồ sơ phòng" ở trên, tạo 
           cpu: Number(st.cpu_pct || 0),
           ram: Number(st.ram_pct || 0),
           status: hasViolations ? "alert" : (st.locked ? "locked" : "online"),
-          hand: false,
+          machine_number: machineNumber,
+          chat_enabled: chatEnabled,
+          bubble_enabled: bubbleEnabled,
+          bubble_locked: bubbleLocked,
+          rules: reportedRules,
+          hand: !!st.hand,
+          student_message: studentMessage,
+          checkin_pending: !!st.checkin_pending,
+          collected_dir: String(st.collected_dir || ""),
+          last_collect_summary: ("last_collect_summary" in st ? st.last_collect_summary : null),
           alert: hasViolations,
           locked: !!st.locked,
           blank: prev ? !!prev.blank && !!st.locked : false,
@@ -1361,6 +2317,20 @@ Thầy dạy nhiều phòng: bấm nút "🏫 Hồ sơ phòng" ở trên, tạo 
           examSet: meta.examSet || (idx % 2 === 0 ? "Đề Lẻ" : "Đề Chẵn")
         };
 
+        ensureStationSignals(item);
+        item.submitted = collected.length > 0 || collectSummaryInfo(item).files > 0;
+        if (prev) {
+          ensureStationSignals(prev);
+          if (item.student_message && item.student_message !== prev.student_message) {
+            addLog("hand", `💬 ${stationNumberLabel(item)} (${item.student}) gửi tin nhắn: ${item.student_message}`);
+          } else if (item.hand && !prev.hand) {
+            addLog("hand", `✋ ${stationNumberLabel(item)} (${item.student}) đang giơ tay`);
+          }
+          if (item.checkin_pending && !prev.checkin_pending) {
+            addLog("info", `🪪 ${item.id} (${item.student}) đang chờ điểm danh`);
+          }
+        }
+
         // Remember known machine metadata (especially MAC for Wake-on-LAN)
         liveMeta.machines[st.machine_id] = {
           id: item.id,
@@ -1369,6 +2339,7 @@ Thầy dạy nhiều phòng: bấm nút "🏫 Hồ sơ phòng" ở trên, tạo 
           mac: item.mac,
           hostname: item.hostname,
           student: item.student,
+          machine_number: item.machine_number || "",
           examSet: item.examSet
         };
         if (!liveMeta.order.includes(st.machine_id)) {
@@ -1383,6 +2354,7 @@ Thầy dạy nhiều phòng: bấm nút "🏫 Hồ sơ phòng" ở trên, tạo 
         const meta = liveMeta.machines[machineId];
         if (!meta) continue;
         const assignedRow = meta.row && rows.includes(meta.row) ? meta.row : rows[0];
+        const prevOffline = prevByMachine.get(machineId);
         nextStations.push({
           uid: `live_${machineId}`,
           machineId,
@@ -1399,7 +2371,16 @@ Thầy dạy nhiều phòng: bấm nút "🏫 Hồ sơ phòng" ở trên, tạo 
           cpu: 0,
           ram: 0,
           status: "offline",
+          machine_number: meta.machine_number || (prevOffline && prevOffline.machine_number) || "",
+          chat_enabled: prevOffline ? !!prevOffline.chat_enabled : false,
+          bubble_enabled: prevOffline ? !!prevOffline.bubble_enabled : false,
+          bubble_locked: prevOffline ? !!prevOffline.bubble_locked : false,
+          rules: prevOffline && prevOffline.rules ? { ...prevOffline.rules } : {},
           hand: false,
+          student_message: "",
+          checkin_pending: false,
+          collected_dir: "",
+          last_collect_summary: null,
           alert: false,
           locked: false,
           blank: false,
@@ -1421,6 +2402,8 @@ Thầy dạy nhiều phòng: bấm nút "🏫 Hồ sơ phòng" ở trên, tạo 
       nextStations.sort((a, b) => (orderIdx.get(a.machineId) ?? 9999) - (orderIdx.get(b.machineId) ?? 9999));
 
       stations = nextStations;
+      stations.forEach(ensureStationSignals);
+      syncClassroomRulesFromStations();
       if (stations.length && !stations.some(s => s.uid === inspectedUid)) {
         inspectedUid = stations[0].uid;
         inspectedId = stations[0].id;
@@ -1737,11 +2720,27 @@ Thầy dạy nhiều phòng: bấm nút "🏫 Hồ sơ phòng" ở trên, tạo 
       ordered.forEach((s, i) => {
         const num = start + i;
         s.id = `${prefix}${String(num).padStart(2, "0")}`;
+        // The bubble number follows the renumbering, not just the label.
+        s.machine_number = String(num).padStart(2, "0");
+        delete machineNumberDrafts[s.uid];
         s.examSet = num % 2 === 1 ? "Đề Lẻ" : "Đề Chẵn";
       });
       saveLayoutToStorage(false);
       renderGrid();
       addLog("info", `Đã đánh số tự động lại ${ordered.length} máy (${prefix}${String(start).padStart(2, "0")}…)`);
+      if (liveMode && !forceDemoPreview) {
+        const withIds = ordered.filter(s => s.machineId);
+        Promise.allSettled(withIds.map(s => postApi(
+          `/api/action/machine-number?number=${encodeURIComponent(s.machine_number)}&targets=${encodeURIComponent(s.machineId)}`)))
+          .then(results => {
+            const failed = results.filter(r => r.status === "rejected").length;
+            if (failed) {
+              addLog("alert", `Đánh số lại: ${failed}/${withIds.length} máy chưa lưu được số máy phía server (API /api/action/machine-number). Thầy bấm Lưu trên từng thẻ máy để thử lại.`);
+            } else if (withIds.length) {
+              addLog("info", `Đã lưu số máy mới phía server cho ${withIds.length} máy; bong bóng sẽ hiện đúng số mới.`);
+            }
+          });
+      }
     }
 
     function addNewStation() {
@@ -1752,6 +2751,8 @@ Thầy dạy nhiều phòng: bấm nút "🏫 Hồ sơ phòng" ở trên, tạo 
       stations.push({
         uid: newUid,
         machineId,
+        machine_number: String(num).padStart(2, "0"),
+        chat_enabled: false, bubble_enabled: false, bubble_locked: false,
         id: `MÁY ${String(num).padStart(2, "0")}`,
         row: targetRow,
         student: liveMode && !forceDemoPreview ? "(Chờ kết nối)" : `Học sinh #${num}`,
@@ -1763,7 +2764,9 @@ Thầy dạy nhiều phòng: bấm nút "🏫 Hồ sơ phòng" ở trên, tạo 
         cpu: liveMode && !forceDemoPreview ? 0 : 16,
         ram: liveMode && !forceDemoPreview ? 0 : 41,
         status: liveMode && !forceDemoPreview ? "offline" : "online",
-        hand: false, alert: false, locked: false, blank: false, submitted: false,
+        hand: false, student_message: "", checkin_pending: false,
+        collected_dir: "", last_collect_summary: null,
+        alert: false, locked: false, blank: false, submitted: false,
         hasThumb: false, violationsCount: 0, collectedFiles: [],
         mode: "normal", examSet: num % 2 === 1 ? "Đề Lẻ" : "Đề Chẵn"
       });
@@ -1789,6 +2792,11 @@ Thầy dạy nhiều phòng: bấm nút "🏫 Hồ sơ phòng" ở trên, tạo 
 
     // === DRAG & DROP HANDLERS ===
     function onDragStart(uid, ev, el) {
+      if (ev.target && ev.target.closest
+          && ev.target.closest("input, select, textarea, button, [data-machine-number-editor], [data-edit-bar]")) {
+        ev.preventDefault();
+        return;
+      }
       if (!editLayoutMode) { ev.preventDefault(); return; }
       draggedUid = uid;
       ev.dataTransfer.effectAllowed = "move";
@@ -2037,19 +3045,34 @@ Thầy dạy nhiều phòng: bấm nút "🏫 Hồ sơ phòng" ở trên, tạo 
     }
 
     function cardHTML(s) {
+      ensureStationSignals(s);
       const isSel = selectedUids.has(s.uid);
       const safeUid = escapeHtml(s.uid);
-      let badge = `<span class="w-2.5 h-2.5 rounded-full bg-[#209fbd] shrink-0" title="Trực tuyến"></span>`;
-      if (s.status === "offline") badge = `<span class="px-1.5 py-0.5 rounded bg-slate-200 text-slate-600 font-semibold shrink-0">Tắt</span>`;
-      else if (s.hand) badge = `<span class="px-1.5 py-0.5 rounded bg-[#ffd467] text-[#1e293b] font-bold shrink-0">✋ Giơ tay</span>`;
-      else if (s.alert) badge = `<span class="px-1.5 py-0.5 rounded bg-[#fdb666] text-[#1e293b] font-bold shrink-0">⚠ Cảnh báo</span>`;
-      else if (s.locked) badge = `<span class="px-1.5 py-0.5 rounded bg-[#fdb666]/85 text-[#1e293b] font-bold shrink-0">🔒 Khóa</span>`;
-
+      const collectInfo = collectSummaryInfo(s);
+      const assignedNumber = machineNumberOf(s);
+      const shownNumber = displayMachineNumber(s);
+      const draftNumber = Object.prototype.hasOwnProperty.call(machineNumberDrafts, s.uid)
+        ? machineNumberDrafts[s.uid] : assignedNumber;
+      const signalActions = hasStudentSignal(s) && s.status !== "offline" ? `
+        <div class="station-actions">
+          <button data-action="hand-clear" data-uid="${safeUid}" title="Hạ tay và đánh dấu đã xử lý cho máy này">✋ Hạ tay / Đã xử lý</button>
+          ${s.student_message ? `<button data-action="reply-student" data-uid="${safeUid}">${s.chat_enabled ? "↩ Trả lời" : "💬 Gửi thông báo"}</button>` : ""}
+        </div>` : "";
+      const numberEditor = `
+        <div data-machine-number-editor="1" class="machine-number-editor">
+          <label for="machine-number-${safeUid}">Số máy</label>
+          <input id="machine-number-${safeUid}" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6"
+            value="${escapeHtml(draftNumber)}" placeholder="VD: 07" autocomplete="off"
+            data-field="machine-number" data-uid="${safeUid}"
+            aria-label="Số máy do giáo viên đặt cho ${escapeHtml(s.id)}" />
+          <button data-action="save-machine-number" data-uid="${safeUid}" title="Lưu số máy này phía server theo máy/phòng; bong bóng học sinh sẽ hiện số này">Lưu</button>
+          <span class="machine-number-hint">${assignedNumber ? `Bong bóng hiện số ${escapeHtml(assignedNumber)}` : "Chưa đặt số cho bong bóng"}</span>
+        </div>`;
       const editBar = editLayoutMode ? `
         <div data-edit-bar="1" class="pt-1.5 border-t border-dashed border-[#cde3e9] flex flex-wrap items-center justify-between gap-1 text-xs">
           <div class="flex items-center gap-1">
             <span class="cursor-grab text-[#209fbd] font-bold" title="Kéo để đổi vị trí">⋮⋮</span>
-            <input type="text" value="${escapeHtml(s.id)}" data-field="station-label" data-uid="${safeUid}" class="w-20 px-1.5 py-0.5 rounded border border-[#209fbd] bg-[#f8fbfc] font-bold text-[#1e293b] text-xs" />
+            <input type="text" value="${escapeHtml(s.id)}" data-field="station-label" data-uid="${safeUid}" title="Tên hiển thị trên sơ đồ (số máy bong bóng sửa ở ô Số máy phía trên)" class="w-20 px-1.5 py-0.5 rounded border border-[#209fbd] bg-[#f8fbfc] font-bold text-[#1e293b] text-xs" />
             <select data-field="station-row" data-uid="${safeUid}" class="px-1 py-0.5 rounded border border-[#cde3e9] bg-[#ffffff] text-xs">
               ${rows.map(r => `<option value="${escapeHtml(r)}" ${s.row === r ? "selected" : ""}>${escapeHtml(r)}</option>`).join("")}
             </select>
@@ -2065,23 +3088,35 @@ Thầy dạy nhiều phòng: bấm nút "🏫 Hồ sơ phòng" ở trên, tạo 
       return `<div
         draggable="${editLayoutMode}"
         data-card-uid="${safeUid}"
+        aria-selected="${isSel ? "true" : "false"}"
         class="pc-card ${editLayoutMode ? "cursor-grab border-dashed border-[#209fbd]" : "cursor-pointer border-[#d9ebf0]"} rounded-xl border ${isSel ? "pc-selected" : ""} bg-[#ffffff] p-2 space-y-1.5">
         <div class="flex items-center justify-between gap-1 text-xs">
-          <div class="flex items-center gap-1.5 min-w-0">
-            <input type="checkbox" ${isSel ? "checked" : ""} data-action="toggle-check" data-uid="${safeUid}" class="accent-[#209fbd] cursor-pointer shrink-0" />
-            <span class="font-bold text-[#1e293b] truncate">${escapeHtml(s.id)}</span>
-            <span class="text-[#64748b] truncate hidden xl:inline">· ${escapeHtml(s.student)}</span>
+          <div class="machine-number-wrap">
+            <input type="checkbox" ${isSel ? "checked" : ""} data-action="toggle-check" data-uid="${safeUid}" aria-label="Chọn ${escapeHtml(stationNumberLabel(s))}" class="accent-[#209fbd] cursor-pointer shrink-0" />
+            <div>
+              <div class="machine-number-big${assignedNumber ? "" : " unset"}" title="${assignedNumber ? `Số máy giáo viên đã đặt: ${escapeHtml(assignedNumber)}` : "Chưa đặt số máy; số mờ là số trong tên sơ đồ"}">${escapeHtml(shownNumber)}</div>
+              <div class="machine-number-caption">Số máy</div>
+            </div>
+            <div class="min-w-0">
+              <div class="font-bold text-[#1e293b] truncate">${escapeHtml(s.id)}</div>
+              <div class="text-[#64748b] truncate">${escapeHtml(s.hostname || s.machineId || "")}</div>
+            </div>
           </div>
-          ${badge}
+          ${isSel ? `<span class="station-badge badge-selected">Đã chọn</span>` : ""}
         </div>
+        <div class="station-badges">${stationSignalBadges(s)}</div>
+        ${numberEditor}
         ${screenPreviewHTML(s, false)}
         <div class="flex items-center justify-between gap-1 text-xs">
-          <span class="font-medium text-[#334155] truncate">${escapeHtml(s.student)}</span>
+          <span class="font-medium text-[#334155] truncate" title="${escapeHtml(s.student)}">${escapeHtml(s.student)}</span>
           <div class="flex items-center gap-1 shrink-0">
             <span class="px-1.5 py-0.5 rounded bg-[#f3f7f9] border border-[#e2eef1] text-[#136c82] font-medium max-w-[110px] truncate">${escapeHtml(s.appName)}</span>
-            ${s.status !== "offline" ? `<button data-action="open-remote" data-uid="${safeUid}" title="Xem màn hình cỡ lớn" class="px-1.5 py-0.5 rounded bg-[#209fbd]/15 hover:bg-[#209fbd] hover:text-white text-[#136c82] font-bold cursor-pointer">🔍</button>` : ""}
+            ${s.status !== "offline" ? `<button data-action="open-remote" data-uid="${safeUid}" title="Xem và điều khiển màn hình cỡ lớn" class="px-1.5 py-0.5 rounded bg-[#209fbd]/15 hover:bg-[#209fbd] hover:text-white text-[#136c82] font-bold cursor-pointer">🔍</button>` : ""}
           </div>
         </div>
+        ${s.student_message ? `<div class="student-message"><strong>Tin nhắn:</strong> ${escapeHtml(s.student_message)}</div>` : ""}
+        ${collectInfo.files || collectInfo.dir ? `<div class="text-xs text-[#475569] truncate" title="${escapeHtml(collectInfo.dir)}">📥 Đã thu ${collectInfo.files} tệp${collectInfo.bytes ? ` · ${escapeHtml(formatBytes(collectInfo.bytes))}` : ""}${collectInfo.dir ? ` · ${escapeHtml(collectInfo.dir)}` : ""}</div>` : ""}
+        ${signalActions}
         ${editBar}
       </div>`;
     }
@@ -2129,9 +3164,14 @@ Thầy dạy nhiều phòng: bấm nút "🏫 Hồ sơ phòng" ở trên, tạo 
       const filtered = stations.filter(s => {
         if (rowVal !== "all" && s.row !== rowVal) return false;
         if (checked.length === 0) return true;
+        ensureStationSignals(s);
         return (
-          (checked.includes("online") && s.status === "online" && !s.locked && !s.blank && !s.hand && !s.alert) ||
+          (checked.includes("online") && s.status !== "offline" && !s.locked && !s.blank && !s.hand && !s.alert) ||
           (checked.includes("hand") && s.hand) ||
+          (checked.includes("chat") && s.chat_enabled) ||
+          (checked.includes("bubble") && s.bubble_enabled) ||
+          (checked.includes("checkin") && s.checkin_pending) ||
+          (checked.includes("message") && !!s.student_message) ||
           (checked.includes("alert") && s.alert) ||
           (checked.includes("locked") && (s.locked || s.blank))
         );
@@ -2165,10 +3205,24 @@ Thầy dạy nhiều phòng: bấm nút "🏫 Hồ sơ phòng" ở trên, tạo 
       // Same no-op guard as the empty state: only rewrite the grid when
       // something actually changed (status, thumbnail URL, selection...),
       // so data-action buttons/checkboxes are not replaced under the
-      // pointer by an identical 2.5s poll render.
+      // pointer by an identical 2.5s poll render. When a rewrite does
+      // happen while the teacher is typing a machine number, the draft
+      // (machineNumberDrafts) plus focus/caret are restored below.
       if (gridHtml !== lastGridHtml) {
+        const active = document.activeElement;
+        const editingNumber = active && active.dataset && active.dataset.field === "machine-number"
+          ? { uid: active.dataset.uid, start: active.selectionStart, end: active.selectionEnd }
+          : null;
         root.innerHTML = gridHtml;
         lastGridHtml = gridHtml;
+        if (editingNumber && editingNumber.uid) {
+          const input = root.querySelector(
+            `[data-field="machine-number"][data-uid="${editingNumber.uid}"]`);
+          if (input) {
+            input.focus();
+            try { input.setSelectionRange(editingNumber.start, editingNumber.end); } catch (e) {}
+          }
+        }
       }
 
       updateKPIs();
@@ -2194,9 +3248,15 @@ Thầy dạy nhiều phòng: bấm nút "🏫 Hồ sơ phòng" ở trên, tạo 
         ? "px-1.5 rounded bg-[#fdb666] text-[#1e293b] font-semibold"
         : "px-1.5 rounded bg-[#a6d9e5] text-[#0f4c5c] font-semibold";
       document.getElementById("btn-usb").textContent = usbLocked ? "🔌 USB: KHÓA" : "🔌 USB: Mở";
-      document.getElementById("btn-select-all").textContent = selectedUids.size === online.length && online.length > 0
-        ? `Bỏ chọn (${selectedUids.size})`
-        : `Chọn tất cả (${selectedUids.size})`;
+      const signals = document.getElementById("kpi-signals");
+      if (signals) {
+        online.forEach(ensureStationSignals);
+        signals.textContent = [
+          online.filter(s => s.chat_enabled).length,
+          online.filter(s => s.student_message).length
+        ].join("·");
+      }
+      updateSelectionUI();
     }
 
     function quickFilter(statusKey) {
@@ -2217,10 +3277,25 @@ Thầy dạy nhiều phòng: bấm nút "🏫 Hồ sơ phòng" ở trên, tạo 
       if (!s) return;
       inspectedUid = uid;
       inspectedId = s.id;
-      if (ev && (ev.ctrlKey || ev.metaKey)) {
+      if (ev && ev.shiftKey && lastClickedUid && lastClickedUid !== uid) {
+        const from = stations.findIndex(x => x.uid === lastClickedUid);
+        const to = stations.findIndex(x => x.uid === uid);
+        if (from >= 0 && to >= 0) {
+          selectAllExplicit = false;
+          const [a, b] = from < to ? [from, to] : [to, from];
+          stations.slice(a, b + 1).forEach(item => selectedUids.add(item.uid));
+        }
+      } else if (ev && (ev.ctrlKey || ev.metaKey)) {
         selectAllExplicit = false;
         if (selectedUids.has(uid)) selectedUids.delete(uid);
         else selectedUids.add(uid);
+        lastClickedUid = uid;
+      } else if (!editLayoutMode) {
+        // Plain click means exactly this machine. Whole-room scope is the
+        // explicit no-selection / select-all state shown in the ribbon.
+        selectedUids = new Set([uid]);
+        selectAllExplicit = false;
+        lastClickedUid = uid;
       }
       renderGrid();
     }
@@ -2232,6 +3307,7 @@ Thầy dạy nhiều phòng: bấm nút "🏫 Hồ sơ phòng" ở trên, tạo 
       if (s) { inspectedUid = uid; inspectedId = s.id; }
       if (selectedUids.has(uid)) selectedUids.delete(uid);
       else selectedUids.add(uid);
+      lastClickedUid = uid;
       renderGrid();
     }
 
@@ -2240,8 +3316,9 @@ Thầy dạy nhiều phòng: bấm nút "🏫 Hồ sơ phòng" ở trên, tạo 
       if (selectAllExplicit || (selectedUids.size === online.length && online.length > 0)) {
         selectedUids.clear();
         selectAllExplicit = false;
+        lastClickedUid = "";
       } else {
-        online.forEach(s => selectedUids.add(s.uid));
+        selectedUids = new Set(online.map(s => s.uid));
         // Explicit "select all": commands send targets=all.
         selectAllExplicit = true;
       }
@@ -2261,9 +3338,17 @@ Thầy dạy nhiều phòng: bấm nút "🏫 Hồ sơ phòng" ở trên, tạo 
         inspBox.innerHTML = `<div class="text-xs text-[#64748b] text-center py-4">Chưa có máy trạm nào được chọn</div>`;
         return;
       }
+      ensureStationSignals(s);
       inspectedUid = s.uid;
       inspectedId = s.id;
-      document.getElementById("insp-id").textContent = s.id;
+      document.getElementById("insp-id").textContent =
+        `${stationNumberLabel(s)} · ${s.id}`;
+      const inspChatBtn = document.getElementById("insp-chat-btn");
+      if (inspChatBtn) {
+        inspChatBtn.textContent = s.chat_enabled
+          ? "↩ Trả lời tin nhắn"
+          : "💬 Gửi thông báo một chiều";
+      }
       const appList = s.runningApps.length
         ? s.runningApps.map(a => `<span class="px-1.5 py-0.5 rounded bg-[#ffffff] border border-[#d9ebf0] text-[#334155]">${escapeHtml(a)}</span>`).join("")
         : `<span class="text-[#64748b]">Không có ứng dụng</span>`;
@@ -2276,6 +3361,10 @@ Thầy dạy nhiều phòng: bấm nút "🏫 Hồ sơ phòng" ở trên, tạo 
           <span class="text-[#209fbd] font-semibold shrink-0">${escapeHtml(s.row)} · ${escapeHtml(s.examSet)}</span>
         </div>
         ${netMeta}
+        <div class="text-xs text-[#475569]">Số máy: <strong class="text-[#0f4c5c]">${escapeHtml(displayMachineNumber(s))}</strong>${machineNumberOf(s) ? "" : " (chưa đặt)"} · Bong bóng: <strong>${s.bubble_enabled ? `bật${s.bubble_locked ? " (đã khóa)" : ""}` : "tắt"}</strong> · Giao tiếp: <strong>${s.chat_enabled ? "mở" : "đóng (mặc định)"}</strong>${s.hand ? " · ✋ Đang giơ tay" : ""}</div>
+        <div class="station-badges">${stationSignalBadges(s)}</div>
+        ${s.student_message ? `<div class="student-message"><strong>Tin nhắn mới:</strong> ${escapeHtml(s.student_message)}</div>` : ""}
+        ${(() => { const info = collectSummaryInfo(s); return info.files || info.dir ? `<div class="text-xs text-[#475569]">📥 Bài đã thu: ${info.files} tệp${info.bytes ? ` · ${escapeHtml(formatBytes(info.bytes))}` : ""}${info.dir ? `<br><code>${escapeHtml(info.dir)}</code>` : ""}</div>` : ""; })()}
         <div data-inspector-uid="${escapeHtml(s.uid)}" class="cursor-pointer">${screenPreviewHTML(s, false)}</div>
         <div class="space-y-1 text-xs">
           <div class="text-[#64748b] font-semibold">Ứng dụng đang mở:</div>
@@ -2289,40 +3378,114 @@ Thầy dạy nhiều phòng: bấm nút "🏫 Hồ sơ phòng" ở trên, tạo 
       `;
     }
 
-    function refreshOpenRemoteModal() {
-      const modal = document.getElementById("remote-modal");
-      if (!modal || modal.classList.contains("hidden")) return;
-      const s = stations.find(x => x.uid === inspectedUid);
-      if (!s || s.status === "offline") return;
-      document.getElementById("rm-id").textContent = s.id;
-      document.getElementById("rm-title").textContent = `${s.student} (${s.row}) — Màn hình trực tiếp`;
-      document.getElementById("rm-sub").textContent = `Đang mở: ${s.app} · CPU ${s.cpu}% · RAM ${s.ram}%`;
-      document.getElementById("rm-viewport").innerHTML = screenPreviewHTML(s, true);
-      document.getElementById("rm-apps").innerHTML = `<span class="font-semibold text-[#64748b]">Tiến trình đang mở:</span>` +
-        s.runningApps.map(a => `<span class="px-2 py-0.5 rounded-full bg-[#a6d9e5]/45 text-[#0f4c5c] font-medium">${escapeHtml(a)}</span>`).join("");
+    let remoteLastAppsHtml = "";
+    let remoteLastMoveAt = 0;
+    let remoteMoveTimer = null;
+    let remotePendingMove = null;
+    let remotePointerDown = false;
+    let remoteLastInputErrorAt = 0;
+    const remoteTextKeysDown = new Set();
+
+    function isEditableTarget(target) {
+      if (!target) return false;
+      const el = target.nodeType === 1 || typeof target.closest === "function" ? target : target.parentElement;
+      if (!el) return false;
+      return !!el.closest("input, textarea, select, [contenteditable='true'], [contenteditable='']");
     }
 
-    function openRemoteModal(uidOrId) {
+    function remoteModalIsOpen() {
+      const modal = document.getElementById("remote-modal");
+      return !!modal && !modal.classList.contains("hidden");
+    }
+
+    function updateRemoteControlUI() {
+      const viewBtn = document.getElementById("rm-view-btn");
+      const ctrlBtn = document.getElementById("rm-ctrl-btn");
+      const viewport = document.getElementById("rm-viewport");
+      const status = document.getElementById("rm-control-status");
+      if (viewBtn) viewBtn.setAttribute("aria-pressed", remoteControlActive ? "false" : "true");
+      if (ctrlBtn) ctrlBtn.setAttribute("aria-pressed", remoteControlActive ? "true" : "false");
+      if (viewport) viewport.classList.toggle("remote-controlling", remoteControlActive);
+      if (status) {
+        status.textContent = remoteControlActive
+          ? "⚡ ĐANG ĐIỀU KHIỂN — chuột và bàn phím gửi tới máy học sinh. Bấm Chỉ xem để dừng điều khiển, hoặc Thoát điều khiển / Đóng để trả về ảnh thu nhỏ."
+          : "Chế độ Chỉ xem — ảnh HD cập nhật khoảng 0,65 giây/lần. Bấm Điều khiển để dùng chuột và bàn phím.";
+      }
+    }
+
+    function refreshOpenRemoteModal() {
+      if (!remoteModalIsOpen()) return;
+      const s = stations.find(x => x.uid === inspectedUid);
+      if (!s || s.status === "offline") return;
+      ensureStationSignals(s);
+      document.getElementById("rm-id").textContent = `${stationNumberLabel(s)} · ${s.id}`;
+      document.getElementById("rm-title").textContent = `${s.student} (${s.row}) — Màn hình trực tiếp`;
+      const signals = [
+        s.locked ? "Đang khóa" : "",
+        s.hand ? "Giơ tay" : "",
+        s.bubble_enabled ? `Bong bóng bật${s.bubble_locked ? " (đã khóa)" : ""}` : "Bong bóng tắt",
+        s.chat_enabled ? "Giao tiếp mở" : "Giao tiếp đóng",
+        s.checkin_pending ? "Chờ điểm danh" : "",
+        s.student_message ? "Có tin nhắn mới" : ""
+      ].filter(Boolean).join(" · ");
+      document.getElementById("rm-sub").textContent = `Đang mở: ${s.app} · CPU ${s.cpu}% · RAM ${s.ram}%${signals ? ` · ${signals}` : ""}`;
+      const img = document.getElementById("rm-screen-img");
+      const placeholder = document.getElementById("rm-placeholder");
+      if (liveMode && !forceDemoPreview && s.hasThumb && s.machineId) {
+        img.dataset.thumbMachine = s.machineId;
+        const url = thumbObjectUrl(s);
+        if (url && img.src !== url) img.src = url;
+        img.style.display = url ? "" : "none";
+        placeholder.style.display = url ? "none" : "flex";
+        if (!url) placeholder.textContent = "Đang chờ ảnh màn hình HD…";
+      } else if (liveMode && !forceDemoPreview) {
+        img.style.display = "none";
+        placeholder.style.display = "flex";
+        placeholder.textContent = "Đang chờ ảnh màn hình HD từ máy học sinh…";
+      } else {
+        img.style.display = "none";
+        placeholder.style.display = "flex";
+        placeholder.innerHTML = `<div>${screenPreviewHTML(s, true)}</div>`;
+      }
+      const appsHtml = `<span class="font-semibold text-[#64748b]">Tiến trình đang mở:</span>` +
+        s.runningApps.map(a => `<span class="px-2 py-0.5 rounded-full bg-[#a6d9e5]/45 text-[#0f4c5c] font-medium">${escapeHtml(a)}</span>`).join("");
+      if (appsHtml !== remoteLastAppsHtml) {
+        document.getElementById("rm-apps").innerHTML = appsHtml;
+        remoteLastAppsHtml = appsHtml;
+      }
+      updateRemoteControlUI();
+    }
+
+    function openRemoteModal(uidOrId, startControlling = false) {
       const s = stations.find(x => x.uid === uidOrId || x.id === uidOrId);
       if (!s || s.status === "offline") return;
+      if (liveMode && !forceDemoPreview && remoteMachineId && remoteMachineId !== s.machineId) {
+        const previous = remoteMachineId;
+        postApi(`/api/action/stream-mode?mode=thumb&targets=${encodeURIComponent(previous)}`).catch(() => {});
+      }
       inspectedUid = s.uid;
       inspectedId = s.id;
-      remoteControlActive = false;
-      document.getElementById("rm-ctrl-btn").textContent = "🖱️ Chỉ xem (Bấm để Điều khiển)";
-      document.getElementById("rm-ctrl-btn").className = "px-3 py-1.5 rounded-lg bg-[#ffd467] text-[#1e293b] font-bold cursor-pointer";
+      remoteControlActive = !!startControlling;
+      remoteLastAppsHtml = "";
       document.getElementById("remote-modal").classList.remove("hidden");
       refreshOpenRemoteModal();
       if (liveMode && !forceDemoPreview && s.machineId) {
         remoteMachineId = s.machineId;
         postApi(`/api/action/stream-mode?mode=hd&targets=${encodeURIComponent(s.machineId)}`).catch(() => {});
         if (remotePollTimer) clearInterval(remotePollTimer);
+        // HD while the modal is open: about 650 ms, inside the requested
+        // 500-800 ms range. Closing returns the station to thumb mode.
         remotePollTimer = setInterval(() => {
-          if (liveMode && !forceDemoPreview && remoteMachineId) {
+          if (liveMode && !forceDemoPreview && remoteMachineId && remoteModalIsOpen()) {
             pollLiveServer();
           }
-        }, 800);
+        }, 650);
       }
-      addLog("info", `Đang mở luồng xem trực tiếp HD (1280×720 JPEG): ${s.id} (${s.student})`);
+      updateRemoteControlUI();
+      if (remoteControlActive) {
+        const viewport = document.getElementById("rm-viewport");
+        if (viewport) viewport.focus();
+      }
     }
 
     async function refreshRemoteThumb() {
@@ -2331,7 +3494,8 @@ Thầy dạy nhiều phòng: bấm nút "🏫 Hồ sơ phòng" ở trên, tạo 
       if (liveMode && !forceDemoPreview && s.machineId) {
         try {
           await postApi(`/api/action/refresh-thumb?targets=${encodeURIComponent(s.machineId)}`);
-          addLog("info", `Đã yêu cầu ảnh màn hình mới từ ${s.id}`);
+          const toast = document.getElementById("status-toast");
+          if (toast) toast.textContent = `Đã yêu cầu ảnh màn hình mới từ ${s.id}`;
         } catch (err) {
           addLog("alert", `Lỗi làm mới ảnh ${s.id}: ${err.message}`);
         }
@@ -2358,26 +3522,38 @@ Thầy dạy nhiều phòng: bấm nút "🏫 Hồ sơ phòng" ở trên, tạo 
           a.download = `${s.machineId}_screen.${ext}`;
           a.click();
           setTimeout(() => URL.revokeObjectURL(url), 5000);
+          const toast = document.getElementById("status-toast");
+          if (toast) toast.textContent = `Đã chụp lưu ảnh màn hình ${s.id}`;
         } catch (err) {
           addLog("alert", `Lỗi chụp lưu ảnh màn hình: ${err.message}`);
         }
+      } else if (s) {
+        const toast = document.getElementById("status-toast");
+        if (toast) toast.textContent = `Đã chụp lưu ảnh màn hình ${s.id}`;
       }
-      addLog("info", `Đã chụp lưu ảnh màn hình ${inspectedId}`);
-      closeRemoteModal();
+      // Keep the HD modal open; capturing is not an exit action.
+    }
+
+    function setRemoteControl(active) {
+      remoteControlActive = !!active;
+      updateRemoteControlUI();
+      if (remoteControlActive) {
+        const viewport = document.getElementById("rm-viewport");
+        if (viewport) viewport.focus();
+      }
     }
 
     function toggleRemoteControl() {
-      remoteControlActive = !remoteControlActive;
-      const btn = document.getElementById("rm-ctrl-btn");
-      btn.textContent = remoteControlActive ? "⚡ ĐANG ĐIỀU KHIỂN CHUỘT & PHÍM" : "🖱️ Chỉ xem (Bấm để Điều khiển)";
-      btn.className = remoteControlActive
-        ? "px-3 py-1.5 rounded-lg bg-[#fdb666] text-[#1e293b] font-bold cursor-pointer"
-        : "px-3 py-1.5 rounded-lg bg-[#ffd467] text-[#1e293b] font-bold cursor-pointer";
-      addLog("info", remoteControlActive ? `Bật điều khiển từ xa trên ${inspectedId}` : `Chuyển ${inspectedId} về chế độ chỉ xem`);
+      setRemoteControl(!remoteControlActive);
     }
 
     function closeRemoteModal() {
       document.getElementById("remote-modal").classList.add("hidden");
+      remoteControlActive = false;
+      remotePointerDown = false;
+      remoteTextKeysDown.clear();
+      if (remoteMoveTimer) { clearTimeout(remoteMoveTimer); remoteMoveTimer = null; }
+      remotePendingMove = null;
       if (remotePollTimer) {
         clearInterval(remotePollTimer);
         remotePollTimer = null;
@@ -2386,7 +3562,205 @@ Thầy dạy nhiều phòng: bấm nút "🏫 Hồ sơ phòng" ở trên, tạo 
         const mid = remoteMachineId;
         remoteMachineId = null;
         postApi(`/api/action/stream-mode?mode=thumb&targets=${encodeURIComponent(mid)}`).catch(() => {});
+      } else {
+        remoteMachineId = null;
       }
+      updateRemoteControlUI();
+    }
+
+    function remoteModifiers(ev) {
+      // Conventional bit mask: Shift=1, Ctrl=2, Alt=4, Meta/Windows=8.
+      return (ev.shiftKey ? 1 : 0) | (ev.ctrlKey ? 2 : 0) | (ev.altKey ? 4 : 0) | (ev.metaKey ? 8 : 0);
+    }
+
+    async function sendRemoteInput(input) {
+      const station = stations.find(x => x.uid === inspectedUid);
+      const target = remoteMachineId || (station && station.machineId);
+      if (!target) return;
+      if (!liveMode || forceDemoPreview) return;
+      const params = new URLSearchParams({
+        kind: String(input.kind),
+        x: String(Math.max(0, Math.min(1000, Math.round(input.x || 0)))),
+        y: String(Math.max(0, Math.min(1000, Math.round(input.y || 0)))),
+        button: String(input.button || 0),
+        wheel: String(Math.round(input.wheel || 0)),
+        key: String(input.key || 0),
+        modifiers: String(input.modifiers || 0),
+        text: String(input.text || ""),
+        targets: target
+      });
+      try {
+        const res = await fetch(`${API_BASE}/api/action/remote-input?${params.toString()}`, {
+          method: "POST",
+          headers: authHeaders()
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      } catch (err) {
+        const now = Date.now();
+        if (now - remoteLastInputErrorAt > 5000) {
+          remoteLastInputErrorAt = now;
+          addLog("alert", `Lỗi gửi điều khiển từ xa: ${err.message}`);
+        }
+      }
+    }
+
+    function remotePointFromEvent(ev) {
+      const viewport = document.getElementById("rm-viewport");
+      const img = document.getElementById("rm-screen-img");
+      if (!viewport) return { x: 0, y: 0 };
+      const rect = viewport.getBoundingClientRect();
+      let left = rect.left;
+      let top = rect.top;
+      let width = rect.width;
+      let height = rect.height;
+      if (img && img.style.display !== "none" && img.naturalWidth > 0 && img.naturalHeight > 0) {
+        const imageRatio = img.naturalWidth / img.naturalHeight;
+        const boxRatio = rect.width / rect.height;
+        if (boxRatio > imageRatio) {
+          width = rect.height * imageRatio;
+          left = rect.left + (rect.width - width) / 2;
+        } else {
+          height = rect.width / imageRatio;
+          top = rect.top + (rect.height - height) / 2;
+        }
+      }
+      const x = width > 0 ? ((ev.clientX - left) / width) * 1000 : 0;
+      const y = height > 0 ? ((ev.clientY - top) / height) * 1000 : 0;
+      return {
+        x: Math.max(0, Math.min(1000, Math.round(x))),
+        y: Math.max(0, Math.min(1000, Math.round(y)))
+      };
+    }
+
+    function queueRemoteMove(point, modifiers) {
+      const now = Date.now();
+      const elapsed = now - remoteLastMoveAt;
+      const send = () => {
+        remoteLastMoveAt = Date.now();
+        remoteMoveTimer = null;
+        const pending = remotePendingMove;
+        remotePendingMove = null;
+        if (pending) sendRemoteInput({ kind: 1, x: pending.x, y: pending.y, modifiers: pending.modifiers });
+      };
+      remotePendingMove = { ...point, modifiers };
+      if (elapsed >= 40) send();
+      else if (!remoteMoveTimer) remoteMoveTimer = setTimeout(send, 40 - elapsed);
+    }
+
+    function windowsVirtualKey(ev) {
+      if (ev.keyCode) return ev.keyCode;
+      const map = {
+        Backspace: 8, Tab: 9, Enter: 13, Shift: 16, Control: 17, Alt: 18,
+        Pause: 19, CapsLock: 20, Escape: 27, " ": 32, PageUp: 33, PageDown: 34,
+        End: 35, Home: 36, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40,
+        PrintScreen: 44, Insert: 45, Delete: 46, Meta: 91, ContextMenu: 93,
+        F1: 112, F2: 113, F3: 114, F4: 115, F5: 116, F6: 117,
+        F7: 118, F8: 119, F9: 120, F10: 121, F11: 122, F12: 123,
+        NumLock: 144, ScrollLock: 145, ";": 186, "=": 187, ",": 188, "-": 189,
+        ".": 190, "/": 191, "`": 192, "[": 219, "\\": 220, "]": 221, "'": 222
+      };
+      if (map[ev.key]) return map[ev.key];
+      if (/^[a-z0-9]$/i.test(ev.key || "")) return ev.key.toUpperCase().charCodeAt(0);
+      return 0;
+    }
+
+    function sendRemoteEscape() {
+      if (!remoteModalIsOpen()) return;
+      sendRemoteInput({ kind: 5, key: 27, modifiers: 0 });
+      sendRemoteInput({ kind: 6, key: 27, modifiers: 0 });
+      const viewport = document.getElementById("rm-viewport");
+      if (viewport && remoteControlActive) viewport.focus();
+    }
+
+    function bindRemoteInput() {
+      const viewport = document.getElementById("rm-viewport");
+      if (!viewport || viewport.dataset.remoteBound === "1") return;
+      viewport.dataset.remoteBound = "1";
+
+      viewport.addEventListener("pointermove", (ev) => {
+        if (!remoteControlActive || !remoteModalIsOpen()) return;
+        queueRemoteMove(remotePointFromEvent(ev), remoteModifiers(ev));
+      });
+      viewport.addEventListener("pointerdown", (ev) => {
+        if (!remoteControlActive || !remoteModalIsOpen()) return;
+        ev.preventDefault();
+        viewport.focus();
+        remotePointerDown = true;
+        try { viewport.setPointerCapture(ev.pointerId); } catch (e) {}
+        const point = remotePointFromEvent(ev);
+        sendRemoteInput({ kind: 2, ...point, button: ev.button || 0, modifiers: remoteModifiers(ev) });
+      });
+      const pointerUp = (ev) => {
+        if (!remoteControlActive || !remoteModalIsOpen() || !remotePointerDown) return;
+        ev.preventDefault();
+        remotePointerDown = false;
+        const point = remotePointFromEvent(ev);
+        sendRemoteInput({ kind: 3, ...point, button: ev.button || 0, modifiers: remoteModifiers(ev) });
+      };
+      viewport.addEventListener("pointerup", pointerUp);
+      viewport.addEventListener("pointercancel", pointerUp);
+      viewport.addEventListener("wheel", (ev) => {
+        if (!remoteControlActive || !remoteModalIsOpen()) return;
+        ev.preventDefault();
+        const point = remotePointFromEvent(ev);
+        const wheel = ev.deltaMode === 1 ? -ev.deltaY * 40 : -ev.deltaY;
+        sendRemoteInput({ kind: 4, ...point, wheel, modifiers: remoteModifiers(ev) });
+      }, { passive: false });
+      viewport.addEventListener("contextmenu", (ev) => {
+        if (remoteControlActive && remoteModalIsOpen()) ev.preventDefault();
+      });
+      viewport.addEventListener("compositionend", (ev) => {
+        if (!remoteControlActive || !remoteModalIsOpen() || isEditableTarget(ev.target)) return;
+        if (ev.data) sendRemoteInput({ kind: 7, text: ev.data, modifiers: 0 });
+      });
+      viewport.addEventListener("paste", (ev) => {
+        if (!remoteControlActive || !remoteModalIsOpen() || isEditableTarget(ev.target)) return;
+        const text = ev.clipboardData && ev.clipboardData.getData("text");
+        if (text) {
+          ev.preventDefault();
+          sendRemoteInput({ kind: 7, text, modifiers: 0 });
+        }
+      });
+
+      document.addEventListener("keydown", (ev) => {
+        if (!remoteModalIsOpen()) return;
+        // Never steal typing from teacher-UI fields outside the HD modal.
+        if (isEditableTarget(ev.target)) return;
+        if (ev.key === "Escape" && !remoteControlActive) {
+          ev.preventDefault();
+          closeRemoteModal();
+          return;
+        }
+        if (!remoteControlActive) return;
+        if (ev.key === "Escape") {
+          // Clear, predictable exit. Use "Gửi Esc" to send Esc to student.
+          ev.preventDefault();
+          closeRemoteModal();
+          return;
+        }
+        const printable = ev.key && ev.key.length === 1 && !ev.ctrlKey && !ev.metaKey && !ev.altKey;
+        ev.preventDefault();
+        if (printable) {
+          remoteTextKeysDown.add(ev.code || ev.key);
+          sendRemoteInput({ kind: 7, text: ev.key, modifiers: remoteModifiers(ev) });
+          return;
+        }
+        const key = windowsVirtualKey(ev);
+        if (key) sendRemoteInput({ kind: 5, key, modifiers: remoteModifiers(ev) });
+      });
+      document.addEventListener("keyup", (ev) => {
+        if (!remoteModalIsOpen() || !remoteControlActive || isEditableTarget(ev.target)) return;
+        if (remoteTextKeysDown.has(ev.code || ev.key)) {
+          remoteTextKeysDown.delete(ev.code || ev.key);
+          ev.preventDefault();
+          return;
+        }
+        const key = windowsVirtualKey(ev);
+        if (key) {
+          ev.preventDefault();
+          sendRemoteInput({ kind: 6, key, modifiers: remoteModifiers(ev) });
+        }
+      });
     }
 
     async function handleSendFileSelected(input) {
@@ -2405,18 +3779,79 @@ Thầy dạy nhiều phòng: bấm nút "🏫 Hồ sơ phòng" ở trên, tạo 
           const buf = await file.arrayBuffer();
           const url = `/api/action/send-file?filename=${encodeURIComponent(file.name)}&subdir=BaiTap&${tq}`;
           const res = await postApi(url, buf);
-          addLog("info", `📤 Đã gửi tệp "${file.name}" (${Math.max(1, Math.round(file.size / 1024))} KB) tới ${res.sent} máy`);
+          addLog("info", `📤 Đã gửi tệp "${file.name}" (${Math.max(1, Math.round(file.size / 1024))} KB) tới ${res.sent ?? targets.length} máy — file vào Desktop\\BaiTap và tự mở trên máy học sinh`);
         } catch (err) {
           addLog("alert", `Lỗi gửi tệp "${file.name}": ${err.message}`);
         }
       } else {
-        addLog("info", `📤 [Demo] Đã gửi tệp "${file.name}" vào BaiTap trên ${scope}`);
+        addLog("info", `📤 [Demo] Đã gửi tệp "${file.name}" vào Desktop\\BaiTap trên ${scope} và tự mở trên máy học sinh`);
       }
+    }
+
+
+    function aggregateCollectResult(targetIds, baseline = null) {
+      const current = stations.filter(s => targetIds.includes(s.machineId));
+      const changed = baseline
+        ? current.filter(s => collectSummaryInfo(s).signature !== baseline.get(s.machineId))
+        : current;
+      const counted = changed.length ? changed : current;
+      const infos = counted.map(collectSummaryInfo);
+      return {
+        files: infos.reduce((sum, info) => sum + info.files, 0),
+        bytes: infos.reduce((sum, info) => sum + info.bytes, 0),
+        dirs: [...new Set(infos.map(info => info.dir).filter(Boolean))],
+        machines: targetIds.length,
+        reported: changed.length,
+        changed: changed.length > 0
+      };
+    }
+
+    async function waitForCollectResult(targets, baseline, response) {
+      const targetIds = targets.map(s => s.machineId).filter(Boolean);
+      const responseInfo = response && typeof response === "object"
+        ? collectSummaryInfo({
+            collected_dir: response.collected_dir || response.dir || response.path || "",
+            last_collect_summary: response.last_collect_summary || response.summary || response,
+            collectedFiles: Array.isArray(response.collected_files) ? response.collected_files : []
+          })
+        : null;
+      const box = document.getElementById("collect-result");
+      if (box) {
+        box.className = "collect-result show";
+        box.innerHTML = `<div><strong>📥 Đang thu bài từ ${targetIds.length} máy…</strong><div>Đang chờ số tệp, dung lượng và thư mục bài đã thu. Học sinh cần đặt file trong <code>Desktop\\NopBai</code>.</div></div>`;
+      }
+      let result = aggregateCollectResult(targetIds, baseline);
+      for (let attempt = 0; attempt < 14; attempt += 1) {
+        await new Promise(resolve => setTimeout(resolve, 900));
+        await pollLiveServer();
+        result = aggregateCollectResult(targetIds, baseline);
+        if (result.reported >= targetIds.length) break;
+      }
+      if (!result.changed && responseInfo && (responseInfo.files || responseInfo.dir)) {
+        result = {
+          files: responseInfo.files,
+          bytes: responseInfo.bytes,
+          dirs: responseInfo.dir ? [responseInfo.dir] : [],
+          machines: targetIds.length,
+          reported: targetIds.length,
+          changed: true
+        };
+      }
+      if (!result.changed) {
+        result.note = "Chưa nhận được bản tóm tắt thu bài mới; số liệu trên là kết quả gần nhất máy giáo viên đang có.";
+      } else if (result.reported < targetIds.length) {
+        result.note = `${result.reported}/${targetIds.length} máy đã báo kết quả thu bài.`;
+      }
+      showCollectResult(result);
+      addLog(result.files === 0 ? "alert" : "info", result.files === 0
+        ? "⚠️ Thu bài được 0 tệp — học sinh có thể chưa đặt file vào Desktop\\NopBai"
+        : `📥 Thu bài xong: ${result.files} tệp · ${formatBytes(result.bytes)}${result.dirs.length ? ` · ${result.dirs.join(", ")}` : ""}`);
+      return result;
     }
 
     async function applyAction(action) {
       const targets = getTargetStations();
-      const scope = selectedUids.size > 0 ? `${targets.length} máy chọn` : `toàn phòng (${targets.length} máy)`;
+      const scope = commandScopeText();
       const isLive = liveMode && !forceDemoPreview;
       const tq = targetQueryParam(targets);
       // Selected machines all went offline (or none online): STOP. Never
@@ -2484,15 +3919,23 @@ Thầy dạy nhiều phòng: bấm nút "🏫 Hồ sơ phòng" ở trên, tạo 
         addLog("info", `Đang chiếu màn hình mẫu ${ref.id} cho cả lớp`);
       } else if (action === "collect") {
         if (isLive) {
+          const baseline = new Map(targets.map(s => [s.machineId, collectSummaryInfo(s).signature]));
           try {
             const res = await postApi(`/api/action/collect?source_dir=NopBai&${tq}`);
-            addLog("info", `📥 Đã phát lệnh Thu bài (thư mục NopBai) tới ${res.sent} máy`);
+            addLog("info", `📥 Đã phát lệnh Thu bài từ Desktop\\NopBai tới ${res.sent ?? targets.length} máy — đang chờ kết quả`);
+            await waitForCollectResult(targets, baseline, res);
           } catch (err) {
             addLog("alert", `Lỗi thu bài: ${err.message}`);
           }
         } else {
-          targets.forEach(s => { s.submitted = true; });
-          addLog("info", `Đã thu bài tự động (giới hạn 500 MB) từ ${scope}`);
+          targets.forEach(s => {
+            ensureStationSignals(s);
+            s.submitted = true;
+            s.collected_dir = "Demo\\BaiDaThu";
+            s.last_collect_summary = { file_count: 1, total_bytes: 1024 };
+          });
+          showCollectResult({ files: targets.length, bytes: targets.length * 1024, dirs: ["Demo\\BaiDaThu"], machines: targets.length });
+          addLog("info", `Đã thu bài từ Desktop\\NopBai trên ${scope}`);
         }
       } else if (action === "send_file") {
         const picker = document.getElementById("send-file-input");
@@ -2569,12 +4012,27 @@ Thầy dạy nhiều phòng: bấm nút "🏫 Hồ sơ phòng" ở trên, tạo 
           try {
             const prompt = encodeURIComponent("Nhập Họ và tên + Lớp để điểm danh đầu tiết:");
             const res = await postApi(`/api/action/checkin?prompt=${prompt}&${tq}`);
-            addLog("info", `🪪 Đã gửi hộp thoại Điểm danh đầu tiết tới ${res.sent} máy học sinh`);
+            targets.forEach(s => { ensureStationSignals(s); s.checkin_pending = true; });
+            addLog("info", `🪪 Đã gửi điểm danh tới ${res.sent ?? targets.length} máy (${scope}) — máy đang chờ sẽ hiện badge Chờ điểm danh`);
           } catch (err) {
             addLog("alert", `Lỗi gửi điểm danh: ${err.message}`);
           }
         } else {
-          addLog("info", `🪪 [Demo] Đã bật hộp thoại Điểm danh đầu tiết trên ${scope}`);
+          targets.forEach(s => { ensureStationSignals(s); s.checkin_pending = true; });
+          addLog("info", `🪪 [Demo] Đã bật điểm danh trên ${scope}`);
+        }
+      } else if (action === "checkin_cancel") {
+        if (isLive) {
+          try {
+            const res = await postApi(`/api/action/checkin-cancel?${tq}`);
+            targets.forEach(s => { ensureStationSignals(s); s.checkin_pending = false; });
+            addLog("info", `🪪 Đã hủy điểm danh trên ${res.sent ?? targets.length} máy (${scope})`);
+          } catch (err) {
+            addLog("alert", `Lỗi hủy điểm danh: ${err.message}`);
+          }
+        } else {
+          targets.forEach(s => { ensureStationSignals(s); s.checkin_pending = false; });
+          addLog("info", `🪪 [Demo] Đã hủy điểm danh trên ${scope}`);
         }
       } else if (action === "game3d") {
         broadcastMode = null;
@@ -2684,7 +4142,16 @@ Thầy dạy nhiều phòng: bấm nút "🏫 Hồ sơ phòng" ở trên, tạo 
         pill.className = "text-xs font-bold px-2.5 py-0.5 rounded-full bg-[#ffd467] text-[#1e293b] whitespace-nowrap";
         btn.textContent = "⏹️ Dừng Thi & Thu bài";
         if (liveMode && !forceDemoPreview) {
-          postApi("/api/action/internet-lock?enabled=true&targets=all").catch(() => {});
+          postApi("/api/action/internet-lock?enabled=true&targets=all")
+            .then(() => {
+              classroomRulesState.internet_lock = true;
+              classroomRulesKnown = true;
+              renderRulesPanel();
+            })
+            .catch(err => addLog("alert", `Chế độ Thi: lỗi khóa Internet cả phòng: ${err.message}`));
+        } else {
+          classroomRulesState.internet_lock = true;
+          classroomRulesKnown = true;
         }
         addLog("hand", "Đã bật Chế độ Thi: Phát đề Chẵn/Lẻ, khóa Web & USB, đếm ngược 15 phút");
         examInterval = setInterval(() => {
@@ -2697,7 +4164,11 @@ Thầy dạy nhiều phòng: bấm nút "🏫 Hồ sơ phòng" ở trên, tạo 
       } else {
         clearInterval(examInterval);
         if (liveMode && !forceDemoPreview) {
-          postApi("/api/action/collect?source_dir=NopBai&targets=all").catch(() => {});
+          const examTargets = stations.filter(s => s.status !== "offline");
+          const baseline = new Map(examTargets.map(s => [s.machineId, collectSummaryInfo(s).signature]));
+          postApi("/api/action/collect?source_dir=NopBai&targets=all")
+            .then(res => waitForCollectResult(examTargets, baseline, res))
+            .catch(err => addLog("alert", `Lỗi thu bài cuối giờ thi: ${err.message}`));
           postApi("/api/action/lock?targets=all&message=" + encodeURIComponent("Hết giờ thi — Đã tự động thu bài")).catch(() => {});
         } else {
           stations.filter(s => s.status !== "offline").forEach(s => { s.submitted = true; s.locked = true; });
@@ -2733,11 +4204,11 @@ Thầy dạy nhiều phòng: bấm nút "🏫 Hồ sơ phòng" ở trên, tạo 
         s.locked = nextLocked;
         addLog(s.locked ? "alert" : "info", `${s.locked ? "Đã khóa" : "Đã mở khóa"} ${s.id}`);
       } else if (act === "lower_hand") {
-        s.hand = false;
-        if (s.status === "hand") s.status = "online";
-        addLog("info", `Đã hỗ trợ xong cho ${s.id}`);
+        await handleStudentSignal(s.uid);
+        return;
       } else if (act === "chat") {
-        addLog("info", `Đã gửi tin nhắn tới ${s.id} (${s.student})`);
+        replyToStudent(s.uid);
+        return;
       }
       renderGrid();
     }
@@ -2771,7 +4242,7 @@ Thầy dạy nhiều phòng: bấm nút "🏫 Hồ sơ phòng" ở trên, tạo 
           <div class="p-3 rounded-xl border border-[#fdb666] bg-[#fff8ef] space-y-1.5">
             <div class="flex items-center justify-between">
               <span class="font-bold text-[#9a4a00]">🔞 Từ khóa nhạy cảm, 18+ &amp; Bạo lực</span>
-              <span class="px-2 py-0.5 rounded bg-[#fdb666] text-[#1e293b] font-bold">Luôn bật</span>
+              <span class="px-2 py-0.5 rounded bg-[#fdb666] text-[#1e293b] font-bold">Bật/tắt ở Quy tắc lớp học</span>
             </div>
             <p class="text-[#334155]">Chặn theo bộ lọc DNS/URL + tiêu đề cửa sổ &amp; thanh địa chỉ (UI Automation): <code>sex, xxx, porn, 18+, hentai, bạo lực, gore...</code> + ép <strong>SafeSearch</strong> trên Google/Bing/YouTube.</p>
           </div>
@@ -2779,7 +4250,7 @@ Thầy dạy nhiều phòng: bấm nút "🏫 Hồ sơ phòng" ở trên, tạo 
           <div class="p-3 rounded-xl border border-[#ffd467] bg-[#ffd467]/15 space-y-1.5">
             <div class="flex items-center justify-between">
               <span class="font-bold text-[#1e293b]">🎮 Chặn Giả lập &amp; 4 Game phổ biến</span>
-              <span class="px-2 py-0.5 rounded bg-[#ffd467] text-[#1e293b] font-bold">Luôn bật</span>
+              <span class="px-2 py-0.5 rounded bg-[#ffd467] text-[#1e293b] font-bold">Theo Khóa phần mềm / ứng dụng</span>
             </div>
             <p class="text-[#334155]"><strong>Giả lập:</strong> BlueStacks, LDPlayer, Nox, MEmu, Gameloop, MuMu.<br/><strong>Game:</strong> Roblox (<code>RobloxPlayerBeta.exe</code>), Garena (<code>Garena.exe</code>), Mini World (<code>MiniWorld.exe</code>), Minecraft (<code>Minecraft/TLauncher/javaw+title</code>).</p>
           </div>
@@ -2787,13 +4258,14 @@ Thầy dạy nhiều phòng: bấm nút "🏫 Hồ sơ phòng" ở trên, tạo 
           <div class="p-3 rounded-xl border border-[#209fbd] bg-[#f8fbfc] space-y-1.5 md:col-span-2">
             <div class="flex items-center justify-between flex-wrap gap-2">
               <span class="font-bold text-[#136c82]">🔒 Khóa triệt để Cốc Cốc (Chống chạy nền &amp; lách TikTok/Sidebar/PiP)</span>
-              <button onclick="toggleInternetHardLock()" id="btn-hard-net" class="px-2.5 py-1 rounded-lg bg-[#209fbd] text-[#ffffff] font-bold cursor-pointer">🌐 Bật Khóa Internet Cứng (Diệt nền Cốc Cốc)</button>
+              <button onclick="switchTab('monitor'); focusRulesPanel()" class="px-2.5 py-1 rounded-lg bg-[#209fbd] text-[#ffffff] font-bold cursor-pointer">🛡️ Mở Quy tắc lớp học (Khóa Internet / Cốc Cốc)</button>
             </div>
             <div class="grid grid-cols-1 sm:grid-cols-4 gap-2 pt-1 text-[#334155]">
               <div class="p-2 rounded-lg bg-[#ffffff] border border-[#d9ebf0]"><strong>Lớp 1 · Firewall:</strong> Chặn cả TCP &amp; UDP 443 (QUIC) của <code>browser.exe</code>, giữ nguyên dải IP LAN máy GV.</div>
               <div class="p-2 rounded-lg bg-[#ffffff] border border-[#d9ebf0]"><strong>Lớp 2 · Policy Registry:</strong> Đặt <code>BackgroundModeEnabled=0</code>, <code>DnsOverHttpsMode="off"</code>, <code>QuicAllowed=0</code>, <code>URLBlocklist</code>.</div>
               <div class="p-2 rounded-lg bg-[#ffffff] border border-[#d9ebf0]"><strong>Lớp 3 · Diệt cây tiến trình:</strong> Khi Khóa Internet → kết thúc toàn bộ <code>browser.exe</code> (kể cả khay hệ thống &amp; Sidebar/PiP).</div>
               <div class="p-2 rounded-lg bg-[#ffffff] border border-[#d9ebf0]"><strong>Lớp 4 · Hoàn nguyên sạch:</strong> Dùng prefix <code>QLPM_Block_*</code> để khôi phục sạch 100% khi mở khóa hoặc gỡ cài đặt.</div>
+              <div class="p-2 rounded-lg bg-[#fffbeb] border border-[#fcd34d] sm:col-span-4"><strong>⚠️ Tránh giết nhầm app học tập:</strong> bật Khóa phần mềm/ứng dụng hoặc Khóa Cốc Cốc có thể đóng Scratch, Word/Excel hay trình duyệt đang mở bài học. Thử trên 1 máy trước, nhắc học sinh lưu bài, tắt quy tắc ngay nếu app bài học bị đóng nhầm.</div>
             </div>
           </div>
         </div>
@@ -2811,38 +4283,6 @@ Thầy dạy nhiều phòng: bấm nút "🏫 Hồ sơ phòng" ở trên, tạo 
         <p class="text-[#475569]">Nhập danh sách lớp từ Excel/CSV, quy đổi điểm trò chơi thang 10 và xuất Nhật ký (.CSV) / Báo cáo In (.HTML/PDF) theo bảng màu 5 màu.</p>
       </div>`
     };
-
-    let internetHardLocked = false;
-    async function toggleInternetHardLock() {
-      internetHardLocked = !internetHardLocked;
-      if (liveMode && !forceDemoPreview) {
-        try {
-          const res = await postApi(`/api/action/internet-lock?enabled=${internetHardLocked}&targets=all`);
-          addLog(
-            internetHardLocked ? "alert" : "info",
-            internetHardLocked
-              ? `🔒 ĐÃ BẬT KHÓA INTERNET CỨNG (Diệt nền Cốc Cốc 4 lớp) trên ${res.sent} máy`
-              : `🔓 Đã mở lại Internet (giữ SafeGuard chạy nền) trên ${res.sent} máy`
-          );
-        } catch (err) {
-          internetHardLocked = !internetHardLocked;
-          addLog("alert", `Lỗi bật/tắt khóa Internet: ${err.message}`);
-        }
-      } else {
-        const targets = stations.filter(s => s.status !== "offline");
-        if (internetHardLocked) {
-          targets.forEach(s => {
-            s.runningApps = s.runningApps.filter(a => !a.toLowerCase().includes("chrome") && !a.toLowerCase().includes("browser"));
-          });
-          addLog("alert", "ĐÃ BẬT KHÓA INTERNET CỨNG: Chặn Firewall TCP/UDP 443 + tắt BackgroundMode & diệt toàn bộ tiến trình nền Cốc Cốc (browser.exe)");
-        } else {
-          addLog("info", "Đã mở lại Internet và gỡ rule Firewall QLPM_Block_Browser (giữ nguyên SafeGuard chạy nền)");
-        }
-      }
-      const btn = document.getElementById("btn-hard-net");
-      if (btn) btn.textContent = internetHardLocked ? "🔓 Đang Khóa Cứng Cốc Cốc (Bấm để mở)" : "🌐 Bật Khóa Internet Cứng (Diệt nền Cốc Cốc)";
-      renderGrid();
-    }
 
     function simulateViolation(kind) {
       const s = stations.find(x => x.uid === "s4") || stations[0];
@@ -2892,10 +4332,6 @@ Thầy dạy nhiều phòng: bấm nút "🏫 Hồ sơ phòng" ở trên, tạo 
         mon.classList.add("hidden");
         sec.classList.remove("hidden");
         sec.innerHTML = tabPanels[tab];
-        const btn = document.getElementById("btn-hard-net");
-        if (btn && internetHardLocked) {
-          btn.textContent = "🔓 Đang Khóa Cứng Cốc Cốc (Bấm để mở)";
-        }
       }
     }
 
@@ -2908,6 +4344,16 @@ Thầy dạy nhiều phòng: bấm nút "🏫 Hồ sơ phòng" ở trên, tạo 
         switch (actionEl.dataset.action) {
           case "toggle-check": toggleCheck(uid, ev); return;
           case "open-remote": ev.stopPropagation(); openRemoteModal(uid); return;
+          case "save-machine-number": {
+            ev.stopPropagation();
+            const editor = actionEl.closest("[data-machine-number-editor]");
+            const input = editor ? editor.querySelector('[data-field="machine-number"]') : null;
+            saveMachineNumber(uid, input ? input.value : undefined);
+            return;
+          }
+          case "hand-clear":
+          case "handle-signal": ev.stopPropagation(); handleStudentSignal(uid); return;
+          case "reply-student": ev.stopPropagation(); replyToStudent(uid); return;
           case "move-station": ev.stopPropagation(); moveStation(uid, Number(actionEl.dataset.delta || 0)); return;
           case "remove-station": ev.stopPropagation(); removeStation(uid); return;
           case "delete-row": deleteRow(Number(actionEl.dataset.rowIdx)); return;
@@ -2918,8 +4364,20 @@ Thầy dạy nhiều phòng: bấm nút "🏫 Hồ sơ phòng" ở trên, tạo 
         }
       }
       if (ev.target.closest("[data-edit-bar]")) return;
+      if (ev.target.closest("[data-machine-number-editor]")) return;
       const card = ev.target.closest("[data-card-uid]");
       if (card) selectStation(card.dataset.cardUid, ev);
+    });
+    document.addEventListener("input", (ev) => {
+      const el = ev.target.closest ? ev.target.closest('[data-field="machine-number"]') : null;
+      if (el && el.dataset.uid) machineNumberDrafts[el.dataset.uid] = el.value;
+    });
+    document.addEventListener("keydown", (ev) => {
+      const el = ev.target.closest ? ev.target.closest('[data-field="machine-number"]') : null;
+      if (el && ev.key === "Enter") {
+        ev.preventDefault();
+        saveMachineNumber(el.dataset.uid, el.value);
+      }
     });
     document.addEventListener("change", (ev) => {
       const el = ev.target.closest("[data-field]");
@@ -2932,7 +4390,7 @@ Thầy dạy nhiều phòng: bấm nút "🏫 Hồ sơ phòng" ở trên, tạo 
       const inspector = ev.target.closest("[data-inspector-uid]");
       if (inspector) { openRemoteModal(inspector.dataset.inspectorUid); return; }
       const card = ev.target.closest("[data-card-uid]");
-      if (card && !ev.target.closest("[data-edit-bar]")) openRemoteModal(card.dataset.cardUid);
+      if (card && !ev.target.closest("[data-edit-bar]") && !ev.target.closest("[data-machine-number-editor]")) openRemoteModal(card.dataset.cardUid);
     });
     document.addEventListener("dragstart", (ev) => {
       const card = ev.target.closest("[data-card-uid]");
@@ -2962,8 +4420,12 @@ Thầy dạy nhiều phòng: bấm nút "🏫 Hồ sơ phòng" ở trên, tạo 
     });
 
     syncRowControls();
+    bindRemoteInput();
+    updateCommunicationPanel();
+    renderRulesPanel();
     renderLogs();
     renderGrid();
+    updateSelectionUI();
     probeServerConnection(false);
   </script>
 </body>

@@ -153,6 +153,30 @@ impl ViolationCooldowns {
     }
 }
 
+/// Hai công tắc SafeGuard do giáo viên điều khiển bằng `SetRules`.
+///
+/// - `app_lock`: chặn ứng dụng/phần mềm cấm (giả lập, game theo tên exe,
+///   Minecraft qua Java và dấu hiệu game/giả lập trên tiêu đề foreground).
+/// - `sensitive_keywords`: quét từ khóa nhạy cảm trên tiêu đề foreground.
+///
+/// Mặc định khớp teacher-core: cả hai đều bật. Tắt một công tắc không tắt
+/// công tắc còn lại. Ứng dụng học tập vẫn luôn chỉ cảnh báo, kể cả khi cả
+/// hai công tắc đang bật.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SafeGuardRuleToggles {
+    pub app_lock: bool,
+    pub sensitive_keywords: bool,
+}
+
+impl Default for SafeGuardRuleToggles {
+    fn default() -> Self {
+        Self {
+            app_lock: true,
+            sensitive_keywords: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ProcessSnapshot {
     pub pid: u32,
@@ -343,18 +367,25 @@ impl SafeGuardEngine {
         }
     }
 
-    /// Inspect a running process. `is_foreground` gates every title/keyword rule
-    /// (C7): background windows and tabs are never judged by their titles. Known
-    /// game/emulator executables are recognised by name regardless of focus.
-    /// Learning applications are always [`GuardAction::WarnOnly`].
-    pub fn inspect_process_classified(
+    /// Inspect a running process with the teacher's current SafeGuard toggles.
+    /// `is_foreground` gates every title/keyword rule (C7): background windows
+    /// and tabs are never judged by their titles. Known game/emulator
+    /// executables are recognised by name regardless of focus, but only while
+    /// `app_lock` is on. Sensitive-title scanning is independently controlled
+    /// by `sensitive_keywords`. Learning applications are always
+    /// [`GuardAction::WarnOnly`].
+    pub fn inspect_process_classified_with_rules(
         &self,
         proc_info: &ProcessSnapshot,
         is_foreground: bool,
+        toggles: SafeGuardRuleToggles,
         machine_id: &str,
         student_name: &str,
         timestamp_iso: &str,
     ) -> Option<GuardFinding> {
+        if !toggles.app_lock && !toggles.sensitive_keywords {
+            return None;
+        }
         let exe_low = proc_info.exe_name.trim().to_ascii_lowercase();
         let learning = is_learning_app(&exe_low);
         let browser = is_browser_app(&exe_low);
@@ -363,7 +394,10 @@ impl SafeGuardEngine {
         let combined = format!("{title_norm} {cmd_norm}");
 
         // 1. Emulator / blocked-game executables by name (never learning apps).
-        if !learning && self.emulator_processes.iter().any(|e| e == &exe_low) {
+        if toggles.app_lock
+            && !learning
+            && self.emulator_processes.iter().any(|e| e == &exe_low)
+        {
             return Some(self.finding(
                 ViolationCategory::GameEmulator,
                 exe_low.clone(),
@@ -378,7 +412,7 @@ impl SafeGuardEngine {
                 timestamp_iso,
             ));
         }
-        if !learning && self.game_processes.iter().any(|g| g == &exe_low) {
+        if toggles.app_lock && !learning && self.game_processes.iter().any(|g| g == &exe_low) {
             return Some(self.finding(
                 ViolationCategory::BlockedGame,
                 exe_low.clone(),
@@ -396,7 +430,7 @@ impl SafeGuardEngine {
 
         // 2. Minecraft via Java launcher (command line is not lesson content;
         //    title part only counts in the foreground).
-        if exe_low == "javaw.exe" || exe_low == "java.exe" {
+        if toggles.app_lock && (exe_low == "javaw.exe" || exe_low == "java.exe") {
             for marker in ["minecraft", "tlauncher", "sklauncher", "mojang", "forge"] {
                 if cmd_norm.contains(marker) || (is_foreground && title_norm.contains(marker)) {
                     return Some(self.finding(
@@ -423,7 +457,8 @@ impl SafeGuardEngine {
         let _ = combined;
 
         // 3. Sensitive keywords in the foreground title. Learning apps warn only.
-        for kw in &self.sensitive_keywords {
+        if toggles.sensitive_keywords {
+            for kw in &self.sensitive_keywords {
             let kw_norm = normalize_vn(kw);
             if contains_whole_phrase(&title_norm, &kw_norm) {
                 return Some(self.finding(
@@ -451,12 +486,14 @@ impl SafeGuardEngine {
                     timestamp_iso,
                 ));
             }
+            }
         }
 
         // 4. Game/emulator title markers (renamed executables, web versions).
         //    Learning apps and browsers warn only; an unknown foreground program
         //    presenting itself as a blocked game is blocked.
-        for marker in &self.game_title_markers {
+        if toggles.app_lock {
+            for marker in &self.game_title_markers {
             if contains_whole_phrase(&title_norm, marker) {
                 let category = if ["bluestacks", "ldplayer", "noxplayer", "gameloop"]
                     .contains(&marker.as_str())
@@ -489,9 +526,29 @@ impl SafeGuardEngine {
                     timestamp_iso,
                 ));
             }
+            }
         }
 
         None
+    }
+
+    /// Backwards-compatible wrapper with both SafeGuard toggles enabled.
+    pub fn inspect_process_classified(
+        &self,
+        proc_info: &ProcessSnapshot,
+        is_foreground: bool,
+        machine_id: &str,
+        student_name: &str,
+        timestamp_iso: &str,
+    ) -> Option<GuardFinding> {
+        self.inspect_process_classified_with_rules(
+            proc_info,
+            is_foreground,
+            SafeGuardRuleToggles::default(),
+            machine_id,
+            student_name,
+            timestamp_iso,
+        )
     }
 
     /// Backwards-compatible wrapper (foreground assumed). Prefer
@@ -508,10 +565,13 @@ impl SafeGuardEngine {
     }
 
     /// Inspect a URL or search query read via browser UI Automation / proxy.
-    pub fn inspect_url(
+    /// The sensitive-keyword part honours `toggles.sensitive_keywords`;
+    /// blocked-domain policy remains a browser/Internet rule, not app lock.
+    pub fn inspect_url_with_rules(
         &self,
         url_or_title: &str,
         browser_exe: &str,
+        toggles: SafeGuardRuleToggles,
         machine_id: &str,
         student_name: &str,
         timestamp_iso: &str,
@@ -520,7 +580,8 @@ impl SafeGuardEngine {
             return None;
         }
         let norm = normalize_vn(url_or_title);
-        for kw in &self.sensitive_keywords {
+        if toggles.sensitive_keywords {
+            for kw in &self.sensitive_keywords {
             let kw_norm = normalize_vn(kw);
             if contains_whole_phrase(&norm, &kw_norm) {
                 return Some(SafetyViolationEvent {
@@ -533,6 +594,7 @@ impl SafeGuardEngine {
                     auto_locked: false,
                     process_terminated: false,
                 });
+            }
             }
         }
         for dom in &self.blocked_domains {
@@ -557,6 +619,25 @@ impl SafeGuardEngine {
             }
         }
         None
+    }
+
+    /// Backwards-compatible URL inspection with both toggles enabled.
+    pub fn inspect_url(
+        &self,
+        url_or_title: &str,
+        browser_exe: &str,
+        machine_id: &str,
+        student_name: &str,
+        timestamp_iso: &str,
+    ) -> Option<SafetyViolationEvent> {
+        self.inspect_url_with_rules(
+            url_or_title,
+            browser_exe,
+            SafeGuardRuleToggles::default(),
+            machine_id,
+            student_name,
+            timestamp_iso,
+        )
     }
 }
 
@@ -708,6 +789,61 @@ mod tests {
             .inspect_process_classified(&snap("browser.exe", "Roblox"), true, "M", "HS", "t")
             .unwrap();
         assert_eq!(f.action, GuardAction::WarnOnly);
+    }
+
+    #[test]
+    fn set_rules_toggles_are_independent_and_learning_apps_stay_warn_only() {
+        let engine = SafeGuardEngine::default();
+        assert_eq!(
+            SafeGuardRuleToggles::default(),
+            SafeGuardRuleToggles {
+                app_lock: true,
+                sensitive_keywords: true
+            }
+        );
+        let inspect = |exe: &str, title: &str, foreground: bool, toggles| {
+            engine.inspect_process_classified_with_rules(
+                &snap(exe, title),
+                foreground,
+                toggles,
+                "M",
+                "HS",
+                "t",
+            )
+        };
+
+        let app_only = SafeGuardRuleToggles {
+            app_lock: true,
+            sensitive_keywords: false,
+        };
+        assert!(inspect("RobloxPlayerBeta.exe", "", false, app_only).is_some());
+        assert!(inspect("unknown.exe", "Roblox", true, app_only).is_some());
+        assert!(inspect("chrome.exe", "phim sex", true, app_only).is_none());
+
+        let sensitive_only = SafeGuardRuleToggles {
+            app_lock: false,
+            sensitive_keywords: true,
+        };
+        assert!(inspect("RobloxPlayerBeta.exe", "", false, sensitive_only).is_none());
+        assert!(inspect("unknown.exe", "Roblox", true, sensitive_only).is_none());
+        let finding = inspect("chrome.exe", "phim sex", true, sensitive_only).unwrap();
+        assert_eq!(finding.action, GuardAction::Block);
+        // Sensitive scanning is foreground-title only even when enabled.
+        assert!(inspect("chrome.exe", "phim sex", false, sensitive_only).is_none());
+
+        let both_off = SafeGuardRuleToggles {
+            app_lock: false,
+            sensitive_keywords: false,
+        };
+        assert!(inspect("RobloxPlayerBeta.exe", "phim sex", true, both_off).is_none());
+
+        for exe in ["WINWORD.EXE", "Scratch 3.exe", "Code.exe", "explorer.exe"] {
+            for title in ["Roblox và Minecraft", "phim sex trong bài học"] {
+                let finding = inspect(exe, title, true, SafeGuardRuleToggles::default())
+                    .unwrap_or_else(|| panic!("expected warn-only finding for {exe}: {title}"));
+                assert_eq!(finding.action, GuardAction::WarnOnly, "{exe}: {title}");
+            }
+        }
     }
 
     #[test]

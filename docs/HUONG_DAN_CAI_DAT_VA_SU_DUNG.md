@@ -175,7 +175,7 @@ msiexec /x QLPM-AI-Student-v1.1.1.msi /qn PARAMSFILE=C:\QLPM-Setup\params.txt
 ### 3.1. Trạng thái kết nối & Điểm danh học sinh
 - **`🟢 Live Server`**: Đang kết nối thật tới `QLPM_AI_Server.exe` (tự cập nhật danh sách máy, ảnh JPEG và vi phạm).
 - **`🟡 Chế độ Demo · Kết nối lại`**: Chưa thấy server chạy. Bấm để dò lại.
-- **`🪪 Điểm danh HS`**: Bấm nút trên thanh công cụ để đẩy hộp thoại WinForms xuống máy học sinh (cả phòng hoặc máy đã chọn) cho học sinh tự điền **Họ tên / Lớp**; tên máy tự cập nhật tức thì trên lưới giáo viên.
+- **`🪪 Điểm danh HS`**: Bấm nút để đẩy bảng điểm danh bắt buộc xuống máy học sinh (cả phòng hoặc máy đã chọn). Bảng luôn trên cùng, không đóng/thu nhỏ được; học sinh phải nhập đủ **Họ tên + Lớp** và gửi thành công mới đóng. Giáo viên bấm **Hủy điểm danh** để đóng từ xa. Tên học sinh cập nhật trên lưới, máy chưa xong hiện **Chờ điểm danh**.
 
 ### 3.2. Sắp xếp dãy máy & đánh số thứ tự (Lưu trên Server)
 1. Bấm **`✏️ Sắp xếp dãy & số máy`**.
@@ -195,18 +195,30 @@ Không tích chọn máy → áp dụng cho **toàn bộ máy online** (trừ **
 |---|---|---|
 | Khóa / Mở khóa máy | **`🔒 Khóa`** / **`🔓 Mở khóa`** | Khóa/mở bằng màn hình Win32 topmost + hook `WH_KEYBOARD_LL` (không tắt Task Manager) |
 | Che màn hình nghe giảng | **`🖥️ Che màn`** | Hiển thị thông báo chú ý nghe giảng |
-| Điểm danh học sinh | **`🪪 Điểm danh HS`** | Hiện hộp thoại nhập Họ tên/Lớp trên máy HS |
+| Điểm danh học sinh | **`🪪 Điểm danh HS`** | Bảng bắt buộc nhập Họ tên + Lớp; chỉ đóng khi gửi thành công hoặc giáo viên hủy |
 | Tắt hết ứng dụng HS | **`⛔ Tắt hết App (Cả phòng)`** | Đóng mọi ứng dụng học sinh, giữ nguyên Windows & `MayTram.exe` |
 | Mở 1 ứng dụng cả phòng | **`🚀 Mở 1 App (Cả phòng)`** | Mở đồng loạt Word/Excel/PowerPoint/Python IDLE/Scratch 3/Paint hoặc đường dẫn `.exe`/URL |
 | Dọn sạch Desktop | **`🧹 Clear Desktop`** | Giữ `.lnk`, `.url`, `BaiTap`, `NopBai`; chuyển tệp rác vào `%LOCALAPPDATA%\QLPM-AI\Archive\clear_<ts>\` |
-| Gửi bài tập | **`📤 Gửi bài`** | Đẩy tệp nhị phân vào **`%USERPROFILE%\Desktop\BaiTap\`** |
-| Thu bài làm | **`📥 Thu bài`** | Thu tệp trong **`%USERPROFILE%\Desktop\NopBai\`** (tối đa 500 MB) về `server_data\ThuBai\<MayTram>\` |
+| Gửi bài tập | **`📤 Gửi bài`** | Đẩy tệp vào **`Desktop\BaiTap`**, tự mở thư mục trên máy học sinh và thông báo rõ |
+| Thu bài làm | **`📥 Thu bài`** | Thu tệp trong **`Desktop\NopBai`** (tối đa 500 MB) về `server_data\BaiDaThu\<phòng>\<ngày>\<giờ>_<máy>\`; giao diện hiện số tệp/dung lượng/đường dẫn và nút **Mở thư mục bài đã thu**. 0 tệp sẽ cảnh báo học sinh chưa đặt file vào `Desktop\NopBai` |
 | Bật máy từ xa | **`⚡ Bật máy (WOL)`** | Phát Magic Packet 102 byte tới MAC thật của các máy đang tắt |
 | Tắt máy từ xa | Tích chọn máy → **`⏻ Tắt máy`** | Gửi lệnh tắt máy có đếm ngược 10 giây |
 | Khóa cứng Internet / Cốc Cốc | Tab **`Web, Ứng dụng & USB`** → **`🌐 Bật Khóa Internet Cứng`** | Áp dụng khóa 4 lớp (tự suy ra subnet LAN `AUTO`); tắt khóa sẽ hoàn nguyên firewall sạch |
 
 ### 3.5. Nhật ký vi phạm tự động
 Mọi vi phạm **SafeGuard** (từ khóa nhạy cảm/18+/bạo lực, giả lập, Roblox, Garena, Mini World, Minecraft, Cốc Cốc) và cảnh báo **`TamperAttempt` (`watchdog_restart`)** đều hiển thị trực tiếp qua `/api/violations` và tự động ghi vào **`server_data\logs\violations_live.csv`** (UTF-8 BOM, mở đúng tiếng Việt trên Excel).
+
+### 3.6. Bong bóng số máy, giơ tay và giao tiếp có kiểm soát
+- Giáo viên đặt/sửa **số máy** trên từng thẻ máy; số được lưu theo máy/phòng và hiện lớn trên lưới giáo viên.
+- Bong bóng nhỏ ở giữa mép trên màn hình học sinh chỉ hiện **số máy** và nút **Giơ tay/Hạ tay**. Mặc định học sinh **không nhắn tin tự do** để tránh phá giờ thực hành.
+- Chỉ khi giáo viên bấm **Mở giao tiếp** cho máy đã chọn/cả phòng, học sinh mới có ô nhắn tin; bấm **Đóng giao tiếp** là khóa nhắn tin ngay. Giáo viên thấy giơ tay/tin nhắn trên lưới và bấm **Hạ tay / Đã xử lý**.
+- Giáo viên bật/tắt và khóa bong bóng bằng nhấp chuột; khi khóa, học sinh không tắt hẳn được.
+
+### 3.7. Xem & điều khiển HD
+Nhấp đúp máy hoặc bấm **Xem & Điều khiển HD** để mở màn hình lớn. Chọn **Chỉ xem** hoặc **Điều khiển**; ở chế độ Điều khiển, chuột và bàn phím giáo viên điều khiển máy học sinh trong LAN. Bấm **Thoát** để đóng và trả ảnh lưới về chế độ gọn. Nhật ký lớp học chỉ ghi kết nối/ngắt, lệnh, lỗi, cảnh báo, điểm danh, gửi/thu bài và giơ tay; không ghi từng lần chụp ảnh bình thường.
+
+### 3.8. Quy tắc lớp học
+Giáo viên bật/tắt từng quy tắc bằng nhấp chuột cho máy đã chọn/cả phòng: **Khóa Internet**, **Khóa phần mềm/ứng dụng**, **Từ khóa nhạy cảm**, **Khóa nền/trình duyệt Cốc Cốc**. Ứng dụng học tập chỉ cảnh báo để tránh giết nhầm bài đang làm; chỉ tiến trình cấm rõ ràng mới bị chặn khi quy tắc tương ứng bật. Vi phạm hiện trên lưới/nhật ký và ghi CSV. Cần thử trên máy Windows thật với Word/Excel/Scratch/trình duyệt học tập trước khi áp dụng cả phòng, nhất là khóa Internet/Cốc Cốc vì liên quan firewall/policy và IPv6.
 
 ---
 

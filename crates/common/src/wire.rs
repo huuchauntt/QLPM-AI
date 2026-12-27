@@ -7,6 +7,42 @@ use std::io::{Read, Write};
 
 pub use crate::protocol::validate_machine_id;
 
+/// Giới hạn văn bản cho các gói tương tác lớp học (StudentEvent / RemoteInput
+/// text / SetBubble / ShowMessage). Kiểm tra ở cả encode phía gửi (agent tự
+/// cắt/kiểm tra trước) lẫn decode: gói vượt giới hạn bị từ chối, không cắt cụt
+/// âm thầm.
+pub const MAX_STUDENT_EVENT_TEXT_CHARS: usize = 500;
+pub const MAX_REMOTE_INPUT_TEXT_CHARS: usize = 500;
+pub const MAX_MACHINE_NUMBER_CHARS: usize = 20;
+pub const MAX_SHOW_MESSAGE_TITLE_CHARS: usize = 120;
+pub const MAX_SHOW_MESSAGE_TEXT_CHARS: usize = 1000;
+
+/// StudentEvent.kind
+pub const STUDENT_EVENT_RAISE_HAND: u8 = 1;
+pub const STUDENT_EVENT_DONE: u8 = 2;
+pub const STUDENT_EVENT_NEED_HELP: u8 = 3;
+pub const STUDENT_EVENT_MESSAGE: u8 = 4;
+pub const STUDENT_EVENT_CLEAR: u8 = 5;
+
+/// RemoteInput.kind
+pub const REMOTE_INPUT_MOVE: u8 = 1;
+pub const REMOTE_INPUT_BUTTON_DOWN: u8 = 2;
+pub const REMOTE_INPUT_BUTTON_UP: u8 = 3;
+pub const REMOTE_INPUT_WHEEL: u8 = 4;
+pub const REMOTE_INPUT_KEY_DOWN: u8 = 5;
+pub const REMOTE_INPUT_KEY_UP: u8 = 6;
+pub const REMOTE_INPUT_TEXT: u8 = 7;
+
+fn validate_text_limit(field: &str, text: &str, max_chars: usize) -> Result<(), String> {
+    if text.chars().count() > max_chars {
+        return Err(format!(
+            "Trường {field} vượt quá giới hạn {max_chars} ký tự ({} ký tự)",
+            text.chars().count()
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentPacket {
     Hello {
@@ -50,6 +86,12 @@ pub enum AgentPacket {
     StudentCheckIn {
         student_name: String,
         class_name: String,
+    },
+    /// Học sinh báo trạng thái qua bong bóng giao tiếp.
+    /// kind: 1=giơ tay, 2=đã xong, 3=cần hỗ trợ, 4=tin nhắn, 5=xóa trạng thái.
+    StudentEvent {
+        kind: u8,
+        text: String,
     },
 }
 
@@ -128,6 +170,56 @@ pub enum TeacherPacket {
         request_id: u64,
         prompt: String,
     },
+    /// Giáo viên hủy/đóng hộp điểm danh đang mở trên máy học sinh.
+    CancelCheckIn {
+        request_id: u64,
+    },
+    /// Điều khiển chuột/bàn phím từ xa.
+    /// kind: 1=move, 2=button down, 3=button up, 4=wheel, 5=key down,
+    /// 6=key up, 7=text (Unicode). x/y là permille 0..=1000 trên màn hình ảo
+    /// (virtual screen). button: 0=trái, 1=phải, 2=giữa.
+    /// key_code là Windows virtual-key code; modifiers bit0=Shift, bit1=Ctrl,
+    /// bit2=Alt, bit3=Win. Move dùng request_id=0 và agent không ack.
+    RemoteInput {
+        request_id: u64,
+        kind: u8,
+        x: u16,
+        y: u16,
+        button: u8,
+        wheel: i16,
+        key_code: u16,
+        modifiers: u8,
+        text: String,
+    },
+    /// Bật/tắt bong bóng giao tiếp trên máy học sinh. Bong bóng chỉ hiện số
+    /// máy do giáo viên đặt + nút Giơ tay/Hạ tay. chat_enabled=true mới mở ô
+    /// nhắn tin trong panel (mặc định đóng; đóng lại là khóa nhắn tin ngay).
+    /// locked=true: học sinh không thu gọn/tắt hẳn được (chỉ giáo viên tắt
+    /// bằng enabled=false).
+    SetBubble {
+        request_id: u64,
+        enabled: bool,
+        locked: bool,
+        machine_number: String,
+        chat_enabled: bool,
+    },
+    /// Hiện thông báo/panel trả lời của giáo viên trên máy học sinh.
+    ShowMessage {
+        request_id: u64,
+        title: String,
+        text: String,
+    },
+    /// Đồng bộ đủ bốn quy tắc lớp học cho một máy học sinh. Teacher-core
+    /// luôn gửi trạng thái đầy đủ (không phải partial update) theo đúng
+    /// thứ tự trường này; agent tự phân biệt trạng thái mong muốn với
+    /// trạng thái đã áp dụng thật để có thể thử lại khi firewall/policy lỗi.
+    SetRules {
+        request_id: u64,
+        internet_lock: bool,
+        app_lock: bool,
+        sensitive_keywords: bool,
+        coccoc_lock: bool,
+    },
 }
 
 struct Enc(Vec<u8>);
@@ -148,6 +240,9 @@ impl Enc {
         self.0.extend_from_slice(&v.to_be_bytes());
     }
     fn u64(&mut self, v: u64) {
+        self.0.extend_from_slice(&v.to_be_bytes());
+    }
+    fn i16(&mut self, v: i16) {
         self.0.extend_from_slice(&v.to_be_bytes());
     }
     fn bytes(&mut self, b: &[u8]) {
@@ -190,6 +285,24 @@ impl<'a> Dec<'a> {
     fn bool(&mut self) -> Result<bool, String> {
         Ok(self.u8()? != 0)
     }
+    fn bool_strict(&mut self, field: &str) -> Result<bool, String> {
+        match self.u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            other => Err(format!(
+                "Trường {field} phải là bool 0 hoặc 1, nhận {other}"
+            )),
+        }
+    }
+    fn finish(&self, packet: &str) -> Result<(), String> {
+        if self.pos != self.buf.len() {
+            return Err(format!(
+                "Gói {packet} có {} byte thừa ở cuối",
+                self.buf.len() - self.pos
+            ));
+        }
+        Ok(())
+    }
     fn u16(&mut self) -> Result<u16, String> {
         let b = self.take(2)?;
         Ok(u16::from_be_bytes([b[0], b[1]]))
@@ -201,6 +314,15 @@ impl<'a> Dec<'a> {
     fn u64(&mut self) -> Result<u64, String> {
         let b = self.take(8)?;
         Ok(u64::from_be_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]))
+    }
+    fn i16(&mut self) -> Result<i16, String> {
+        let b = self.take(2)?;
+        Ok(i16::from_be_bytes([b[0], b[1]]))
+    }
+    fn str_limit(&mut self, field: &str, max_chars: usize) -> Result<String, String> {
+        let text = self.str()?;
+        validate_text_limit(field, &text, max_chars)?;
+        Ok(text)
     }
     fn bytes(&mut self) -> Result<Vec<u8>, String> {
         let len = self.u32()? as usize;
@@ -317,6 +439,12 @@ impl AgentPacket {
                 e.str(class_name);
                 e.finish()
             }
+            Self::StudentEvent { kind, text } => {
+                let mut e = Enc::new(8);
+                e.u8(*kind);
+                e.str(text);
+                e.finish()
+            }
         }
     }
 
@@ -365,6 +493,16 @@ impl AgentPacket {
                 student_name: d.str()?,
                 class_name: d.str()?,
             }),
+            8 => {
+                let kind = d.u8()?;
+                if !(STUDENT_EVENT_RAISE_HAND..=STUDENT_EVENT_CLEAR).contains(&kind) {
+                    return Err(format!("StudentEvent.kind không hợp lệ: {kind}"));
+                }
+                Ok(Self::StudentEvent {
+                    kind,
+                    text: d.str_limit("StudentEvent.text", MAX_STUDENT_EVENT_TEXT_CHARS)?,
+                })
+            }
             tag => Err(format!("Mã gói AgentPacket không hợp lệ: {tag}")),
         }
     }
@@ -535,6 +673,75 @@ impl TeacherPacket {
                 e.str(prompt);
                 e.finish()
             }
+            Self::CancelCheckIn { request_id } => {
+                let mut e = Enc::new(114);
+                e.u64(*request_id);
+                e.finish()
+            }
+            Self::RemoteInput {
+                request_id,
+                kind,
+                x,
+                y,
+                button,
+                wheel,
+                key_code,
+                modifiers,
+                text,
+            } => {
+                let mut e = Enc::new(115);
+                e.u64(*request_id);
+                e.u8(*kind);
+                e.u16(*x);
+                e.u16(*y);
+                e.u8(*button);
+                e.i16(*wheel);
+                e.u16(*key_code);
+                e.u8(*modifiers);
+                e.str(text);
+                e.finish()
+            }
+            Self::SetBubble {
+                request_id,
+                enabled,
+                locked,
+                machine_number,
+                chat_enabled,
+            } => {
+                let mut e = Enc::new(116);
+                e.u64(*request_id);
+                e.bool(*enabled);
+                e.bool(*locked);
+                e.str(machine_number);
+                e.bool(*chat_enabled);
+                e.finish()
+            }
+            Self::ShowMessage {
+                request_id,
+                title,
+                text,
+            } => {
+                let mut e = Enc::new(117);
+                e.u64(*request_id);
+                e.str(title);
+                e.str(text);
+                e.finish()
+            }
+            Self::SetRules {
+                request_id,
+                internet_lock,
+                app_lock,
+                sensitive_keywords,
+                coccoc_lock,
+            } => {
+                let mut e = Enc::new(118);
+                e.u64(*request_id);
+                e.bool(*internet_lock);
+                e.bool(*app_lock);
+                e.bool(*sensitive_keywords);
+                e.bool(*coccoc_lock);
+                e.finish()
+            }
         }
     }
 
@@ -614,6 +821,70 @@ impl TeacherPacket {
                 request_id: d.u64()?,
                 prompt: d.str()?,
             }),
+            114 => Ok(Self::CancelCheckIn {
+                request_id: d.u64()?,
+            }),
+            115 => {
+                let request_id = d.u64()?;
+                let kind = d.u8()?;
+                if !(REMOTE_INPUT_MOVE..=REMOTE_INPUT_TEXT).contains(&kind) {
+                    return Err(format!("RemoteInput.kind không hợp lệ: {kind}"));
+                }
+                let x = d.u16()?;
+                let y = d.u16()?;
+                if x > 1000 || y > 1000 {
+                    return Err(format!(
+                        "RemoteInput tọa độ permille ngoài 0..=1000: x={x}, y={y}"
+                    ));
+                }
+                let button = d.u8()?;
+                if button > 2 {
+                    return Err(format!("RemoteInput.button không hợp lệ: {button}"));
+                }
+                let wheel = d.i16()?;
+                let key_code = d.u16()?;
+                let modifiers = d.u8()?;
+                if modifiers & !0x0F != 0 {
+                    return Err(format!(
+                        "RemoteInput.modifiers có bit không hợp lệ: {modifiers:#04x}"
+                    ));
+                }
+                Ok(Self::RemoteInput {
+                    request_id,
+                    kind,
+                    x,
+                    y,
+                    button,
+                    wheel,
+                    key_code,
+                    modifiers,
+                    text: d.str_limit("RemoteInput.text", MAX_REMOTE_INPUT_TEXT_CHARS)?,
+                })
+            }
+            116 => Ok(Self::SetBubble {
+                request_id: d.u64()?,
+                enabled: d.bool()?,
+                locked: d.bool()?,
+                machine_number: d
+                    .str_limit("SetBubble.machine_number", MAX_MACHINE_NUMBER_CHARS)?,
+                chat_enabled: d.bool()?,
+            }),
+            117 => Ok(Self::ShowMessage {
+                request_id: d.u64()?,
+                title: d.str_limit("ShowMessage.title", MAX_SHOW_MESSAGE_TITLE_CHARS)?,
+                text: d.str_limit("ShowMessage.text", MAX_SHOW_MESSAGE_TEXT_CHARS)?,
+            }),
+            118 => {
+                let packet = Self::SetRules {
+                    request_id: d.u64()?,
+                    internet_lock: d.bool_strict("SetRules.internet_lock")?,
+                    app_lock: d.bool_strict("SetRules.app_lock")?,
+                    sensitive_keywords: d.bool_strict("SetRules.sensitive_keywords")?,
+                    coccoc_lock: d.bool_strict("SetRules.coccoc_lock")?,
+                };
+                d.finish("SetRules")?;
+                Ok(packet)
+            }
             tag => Err(format!("Mã gói TeacherPacket không hợp lệ: {tag}")),
         }
     }
@@ -893,6 +1164,157 @@ mod tests {
         let forged = impostor.seal(b"lock");
         let mut agent2 = SecureSession::new(secret, "agentnonce", "servernonce", false);
         assert!(agent2.open(&forged).is_err());
+    }
+
+    #[test]
+    fn classroom_interaction_packets_roundtrip_and_tags() {
+        for kind in 1..=5u8 {
+            let p = AgentPacket::StudentEvent {
+                kind,
+                text: if kind == 4 { "Thầy ơi, em chưa hiểu bài 2 ạ".into() } else { String::new() },
+            };
+            assert_eq!(p.encode()[0], 8);
+            assert_eq!(AgentPacket::decode(&p.encode()).unwrap(), p);
+        }
+        let cancel = TeacherPacket::CancelCheckIn { request_id: 201 };
+        assert_eq!(cancel.encode()[0], 114);
+        assert_eq!(TeacherPacket::decode(&cancel.encode()).unwrap(), cancel);
+
+        for kind in 1..=7u8 {
+            let p = TeacherPacket::RemoteInput {
+                request_id: if kind == 1 { 0 } else { 202 },
+                kind,
+                x: 1000,
+                y: 0,
+                button: 2,
+                wheel: -120,
+                key_code: 0x0D,
+                modifiers: 0x03,
+                text: if kind == 7 { "Xin chào thầy!".into() } else { String::new() },
+            };
+            assert_eq!(p.encode()[0], 115);
+            assert_eq!(TeacherPacket::decode(&p.encode()).unwrap(), p);
+        }
+        let bubble = TeacherPacket::SetBubble {
+            request_id: 203,
+            enabled: true,
+            locked: true,
+            machine_number: "07".into(),
+            chat_enabled: false,
+        };
+        assert_eq!(bubble.encode()[0], 116);
+        assert_eq!(TeacherPacket::decode(&bubble.encode()).unwrap(), bubble);
+
+        let msg = TeacherPacket::ShowMessage {
+            request_id: 204,
+            title: "Thầy trả lời".into(),
+            text: "Em xem lại bước 2 rồi thử lại nhé.".into(),
+        };
+        assert_eq!(msg.encode()[0], 117);
+        assert_eq!(TeacherPacket::decode(&msg.encode()).unwrap(), msg);
+    }
+
+    #[test]
+    fn classroom_interaction_packets_reject_invalid_kind_coords_and_long_text() {
+        let bad_event = AgentPacket::StudentEvent { kind: 9, text: String::new() };
+        assert!(AgentPacket::decode(&bad_event.encode()).is_err());
+        let long_event = AgentPacket::StudentEvent {
+            kind: 4,
+            text: "a".repeat(MAX_STUDENT_EVENT_TEXT_CHARS + 1),
+        };
+        assert!(AgentPacket::decode(&long_event.encode()).is_err());
+        // Exactly at the limit (counted in chars, not bytes) is accepted.
+        let at_limit = AgentPacket::StudentEvent {
+            kind: 4,
+            text: "ế".repeat(MAX_STUDENT_EVENT_TEXT_CHARS),
+        };
+        assert_eq!(AgentPacket::decode(&at_limit.encode()).unwrap(), at_limit);
+
+        let bad_coord = TeacherPacket::RemoteInput {
+            request_id: 1, kind: 1, x: 1001, y: 0, button: 0,
+            wheel: 0, key_code: 0, modifiers: 0, text: String::new(),
+        };
+        assert!(TeacherPacket::decode(&bad_coord.encode()).is_err());
+        let bad_button = TeacherPacket::RemoteInput {
+            request_id: 1, kind: 2, x: 0, y: 0, button: 3,
+            wheel: 0, key_code: 0, modifiers: 0, text: String::new(),
+        };
+        assert!(TeacherPacket::decode(&bad_button.encode()).is_err());
+        let bad_mod = TeacherPacket::RemoteInput {
+            request_id: 1, kind: 5, x: 0, y: 0, button: 0,
+            wheel: 0, key_code: 65, modifiers: 0x10, text: String::new(),
+        };
+        assert!(TeacherPacket::decode(&bad_mod.encode()).is_err());
+        let long_bubble = TeacherPacket::SetBubble {
+            request_id: 1, enabled: true, locked: false,
+            machine_number: "x".repeat(MAX_MACHINE_NUMBER_CHARS + 1),
+            chat_enabled: true,
+        };
+        assert!(TeacherPacket::decode(&long_bubble.encode()).is_err());
+        let long_msg = TeacherPacket::ShowMessage {
+            request_id: 1, title: "t".into(),
+            text: "x".repeat(MAX_SHOW_MESSAGE_TEXT_CHARS + 1),
+        };
+        assert!(TeacherPacket::decode(&long_msg.encode()).is_err());
+    }
+
+    #[test]
+    fn set_rules_tag_118_roundtrips_every_toggle_combination() {
+        for bits in 0..16u8 {
+            let packet = TeacherPacket::SetRules {
+                request_id: 0x0102_0304_0506_0708,
+                internet_lock: bits & 0b0001 != 0,
+                app_lock: bits & 0b0010 != 0,
+                sensitive_keywords: bits & 0b0100 != 0,
+                coccoc_lock: bits & 0b1000 != 0,
+            };
+            let encoded = packet.encode();
+            assert_eq!(encoded.len(), 13, "tag + u64 request_id + 4 bool");
+            assert_eq!(encoded[0], 118);
+            assert_eq!(&encoded[1..9], &0x0102_0304_0506_0708u64.to_be_bytes());
+            assert_eq!(
+                &encoded[9..],
+                &[
+                    u8::from(bits & 0b0001 != 0),
+                    u8::from(bits & 0b0010 != 0),
+                    u8::from(bits & 0b0100 != 0),
+                    u8::from(bits & 0b1000 != 0),
+                ],
+                "field order must match teacher-core SetRules"
+            );
+            assert_eq!(TeacherPacket::decode(&encoded).unwrap(), packet);
+
+            let mut framed = Vec::new();
+            packet.write_to(&mut framed).unwrap();
+            assert_eq!(
+                TeacherPacket::read_from(&mut Cursor::new(framed)).unwrap(),
+                packet
+            );
+        }
+    }
+
+    #[test]
+    fn set_rules_rejects_non_bool_truncated_and_trailing_bytes() {
+        let packet = TeacherPacket::SetRules {
+            request_id: 42,
+            internet_lock: false,
+            app_lock: true,
+            sensitive_keywords: true,
+            coccoc_lock: true,
+        };
+        let encoded = packet.encode();
+        for idx in 9..13 {
+            let mut bad = encoded.clone();
+            bad[idx] = 2;
+            let err = TeacherPacket::decode(&bad).unwrap_err();
+            assert!(err.contains("bool 0 hoặc 1"), "byte {idx}: {err}");
+        }
+        assert!(TeacherPacket::decode(&encoded[..12]).is_err());
+        let mut trailing = encoded;
+        trailing.push(0);
+        assert!(TeacherPacket::decode(&trailing)
+            .unwrap_err()
+            .contains("byte thừa"));
     }
 
     #[test]
