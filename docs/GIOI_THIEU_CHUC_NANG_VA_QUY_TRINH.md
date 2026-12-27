@@ -17,7 +17,7 @@ Giao diện giáo viên thiết kế theo phong cách **NetSupport School (Monit
 | Thẻ **Online** (`X/Y`) | Số máy học sinh đang kết nối / tổng máy trong sơ đồ | Live |
 | Thẻ **Giơ tay** | Đếm và lọc nhanh máy học sinh giơ tay cần hỗ trợ | Demo / UI |
 | Thẻ **Cảnh báo** | Đếm và lọc nhanh máy vi phạm SafeGuard & cảnh báo `TamperAttempt` | Live |
-| Thẻ **Khóa & USB** | Số máy đang khóa màn hình và trạng thái khóa USB | Khóa: Live · USB: v1.2 |
+| Thẻ **Khóa & USB** | Số máy đang khóa màn hình và trạng thái khóa USB do agent kiểm chứng báo về | Live (USB cần thử máy thật) |
 | Thẻ **Bài nộp** | Tỉ lệ máy đã thu được bài từ `Desktop\NopBai` về máy chủ giáo viên | Live |
 | **`👁️ Tập trung giám sát`** | Ẩn menu trái & bảng phải, mở rộng tối đa lưới màn hình | Live |
 | **`☰` / `◨ Chi tiết`** | Bật/tắt thanh menu trái và bảng chi tiết + nhật ký phải | Live |
@@ -27,16 +27,16 @@ Giao diện giáo viên thiết kế theo phong cách **NetSupport School (Monit
 | Nút lệnh | Tác dụng | Trạng thái v1.1 |
 |---|---|---|
 | **`🔒 Khóa`** / **`🔓 Mở khóa`** | Khóa/mở màn hình Win32 topmost + hook `WH_KEYBOARD_LL` (không khóa Task Manager) | Live |
-| **`🖥️ Che màn`** | Che màn hình kèm thông báo *"Chú ý nghe giảng"* | Live |
+| **`🖥️ Che màn`** | Che màn hình kèm thông báo *"Chú ý nghe giảng"* | Chưa dùng được (chưa có lõi máy học sinh) |
 | **`🪪 Điểm danh HS`** | Gửi lệnh `RequestCheckIn` mở hộp thoại WinForms nhập Họ tên / Lớp trên máy HS | Live (v1.1) |
 | **`📡 Chiếu GV`** / **`⭐ Chiếu bài bạn`** | Trình chiếu màn hình GV hoặc màn hình mẫu của 1 học sinh | Giao diện mẫu (v1.2) |
 | **`⏱️ Chế độ Thi`** | Đếm ngược thi thực hành, tự khóa Internet cứng; khi dừng tự thu bài & khóa máy | Live (Internet/Thu/Khóa) |
-| **`🔌 USB: Mở/Khóa`** | Đánh dấu trạng thái khóa/mở cổng USB lưu trữ | Giao diện mẫu (v1.2) |
+| **`🔌 USB: Mở/Khóa`** | Khóa/mở USB lưu trữ thật: chính sách `RemovableStorageDevices` theo tài khoản học sinh + thử `USBSTOR Start=4` khi có quyền quản trị, sao lưu/hoàn nguyên giá trị gốc, trạng thái bền vững và áp lại khi agent khởi động. USB đã cắm từ trước có thể cần rút/cắm lại | Live (cần thử máy thật) |
 | **`⛔ Tắt hết App (Cả phòng)`** | Đóng mọi ứng dụng học sinh đang mở, giữ nguyên Windows & `MayTram.exe` | Live |
 | **`🚀 Mở 1 App (Cả phòng)`** | Mở đồng loạt Word, Excel, PowerPoint, Python IDLE, Scratch 3, Paint hoặc `.exe`/URL (ẩn console khởi chạy) | Live |
 | **`🧹 Clear Desktop`** | Giữ `.lnk`, `.url`, `BaiTap`, `NopBai`; chuyển rác vào `%LOCALAPPDATA%\QLPM-AI\Archive\clear_<ts>\` | Live |
-| **`📤 Gửi bài`** | Đẩy tệp nhị phân xuống `%USERPROFILE%\Desktop\BaiTap\` trên máy học sinh | Live |
-| **`📥 Thu bài`** | Thu tệp trong `%USERPROFILE%\Desktop\NopBai\` (giới hạn 500 MB) về `server_data\ThuBai\<MayTram>\` | Live |
+| **`📤 Gửi bài`** | Đẩy tệp (tối đa 16 MB) từ thư mục gửi bài giáo viên chọn (nhớ lựa chọn, chọn bằng hộp thoại Windows) xuống `%USERPROFILE%\Desktop\BaiTap\` trên máy học sinh | Live |
+| **`📥 Thu bài`** | Thu tệp trong `%USERPROFILE%\Desktop\NopBai\` (giới hạn 500 MB) về `<thư mục thu giáo viên chọn>\<phòng>\<ngày>\<giờ>_<máy>\` (mặc định `server_data\BaiDaThu\...`, nhớ lựa chọn). **Chế độ kiểm tra:** chỉ sau khi máy giáo viên lưu và kiểm chứng đủ số tệp/dung lượng mới xóa đúng các tệp đã thu trên máy học sinh; thu rỗng/lỗi/thiếu thì không xóa | Live |
 | **`⚡ Bật máy (WOL)`** | Phát Magic Packet 102 byte qua UDP 9/7 tới địa chỉ MAC thật của các máy đang tắt | Live |
 | **`⏻ Tắt máy`** | Tắt từ xa các máy **đã tích chọn** (từ chối nếu chưa chọn máy nào), đếm ngược 10 giây | Live |
 | **`🎮 Game 3D`** | Chế độ trò chơi tương tác Fansipan 3D | Giao diện mẫu (v1.2) |
@@ -121,5 +121,5 @@ flowchart TD
 
 ### Lưu ý lộ trình **v1.2** (chưa triển khai trong v1.1)
 - Trình chiếu màn hình giáo viên & chiếu bài bạn thời gian thực, điều khiển chuột/phím từ xa.
-- Khóa cổng USB lưu trữ cấp driver/policy.
+- Che màn hình nghe giảng (nút giao diện đã có nhưng chưa có lõi phía máy học sinh).
 - Đóng gói Tauri v2 1-click cho máy giáo viên, tạo câu hỏi trắc nghiệm AI, Game 3D HTML5 và đồng bộ sổ điểm vnEdu/SMAS.

@@ -32,6 +32,7 @@ use crate::safeguard::{
     ForgivenRules, GuardAction, SafeGuardEngine, SafeGuardRuleToggles, ViolationCooldowns,
 };
 use crate::screen_lock::{shared_controller, ScreenLockController};
+use crate::usb_lock;
 use crate::win_os::{self, StudentPaths};
 use qlpm_common::crypto::{ct_eq, hex_encode, random_bytes};
 #[cfg(test)]
@@ -1299,6 +1300,24 @@ pub fn run_agent_session_with_options(
         let _ = fs::create_dir_all(dir);
     }
 
+    // Khóa USB đã lưu bền vững: áp lại ngay khi kết nối (agent khởi động
+    // lại/học sinh khác đăng nhập có HKCU khác). Trạng thái thật được gửi
+    // về máy giáo viên sau Heartbeat/ảnh đầu tiên ở dưới.
+    let usb_state_path = usb_lock::usb_state_path(options.workdir_override.as_deref());
+    if let Some(outcome) = usb_lock::reapply_saved_usb_lock(
+        &usb_state_path,
+        options.execute_os_actions,
+    ) {
+        push_log(
+            &mut log_lines,
+            format!(
+                "Áp lại khóa USB đã lưu{}: {}",
+                if outcome.ok { "" } else { " LỖI" },
+                outcome.summary
+            ),
+        );
+    }
+
     // 3. Report watchdog tamper restart immediately if applicable.
     if options.initial_tamper_count > 0 {
         write_packet(
@@ -1455,6 +1474,19 @@ pub fn run_agent_session_with_options(
         "Đã gửi Heartbeat và ảnh màn hình JPEG ban đầu ({}x{}, {} bytes)",
         init_cfg.width, init_cfg.height, init_bytes
     ));
+    // Trạng thái khóa USB thật (đọc lại registry trên Windows) để lưới máy
+    // giáo viên hiện đúng ngay khi máy kết nối, không chờ lệnh khóa/mở.
+    {
+        let (usb_locked, usb_error) =
+            usb_lock::current_status(&usb_state_path, options.execute_os_actions);
+        write_packet(
+            &writer,
+            &AgentPacket::UsbLockStatus {
+                locked: usb_locked,
+                error: usb_error,
+            },
+        )?;
+    }
     // Report SafeGuard findings queued while no teacher was connected.
     for violation in shared_rules.drain_queued_violations() {
         write_packet(
@@ -2364,15 +2396,21 @@ pub fn run_agent_session_with_options(
                                     ""
                                 }
                             );
+                            // Thu thiếu do vượt giới hạn dung lượng là
+                            // thất bại một phần (ok=false): máy giáo viên
+                            // không được coi là đã nhận đủ bài, nhất là
+                            // không xóa bài trên máy học sinh ở chế độ
+                            // kiểm tra.
+                            let collect_ok = !report.truncated_by_500mb_cap;
                             write_packet(
                                 &writer,
                                 &AgentPacket::ActionAck {
                                     request_id,
-                                    ok: true,
+                                    ok: collect_ok,
                                     summary: summary.clone(),
                                 },
                             )?;
-                            push_log(&mut log_lines, format!("[#{request_id}] CollectFiles -> {summary}"));
+                            push_log(&mut log_lines, format!("[#{request_id}] CollectFiles{} -> {summary}", if collect_ok { "" } else { " PARTIAL" }));
                         }
                     }
                     Err(err) => {
@@ -2625,6 +2663,111 @@ pub fn run_agent_session_with_options(
                     },
                 )?;
                 push_log(&mut log_lines, format!("[#{request_id}] SetScreenLock -> {summary}"));
+                commands_handled += 1;
+            }
+
+            TeacherPacket::SetUsbLock { request_id, locked } => {
+                // Khóa/mở USB thật: ghi policy + sao lưu + đọc lại kiểm
+                // chứng trong usb_lock; lỗi/thiếu quyền ack ok=false kèm
+                // lý do thật, trạng thái gửi về là trạng thái đã kiểm chứng.
+                let outcome = usb_lock::apply_usb_lock(
+                    &usb_state_path,
+                    locked,
+                    options.execute_os_actions,
+                );
+                write_packet(
+                    &writer,
+                    &AgentPacket::UsbLockStatus {
+                        locked: outcome.locked,
+                        error: outcome.error.clone(),
+                    },
+                )?;
+                write_packet(
+                    &writer,
+                    &AgentPacket::ActionAck {
+                        request_id,
+                        ok: outcome.ok,
+                        summary: outcome.summary.clone(),
+                    },
+                )?;
+                push_log(
+                    &mut log_lines,
+                    format!(
+                        "[#{request_id}] SetUsbLock(locked={locked}){} -> {}",
+                        if outcome.ok { "" } else { " FAILED" },
+                        outcome.summary
+                    ),
+                );
+                commands_handled += 1;
+            }
+
+            TeacherPacket::DeleteCollectedFiles {
+                request_id,
+                source_dir,
+                relative_paths,
+            } => {
+                // Pha 2 chế độ kiểm tra: máy giáo viên chỉ gửi gói này sau
+                // khi đã lưu + kiểm chứng đủ bài thu. Agent vẫn tự chặn:
+                // chỉ xóa trong Desktop\NopBai, đúng danh sách đã liệt kê.
+                let (ok, summary) = if !source_dir.trim().eq_ignore_ascii_case("NopBai") {
+                    (
+                        false,
+                        format!(
+                            "Chế độ kiểm tra: từ chối xóa vì thư mục nguồn '{source_dir}' không phải Desktop\\NopBai; chưa xóa tệp nào"
+                        ),
+                    )
+                } else {
+                    match win_os::ensure_student_folders(&paths) {
+                        Ok(()) => {
+                            let report = actions::delete_collected_files(
+                                &paths.nopbai,
+                                &relative_paths,
+                            );
+                            let total = relative_paths.len();
+                            let mut summary = format!(
+                                "Chế độ kiểm tra: đã xóa {}/{} tệp đã thu trong Desktop\\NopBai ('{}')",
+                                report.deleted.len(),
+                                total,
+                                paths.nopbai.display()
+                            );
+                            if !report.failed.is_empty() {
+                                let details: Vec<String> = report
+                                    .failed
+                                    .iter()
+                                    .take(5)
+                                    .map(|(p, why)| format!("'{p}': {why}"))
+                                    .collect();
+                                summary.push_str(&format!(
+                                    "; chưa xóa được {} tệp: {}",
+                                    report.failed.len(),
+                                    details.join("; ")
+                                ));
+                            }
+                            (report.failed.is_empty(), summary)
+                        }
+                        Err(err) => (
+                            false,
+                            format!(
+                                "Chế độ kiểm tra: không mở được Desktop\\NopBai để xóa bài đã thu: {err}; chưa xóa tệp nào"
+                            ),
+                        ),
+                    }
+                };
+                write_packet(
+                    &writer,
+                    &AgentPacket::ActionAck {
+                        request_id,
+                        ok,
+                        summary: summary.clone(),
+                    },
+                )?;
+                push_log(
+                    &mut log_lines,
+                    format!(
+                        "[#{request_id}] DeleteCollectedFiles{} -> {summary}",
+                        if ok { "" } else { " FAILED" }
+                    ),
+                );
                 commands_handled += 1;
             }
         }
@@ -2924,6 +3067,12 @@ mod tests {
                 other => panic!("Expected initial ScreenThumb, got {other:?}"),
             };
 
+            // Trạng thái khóa USB thật ban đầu (chưa khóa ở workdir mới).
+            assert!(matches!(
+                teacher.read(),
+                AgentPacket::UsbLockStatus { locked: false, .. }
+            ));
+
             // 3. RequestThumb
             teacher.send(TeacherPacket::RequestThumb { request_id: 1 });
             assert!(matches!(
@@ -3186,6 +3335,56 @@ mod tests {
                 AgentPacket::ActionAck { request_id: 14, ok: true, .. }
             ));
 
+            // 15. SetUsbLock khóa rồi mở (dry-run: trạng thái bền vững +
+            // gói UsbLockStatus trước ack).
+            teacher.send(TeacherPacket::SetUsbLock {
+                request_id: 15,
+                locked: true,
+            });
+            assert!(matches!(
+                teacher.read(),
+                AgentPacket::UsbLockStatus { locked: true, .. }
+            ));
+            assert!(matches!(
+                teacher.read(),
+                AgentPacket::ActionAck { request_id: 15, ok: true, .. }
+            ));
+
+            // 16. DeleteCollectedFiles (pha 2 kiểm tra): xóa đúng tệp đã
+            // thu, traversal bị từ chối nên ack ok=false một phần.
+            teacher.send(TeacherPacket::DeleteCollectedFiles {
+                request_id: 16,
+                source_dir: "NopBai".to_string(),
+                relative_paths: vec![
+                    "bai_lam.py".to_string(),
+                    "../Desktop/Word.lnk".to_string(),
+                ],
+            });
+            match teacher.read() {
+                AgentPacket::ActionAck {
+                    request_id: 16,
+                    ok: false,
+                    summary,
+                } => {
+                    assert!(summary.contains("đã xóa 1/2 tệp"), "{summary}");
+                }
+                other => panic!("Expected DeleteCollectedFiles partial ack, got {other:?}"),
+            }
+
+            // 17. Mở khóa USB.
+            teacher.send(TeacherPacket::SetUsbLock {
+                request_id: 17,
+                locked: false,
+            });
+            assert!(matches!(
+                teacher.read(),
+                AgentPacket::UsbLockStatus { locked: false, .. }
+            ));
+            assert!(matches!(
+                teacher.read(),
+                AgentPacket::ActionAck { request_id: 17, ok: true, .. }
+            ));
+
             drop(teacher);
         });
 
@@ -3202,8 +3401,12 @@ mod tests {
 
         server.join().unwrap();
 
-        assert_eq!(result.commands_handled, 14);
+        assert_eq!(result.commands_handled, 17);
         assert!(workdir.join("Desktop").join("Word.lnk").exists());
+        assert!(
+            !workdir.join("NopBai").join("bai_lam.py").exists(),
+            "pha 2 kiểm tra phải xóa đúng tệp đã thu"
+        );
         assert!(!workdir.join("Desktop").join("rac_game.txt").exists());
         assert!(workdir.join("Archive").join("rac_game.txt").exists());
         assert_eq!(
@@ -3275,6 +3478,10 @@ mod tests {
             let mut teacher = StubTeacher::handshake(conn, true);
             assert!(matches!(teacher.read(), AgentPacket::Heartbeat { .. }));
             assert!(matches!(teacher.read(), AgentPacket::ScreenThumb { .. }));
+            assert!(matches!(
+                teacher.read(),
+                AgentPacket::UsbLockStatus { locked: false, .. }
+            ));
 
             let ack = |teacher: &mut StubTeacher, id: u64| match teacher.read() {
                 AgentPacket::ActionAck { request_id, ok, summary } => {
@@ -3821,6 +4028,10 @@ mod tests {
             let mut teacher = StubTeacher::handshake(conn, true);
             assert!(matches!(teacher.read(), AgentPacket::Heartbeat { .. }));
             assert!(matches!(teacher.read(), AgentPacket::ScreenThumb { .. }));
+            assert!(matches!(
+                teacher.read(),
+                AgentPacket::UsbLockStatus { locked: false, .. }
+            ));
 
             let ack = |teacher: &mut StubTeacher, id: u64| match teacher.read() {
                 AgentPacket::ActionAck {

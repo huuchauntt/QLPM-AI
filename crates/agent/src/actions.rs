@@ -204,6 +204,93 @@ pub fn collect_student_files(source_dir: &Path, max_bytes: u64) -> Result<Collec
     })
 }
 
+/// Kết quả pha 2 thu bài kiểm tra: xóa đúng các tệp đã liệt kê.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeleteCollectedReport {
+    pub deleted: Vec<String>,
+    /// `(relative_path, lý do)` cho từng tệp không xóa được/bị từ chối.
+    pub failed: Vec<(String, String)>,
+}
+
+/// Xóa đúng các `relative_paths` đã thu trong `source_dir`
+/// (`Desktop\NopBai`) sau khi máy giáo viên kiểm chứng nhận đủ bài.
+///
+/// An toàn: mỗi đường dẫn phải là đường dẫn tương đối thuần (chỉ thành
+/// phần Normal, không `..`/gốc ổ đĩa), tệp đích phải nằm trong
+/// `source_dir`, là tệp thường và không phải symlink (không đi theo liên
+/// kết ra ngoài). Chỉ xóa tệp trong danh sách — không xóa thư mục, không
+/// quét/xóa tệp khác trong NopBai. Tệp lỗi được ghi riêng, các tệp còn
+/// lại vẫn xử lý để ack báo đúng từng phần.
+pub fn delete_collected_files(
+    source_dir: &Path,
+    relative_paths: &[String],
+) -> DeleteCollectedReport {
+    let mut report = DeleteCollectedReport {
+        deleted: Vec::new(),
+        failed: Vec::new(),
+    };
+    for relative_path in relative_paths {
+        let rel = Path::new(relative_path.trim());
+        let mut dest = source_dir.to_path_buf();
+        let mut segments = 0usize;
+        let mut valid = !relative_path.trim().is_empty();
+        for comp in rel.components() {
+            match comp {
+                Component::Normal(seg) => {
+                    dest.push(seg);
+                    segments += 1;
+                }
+                // "." ở đầu/giữa không đổi đích; mọi thành phần khác
+                // (.., gốc, tiền tố ổ đĩa) đều là traversal.
+                Component::CurDir => {}
+                Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                    valid = false;
+                    break;
+                }
+            }
+        }
+        if !valid || segments == 0 || segments > 16 || !dest.starts_with(source_dir) {
+            report.failed.push((
+                relative_path.clone(),
+                "đường dẫn không an toàn (chặn path traversal)".to_string(),
+            ));
+            continue;
+        }
+        match fs::symlink_metadata(&dest) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                report.failed.push((
+                    relative_path.clone(),
+                    "là liên kết (symlink), không xóa theo liên kết".to_string(),
+                ));
+            }
+            Ok(meta) if !meta.is_file() => {
+                report.failed.push((
+                    relative_path.clone(),
+                    "không phải tệp thường (không xóa thư mục)".to_string(),
+                ));
+            }
+            Ok(_) => match fs::remove_file(&dest) {
+                Ok(()) => report.deleted.push(relative_path.clone()),
+                Err(e) => report
+                    .failed
+                    .push((relative_path.clone(), format!("không xóa được: {e}"))),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                report.failed.push((
+                    relative_path.clone(),
+                    "tệp không còn tồn tại trên máy học sinh".to_string(),
+                ));
+            }
+            Err(e) => {
+                report
+                    .failed
+                    .push((relative_path.clone(), format!("không kiểm tra được tệp: {e}")));
+            }
+        }
+    }
+    report
+}
+
 fn sanitize_power_reason(reason: &str) -> String {
     reason
         .chars()
@@ -817,6 +904,38 @@ mod tests {
         assert_eq!(col.files.len(), 1);
         assert!(col.truncated_by_500mb_cap);
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn delete_collected_files_only_deletes_listed_files_and_blocks_traversal() {
+        let root = temp_test_dir("delete_collected");
+        let nopbai = root.join("NopBai");
+        fs::create_dir_all(nopbai.join("Nhom1")).unwrap();
+        fs::write(nopbai.join("BaiLam.docx"), b"bai").unwrap();
+        fs::write(nopbai.join("Nhom1").join("Bai2.py"), b"code").unwrap();
+        fs::write(nopbai.join("ChuaThu.txt"), b"giu lai").unwrap();
+        fs::write(root.join("ngoai.txt"), b"ngoai nopbai").unwrap();
+
+        let report = delete_collected_files(
+            &nopbai,
+            &[
+                "BaiLam.docx".to_string(),
+                "Nhom1/Bai2.py".to_string(),
+                "../ngoai.txt".to_string(),
+                "/etc/passwd".to_string(),
+                "Nhom1".to_string(),
+                "KhongCo.txt".to_string(),
+            ],
+        );
+        assert_eq!(report.deleted, vec!["BaiLam.docx", "Nhom1/Bai2.py"]);
+        assert_eq!(report.failed.len(), 4, "{:?}", report.failed);
+        assert!(!nopbai.join("BaiLam.docx").exists());
+        assert!(!nopbai.join("Nhom1").join("Bai2.py").exists());
+        // Tệp chưa thu, thư mục và tệp ngoài NopBai giữ nguyên.
+        assert!(nopbai.join("ChuaThu.txt").exists());
+        assert!(nopbai.join("Nhom1").is_dir());
+        assert!(root.join("ngoai.txt").exists());
         let _ = fs::remove_dir_all(&root);
     }
 

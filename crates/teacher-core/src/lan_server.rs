@@ -4,6 +4,9 @@
 //! screen thumbnail caching, safe homework file collection with path-traversal protection,
 //! action acknowledgments, and automatic SafeGuard CSV violation logging.
 
+use crate::paths_settings::{
+    collect_root, load_paths_settings, save_paths_settings, validate_dir_value, PathsSettings,
+};
 use crate::records::{
     ack_activity, ActivityEntry, AttendanceEntry, LocalDateTime, RecordsStore,
 };
@@ -89,15 +92,47 @@ pub struct ConnectedStationSnapshot {
     pub app_lock: bool,
     pub sensitive_keywords: bool,
     pub coccoc_lock: bool,
+    /// Trạng thái khóa USB lưu trữ thật agent báo về (đã kiểm chứng
+    /// registry phía học sinh), không phải trạng thái giao diện tự đoán.
+    pub usb_locked: bool,
+    /// Lý do khóa/mở USB chưa đạt hoặc cảnh báo USBSTOR ("" khi sạch).
+    pub usb_lock_error: String,
 }
 
 /// One in-flight homework collection, grouped by (station, request_id) so
 /// every FileCollected of the same request lands in a single directory.
 #[derive(Debug, Clone)]
+struct CollectedFileRecord {
+    relative_path: String,
+    saved_path: PathBuf,
+    bytes: u64,
+}
+
+#[derive(Debug, Clone)]
 struct CollectSession {
     dir: Option<PathBuf>,
     file_count: usize,
     total_bytes: u64,
+    /// Chế độ kiểm tra: thu + kiểm chứng xong mới xóa bài trên máy HS.
+    exam: bool,
+    source_dir: String,
+    files: Vec<CollectedFileRecord>,
+    /// Có tệp FileCollected nào lưu lỗi trên máy giáo viên không.
+    save_error: bool,
+}
+
+impl CollectSession {
+    fn new(exam: bool, source_dir: String) -> Self {
+        Self {
+            dir: None,
+            file_count: 0,
+            total_bytes: 0,
+            exam,
+            source_dir,
+            files: Vec::new(),
+            save_error: false,
+        }
+    }
 }
 
 struct StationState {
@@ -138,6 +173,8 @@ struct StationState {
     app_lock: bool,
     sensitive_keywords: bool,
     coccoc_lock: bool,
+    usb_locked: bool,
+    usb_lock_error: String,
     /// In-flight collections by request_id (dir created on first file).
     collect_sessions: BTreeMap<u64, CollectSession>,
     ready: bool,
@@ -194,6 +231,8 @@ impl StationState {
             app_lock: self.app_lock,
             sensitive_keywords: self.sensitive_keywords,
             coccoc_lock: self.coccoc_lock,
+            usb_locked: self.usb_locked,
+            usb_lock_error: self.usb_lock_error.clone(),
         }
     }
 }
@@ -250,6 +289,8 @@ struct ServerShared {
     /// file access so concurrent stations/HTTP edits cannot interleave.
     records: RecordsStore,
     records_mutex: Mutex<()>,
+    /// Thư mục gửi/thu bài giáo viên đã chọn (lưu bền vững trong data_dir).
+    paths_settings: Mutex<PathsSettings>,
 }
 
 pub struct TeacherServer;
@@ -320,6 +361,7 @@ impl TeacherServer {
             violation_dedupe: Mutex::new(BTreeMap::new()),
             records: RecordsStore::new(data_dir.clone()),
             records_mutex: Mutex::new(()),
+            paths_settings: Mutex::new(load_paths_settings(&data_dir)),
         });
 
         // Optional UDP discovery: periodic signed beacon broadcast plus a
@@ -607,13 +649,149 @@ impl TeacherServerHandle {
         Ok(())
     }
 
+    /// Thư mục gửi/thu bài giáo viên đã chọn (mặc định send rỗng,
+    /// collect là `server_data/BaiDaThu`).
+    pub fn paths_settings(&self) -> PathsSettings {
+        self.shared
+            .paths_settings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Cập nhật lựa chọn thư mục và lưu bền vững vào `server_data`.
+    /// `None` = giữ nguyên; `send_dir=Some("")` xóa lựa chọn gửi;
+    /// `collect_dir=Some("")` về mặc định `server_data/BaiDaThu`.
+    /// Thư mục gửi phải tồn tại; thư mục thu được tạo ngay để kiểm chứng
+    /// ghi được trước khi vào tiết kiểm tra.
+    pub fn update_paths_settings(
+        &self,
+        send_dir: Option<String>,
+        collect_dir: Option<String>,
+    ) -> Result<PathsSettings, String> {
+        let mut next = self.paths_settings();
+        if let Some(raw) = send_dir {
+            let value = validate_dir_value("Thư mục gửi bài", &raw)?;
+            if !value.is_empty() && !PathBuf::from(&value).is_dir() {
+                return Err(format!(
+                    "Thư mục gửi bài không tồn tại hoặc không phải thư mục: '{value}'"
+                ));
+            }
+            next.send_dir = value;
+        }
+        if let Some(raw) = collect_dir {
+            let value = validate_dir_value("Thư mục thu bài", &raw)?;
+            if value.is_empty() {
+                next.collect_dir = PathsSettings::defaults(&self.shared.data_dir).collect_dir;
+            } else {
+                fs::create_dir_all(&value).map_err(|e| {
+                    format!("Không tạo/mở được thư mục thu bài '{value}': {e}")
+                })?;
+                if !PathBuf::from(&value).is_dir() {
+                    return Err(format!(
+                        "Thư mục thu bài không phải thư mục: '{value}'"
+                    ));
+                }
+                next.collect_dir = value;
+            }
+        }
+        // Lưu file trước, thành công mới đổi trạng thái trong bộ nhớ.
+        save_paths_settings(&self.shared.data_dir, &next)?;
+        let mut guard = self
+            .shared
+            .paths_settings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *guard = next.clone();
+        Ok(next)
+    }
+
+    /// Gửi lệnh thu bài, đăng ký phiên thu kèm cờ chế độ kiểm tra trước
+    /// khi gói tới máy học sinh. Pha xóa bài (nếu kiểm tra) chỉ chạy sau
+    /// khi ack thu về và máy giáo viên kiểm chứng đủ tệp/dung lượng đã
+    /// lưu — xem `exam_delete_decision`. Máy gửi lỗi bị gỡ phiên ngay để
+    /// không còn phiên kiểm tra treo.
+    pub fn send_collect(
+        &self,
+        machine_ids: Option<&[String]>,
+        packet: &TeacherPacket,
+        exam: bool,
+    ) -> Result<usize, String> {
+        let (request_id, source_dir) = match packet {
+            TeacherPacket::CollectFiles {
+                request_id,
+                source_dir,
+                ..
+            } => (*request_id, source_dir.clone()),
+            _ => return Err("send_collect chỉ nhận gói CollectFiles".to_string()),
+        };
+        let targets: Vec<String> = match machine_ids {
+            Some(ids) => ids.to_vec(),
+            None => self
+                .connected_stations()
+                .iter()
+                .map(|s| s.machine_id.clone())
+                .collect(),
+        };
+        {
+            let mut guard = self.shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+            for id in &targets {
+                if let Some(st) = guard.get_mut(id) {
+                    st.collect_sessions
+                        .insert(request_id, CollectSession::new(exam, source_dir.clone()));
+                }
+            }
+        }
+        let mut sent = 0usize;
+        let mut errors = Vec::new();
+        for id in &targets {
+            match self.send_to_station(id, packet) {
+                Ok(()) => {
+                    sent += 1;
+                    if exam {
+                        let (number, name) =
+                            station_log_identity(&self.shared, &self.room_name(), id);
+                        log_activity(
+                            &self.shared,
+                            &self.room_name(),
+                            id,
+                            &number,
+                            &name,
+                            "exam-collect-request",
+                            format!(
+                                "Giáo viên thu bài chế độ kiểm tra từ '{source_dir}': chỉ xóa bài trên máy học sinh sau khi máy giáo viên nhận và kiểm chứng đủ"
+                            ),
+                        );
+                    }
+                }
+                Err(err) => {
+                    errors.push(format!("{id}: {err}"));
+                    let mut guard =
+                        self.shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(st) = guard.get_mut(id) {
+                        st.collect_sessions.remove(&request_id);
+                    }
+                }
+            }
+        }
+        if sent == 0 && !errors.is_empty() {
+            Err(errors.join("; "))
+        } else {
+            Ok(sent)
+        }
+    }
+
     /// Directory the "open collected folder" action should open: the most
-    /// recent collection directory (`BaiDaThu/<room>/<date>/<HHmmss>_<id>`),
-    /// or the `BaiDaThu` root when nothing has been collected yet. The root
+    /// recent collection directory
+    /// (`<collect_dir>/<room>/<date>/<HHmmss>_<id>`), or the collect root
+    /// giáo viên đã chọn when nothing has been collected yet. The root
     /// is created so Explorer always has a real folder to open. The path is
     /// derived only from server state/disk, never from client input.
     pub fn collected_open_target(&self) -> PathBuf {
-        let root = self.shared.data_dir.join("BaiDaThu");
+        let root = collect_root(
+            &self.paths_settings().collect_dir,
+            &self.shared.data_dir,
+        );
         let latest = self
             .shared
             .latest_collected_dir
@@ -904,15 +1082,20 @@ fn apply_sent_packet_side_effects(shared: &ServerShared, machine_ids: &[String],
         TeacherPacket::CancelCheckIn { .. } => {
             set_checkin_pending(shared, machine_ids, false);
         }
-        TeacherPacket::CollectFiles { request_id, .. } => {
+        TeacherPacket::CollectFiles {
+            request_id,
+            source_dir,
+            ..
+        } => {
             let mut guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
             for id in machine_ids {
                 if let Some(st) = guard.get_mut(id) {
-                    st.collect_sessions.entry(*request_id).or_insert(CollectSession {
-                        dir: None,
-                        file_count: 0,
-                        total_bytes: 0,
-                    });
+                    // send_collect đã đăng ký phiên kèm cờ kiểm tra trước
+                    // khi gửi; or_insert ở đây chỉ cho đường gửi trực tiếp
+                    // cũ (không kiểm tra, không xóa bài).
+                    st.collect_sessions
+                        .entry(*request_id)
+                        .or_insert_with(|| CollectSession::new(false, source_dir.clone()));
                 }
             }
         }
@@ -1288,6 +1471,23 @@ fn teacher_command_activity(packet: &TeacherPacket) -> Option<(&'static str, Str
                 on_off(*app_lock),
                 on_off(*sensitive_keywords),
                 on_off(*coccoc_lock)
+            ),
+        )),
+        TeacherPacket::SetUsbLock { locked, .. } => Some((
+            if *locked { "usb-lock" } else { "usb-unlock" },
+            if *locked {
+                "Giáo viên khóa USB lưu trữ".to_string()
+            } else {
+                "Giáo viên mở khóa USB lưu trữ".to_string()
+            },
+        )),
+        TeacherPacket::DeleteCollectedFiles {
+            relative_paths, ..
+        } => Some((
+            "exam-delete-request",
+            format!(
+                "Máy giáo viên đã kiểm chứng bài thu và gửi lệnh xóa {} tệp đã thu trên máy học sinh (chế độ kiểm tra)",
+                relative_paths.len()
             ),
         )),
         TeacherPacket::Challenge { .. }
@@ -1872,6 +2072,8 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                     app_lock: true,
                     sensitive_keywords: true,
                     coccoc_lock: true,
+                    usb_locked: false,
+                    usb_lock_error: String::new(),
                     collect_sessions: BTreeMap::new(),
                     ready: false,
                     writer: Arc::clone(&writer),
@@ -2117,6 +2319,21 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                     &relative_path,
                     &data,
                 ) {
+                    // Đánh dấu phiên thu có lỗi lưu: chế độ kiểm tra tuyệt
+                    // đối không xóa bài trên máy học sinh trong trường hợp này.
+                    {
+                        let mut guard =
+                            shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+                        if let Some(st) = guard.get_mut(&machine_id) {
+                            if st.conn_id == conn_id {
+                                if let Some(session) =
+                                    st.collect_sessions.get_mut(&request_id)
+                                {
+                                    session.save_error = true;
+                                }
+                            }
+                        }
+                    }
                     let detail =
                         format!("Thu bài lỗi: không lưu được tệp '{relative_path}': {err}");
                     push_classroom_log(&shared, &machine_id, request_id, false, detail.clone());
@@ -2133,14 +2350,41 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                 // A CollectFiles ack gets an enriched summary (file count,
                 // bytes, destination folder; a clear warning on 0 files).
                 let mut log_entry: Option<(bool, String)> = None;
+                // Pha 2 chế độ kiểm tra: gói xóa chỉ được tạo khi quyết
+                // định kiểm chứng đạt; gửi sau khi thả khóa stations.
+                let mut pending_exam_delete: Option<TeacherPacket> = None;
                 {
                     let mut guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(st) = guard.get_mut(&machine_id) {
                         if st.conn_id == conn_id {
                             st.last_ack = Some((request_id, ok, summary.clone()));
                             if let Some(session) = st.collect_sessions.remove(&request_id) {
-                                let (log_ok, enriched) =
+                                let (log_ok, mut enriched) =
                                     collect_ack_summary(ok, &summary, &session);
+                                if session.exam {
+                                    match exam_delete_decision(ok, &summary, &session) {
+                                        Ok(relative_paths) => {
+                                            enriched.push_str(&format!(
+                                                "; chế độ kiểm tra: máy giáo viên đã kiểm chứng đủ {} tệp ({} bytes) đã lưu, đang xóa đúng các tệp đó trên máy học sinh",
+                                                relative_paths.len(),
+                                                session.total_bytes
+                                            ));
+                                            pending_exam_delete =
+                                                Some(TeacherPacket::DeleteCollectedFiles {
+                                                    // Id riêng, truy vết được về
+                                                    // request thu gốc.
+                                                    request_id: request_id | (1u64 << 63),
+                                                    source_dir: "NopBai".to_string(),
+                                                    relative_paths,
+                                                });
+                                        }
+                                        Err(reason) => {
+                                            enriched.push_str(&format!(
+                                                "; chế độ kiểm tra: KHÔNG xóa bài trên máy học sinh vì {reason}"
+                                            ));
+                                        }
+                                    }
+                                }
                                 if let Some(dir) = &session.dir {
                                     st.collected_dir = dir.to_string_lossy().into_owned();
                                 }
@@ -2208,6 +2452,105 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                                 &shared, &room.name, &machine_id, &number, &name, kind, detail,
                             );
                         }
+                    }
+                }
+                if let Some(delete_packet) = pending_exam_delete {
+                    let delete_request_id = match &delete_packet {
+                        TeacherPacket::DeleteCollectedFiles { request_id, .. } => *request_id,
+                        _ => 0,
+                    };
+                    let file_count = match &delete_packet {
+                        TeacherPacket::DeleteCollectedFiles {
+                            relative_paths, ..
+                        } => relative_paths.len(),
+                        _ => 0,
+                    };
+                    match write_teacher_packet(&writer, &delete_packet) {
+                        Ok(()) => {
+                            let detail = format!(
+                                "Chế độ kiểm tra: đã kiểm chứng bài thu và gửi lệnh xóa {file_count} tệp đã thu trong Desktop\\NopBai trên máy học sinh; chờ máy xác nhận đã xóa"
+                            );
+                            push_classroom_log(
+                                &shared,
+                                &machine_id,
+                                delete_request_id,
+                                true,
+                                detail.clone(),
+                            );
+                            let (number, name) =
+                                station_log_identity(&shared, &room.name, &machine_id);
+                            log_activity(
+                                &shared,
+                                &room.name,
+                                &machine_id,
+                                &number,
+                                &name,
+                                "exam-delete-request",
+                                detail,
+                            );
+                        }
+                        Err(err) => {
+                            let detail = format!(
+                                "Chế độ kiểm tra: đã thu và kiểm chứng đủ bài nhưng không gửi được lệnh xóa bài trên máy học sinh: {err}; bài vẫn còn trong Desktop\\NopBai"
+                            );
+                            push_classroom_log(
+                                &shared,
+                                &machine_id,
+                                delete_request_id,
+                                false,
+                                detail.clone(),
+                            );
+                            let (number, name) =
+                                station_log_identity(&shared, &room.name, &machine_id);
+                            log_activity(
+                                &shared,
+                                &room.name,
+                                &machine_id,
+                                &number,
+                                &name,
+                                "exam-delete-error",
+                                detail,
+                            );
+                        }
+                    }
+                }
+            }
+            AgentPacket::UsbLockStatus { locked, error } => {
+                let error = clean_display_text(&error, 512);
+                let changed = {
+                    let mut guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+                    match guard.get_mut(&machine_id) {
+                        Some(st) if st.conn_id == conn_id => {
+                            let changed = st.usb_locked != locked
+                                || st.usb_lock_error != error;
+                            st.usb_locked = locked;
+                            st.usb_lock_error = error.clone();
+                            changed
+                        }
+                        _ => false,
+                    }
+                };
+                if changed && (!error.is_empty() || locked) {
+                    let detail = if error.is_empty() {
+                        "USB lưu trữ đang khóa trên máy học sinh (agent đã kiểm chứng policy)".to_string()
+                    } else if locked {
+                        format!("USB lưu trữ đang khóa nhưng có cảnh báo: {error}")
+                    } else {
+                        format!("Khóa USB chưa đạt trên máy học sinh: {error}")
+                    };
+                    push_classroom_log(&shared, &machine_id, 0, error.is_empty() || locked, detail.clone());
+                    if !error.is_empty() {
+                        let (number, name) =
+                            station_log_identity(&shared, &room.name, &machine_id);
+                        log_activity(
+                            &shared,
+                            &room.name,
+                            &machine_id,
+                            &number,
+                            &name,
+                            "usb-lock-error",
+                            detail,
+                        );
                     }
                 }
             }
@@ -2543,10 +2886,12 @@ fn sanitize_relative_segments(relative_path: &str) -> Vec<String> {
     segments
 }
 
-/// `data_dir/BaiDaThu/<room>/<YYYY-MM-DD>/<HHmmss>_<machine_id>` for one
-/// collection session. Room/machine are sanitized to single components.
+/// `<collect_dir>/<room>/<YYYY-MM-DD>/<HHmmss>_<machine_id>` for one
+/// collection session. `collect_root` đã là thư mục giáo viên chọn
+/// (mặc định `server_data/BaiDaThu`) nên không lồng thêm `BaiDaThu`.
+/// Room/machine are sanitized to single components.
 fn collected_session_dir(
-    data_dir: &std::path::Path,
+    collect_root: &std::path::Path,
     room_name: &str,
     machine_id: &str,
     date_ymd: &str,
@@ -2558,8 +2903,7 @@ fn collected_session_dir(
     } else {
         "PhongTinHoc".to_string()
     };
-    data_dir
-        .join("BaiDaThu")
+    collect_root
         .join(room)
         .join(date_ymd)
         .join(format!("{time_hms}_{}", sanitize_machine_dir(machine_id)))
@@ -2606,15 +2950,22 @@ fn handle_file_collected(
             .get_mut(machine_id)
             .filter(|st| st.conn_id == conn_id)
             .ok_or_else(|| "Máy trạm không còn kết nối".to_string())?;
-        let session = st.collect_sessions.entry(request_id).or_insert(CollectSession {
-            dir: None,
-            file_count: 0,
-            total_bytes: 0,
-        });
+        let session = st
+            .collect_sessions
+            .entry(request_id)
+            .or_insert_with(|| CollectSession::new(false, "NopBai".to_string()));
         if session.dir.is_none() {
             let (date_ymd, time_hms) = local_date_time_strings();
-            session.dir = Some(collected_session_dir(
+            let root = collect_root(
+                &shared
+                    .paths_settings
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .collect_dir,
                 &shared.data_dir,
+            );
+            session.dir = Some(collected_session_dir(
+                &root,
                 &room_name,
                 machine_id,
                 &date_ymd,
@@ -2633,6 +2984,11 @@ fn handle_file_collected(
                 if let Some(session) = st.collect_sessions.get_mut(&request_id) {
                     session.file_count += 1;
                     session.total_bytes = session.total_bytes.saturating_add(data.len() as u64);
+                    session.files.push(CollectedFileRecord {
+                        relative_path: relative_path.to_string(),
+                        saved_path: saved_path.clone(),
+                        bytes: data.len() as u64,
+                    });
                 }
                 st.collected_dir = session_dir.to_string_lossy().into_owned();
                 if st.collected_files.len() < 1_000 {
@@ -2693,12 +3049,94 @@ fn collect_ack_summary(ok: bool, agent_summary: &str, session: &CollectSession) 
 /// Parse `Đã thu <n> tệp ...` agent summaries (fallback when no session
 /// was registered for the ack's request_id).
 fn parse_collect_ack_count(summary: &str) -> Option<usize> {
+    parse_collect_ack_count_bytes(summary).map(|(count, _)| count)
+}
+
+/// Parse `Đã thu <n> tệp (<b> bytes) ...` agent summaries.
+fn parse_collect_ack_count_bytes(summary: &str) -> Option<(usize, u64)> {
     let rest = summary.strip_prefix("Đã thu ")?;
     let (num, tail) = rest.split_once(' ')?;
-    if !tail.starts_with("tệp") {
-        return None;
+    let tail = tail.strip_prefix("tệp (")?;
+    let (bytes, _) = tail.split_once(" bytes)")?;
+    Some((num.parse::<usize>().ok()?, bytes.parse::<u64>().ok()?))
+}
+
+/// Quyết định pha 2 chế độ kiểm tra: chỉ trả danh sách tệp được xóa khi
+/// máy giáo viên đã nhận **và kiểm chứng** đủ bài. Mọi trường hợp còn
+/// lại (thu rỗng, ack lỗi/thu một phần, lưu lỗi, số tệp/dung lượng lệch,
+/// tệp đã lưu thiếu/sai dung lượng, trùng đường dẫn) đều trả lý do và
+/// tuyệt đối không xóa gì trên máy học sinh.
+fn exam_delete_decision(
+    ack_ok: bool,
+    ack_summary: &str,
+    session: &CollectSession,
+) -> Result<Vec<String>, String> {
+    if !session.source_dir.trim().eq_ignore_ascii_case("NopBai") {
+        return Err(format!(
+            "bài thu từ thư mục '{}' không phải Desktop\\NopBai",
+            session.source_dir
+        ));
     }
-    num.parse::<usize>().ok()
+    if !ack_ok {
+        return Err("máy học sinh báo thu bài lỗi hoặc thu thiếu một phần".to_string());
+    }
+    if ack_summary.contains("bị bỏ qua do vượt giới hạn") {
+        return Err("một số tệp bị bỏ qua do vượt giới hạn dung lượng thu bài".to_string());
+    }
+    if session.file_count == 0 || session.files.is_empty() {
+        return Err("thu được 0 tệp".to_string());
+    }
+    if session.save_error {
+        return Err("có tệp không lưu được trên máy giáo viên".to_string());
+    }
+    let Some((ack_count, ack_bytes)) = parse_collect_ack_count_bytes(ack_summary) else {
+        return Err("không đọc được số tệp/dung lượng trong xác nhận thu bài".to_string());
+    };
+    if ack_count != session.file_count
+        || ack_count != session.files.len()
+        || ack_bytes != session.total_bytes
+    {
+        return Err(format!(
+            "số liệu không khớp (máy học sinh báo {ack_count} tệp/{ack_bytes} bytes, máy giáo viên đã lưu {} tệp/{} bytes)",
+            session.file_count, session.total_bytes
+        ));
+    }
+    let mut seen_relative: Vec<&str> = Vec::new();
+    let mut seen_saved: Vec<&PathBuf> = Vec::new();
+    for file in &session.files {
+        if seen_relative.contains(&file.relative_path.as_str())
+            || seen_saved.contains(&&file.saved_path)
+        {
+            return Err(format!(
+                "đường dẫn tệp thu bị trùng ('{}') nên không chắc chắn đã lưu đủ từng tệp",
+                file.relative_path
+            ));
+        }
+        seen_relative.push(&file.relative_path);
+        seen_saved.push(&file.saved_path);
+        match fs::metadata(&file.saved_path) {
+            Ok(meta) if meta.is_file() && meta.len() == file.bytes => {}
+            Ok(meta) => {
+                return Err(format!(
+                    "tệp đã lưu '{}' trên máy giáo viên có dung lượng {} bytes, không khớp {} bytes đã nhận",
+                    file.saved_path.display(),
+                    meta.len(),
+                    file.bytes
+                ));
+            }
+            Err(e) => {
+                return Err(format!(
+                    "không kiểm chứng được tệp đã lưu '{}' trên máy giáo viên: {e}",
+                    file.saved_path.display()
+                ));
+            }
+        }
+    }
+    Ok(session
+        .files
+        .iter()
+        .map(|f| f.relative_path.clone())
+        .collect())
 }
 
 fn violation_category_from_code(code: u8) -> ViolationCategory {
@@ -3404,12 +3842,13 @@ mod tests {
         assert_eq!(sanitize_relative_segments(""), vec!["collected_file.bin".to_string()]);
         assert_eq!(sanitize_relative_segments("CON.docx"), vec!["_CON.docx".to_string()]);
 
-        let base = temp_data_dir("collectpath");
+        // collect_root đã gồm BaiDaThu (mặc định) hoặc là thư mục giáo
+        // viên chọn: phiên thu nằm thẳng dưới gốc, không lồng BaiDaThu.
+        let base = temp_data_dir("collectpath").join("BaiDaThu");
         let session = collected_session_dir(&base, "Phòng Tin/1", "MAY01", "2026-12-26", "093015");
         assert_eq!(
             session,
-            base.join("BaiDaThu")
-                .join("Phòng Tin_1")
+            base.join("Phòng Tin_1")
                 .join("2026-12-26")
                 .join("093015_MAY01")
         );
@@ -3419,7 +3858,7 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
 
         // 0-file and failure summaries.
-        let empty = CollectSession { dir: None, file_count: 0, total_bytes: 0 };
+        let empty = CollectSession::new(true, "NopBai".to_string());
         let (ok, summary) = collect_ack_summary(true, "Đã thu 0 tệp (0 bytes) từ 'NopBai'", &empty);
         assert!(!ok && summary.contains("⚠") && summary.contains("0 tệp"), "{summary}");
         let (ok, summary) = collect_ack_summary(false, "Không tìm thấy thư mục", &empty);
@@ -3596,6 +4035,220 @@ mod tests {
             .any(|(_, id, ok, text)| *id == 43 && !ok && text.contains("0 tệp")));
 
         server.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn exam_collect_two_phase_deletes_only_after_verified_receipt() {
+        let dir = temp_data_dir("examcollect");
+        // Giáo viên chọn thư mục thu riêng: bài nằm thẳng dưới đó.
+        let collect_dir = dir.join("BaiKiemTra");
+        let server = TeacherServer::start_with_room_name(
+            "127.0.0.1", 0, 0, TEST_SECRET.into(), "Phòng Tin 1".into(), dir.clone(),
+        )
+        .unwrap();
+        server
+            .update_paths_settings(None, Some(collect_dir.to_string_lossy().into_owned()))
+            .unwrap();
+        let port = server.bound_tcp_port();
+        let (mut client, mut session) = connect_agent(port, TEST_SECRET, "MAY01", "HS MAY01");
+        assert!(wait_until(1000, || server.connected_stations().len() == 1));
+        let snap = |server: &TeacherServerHandle| server.connected_stations()[0].clone();
+        let recv_until = |client: &mut TcpStream,
+                          session: &mut SecureSession,
+                          want: &str|
+         -> TeacherPacket {
+            for _ in 0..20 {
+                let packet = recv_teacher(client, session);
+                let name = format!("{packet:?}");
+                if name.starts_with(want) {
+                    return packet;
+                }
+            }
+            panic!("không nhận được gói {want}");
+        };
+
+
+        // Không có gói xóa nào tới: chỉ chấp nhận RequestThumb keepalive
+        // chen ngang, mọi gói khác đều là lỗi.
+        fn assert_no_delete_packet(client: &mut TcpStream, session: &mut SecureSession) {
+            client
+                .set_read_timeout(Some(Duration::from_millis(400)))
+                .unwrap();
+            for _ in 0..3 {
+                match read_frame(client) {
+                    Err(_) => break,
+                    Ok(frame) => {
+                        let packet =
+                            TeacherPacket::decode(&session.open(&frame).unwrap()).unwrap();
+                        assert!(
+                            matches!(packet, TeacherPacket::RequestThumb { .. }),
+                            "không được gửi gói xóa, nhận: {packet:?}"
+                        );
+                    }
+                }
+            }
+            client
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+        }
+
+        // USB status từ agent cập nhật snapshot.
+        send_agent(&mut client, &mut session, &AgentPacket::UsbLockStatus {
+            locked: true,
+            error: "chưa ghi được USBSTOR".into(),
+        });
+        assert!(wait_until(1000, || snap(&server).usb_locked
+            && snap(&server).usb_lock_error.contains("USBSTOR")));
+
+        // Pha 1: thu kiểm tra 2 tệp, ack khớp số tệp/dung lượng.
+        server
+            .send_collect(
+                Some(&["MAY01".to_string()]),
+                &TeacherPacket::CollectFiles {
+                    request_id: 50,
+                    source_dir: "NopBai".into(),
+                    max_bytes: 1_000_000,
+                },
+                true,
+            )
+            .unwrap();
+        let _ = recv_until(&mut client, &mut session, "CollectFiles");
+        send_agent(&mut client, &mut session, &AgentPacket::FileCollected {
+            request_id: 50,
+            relative_path: "BaiLam.docx".into(),
+            data: b"12345".to_vec(),
+        });
+        send_agent(&mut client, &mut session, &AgentPacket::FileCollected {
+            request_id: 50,
+            relative_path: "Nhom1/Bai2.py".into(),
+            data: b"abc".to_vec(),
+        });
+        send_agent(&mut client, &mut session, &AgentPacket::ActionAck {
+            request_id: 50,
+            ok: true,
+            summary: "Đã thu 2 tệp (8 bytes) từ 'NopBai'".into(),
+        });
+        // Pha 2: chỉ lúc này gói xóa mới được gửi, đúng danh sách đã thu.
+        match recv_until(&mut client, &mut session, "DeleteCollectedFiles") {
+            TeacherPacket::DeleteCollectedFiles {
+                request_id,
+                source_dir,
+                relative_paths,
+            } => {
+                assert_eq!(request_id, 50 | (1u64 << 63));
+                assert_eq!(source_dir, "NopBai");
+                assert_eq!(relative_paths, vec!["BaiLam.docx", "Nhom1/Bai2.py"]);
+            }
+            other => panic!("Expected DeleteCollectedFiles, got {other:?}"),
+        }
+        let s = snap(&server);
+        assert!(
+            s.collected_dir.starts_with(&collect_dir.to_string_lossy().into_owned()),
+            "{}",
+            s.collected_dir
+        );
+        assert!(!s.collected_dir.contains("BaiDaThu"), "{}", s.collected_dir);
+        assert!(s.last_collect_summary.contains("kiểm chứng đủ 2 tệp"), "{}", s.last_collect_summary);
+        assert_eq!(server.collected_open_target(), PathBuf::from(&s.collected_dir));
+        // Agent ack đã xóa: nhật ký ghi rõ.
+        send_agent(&mut client, &mut session, &AgentPacket::ActionAck {
+            request_id: 50 | (1u64 << 63),
+            ok: true,
+            summary: "Chế độ kiểm tra: đã xóa 2/2 tệp đã thu trong Desktop\\NopBai".into(),
+        });
+        assert!(wait_until(1000, || server
+            .recent_acks()
+            .iter()
+            .any(|(_, _, ok, text)| *ok && text.contains("đã xóa 2/2 tệp"))));
+
+        // Thu rỗng ở chế độ kiểm tra: tuyệt đối không gửi gói xóa.
+        server
+            .send_collect(
+                Some(&["MAY01".to_string()]),
+                &TeacherPacket::CollectFiles {
+                    request_id: 51,
+                    source_dir: "NopBai".into(),
+                    max_bytes: 1_000_000,
+                },
+                true,
+            )
+            .unwrap();
+        let _ = recv_until(&mut client, &mut session, "CollectFiles");
+        send_agent(&mut client, &mut session, &AgentPacket::ActionAck {
+            request_id: 51,
+            ok: false,
+            summary: "Học sinh chưa đặt file vào Desktop\\NopBai — chưa thu được tệp nào".into(),
+        });
+        assert!(wait_until(1000, || snap(&server)
+            .last_collect_summary
+            .contains("KHÔNG xóa bài")));
+        assert_no_delete_packet(&mut client, &mut session);
+
+        // Số liệu ack lệch với tệp đã lưu: không xóa.
+        server
+            .send_collect(
+                Some(&["MAY01".to_string()]),
+                &TeacherPacket::CollectFiles {
+                    request_id: 52,
+                    source_dir: "NopBai".into(),
+                    max_bytes: 1_000_000,
+                },
+                true,
+            )
+            .unwrap();
+        let _ = recv_until(&mut client, &mut session, "CollectFiles");
+        send_agent(&mut client, &mut session, &AgentPacket::FileCollected {
+            request_id: 52,
+            relative_path: "Bai3.docx".into(),
+            data: b"xyz".to_vec(),
+        });
+        send_agent(&mut client, &mut session, &AgentPacket::ActionAck {
+            request_id: 52,
+            ok: true,
+            summary: "Đã thu 2 tệp (99 bytes) từ 'NopBai'".into(),
+        });
+        assert!(wait_until(1000, || snap(&server)
+            .last_collect_summary
+            .contains("KHÔNG xóa bài")));
+        assert_no_delete_packet(&mut client, &mut session);
+
+        server.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn exam_delete_decision_rejects_every_unverified_case() {
+        let dir = temp_data_dir("examdecision");
+        fs::create_dir_all(&dir).unwrap();
+        let saved = dir.join("Bai.docx");
+        fs::write(&saved, b"1234").unwrap();
+        let mut session = CollectSession::new(true, "NopBai".to_string());
+        session.file_count = 1;
+        session.total_bytes = 4;
+        session.files.push(CollectedFileRecord {
+            relative_path: "Bai.docx".into(),
+            saved_path: saved.clone(),
+            bytes: 4,
+        });
+        assert_eq!(
+            exam_delete_decision(true, "Đã thu 1 tệp (4 bytes) từ 'NopBai'", &session).unwrap(),
+            vec!["Bai.docx"]
+        );
+        // Ack lỗi, thu rỗng, lệch dung lượng, lưu lỗi, sai thư mục nguồn.
+        assert!(exam_delete_decision(false, "Đã thu 1 tệp (4 bytes)", &session).is_err());
+        assert!(exam_delete_decision(true, "Đã thu 1 tệp (9 bytes)", &session).is_err());
+        assert!(exam_delete_decision(true, "không rõ", &session).is_err());
+        let mut empty = CollectSession::new(true, "NopBai".to_string());
+        assert!(exam_delete_decision(true, "Đã thu 0 tệp (0 bytes)", &empty).is_err());
+        empty.save_error = true;
+        assert!(exam_delete_decision(true, "Đã thu 0 tệp (0 bytes)", &empty).is_err());
+        let mut wrong_dir = session.clone();
+        wrong_dir.source_dir = "BaiTap".to_string();
+        assert!(exam_delete_decision(true, "Đã thu 1 tệp (4 bytes)", &wrong_dir).is_err());
+        // Tệp đã lưu bị mất/sai dung lượng trên máy giáo viên.
+        fs::write(&saved, b"12").unwrap();
+        assert!(exam_delete_decision(true, "Đã thu 1 tệp (4 bytes)", &session).is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 

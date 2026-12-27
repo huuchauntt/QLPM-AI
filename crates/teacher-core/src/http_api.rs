@@ -23,7 +23,12 @@
 //! - `POST /api/action/close-all[?targets=...]` -> `TeacherPacket::CloseAllStudentApps`
 //! - `POST /api/action/launch-all?program=<prog>[&maximize=true|false][&targets=...]` -> `TeacherPacket::LaunchApp`
 //! - `POST /api/action/clear-desktop[?targets=...]` -> `TeacherPacket::ClearDesktop`
-//! - `POST /api/action/collect[?source_dir=NopBai][&targets=...]` -> `TeacherPacket::CollectFiles`
+//! - `POST /api/action/collect[?source_dir=NopBai][&exam=1][&targets=...]` -> `TeacherPacket::CollectFiles` (exam=1: thu + kiểm chứng xong mới xóa bài trên máy HS)
+//! - `POST /api/action/usb-lock?locked=true|false&targets=...` -> `TeacherPacket::SetUsbLock` (khóa USB thật; `/api/stations` có `usb_locked`, `usb_lock_error`)
+//! - `GET /api/settings/paths` -> `{send_dir, collect_dir}`; `POST /api/settings/paths?send_dir=&collect_dir=` lưu bền vững trong `server_data`
+//! - `POST /api/action/pick-folder?kind=send|collect` -> `{ok,path,send_dir,collect_dir}` hộp thoại chọn thư mục native Windows, lưu lựa chọn
+//! - `GET /api/send-files` -> `{send_dir, files:[{name,size}]}` tệp thường trong thư mục gửi đã chọn
+//! - `POST /api/action/send-from-folder?filename=&targets=...` -> gửi tệp từ `send_dir` như send-file
 //! - `POST /api/action/lock[?message=...][&targets=...]` -> `TeacherPacket::SetScreenLock { locked: true, .. }`
 //! - `POST /api/action/unlock[?targets=...]` -> `TeacherPacket::SetScreenLock { locked: false, .. }`
 //! - `POST /api/action/power?mode=shutdown|restart|cancel[&delay=10][&targets=...]` -> `TeacherPacket::Power`
@@ -517,6 +522,199 @@ fn handle_http_connection(
                 );
             }
         },
+        ("GET", "/api/settings/paths") => {
+            let settings = server.paths_settings();
+            let json = format!(
+                r#"{{"send_dir":"{}","collect_dir":"{}"}}"#,
+                json_escape(&settings.send_dir),
+                json_escape(&settings.collect_dir)
+            );
+            let _ = write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", json.as_bytes());
+        }
+        ("POST", "/api/settings/paths") => {
+            let send_dir = query.and_then(|q| query_param(q, "send_dir"));
+            let collect_dir = query.and_then(|q| query_param(q, "collect_dir"));
+            if send_dir.is_none() && collect_dir.is_none() {
+                respond_bad_request(
+                    &mut stream,
+                    "Missing query parameters: send_dir and/or collect_dir",
+                );
+                return;
+            }
+            match server.update_paths_settings(send_dir, collect_dir) {
+                Ok(settings) => {
+                    let json = format!(
+                        r#"{{"ok":true,"send_dir":"{}","collect_dir":"{}"}}"#,
+                        json_escape(&settings.send_dir),
+                        json_escape(&settings.collect_dir)
+                    );
+                    let _ = write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", json.as_bytes());
+                }
+                Err(message) => respond_bad_request(&mut stream, &message),
+            }
+        }
+        ("POST", "/api/action/pick-folder") => {
+            let kind = query
+                .and_then(|q| query_param(q, "kind"))
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase();
+            if kind != "send" && kind != "collect" {
+                respond_bad_request(
+                    &mut stream,
+                    "Missing or invalid query parameter: kind=send|collect",
+                );
+                return;
+            }
+            let current = server.paths_settings();
+            let (title, initial) = if kind == "send" {
+                (
+                    "Chọn thư mục chứa tệp để gửi bài cho học sinh",
+                    current.send_dir.clone(),
+                )
+            } else {
+                (
+                    "Chọn thư mục lưu bài đã thu",
+                    current.collect_dir.clone(),
+                )
+            };
+            let initial_path = if initial.trim().is_empty() {
+                None
+            } else {
+                Some(PathBuf::from(&initial))
+            };
+            // Hộp thoại native chặn luồng yêu cầu này tới khi giáo viên
+            // chọn/hủy; hủy trả ok=false, không đổi lựa chọn đã lưu.
+            match crate::folder_picker::pick_folder(title, initial_path.as_deref()) {
+                Ok(Some(path)) => {
+                    let path_text = path.to_string_lossy().into_owned();
+                    let update = if kind == "send" {
+                        server.update_paths_settings(Some(path_text.clone()), None)
+                    } else {
+                        server.update_paths_settings(None, Some(path_text.clone()))
+                    };
+                    match update {
+                        Ok(settings) => {
+                            let json = format!(
+                                r#"{{"ok":true,"path":"{}","send_dir":"{}","collect_dir":"{}"}}"#,
+                                json_escape(&path_text),
+                                json_escape(&settings.send_dir),
+                                json_escape(&settings.collect_dir)
+                            );
+                            let _ = write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", json.as_bytes());
+                        }
+                        Err(message) => {
+                            let settings = server.paths_settings();
+                            let json = format!(
+                                r#"{{"ok":false,"path":"{}","send_dir":"{}","collect_dir":"{}","error":"{}"}}"#,
+                                json_escape(&path_text),
+                                json_escape(&settings.send_dir),
+                                json_escape(&settings.collect_dir),
+                                json_escape(&message)
+                            );
+                            let _ = write_http_response(&mut stream, "400 Bad Request", "application/json; charset=utf-8", json.as_bytes());
+                        }
+                    }
+                }
+                Ok(None) => {
+                    let json = format!(
+                        r#"{{"ok":false,"path":"","send_dir":"{}","collect_dir":"{}","error":"{}"}}"#,
+                        json_escape(&current.send_dir),
+                        json_escape(&current.collect_dir),
+                        json_escape("Đã hủy chọn thư mục; lựa chọn cũ được giữ nguyên.")
+                    );
+                    let _ = write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", json.as_bytes());
+                }
+                Err(message) => {
+                    let json = format!(
+                        r#"{{"ok":false,"path":"","send_dir":"{}","collect_dir":"{}","error":"{}"}}"#,
+                        json_escape(&current.send_dir),
+                        json_escape(&current.collect_dir),
+                        json_escape(&message)
+                    );
+                    let _ = write_http_response(&mut stream, "501 Not Implemented", "application/json; charset=utf-8", json.as_bytes());
+                }
+            }
+        }
+        ("GET", "/api/send-files") => {
+            let settings = server.paths_settings();
+            match list_send_files(&settings.send_dir) {
+                Ok(files) => {
+                    let rows: Vec<String> = files
+                        .iter()
+                        .map(|(name, size)| {
+                            format!(
+                                r#"{{"name":"{}","size":{}}}"#,
+                                json_escape(name),
+                                size
+                            )
+                        })
+                        .collect();
+                    let json = format!(
+                        r#"{{"send_dir":"{}","files":[{}]}}"#,
+                        json_escape(&settings.send_dir),
+                        rows.join(",")
+                    );
+                    let _ = write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", json.as_bytes());
+                }
+                Err(message) => {
+                    let json = format!(
+                        r#"{{"ok":false,"send_dir":"{}","files":[],"error":"{}"}}"#,
+                        json_escape(&settings.send_dir),
+                        json_escape(&message)
+                    );
+                    let _ = write_http_response(&mut stream, "400 Bad Request", "application/json; charset=utf-8", json.as_bytes());
+                }
+            }
+        }
+        ("POST", "/api/action/send-from-folder") => {
+            let filename = query
+                .and_then(|q| query_param(q, "filename"))
+                .unwrap_or_default();
+            let dest_subdir = query
+                .and_then(|q| query_param(q, "subdir"))
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "BaiTap".to_string());
+            let settings = server.paths_settings();
+            match read_send_file(&settings.send_dir, &filename) {
+                Ok((name, data)) => {
+                    let req_id = next_req_id.fetch_add(1, Ordering::SeqCst);
+                    let packet = TeacherPacket::PushFile {
+                        request_id: req_id,
+                        dest_subdir,
+                        filename: name,
+                        data,
+                    };
+                    respond_action_result(
+                        &mut stream,
+                        req_id,
+                        dispatch_packet(&server, query, &packet),
+                    );
+                }
+                Err(message) => respond_bad_request(&mut stream, &message),
+            }
+        }
+        ("POST", "/api/action/usb-lock") => {
+            match parse_bool_param(query, "locked") {
+                Ok(Some(locked)) => {
+                    let req_id = next_req_id.fetch_add(1, Ordering::SeqCst);
+                    let packet = TeacherPacket::SetUsbLock {
+                        request_id: req_id,
+                        locked,
+                    };
+                    respond_action_result(
+                        &mut stream,
+                        req_id,
+                        dispatch_packet(&server, query, &packet),
+                    );
+                }
+                Ok(None) => respond_bad_request(
+                    &mut stream,
+                    "Missing required query parameter: locked=true|false",
+                ),
+                Err(message) => respond_bad_request(&mut stream, &message),
+            }
+        }
         ("GET", p) if p.starts_with("/api/thumb/") => {
             let raw_id = &p["/api/thumb/".len()..];
             let machine_id = url_decode(raw_id, false);
@@ -641,13 +839,28 @@ fn handle_http_connection(
                 .and_then(|q| query_param(q, "source_dir"))
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| "NopBai".to_string());
+            // exam=1: thu bài kiểm tra hai pha — chỉ xóa bài trên máy học
+            // sinh sau khi máy giáo viên lưu và kiểm chứng đủ bài thu.
+            let exam = match parse_bool_param(query, "exam") {
+                Ok(value) => value.unwrap_or(false),
+                Err(message) => {
+                    respond_bad_request(&mut stream, &message);
+                    return;
+                }
+            };
             let req_id = next_req_id.fetch_add(1, Ordering::SeqCst);
             let packet = TeacherPacket::CollectFiles {
                 request_id: req_id,
                 source_dir,
                 max_bytes: MAX_COLLECT_BYTES,
             };
-            respond_action_result(&mut stream, req_id, dispatch_packet(&server, query, &packet));
+            let result = match parse_targets(query) {
+                Ok(targets) => server
+                    .send_collect(targets.as_option(), &packet, exam)
+                    .map_err(ActionError::server_error),
+                Err(err) => Err(err),
+            };
+            respond_action_result(&mut stream, req_id, result);
         }
         ("POST", "/api/action/lock") => {
             let message = query
@@ -1355,6 +1568,92 @@ fn build_message_packet(query: Option<&str>, request_id: u64) -> Result<TeacherP
     })
 }
 
+/// Liệt kê tệp thường (không thư mục con, không symlink) trong thư mục
+/// gửi bài giáo viên đã chọn, sắp xếp theo tên. Chưa chọn thư mục thì
+/// danh sách rỗng; thư mục đã chọn không còn tồn tại thì lỗi rõ.
+fn list_send_files(send_dir: &str) -> Result<Vec<(String, u64)>, String> {
+    let dir = send_dir.trim();
+    if dir.is_empty() {
+        return Ok(Vec::new());
+    }
+    let entries = fs::read_dir(dir).map_err(|e| {
+        format!("Không đọc được thư mục gửi bài '{dir}': {e}. Thầy chọn lại thư mục gửi bài nhé.")
+    })?;
+    let mut files: Vec<(String, u64)> = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        // file_type() không đi theo symlink: liên kết bị bỏ qua, chỉ tệp
+        // thường nằm thẳng trong thư mục đã chọn mới được liệt kê/gửi.
+        if !file_type.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.is_empty() || name.chars().any(|c| c.is_control()) {
+            continue;
+        }
+        let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+        files.push((name, size));
+        if files.len() >= 1_000 {
+            break;
+        }
+    }
+    files.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+    Ok(files)
+}
+
+/// Đọc một tệp từ thư mục gửi đã chọn để gửi như `send-file`.
+/// `filename` phải là tên tệp thuần một thành phần (chặn path traversal),
+/// tệp phải là tệp thường không phải symlink, dung lượng tối đa như
+/// giới hạn body của send-file (16 MB).
+fn read_send_file(send_dir: &str, filename: &str) -> Result<(String, Vec<u8>), String> {
+    let dir = send_dir.trim();
+    if dir.is_empty() {
+        return Err(
+            "Chưa chọn thư mục gửi bài. Thầy chọn thư mục chứa tệp đề/bài tập trước nhé."
+                .to_string(),
+        );
+    }
+    let name = filename.trim();
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains(['/', '\\'])
+        || name.chars().any(|c| c.is_control())
+        || name.chars().count() > 255
+    {
+        return Err(format!(
+            "Tên tệp không hợp lệ (chỉ tên tệp thuần trong thư mục gửi, chặn path traversal): '{filename}'"
+        ));
+    }
+    let path = PathBuf::from(dir).join(name);
+    let meta = fs::symlink_metadata(&path).map_err(|e| {
+        format!("Không tìm thấy tệp '{name}' trong thư mục gửi bài '{dir}': {e}")
+    })?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(format!(
+            "Tệp '{name}' không phải tệp thường trong thư mục gửi bài (không gửi thư mục/liên kết)."
+        ));
+    }
+    if meta.len() > MAX_HTTP_BODY_BYTES as u64 {
+        return Err(format!(
+            "Tệp '{name}' dung lượng {} bytes vượt giới hạn gửi {} bytes như send-file.",
+            meta.len(),
+            MAX_HTTP_BODY_BYTES
+        ));
+    }
+    let data = fs::read(&path)
+        .map_err(|e| format!("Không đọc được tệp '{name}' trong thư mục gửi bài: {e}"))?;
+    if data.len() > MAX_HTTP_BODY_BYTES {
+        return Err(format!(
+            "Tệp '{name}' vượt giới hạn gửi {} bytes như send-file.",
+            MAX_HTTP_BODY_BYTES
+        ));
+    }
+    Ok((name.to_string(), data))
+}
+
 /// Open a server-derived folder in Windows Explorer. Returns whether a
 /// folder window was actually launched (false on non-Windows builds and
 /// in unit tests, where the path is still reported to the UI). Explorer
@@ -2017,7 +2316,7 @@ pub fn serialize_stations_json(stations: &[ConnectedStationSnapshot]) -> String 
             None => "null".to_string(),
         };
         out.push_str(&format!(
-            r#"{{"machine_id":"{}","hostname":"{}","student_name":"{}","user_name":"{}","mac_address":"{}","peer_addr":"{}","active_app":"{}","window_title":"{}","cpu_pct":{},"ram_pct":{},"locked":{},"running_apps":{},"has_thumb":{},"thumb_size":{},"thumb_format":"{}","thumb_seq":{},"violations_count":{},"collected_files":{},"last_ack":{},"hand":{},"help":{},"done":{},"student_message":"{}","student_event_at":"{}","checkin_pending":{},"collected_dir":"{}","last_collect_summary":"{}","machine_number":"{}","bubble_enabled":{},"bubble_locked":{},"chat_enabled":{},"internet_lock":{},"app_lock":{},"sensitive_keywords":{},"coccoc_lock":{}}}"#,
+            r#"{{"machine_id":"{}","hostname":"{}","student_name":"{}","user_name":"{}","mac_address":"{}","peer_addr":"{}","active_app":"{}","window_title":"{}","cpu_pct":{},"ram_pct":{},"locked":{},"running_apps":{},"has_thumb":{},"thumb_size":{},"thumb_format":"{}","thumb_seq":{},"violations_count":{},"collected_files":{},"last_ack":{},"hand":{},"help":{},"done":{},"student_message":"{}","student_event_at":"{}","checkin_pending":{},"collected_dir":"{}","last_collect_summary":"{}","machine_number":"{}","bubble_enabled":{},"bubble_locked":{},"chat_enabled":{},"internet_lock":{},"app_lock":{},"sensitive_keywords":{},"coccoc_lock":{},"usb_locked":{},"usb_lock_error":"{}"}}"#,
             json_escape(&st.machine_id),
             json_escape(&st.hostname),
             json_escape(&st.student_name),
@@ -2053,6 +2352,8 @@ pub fn serialize_stations_json(stations: &[ConnectedStationSnapshot]) -> String 
             st.app_lock,
             st.sensitive_keywords,
             st.coccoc_lock,
+            st.usb_locked,
+            json_escape(&st.usb_lock_error),
         ));
     }
     out.push(']');
@@ -2790,6 +3091,216 @@ mod tests {
         server.shutdown();
         let _ = fs::remove_dir_all(&dir);
     }
+    #[test]
+    fn paths_settings_send_files_usb_lock_and_exam_collect_api() {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("qlpm_http_paths_{nanos}"));
+        let send_dir = dir.join("DeThi");
+        let collect_dir = dir.join("BaiKiemTra");
+        fs::create_dir_all(send_dir.join("ThuMucCon")).unwrap();
+        fs::write(send_dir.join("De_Le.txt"), b"de le").unwrap();
+        fs::write(send_dir.join("De_Chan.txt"), b"de chan!").unwrap();
+        fs::write(send_dir.join("ThuMucCon").join("An.txt"), b"an").unwrap();
+        let html_path = dir.join("index.html");
+        fs::write(&html_path, "<html><head></head><body><script>const T=\"__QLPM_TOKEN__\";</script></body></html>").unwrap();
+        let server = TeacherServer::start("127.0.0.1", 0, 0, TEST_SECRET.into(), dir.clone()).unwrap();
+        let tcp_port = server.bound_tcp_port();
+
+        let mut agent = TcpStream::connect(("127.0.0.1", tcp_port)).unwrap();
+        agent.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let server_nonce = match TeacherPacket::read_from(&mut agent).unwrap() {
+            TeacherPacket::Challenge { server_nonce } => server_nonce,
+            other => panic!("Expected Challenge, got {other:?}"),
+        };
+        let agent_nonce = hex_encode(&random_bytes(16));
+        AgentPacket::Hello {
+            machine_id: "MAY01".into(),
+            hostname: "LAB-01".into(),
+            student_name: "HS MAY01".into(),
+            mac_address: "AA:BB:CC:DD:EE:11".into(),
+            agent_nonce: agent_nonce.clone(),
+            proof: agent_proof(TEST_SECRET, &agent_nonce, &server_nonce, "MAY01"),
+        }
+        .write_to(&mut agent)
+        .unwrap();
+        agent.flush().unwrap();
+        assert!(matches!(TeacherPacket::read_from(&mut agent).unwrap(), TeacherPacket::Welcome { accepted: true, .. }));
+        let mut session = SecureSession::new(TEST_SECRET, &agent_nonce, &server_nonce, false);
+        let recv_teacher = |agent: &mut TcpStream, session: &mut SecureSession| loop {
+            let frame = read_frame(agent).unwrap();
+            let packet = TeacherPacket::decode(&session.open(&frame).unwrap()).unwrap();
+            if !matches!(packet, TeacherPacket::SetBubble { .. }) {
+                break packet;
+            }
+        };
+        for _ in 0..500 {
+            if server.connected_stations().len() == 1 { break; }
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        let (http_port, http_shutdown) =
+            start_http_bridge("127.0.0.1:0", server.clone(), html_path.clone(), None, None).unwrap();
+        let index_resp = String::from_utf8_lossy(&http_request(
+            http_port,
+            format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{http_port}\r\nConnection: close\r\n\r\n").as_bytes(),
+        ))
+        .into_owned();
+        let token = index_resp
+            .split("const T=\"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .expect("token embedded")
+            .to_string();
+        let enc = |p: &PathBuf| {
+            p.to_string_lossy()
+                .replace('%', "%25")
+                .replace('\\', "%5C")
+                .replace(' ', "%20")
+                .replace('&', "%26")
+        };
+
+        // Mặc định: send rỗng, collect là server_data/BaiDaThu (dir/BaiDaThu).
+        let resp = authed_request(http_port, &token, "GET", "/api/settings/paths", b"");
+        assert!(resp.contains("\"send_dir\":\"\""), "{resp}");
+        assert!(resp.contains("BaiDaThu"), "{resp}");
+        let resp = authed_request(http_port, &token, "GET", "/api/send-files", b"");
+        assert!(resp.contains("\"files\":[]"), "{resp}");
+
+        // Đường dẫn tương đối bị từ chối; tuyệt đối được lưu bền vững.
+        let resp = authed_request(http_port, &token, "POST", "/api/settings/paths?send_dir=tuong-doi", b"");
+        assert!(resp.starts_with("HTTP/1.1 400"), "{resp}");
+        let resp = authed_request(
+            http_port, &token, "POST",
+            &format!(
+                "/api/settings/paths?send_dir={}&collect_dir={}",
+                enc(&send_dir),
+                enc(&collect_dir)
+            ),
+            b"",
+        );
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+        assert!(collect_dir.is_dir(), "collect_dir được tạo để kiểm chứng ghi được");
+        assert!(dir.join("teacher_paths.conf").is_file());
+
+        // Liệt kê chỉ tệp thường thẳng trong send_dir, kèm dung lượng.
+        let resp = authed_request(http_port, &token, "GET", "/api/send-files", b"");
+        assert!(resp.contains("\"name\":\"De_Chan.txt\",\"size\":8"), "{resp}");
+        assert!(resp.contains("\"name\":\"De_Le.txt\",\"size\":5"), "{resp}");
+        assert!(!resp.contains("An.txt"), "không liệt kê thư mục con: {resp}");
+
+        // Gửi từ thư mục: PushFile đúng nội dung; traversal bị chặn.
+        let resp = authed_request(
+            http_port, &token, "POST",
+            "/api/action/send-from-folder?filename=De_Le.txt&targets=MAY01", b"",
+        );
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+        match recv_teacher(&mut agent, &mut session) {
+            TeacherPacket::PushFile { filename, data, dest_subdir, .. } => {
+                assert_eq!(filename, "De_Le.txt");
+                assert_eq!(data, b"de le");
+                assert_eq!(dest_subdir, "BaiTap");
+            }
+            other => panic!("Expected PushFile, got {other:?}"),
+        }
+        for bad in ["..%2Fteacher_paths.conf", "ThuMucCon%2FAn.txt", "KhongCo.txt"] {
+            let resp = authed_request(
+                http_port, &token, "POST",
+                &format!("/api/action/send-from-folder?filename={bad}&targets=MAY01"),
+                b"",
+            );
+            assert!(resp.starts_with("HTTP/1.1 400"), "{bad}: {resp}");
+        }
+
+        // Khóa USB: thiếu locked/targets là 400; đúng thì SetUsbLock tới agent.
+        let resp = authed_request(http_port, &token, "POST", "/api/action/usb-lock?targets=MAY01", b"");
+        assert!(resp.starts_with("HTTP/1.1 400"), "{resp}");
+        let resp = authed_request(http_port, &token, "POST", "/api/action/usb-lock?locked=true", b"");
+        assert!(resp.starts_with("HTTP/1.1 400"), "{resp}");
+        let resp = authed_request(
+            http_port, &token, "POST",
+            "/api/action/usb-lock?locked=true&targets=MAY01", b"",
+        );
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+        assert!(matches!(
+            recv_teacher(&mut agent, &mut session),
+            TeacherPacket::SetUsbLock { locked: true, .. }
+        ));
+        // Stations JSON có usb_locked/usb_lock_error.
+        let stations = authed_request(http_port, &token, "GET", "/api/stations", b"");
+        assert!(stations.contains("\"usb_locked\":false"), "{stations}");
+        assert!(stations.contains("\"usb_lock_error\":\"\""), "{stations}");
+
+        // Thu kiểm tra qua HTTP: exam=1 đăng ký phiên hai pha.
+        let resp = authed_request(
+            http_port, &token, "POST",
+            "/api/action/collect?exam=1&targets=MAY01", b"",
+        );
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+        let collect_id = match recv_teacher(&mut agent, &mut session) {
+            TeacherPacket::CollectFiles { request_id, source_dir, .. } => {
+                assert_eq!(source_dir, "NopBai");
+                request_id
+            }
+            other => panic!("Expected CollectFiles, got {other:?}"),
+        };
+        let send_agent = |agent: &mut TcpStream, session: &mut SecureSession, pkt: &AgentPacket| {
+            let sealed = session.seal(&pkt.encode());
+            write_frame(agent, &sealed).unwrap();
+            agent.flush().unwrap();
+        };
+        send_agent(&mut agent, &mut session, &AgentPacket::FileCollected {
+            request_id: collect_id,
+            relative_path: "BaiLam.txt".into(),
+            data: b"bai lam".to_vec(),
+        });
+        send_agent(&mut agent, &mut session, &AgentPacket::ActionAck {
+            request_id: collect_id,
+            ok: true,
+            summary: "Đã thu 1 tệp (7 bytes) từ 'NopBai'".into(),
+        });
+        // Pha 2: gói xóa đúng tệp đã thu, bài lưu dưới collect_dir đã chọn.
+        match recv_teacher(&mut agent, &mut session) {
+            TeacherPacket::DeleteCollectedFiles { relative_paths, .. } => {
+                assert_eq!(relative_paths, vec!["BaiLam.txt"]);
+            }
+            other => panic!("Expected DeleteCollectedFiles, got {other:?}"),
+        }
+        let mut found = false;
+        for room in fs::read_dir(&collect_dir).unwrap().flatten() {
+            for date in fs::read_dir(room.path()).unwrap().flatten() {
+                for sess in fs::read_dir(date.path()).unwrap().flatten() {
+                    if sess.path().join("BaiLam.txt").is_file() {
+                        found = true;
+                    }
+                }
+            }
+        }
+        assert!(found, "bài thu phải nằm dưới collect_dir/<phòng>/<ngày>/<giờ>_MAY01");
+
+        // pick-folder: kind sai là 400; ngoài Windows lỗi rõ 501 + đủ trường.
+        let resp = authed_request(http_port, &token, "POST", "/api/action/pick-folder?kind=sai", b"");
+        assert!(resp.starts_with("HTTP/1.1 400"), "{resp}");
+        #[cfg(not(windows))]
+        {
+            let resp = authed_request(http_port, &token, "POST", "/api/action/pick-folder?kind=send", b"");
+            assert!(resp.starts_with("HTTP/1.1 501"), "{resp}");
+            assert!(resp.contains("\"ok\":false"), "{resp}");
+            assert!(resp.contains("\"path\":\"\""), "{resp}");
+            assert!(resp.contains("Windows"), "{resp}");
+        }
+
+        http_shutdown.store(true, Ordering::SeqCst);
+        server.shutdown();
+
+        // Khởi động lại server cùng data_dir: lựa chọn thư mục còn nguyên.
+        let server2 = TeacherServer::start("127.0.0.1", 0, 0, TEST_SECRET.into(), dir.clone()).unwrap();
+        let settings = server2.paths_settings();
+        assert_eq!(settings.send_dir, send_dir.to_string_lossy().into_owned());
+        assert_eq!(settings.collect_dir, collect_dir.to_string_lossy().into_owned());
+        server2.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn attendance_and_activity_log_apis_contract_auth_and_csv_export() {
         use crate::records::{ActivityEntry, LocalDateTime, RecordsStore};

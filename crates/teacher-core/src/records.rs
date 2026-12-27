@@ -733,8 +733,14 @@ pub fn activity_kind_label(kind: &str) -> &str {
         "message-blocked" => "Tin nhắn bị chặn (giao tiếp đang tắt)",
         "violation" => "Vi phạm quy tắc",
         "collect-request" => "Giáo viên thu bài",
+        "exam-collect-request" => "Thu bài kiểm tra",
         "collect" => "Thu bài",
         "collect-error" => "Thu bài lỗi",
+        "exam-delete-request" => "Xóa bài đã thu (kiểm tra)",
+        "exam-delete-error" => "Xóa bài đã thu lỗi",
+        "usb-lock" => "Khóa USB",
+        "usb-unlock" => "Mở khóa USB",
+        "usb-lock-error" => "Khóa USB lỗi",
         "send-file" => "Gửi bài/tệp",
         "lock" => "Khóa màn hình",
         "unlock" => "Mở khóa màn hình",
@@ -810,7 +816,17 @@ pub fn ack_activity(ok: bool, summary: &str) -> Option<(&'static str, String)> {
         return None;
     }
     let lower = summary.to_lowercase();
-    let kind = if !ok {
+    let kind = if lower.contains("chế độ kiểm tra") && lower.contains("đã xóa") {
+        if ok { "exam-delete-request" } else { "exam-delete-error" }
+    } else if lower.contains("usb") {
+        if !ok {
+            "usb-lock-error"
+        } else if lower.contains("mở khóa usb") {
+            "usb-unlock"
+        } else {
+            "usb-lock"
+        }
+    } else if !ok {
         "ack-error"
     } else if lower.contains("mở khóa") {
         "unlock"

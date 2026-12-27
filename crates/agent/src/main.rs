@@ -17,6 +17,7 @@ pub mod remote_input;
 pub mod safeguard;
 pub mod screen_lock;
 pub mod tray;
+pub mod usb_lock;
 pub mod win_os;
 
 use coccoc_lock::{
@@ -319,6 +320,23 @@ fn run_worker(args: &[String]) {
                 if ok { "" } else { " LỖI (sẽ thử lại khi kết nối)" }
             ),
         );
+    }
+
+    // Khóa USB bền vững: áp lại ngay khi agent khởi động (kể cả học sinh
+    // khác đăng nhập có HKCU khác), trước khi dò máy giáo viên. Lỗi được
+    // ghi log và báo lại qua UsbLockStatus khi kết nối; không chặn agent.
+    {
+        let usb_state_path = usb_lock::usb_state_path(None);
+        if let Some(outcome) = usb_lock::reapply_saved_usb_lock(&usb_state_path, true) {
+            agent_log(
+                &cfg_path,
+                &format!(
+                    "Áp lại khóa USB đã lưu khi khởi động{}: {}",
+                    if outcome.ok { "" } else { " LỖI" },
+                    outcome.summary
+                ),
+            );
+        }
     }
 
     let mut pending_tamper: u32 = parse_flag_value(args, "--tamper-alert")

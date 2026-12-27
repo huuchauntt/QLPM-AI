@@ -71,7 +71,7 @@ cargo run -p qlpm-agent -- --selftest
 ## Build & Triển khai trên Windows 10/11
 Xem chi tiết trong [BUILD_WINDOWS.md](BUILD_WINDOWS.md), [Hướng dẫn Cài đặt & Sử dụng](docs/HUONG_DAN_CAI_DAT_VA_SU_DUNG.md) và [Giới thiệu Chức năng & Quy trình](docs/GIOI_THIEU_CHUC_NANG_VA_QUY_TRINH.md).
 
-> **Lưu ý:** Các phần nâng cao (trình chiếu màn hình GV, chiếu bài bạn, điều khiển chuột/phím từ xa, khóa USB, Tauri 1-click app, tạo câu hỏi AI, Game 3D, sổ điểm vnEdu/SMAS) dự kiến triển khai ở **v1.2**. Trước khi cài toàn phòng 30–50 máy, hãy thử thực tế bản v1.1.1 trên 1 máy GV + 1 máy HS cô lập Windows 10/11 trọn vòng cài/nâng cấp/gỡ/cài lại trước khi triển khai cả phòng.
+> **Lưu ý:** Khóa/mở USB lưu trữ (chính sách Windows + `USBSTOR` khi có quyền, hoàn nguyên khi mở khóa/gỡ cài; USB đã cắm từ trước có thể cần rút/cắm lại), chọn thư mục gửi/thu bài nhớ lựa chọn và thu bài kiểm tra hai pha (chỉ xóa bài trên máy học sinh sau khi máy giáo viên kiểm chứng đủ) đã có lõi thật — xem `docs/HUONG_DAN_CAI_DAT_VA_SU_DUNG.md` mục 3.10, bắt buộc thử trên 1 máy Windows thật trước khi dùng cả phòng. Các phần nâng cao còn lại (trình chiếu màn hình GV, chiếu bài bạn, che màn, Tauri 1-click app, tạo câu hỏi AI, Game 3D, sổ điểm vnEdu/SMAS) dự kiến triển khai ở **v1.2**. Trước khi cài toàn phòng 30–50 máy, hãy thử thực tế bản v1.1.1 trên 1 máy GV + 1 máy HS cô lập Windows 10/11 trọn vòng cài/nâng cấp/gỡ/cài lại trước khi triển khai cả phòng.
 
 
 ## Kiểm tra máy học sinh đã cài QLPM-AI bằng nhấp chuột

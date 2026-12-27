@@ -3,7 +3,7 @@
 Tài liệu dành cho **giáo viên Tin học** và **kỹ thuật viên quản lý phòng máy** sử dụng **QLPM-AI v1.1.1** trên Windows 10/11 (phù hợp phòng **30–50 máy**, phòng **không có Internet**). Lưu ý: học sinh có quyền **Admin** cục bộ vẫn can thiệp sâu được vào hệ thống; các biện pháp chống gỡ/chống tắt chỉ làm tăng chi phí can thiệp và để lại cảnh báo, không chống được quản trị viên cục bộ.
 
 > [!NOTE]
-> Phiên bản **v1.1.1** siết bảo mật cài đặt (không bí mật mặc định, secret phòng >= 24 ký tự từ server giáo viên, mật khẩu >= 10 ký tự, PBKDF2 600.000 vòng, gỡ có xác thực + hoàn nguyên, một Scheduled Task duy nhất) trên nền **v1.1** bổ sung **lõi Windows thật** (chụp màn hình GDI → JPEG 320×180 & HD 1280×720 theo yêu cầu, thực thi lệnh OS ẩn console, khóa màn hình Win32 `WH_KEYBOARD_LL`, Watchdog + cảnh báo `TamperAttempt`, thư mục thật `Desktop\BaiTap`/`Desktop\NopBai`/`Archive`, điểm danh học sinh, lưu sơ đồ trên server, giao diện **100% offline không CDN**, và bộ cài im lặng **`.msi`**). Bắt buộc **thử trọn vòng cài → đăng nhập lại → nâng cấp/repair → gỡ sai mật khẩu → gỡ đúng mật khẩu → cài lại trên 1 máy HS cô lập** trước khi triển khai toàn phòng. Các mục nâng cao (trình chiếu màn hình GV, chiếu bài bạn, điều khiển chuột/phím từ xa, khóa USB, Tauri 1-click app, tạo câu hỏi AI, Game 3D, sổ điểm vnEdu/SMAS) dự kiến ở **v1.2**.
+> Phiên bản **v1.1.1** siết bảo mật cài đặt (không bí mật mặc định, secret phòng >= 24 ký tự từ server giáo viên, mật khẩu >= 10 ký tự, PBKDF2 600.000 vòng, gỡ có xác thực + hoàn nguyên, một Scheduled Task duy nhất) trên nền **v1.1** bổ sung **lõi Windows thật** (chụp màn hình GDI → JPEG 320×180 & HD 1280×720 theo yêu cầu, thực thi lệnh OS ẩn console, khóa màn hình Win32 `WH_KEYBOARD_LL`, Watchdog + cảnh báo `TamperAttempt`, thư mục thật `Desktop\BaiTap`/`Desktop\NopBai`/`Archive`, điểm danh học sinh, lưu sơ đồ trên server, giao diện **100% offline không CDN**, và bộ cài im lặng **`.msi`**). Bắt buộc **thử trọn vòng cài → đăng nhập lại → nâng cấp/repair → gỡ sai mật khẩu → gỡ đúng mật khẩu → cài lại trên 1 máy HS cô lập** trước khi triển khai toàn phòng. Khóa/mở USB lưu trữ, chọn thư mục gửi/thu bài và thu bài kiểm tra tự xóa bài đã thu trên máy học sinh đã có lõi thật (mục 3.10) nhưng **bắt buộc thử trên 1 máy Windows thật trước khi dùng cả phòng**. Các mục nâng cao còn lại (trình chiếu màn hình GV, chiếu bài bạn, Tauri 1-click app, tạo câu hỏi AI, Game 3D, sổ điểm vnEdu/SMAS) dự kiến ở **v1.2**.
 
 ---
 
@@ -194,13 +194,15 @@ Không tích chọn máy → áp dụng cho **toàn bộ máy online** (trừ **
 | Thao tác | Cách làm | Kết quả |
 |---|---|---|
 | Khóa / Mở khóa máy | **`🔒 Khóa`** / **`🔓 Mở khóa`** | Khóa/mở bằng màn hình Win32 topmost + hook `WH_KEYBOARD_LL` (không tắt Task Manager) |
-| Che màn hình nghe giảng | **`🖥️ Che màn`** | Hiển thị thông báo chú ý nghe giảng |
+| Che màn hình nghe giảng | **`🖥️ Che màn`** | **Chưa dùng được** (chưa có lõi phía máy học sinh); tạm dùng **Khóa máy** |
 | Điểm danh học sinh | **`🪪 Điểm danh HS`** | Bảng bắt buộc nhập Họ tên + Lớp; chỉ đóng khi gửi thành công hoặc giáo viên hủy |
 | Tắt hết ứng dụng HS | **`⛔ Tắt hết App (Cả phòng)`** | Đóng mọi ứng dụng học sinh, giữ nguyên Windows & `MayTram.exe` |
 | Mở 1 ứng dụng cả phòng | **`🚀 Mở 1 App (Cả phòng)`** | Mở đồng loạt Word/Excel/PowerPoint/Python IDLE/Scratch 3/Paint hoặc đường dẫn `.exe`/URL |
 | Dọn sạch Desktop | **`🧹 Clear Desktop`** | Giữ `.lnk`, `.url`, `BaiTap`, `NopBai`; chuyển tệp rác vào `%LOCALAPPDATA%\QLPM-AI\Archive\clear_<ts>\` |
-| Gửi bài tập | **`📤 Gửi bài`** | Đẩy tệp vào **`Desktop\BaiTap`**, tự mở thư mục trên máy học sinh và thông báo rõ |
-| Thu bài làm | **`📥 Thu bài`** | Thu tệp trong **`Desktop\NopBai`** (tối đa 500 MB) về `server_data\BaiDaThu\<phòng>\<ngày>\<giờ>_<máy>\`; giao diện hiện số tệp/dung lượng/đường dẫn và nút **Mở thư mục bài đã thu**. 0 tệp sẽ cảnh báo học sinh chưa đặt file vào `Desktop\NopBai` |
+| Gửi bài tập | **`📤 Gửi bài`** | Chọn tệp trong **thư mục gửi bài** đã chọn (mục 3.10) hoặc tệp trên máy giáo viên; đẩy vào **`Desktop\BaiTap`**, tự mở thư mục trên máy học sinh và thông báo rõ. Tệp tối đa 16 MB |
+| Thu bài làm | **`📥 Thu bài`** | Thu tệp trong **`Desktop\NopBai`** (tối đa 500 MB) về `<thư mục thu đã chọn>\<phòng>\<ngày>\<giờ>_<máy>\` (mặc định `server_data\BaiDaThu\...`); giao diện hiện số tệp/dung lượng/đường dẫn và nút **Mở thư mục bài đã thu**. 0 tệp sẽ cảnh báo học sinh chưa đặt file vào `Desktop\NopBai` |
+| Thu bài kiểm tra | **Thu bài** + bật **Chế độ kiểm tra** | Thu như trên; chỉ khi máy giáo viên đã lưu và kiểm chứng đủ số tệp/dung lượng mới xóa đúng các tệp đã thu trong `Desktop\NopBai` của máy học sinh. Thu rỗng/lỗi/thiếu thì **không xóa** (mục 3.10) |
+| Khóa / Mở USB | Tab **`Web, Ứng dụng & USB`** → **Khóa USB / Mở USB** | Khóa USB lưu trữ thật trên máy học sinh đã chọn/cả phòng; trạng thái trên thẻ máy do agent kiểm chứng và báo về. USB đã cắm từ trước có thể cần rút ra cắm lại (mục 3.10) |
 | Bật máy từ xa | **`⚡ Bật máy (WOL)`** | Phát Magic Packet 102 byte tới MAC thật của các máy đang tắt |
 | Tắt máy từ xa | Tích chọn máy → **`⏻ Tắt máy`** | Gửi lệnh tắt máy có đếm ngược 10 giây |
 | Khóa cứng Internet / Cốc Cốc | Tab **`Web, Ứng dụng & USB`** → **`🌐 Bật Khóa Internet Cứng`** | Áp dụng khóa 4 lớp (tự suy ra subnet LAN `AUTO`); tắt khóa sẽ hoàn nguyên firewall sạch |
@@ -245,3 +247,27 @@ Giáo viên bật/tắt từng quy tắc bằng nhấp chuột cho máy đã ch�
 - Nút mũi tên ở mép trái mở/ẩn menu bộ lọc; khi mở, vùng giám sát được đẩy sang phải, không bị che.
 - **Điểm danh & Nhật ký tiết**: xem danh sách điểm danh theo ngày, sửa họ tên/lớp khi học sinh gõ sai, xuất CSV; xem và xuất nhật ký hoạt động trong tiết. Dữ liệu lưu tại `server_data\DiemDanh\` và `server_data\NhatKyHoatDong\` cạnh chương trình giáo viên.
 - SafeGuard chạy nền, từ khóa nhạy cảm, chặn giả lập/game và khóa Cốc Cốc mặc định luôn khóa, không hỏi; giáo viên tắt được từng quy tắc trong panel Quy tắc khi cần. **Khóa Internet / Mở Internet** nằm ngay trong menu **Khóa**. Lưu ý giới hạn: khóa Internet/Cốc Cốc chỉ bao phủ trình duyệt đã biết qua IPv4; Cốc Cốc đang mở từ trước không bị đóng ngay khi agent khởi động để tránh mất bài chưa lưu, kết nối mới ngoài LAN bị chặn.
+
+### 3.10. Khóa USB, thư mục gửi/thu bài và thu bài kiểm tra
+
+**Chọn thư mục gửi/thu bài (chỉ nhấp chuột):**
+1. Bấm nút chọn **thư mục gửi bài**; hộp thoại chọn thư mục của Windows mở ra, thầy chọn thư mục chứa đề/bài tập (ví dụ `D:\DeThi`) rồi bấm **OK**. Bấm **Cancel** thì lựa chọn cũ giữ nguyên.
+2. Bấm nút chọn **thư mục lưu bài đã thu** và chọn nơi lưu (ví dụ `D:\BaiKiemTra`); chương trình tạo thư mục ngay để kiểm chứng ghi được.
+3. Lựa chọn được nhớ trong `server_data\teacher_paths.conf` cạnh chương trình giáo viên, lần sau mở lại vẫn còn. Chưa chọn thì bài thu lưu mặc định vào `server_data\BaiDaThu`.
+4. Bài thu luôn lưu theo `<thư mục thu>\<phòng>\<ngày>\<giờ>_<máy>\`; nếu thư mục thầy chọn đã kết thúc bằng `BaiDaThu` thì không lồng thêm `BaiDaThu` nữa. Nút **Mở thư mục bài đã thu** mở đúng phiên thu gần nhất trong thư mục đã chọn.
+5. Danh sách gửi bài chỉ hiện **tệp thường nằm thẳng trong thư mục gửi** (không hiện thư mục con), mỗi tệp tối đa **16 MB** như gửi bài thông thường.
+
+**Khóa/mở USB lưu trữ:**
+- Bấm **Khóa USB** cho máy đã chọn/cả phòng: agent trên máy học sinh đặt chính sách Windows `RemovableStorageDevices` (`Deny_Read`/`Deny_Write`) cho đĩa tháo rời trong tài khoản học sinh đang đăng nhập, đồng thời thử đặt dịch vụ `USBSTOR` về `Start=4` nếu có quyền quản trị. Agent đọc lại registry để kiểm chứng rồi mới báo trạng thái; ghi không được sẽ báo lỗi thật kèm lý do, không báo thành công giả.
+- **USB đã cắm từ trước có thể vẫn đọc được cho tới khi rút ra cắm lại** — hãy khóa USB trước khi học sinh cắm USB, hoặc yêu cầu rút/cắm lại sau khi khóa.
+- Trạng thái khóa được lưu bền vững trên máy học sinh: agent khởi động lại, học sinh đăng nhập lại thì tự áp lại và báo trạng thái về lưới máy giáo viên.
+- Bấm **Mở USB** để hoàn nguyên đúng giá trị gốc trước khi khóa (agent sao lưu trước khi sửa). Nếu trường vốn đã có chính sách cấm USB sẵn (`Deny_Read`/`Deny_Write = 1` từ trước), mở khóa sẽ trả về chính sách gốc đó nên USB vẫn bị cấm theo chính sách của trường — chương trình báo rõ trường hợp này.
+- Giới hạn thật: lớp chính sách theo tài khoản học sinh có thể bị học sinh biết sửa registry của chính mình gỡ bỏ; lớp `USBSTOR` áp dụng mọi tài khoản nhưng cần quyền quản trị trên máy học sinh, thiếu quyền sẽ có cảnh báo trong nhật ký. Đây là khóa USB lưu trữ (ổ đĩa tháo rời), không khóa chuột/phím USB.
+- Gỡ cài đặt QLPM-AI cũng hoàn nguyên khóa USB theo bản sao lưu. Nên **mở khóa USB trước khi gỡ** hoặc gỡ khi học sinh đang đăng nhập, vì hồ sơ học sinh chưa đăng nhập (hive chưa nạp) bộ cài không xử lý được phần chính sách theo tài khoản.
+
+**Thu bài kiểm tra (thu xong tự xóa bài trên máy học sinh):**
+1. Chỉ bật **Chế độ kiểm tra** khi thật sự muốn xóa bài trong `Desktop\NopBai` sau khi thu.
+2. Quy trình hai pha: máy học sinh gửi bài → máy giáo viên lưu và **kiểm chứng số tệp + dung lượng đã ghi khớp** với xác nhận thu → chỉ khi khớp hoàn toàn, máy giáo viên mới gửi lệnh xóa **đúng các tệp đã thu đó** trong `Desktop\NopBai`. Tệp khác, thư mục con không liên quan không bị đụng tới.
+3. Thu rỗng, thu lỗi, thiếu tệp, lệch dung lượng hoặc lưu trên máy giáo viên lỗi thì **tuyệt đối không xóa** và nhật ký ghi rõ lý do.
+4. Nhật ký lớp học/nhật ký tiết ghi rõ từng máy: đã thu, đã gửi lệnh xóa, máy học sinh xác nhận đã xóa bao nhiêu tệp hoặc lỗi gì.
+5. Lần đầu hãy thử với **một máy** và một tệp mẫu trước khi dùng cho cả phòng trong tiết kiểm tra thật.

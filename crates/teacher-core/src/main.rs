@@ -14,9 +14,11 @@
 
 pub mod autostart;
 pub mod firewall;
+pub mod folder_picker;
 pub mod http_api;
 pub mod instance;
 pub mod lan_server;
+pub mod paths_settings;
 pub mod records;
 pub mod room_layout;
 pub mod rooms;

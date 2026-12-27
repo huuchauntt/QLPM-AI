@@ -46,6 +46,11 @@ pub const TASK_NAME: &str = "QLPM_MayTram_AutoStart";
 pub const CONFIG_FILE_NAME: &str = "agent_config.conf";
 pub const SECRET_CONFIG_FILE_NAME: &str = "agent_secret.conf";
 pub const BACKUP_FILE_NAME: &str = "system_backup.conf";
+/// File trạng thái/sao lưu khóa USB của agent (trong `logs/`, nơi agent
+/// ghi được). Gỡ cài đặt đọc file này để hoàn nguyên đúng giá trị gốc.
+pub const USB_STATE_FILE_NAME: &str = "qlpm_usb_lock_state.tsv";
+const USB_REMOVABLE_KEY: &str = r"HKCU\Software\Policies\Microsoft\Windows\RemovableStorageDevices\{53f5630d-b6bf-11d0-94f2-00a0c91efb8b}";
+const USB_USBSTOR_KEY: &str = r"HKLM\SYSTEM\CurrentControlSet\Services\USBSTOR";
 pub const LOG_FILE_NAME: &str = "provisioning.log";
 const TASK_XML_FILE_NAME: &str = "qlpm_task.xml";
 const MIN_ROOM_KEY_CHARS: usize = 24;
@@ -1183,6 +1188,155 @@ fn restore_commands(install_dir: &Path) -> Vec<OsCommand> {
             false,
         ));
     }
+    cmds.extend(usb_restore_commands(install_dir));
+    cmds
+}
+
+/// Đọc bản sao lưu khóa USB của agent: các dòng TSV
+/// `key<TAB>name<TAB>type|-<TAB>data|-` (escape `\\`, `\t`, `\n`, `\r`
+/// như agent ghi). Chỉ nhận đúng ba mục QLPM khóa USB và dữ liệu DWORD
+/// số; dòng lạ/hỏng bị bỏ qua để không đưa dữ liệu tùy tiện vào lệnh gỡ.
+fn read_usb_backup(install_dir: &Path) -> Vec<(String, String, Option<u32>)> {
+    let path = install_dir.join("logs").join(USB_STATE_FILE_NAME);
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    let unescape = |field: &str| -> String {
+        let mut out = String::new();
+        let mut chars = field.chars();
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                match chars.next() {
+                    Some('t') => out.push('\t'),
+                    Some('n') => out.push('\n'),
+                    Some('r') => out.push('\r'),
+                    Some(other) => out.push(other),
+                    None => out.push('\\'),
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    };
+    let mut entries = Vec::new();
+    for line in raw.lines() {
+        let fields: Vec<&str> = line.split('\t').collect();
+        if fields.len() != 4 {
+            continue;
+        }
+        let key = unescape(fields[0]);
+        let name = unescape(fields[1]);
+        let known = (key == USB_REMOVABLE_KEY && (name == "Deny_Read" || name == "Deny_Write"))
+            || (key == USB_USBSTOR_KEY && name == "Start");
+        if !known {
+            continue;
+        }
+        let ty = unescape(fields[2]);
+        let data = unescape(fields[3]);
+        let value = if ty == "-" || data == "-" {
+            None
+        } else if ty == "REG_DWORD" {
+            let parsed = data
+                .trim()
+                .strip_prefix("0x")
+                .map(|hex| u32::from_str_radix(hex, 16))
+                .unwrap_or_else(|| data.trim().parse::<u32>());
+            match parsed {
+                Ok(v) => Some(v),
+                Err(_) => continue,
+            }
+        } else {
+            continue;
+        };
+        entries.push((key, name, value));
+    }
+    entries
+}
+
+/// Hoàn nguyên khóa USB khi gỡ cài đặt:
+/// - `USBSTOR Start` (HKLM): khôi phục đúng giá trị gốc trong sao lưu;
+///   không có sao lưu thì chỉ đưa `4` về mặc định Windows `3`.
+/// - `Deny_Read`/`Deny_Write` nằm trong HKCU của từng học sinh, mà bộ
+///   cài chạy quyền quản trị nên HKCU của bộ cài không phải của học
+///   sinh: script cố định duyệt các hive người dùng đang nạp trong
+///   `HKEY_USERS` (SID `S-1-5-21-*`, bỏ `_Classes`) và khôi phục/xóa
+///   đúng theo sao lưu; không có sao lưu thì chỉ xóa khi giá trị đang
+///   là `1` của QLPM. Hồ sơ chưa đăng nhập (hive chưa nạp) không xử lý
+///   được ở bước này — mở khóa USB trước khi gỡ, hoặc gỡ khi học sinh
+///   đang đăng nhập, là cách chắc chắn nhất (ghi trong hướng dẫn).
+fn usb_restore_commands(install_dir: &Path) -> Vec<OsCommand> {
+    let backup = read_usb_backup(install_dir);
+    let lookup = |key: &str, name: &str| -> Option<Option<u32>> {
+        backup
+            .iter()
+            .find(|(k, n, _)| k == key && n == name)
+            .map(|(_, _, v)| *v)
+    };
+    let mut cmds = Vec::new();
+
+    match lookup(USB_USBSTOR_KEY, "Start") {
+        Some(Some(value)) => cmds.push(OsCommand::new(
+            "Hoàn nguyên USBSTOR Start về giá trị gốc trước khi khóa USB",
+            "reg.exe",
+            &[
+                "add",
+                USB_USBSTOR_KEY,
+                "/v",
+                "Start",
+                "/t",
+                "REG_DWORD",
+                "/d",
+                &value.to_string(),
+                "/f",
+            ],
+            false,
+        )),
+        Some(None) => cmds.push(OsCommand::new(
+            "Xóa USBSTOR Start (vốn không có trước khi khóa USB)",
+            "reg.exe",
+            &["delete", USB_USBSTOR_KEY, "/v", "Start", "/f"],
+            false,
+        )),
+        None => cmds.push(OsCommand::new(
+            "Đưa USBSTOR Start từ 4 về mặc định 3 nếu đang bị khóa (không có bản sao lưu)",
+            "powershell.exe",
+            &[
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                "$p='HKLM:\\SYSTEM\\CurrentControlSet\\Services\\USBSTOR'; $v=(Get-ItemProperty -Path $p -Name Start -ErrorAction SilentlyContinue).Start; if($v -eq 4){Set-ItemProperty -Path $p -Name Start -Value 3}",
+            ],
+            false,
+        )),
+    }
+
+    // Chỉ số nguyên đã kiểm chứng mới được đưa vào script cố định.
+    let mut statements: Vec<String> = Vec::new();
+    for name in ["Deny_Read", "Deny_Write"] {
+        match lookup(USB_REMOVABLE_KEY, name) {
+            Some(Some(value)) => statements.push(format!(
+                "New-Item -Path $k -Force | Out-Null; New-ItemProperty -Path $k -Name '{name}' -PropertyType DWord -Value {value} -Force | Out-Null"
+            )),
+            Some(None) => statements.push(format!(
+                "Remove-ItemProperty -Path $k -Name '{name}' -ErrorAction SilentlyContinue"
+            )),
+            None => statements.push(format!(
+                "if((Get-ItemProperty -Path $k -Name '{name}' -ErrorAction SilentlyContinue).'{name}' -eq 1){{Remove-ItemProperty -Path $k -Name '{name}' -ErrorAction SilentlyContinue}}"
+            )),
+        }
+    }
+    let script = format!(
+        "Get-ChildItem 'Registry::HKEY_USERS' | Where-Object {{ $_.PSChildName -match '^S-1-5-21-' -and $_.PSChildName -notmatch '_Classes$' }} | ForEach-Object {{ $k = 'Registry::HKEY_USERS\\' + $_.PSChildName + '\\Software\\Policies\\Microsoft\\Windows\\RemovableStorageDevices\\{{53f5630d-b6bf-11d0-94f2-00a0c91efb8b}}'; {} }}",
+        statements.join("; ")
+    );
+    cmds.push(OsCommand::new(
+        "Hoàn nguyên khóa USB (Deny_Read/Deny_Write) trong các tài khoản đang đăng nhập",
+        "powershell.exe",
+        &["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script],
+        false,
+    ));
     cmds
 }
 
@@ -1477,6 +1631,7 @@ pub fn execute_uninstall_plan(
         &paths.secret_config_path,
         &paths.backup_path,
         &install_dir.join(TASK_XML_FILE_NAME),
+        &install_dir.join("logs").join(USB_STATE_FILE_NAME),
         &install_dir.join("MayTram.exe"),
     ] {
         if file.exists() {
@@ -1604,7 +1759,7 @@ pub fn dry_run_uninstall_report(plan: &UninstallPlan) -> Vec<String> {
     for cmd in &plan.windows_uninstall_commands {
         lines.push(format!("  {} — {}", cmd.description, cmd.display_line()));
     }
-    lines.push("Sau đó hoàn nguyên policy/Fast Startup/hibernate/WOL từ bản sao lưu và xóa config/secret/MayTram.exe.".to_string());
+    lines.push("Sau đó hoàn nguyên policy/Fast Startup/hibernate/WOL và khóa USB (USBSTOR + Deny_Read/Deny_Write theo bản sao lưu của agent) rồi xóa config/secret/MayTram.exe.".to_string());
     lines
 }
 
@@ -1809,6 +1964,48 @@ mod tests {
         assert!(lines.iter().any(|l| l.contains("HiberbootEnabled") && l.contains("delete")));
         assert!(lines.iter().any(|l| l.contains("powercfg") && l.contains("/h on")));
         assert!(lines.iter().any(|l| l.contains("URLBlocklist") && l.contains("delete")));
+        // Khóa USB không sao lưu: USBSTOR 4->3 có điều kiện, Deny chỉ xóa
+        // khi đang là 1, duyệt hive người dùng đang nạp.
+        assert!(lines.iter().any(|l| l.contains("USBSTOR") && l.contains("-eq 4")));
+        assert!(lines
+            .iter()
+            .any(|l| l.contains("HKEY_USERS") && l.contains("Deny_Read") && l.contains("-eq 1")));
+    }
+
+    #[test]
+    fn usb_restore_commands_use_agent_backup_exactly() {
+        let dir = temp_dir("usbrestore");
+        fs::create_dir_all(dir.join("logs")).unwrap();
+        // Đúng định dạng agent ghi: key/name/type/data, "-" = vốn không có,
+        // backslash trong key được escape thành "\\".
+        let esc = |s: &str| s.replace('\\', "\\\\");
+        let body = format!(
+            "# QLPM-AI USB lock state v1\nlocked=1\n# QLPM-AI registry policy backup v1\n{}\tDeny_Read\t-\t-\n{}\tDeny_Write\tREG_DWORD\t0x1\n{}\tStart\tREG_DWORD\t0x3\n{}\tEvil\tREG_DWORD\t1\n",
+            esc(USB_REMOVABLE_KEY),
+            esc(USB_REMOVABLE_KEY),
+            esc(USB_USBSTOR_KEY),
+            esc(USB_USBSTOR_KEY),
+        );
+        fs::write(dir.join("logs").join(USB_STATE_FILE_NAME), body).unwrap();
+
+        let cmds = usb_restore_commands(&dir);
+        let lines: Vec<String> = cmds.iter().map(|c| c.display_line()).collect();
+        // USBSTOR khôi phục đúng gốc 3 bằng reg add.
+        assert!(
+            lines.iter().any(|l| l.contains("USBSTOR")
+                && l.contains("/v Start")
+                && l.contains("/d 3")),
+            "{lines:?}"
+        );
+        // Deny_Read vốn không có -> xóa; Deny_Write gốc 1 -> ghi lại 1.
+        assert!(lines
+            .iter()
+            .any(|l| l.contains("Remove-ItemProperty") && l.contains("Deny_Read")));
+        assert!(lines
+            .iter()
+            .any(|l| l.contains("New-ItemProperty") && l.contains("Deny_Write") && l.contains("-Value 1")));
+        assert!(!lines.iter().any(|l| l.contains("Evil")));
+        let _ = fs::remove_dir_all(&dir);
     }
 }
 

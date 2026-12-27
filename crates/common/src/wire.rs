@@ -16,6 +16,12 @@ pub const MAX_REMOTE_INPUT_TEXT_CHARS: usize = 500;
 pub const MAX_MACHINE_NUMBER_CHARS: usize = 20;
 pub const MAX_SHOW_MESSAGE_TITLE_CHARS: usize = 120;
 pub const MAX_SHOW_MESSAGE_TEXT_CHARS: usize = 1000;
+pub const MAX_USB_LOCK_ERROR_CHARS: usize = 512;
+/// Giới hạn danh sách tệp xóa sau thu bài kiểm tra (pha 2): số tệp và độ
+/// dài từng đường dẫn tương đối. Vượt giới hạn thì gói bị từ chối khi
+/// decode, agent không xóa gì cả.
+pub const MAX_DELETE_COLLECTED_FILES: usize = 10_000;
+pub const MAX_DELETE_RELATIVE_PATH_CHARS: usize = 1024;
 
 /// StudentEvent.kind
 pub const STUDENT_EVENT_RAISE_HAND: u8 = 1;
@@ -92,6 +98,15 @@ pub enum AgentPacket {
     StudentEvent {
         kind: u8,
         text: String,
+    },
+    /// Trạng thái khóa USB lưu trữ thật trên máy học sinh (tag 9, gói mới).
+    /// Agent gửi khi kết nối, sau mỗi lệnh SetUsbLock và khi áp lại trạng
+    /// thái đã lưu lúc khởi động. `error` rỗng khi áp dụng/đọc lại đạt;
+    /// có nội dung khi thiếu quyền hoặc kiểm chứng registry thất bại —
+    /// khi đó `locked` là trạng thái thật đã kiểm chứng, không phải mong muốn.
+    UsbLockStatus {
+        locked: bool,
+        error: String,
     },
 }
 
@@ -219,6 +234,23 @@ pub enum TeacherPacket {
         app_lock: bool,
         sensitive_keywords: bool,
         coccoc_lock: bool,
+    },
+    /// Khóa/mở USB lưu trữ thật (tag 119, gói mới). Agent ghi policy
+    /// RemovableStorageDevices (HKCU) + thử USBSTOR (HKLM), sao lưu giá trị
+    /// cũ, đọc lại kiểm chứng rồi mới ack; lỗi/thiếu quyền ack ok=false.
+    SetUsbLock {
+        request_id: u64,
+        locked: bool,
+    },
+    /// Pha 2 của thu bài chế độ kiểm tra (tag 120, gói mới): chỉ gửi sau
+    /// khi máy giáo viên đã lưu và kiểm chứng đủ số tệp/dung lượng của pha
+    /// thu. Agent chỉ xóa đúng các `relative_paths` đã liệt kê trong
+    /// `Desktop\NopBai` (source_dir phải là NopBai), chống path traversal,
+    /// không xóa thư mục hay tệp ngoài danh sách, rồi ack kết quả từng máy.
+    DeleteCollectedFiles {
+        request_id: u64,
+        source_dir: String,
+        relative_paths: Vec<String>,
     },
 }
 
@@ -445,6 +477,12 @@ impl AgentPacket {
                 e.str(text);
                 e.finish()
             }
+            Self::UsbLockStatus { locked, error } => {
+                let mut e = Enc::new(9);
+                e.bool(*locked);
+                e.str(error);
+                e.finish()
+            }
         }
     }
 
@@ -502,6 +540,14 @@ impl AgentPacket {
                     kind,
                     text: d.str_limit("StudentEvent.text", MAX_STUDENT_EVENT_TEXT_CHARS)?,
                 })
+            }
+            9 => {
+                let packet = Self::UsbLockStatus {
+                    locked: d.bool_strict("UsbLockStatus.locked")?,
+                    error: d.str_limit("UsbLockStatus.error", MAX_USB_LOCK_ERROR_CHARS)?,
+                };
+                d.finish("UsbLockStatus")?;
+                Ok(packet)
             }
             tag => Err(format!("Mã gói AgentPacket không hợp lệ: {tag}")),
         }
@@ -742,6 +788,23 @@ impl TeacherPacket {
                 e.bool(*coccoc_lock);
                 e.finish()
             }
+            Self::SetUsbLock { request_id, locked } => {
+                let mut e = Enc::new(119);
+                e.u64(*request_id);
+                e.bool(*locked);
+                e.finish()
+            }
+            Self::DeleteCollectedFiles {
+                request_id,
+                source_dir,
+                relative_paths,
+            } => {
+                let mut e = Enc::new(120);
+                e.u64(*request_id);
+                e.str(source_dir);
+                e.vec_str(relative_paths);
+                e.finish()
+            }
         }
     }
 
@@ -883,6 +946,47 @@ impl TeacherPacket {
                     coccoc_lock: d.bool_strict("SetRules.coccoc_lock")?,
                 };
                 d.finish("SetRules")?;
+                Ok(packet)
+            }
+            119 => {
+                let packet = Self::SetUsbLock {
+                    request_id: d.u64()?,
+                    locked: d.bool_strict("SetUsbLock.locked")?,
+                };
+                d.finish("SetUsbLock")?;
+                Ok(packet)
+            }
+            120 => {
+                let request_id = d.u64()?;
+                let source_dir = d.str_limit("DeleteCollectedFiles.source_dir", 256)?;
+                let relative_paths = d.vec_str()?;
+                if relative_paths.is_empty()
+                    || relative_paths.len() > MAX_DELETE_COLLECTED_FILES
+                {
+                    return Err(format!(
+                        "DeleteCollectedFiles.relative_paths phải có 1..={MAX_DELETE_COLLECTED_FILES} tệp, nhận {}",
+                        relative_paths.len()
+                    ));
+                }
+                for path in &relative_paths {
+                    validate_text_limit(
+                        "DeleteCollectedFiles.relative_paths[]",
+                        path,
+                        MAX_DELETE_RELATIVE_PATH_CHARS,
+                    )?;
+                    if path.trim().is_empty() || path.chars().any(|c| c.is_control()) {
+                        return Err(
+                            "DeleteCollectedFiles.relative_paths chứa đường dẫn rỗng/ký tự điều khiển"
+                                .to_string(),
+                        );
+                    }
+                }
+                let packet = Self::DeleteCollectedFiles {
+                    request_id,
+                    source_dir,
+                    relative_paths,
+                };
+                d.finish("DeleteCollectedFiles")?;
                 Ok(packet)
             }
             tag => Err(format!("Mã gói TeacherPacket không hợp lệ: {tag}")),
@@ -1315,6 +1419,58 @@ mod tests {
         assert!(TeacherPacket::decode(&trailing)
             .unwrap_err()
             .contains("byte thừa"));
+    }
+
+    #[test]
+    fn usb_lock_and_delete_collected_packets_roundtrip_and_validate() {
+        let status = AgentPacket::UsbLockStatus {
+            locked: true,
+            error: String::new(),
+        };
+        assert_eq!(status.encode()[0], 9);
+        assert_eq!(AgentPacket::decode(&status.encode()).unwrap(), status);
+        let mut bad_bool = status.encode();
+        bad_bool[1] = 2;
+        assert!(AgentPacket::decode(&bad_bool).is_err());
+        let long_error = AgentPacket::UsbLockStatus {
+            locked: false,
+            error: "x".repeat(MAX_USB_LOCK_ERROR_CHARS + 1),
+        };
+        assert!(AgentPacket::decode(&long_error.encode()).is_err());
+
+        for locked in [true, false] {
+            let packet = TeacherPacket::SetUsbLock {
+                request_id: 1190,
+                locked,
+            };
+            assert_eq!(packet.encode()[0], 119);
+            assert_eq!(TeacherPacket::decode(&packet.encode()).unwrap(), packet);
+        }
+        let delete = TeacherPacket::DeleteCollectedFiles {
+            request_id: 1200,
+            source_dir: "NopBai".into(),
+            relative_paths: vec!["BaiLam.docx".into(), "Nhom1/Bai2.py".into()],
+        };
+        assert_eq!(delete.encode()[0], 120);
+        assert_eq!(TeacherPacket::decode(&delete.encode()).unwrap(), delete);
+
+        // Empty list, blank path and trailing bytes are all refused: the
+        // agent must never guess what to delete.
+        let empty = TeacherPacket::DeleteCollectedFiles {
+            request_id: 1,
+            source_dir: "NopBai".into(),
+            relative_paths: vec![],
+        };
+        assert!(TeacherPacket::decode(&empty.encode()).is_err());
+        let blank = TeacherPacket::DeleteCollectedFiles {
+            request_id: 1,
+            source_dir: "NopBai".into(),
+            relative_paths: vec!["  ".into()],
+        };
+        assert!(TeacherPacket::decode(&blank.encode()).is_err());
+        let mut trailing = delete.encode();
+        trailing.push(0);
+        assert!(TeacherPacket::decode(&trailing).is_err());
     }
 
     #[test]
