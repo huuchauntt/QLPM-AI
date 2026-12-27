@@ -37,8 +37,14 @@ use crate::win_os::{self, StudentPaths};
 use qlpm_common::crypto::{ct_eq, hex_encode, random_bytes};
 #[cfg(test)]
 use qlpm_common::discovery::TeacherBeacon;
-use qlpm_common::protocol::{read_frame, write_frame, ClearDesktopOptions, PowerAction, ViolationCategory};
-use qlpm_common::wire::{agent_proof, teacher_proof, AgentPacket, SecureSession, TeacherPacket};
+use qlpm_common::protocol::{
+    is_safe_path_component, read_frame, write_frame, ClearDesktopOptions, PowerAction,
+    ViolationCategory,
+};
+use qlpm_common::wire::{
+    agent_proof, teacher_proof, AgentPacket, SecureSession, TeacherPacket, PUSH_OPEN_FILE,
+    PUSH_OPEN_FOLDER, PUSH_OPEN_NONE,
+};
 use std::collections::HashSet;
 use std::fs;
 use std::io::Write;
@@ -878,17 +884,35 @@ pub fn discover_teacher_lan(
         .map_err(|e| e.to_string())
 }
 
-/// Safely resolve a relative subdirectory inside `base`, blocking path traversal (`..` / root).
+/// Safely resolve a relative subdirectory inside `base`, blocking path
+/// traversal (`..` / root / drive prefix). Nested subdirectories are
+/// allowed (`BaiTap/<gốc>/<con>` for folder sends); every component must
+/// be a safe Windows name and `\` is rejected outright so the same
+/// string cannot mean different paths on different OSes. Symlink/junction
+/// escapes are caught separately by `actions::ensure_dir_under`.
 fn safe_resolve_subdir(base: &Path, subdir: &str) -> Result<PathBuf, String> {
     let trimmed = subdir.trim();
     if trimmed.is_empty() || trimmed == "." {
         return Ok(base.to_path_buf());
     }
+    if trimmed.contains('\\') {
+        return Err(format!(
+            "Đường dẫn thư mục con không an toàn (chặn path traversal): '{subdir}'"
+        ));
+    }
     let rel = Path::new(trimmed);
     let mut resolved = base.to_path_buf();
     for comp in rel.components() {
         match comp {
-            Component::Normal(seg) => resolved.push(seg),
+            Component::Normal(seg) => {
+                if !is_safe_path_component(&seg.to_string_lossy()) {
+                    return Err(format!(
+                        "Tên thư mục con không an toàn: '{}' trong '{subdir}'",
+                        seg.to_string_lossy()
+                    ));
+                }
+                resolved.push(seg)
+            }
             Component::CurDir => {}
             Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
                 return Err(format!(
@@ -913,6 +937,26 @@ fn resolve_student_folder(paths: &StudentPaths, subdir: &str) -> Result<PathBuf,
         safe_resolve_subdir(base, trimmed)
     } else {
         safe_resolve_subdir(&paths.desktop, trimmed)
+    }
+}
+
+/// The allowed root a resolved student folder must stay under (after
+/// symlink resolution): `BaiTap/...` -> the BaiTap folder, `NopBai/...`
+/// -> NopBai, anything else -> Desktop (or the override base).
+fn student_folder_root(paths: &StudentPaths, subdir: &str) -> PathBuf {
+    let first = subdir.trim().split('/').next().unwrap_or_default();
+    if first.eq_ignore_ascii_case("BaiTap") {
+        paths.baitap.clone()
+    } else if first.eq_ignore_ascii_case("NopBai") {
+        paths.nopbai.clone()
+    } else if paths.is_override {
+        paths
+            .desktop
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| paths.desktop.clone())
+    } else {
+        paths.desktop.clone()
     }
 }
 
@@ -2202,48 +2246,116 @@ pub fn run_agent_session_with_options(
                 dest_subdir,
                 filename,
                 data,
+                open_mode,
+                open_subdir,
             } => {
-                // Bảo đảm Desktop\BaiTap + Desktop\NopBai tồn tại, lưu tệp,
-                // làm mới Explorer, mở thư mục chọn sẵn tệp và hiện thông báo
-                // rõ cho học sinh. Ack ghi đường dẫn đầy đủ.
+                // Bảo đảm Desktop\BaiTap + Desktop\NopBai tồn tại, kiểm
+                // tra thư mục đích không thoát gốc cho phép qua
+                // symlink/junction, rồi lưu tệp (thư mục con lồng nhau
+                // khi gửi cả thư mục). Sau khi lưu, theo open_mode của
+                // giáo viên: none = chỉ lưu lặng lẽ; folder = mở thư mục
+                // chứa chọn sẵn tệp (gói cuối của gửi thư mục mở thư mục
+                // gốc trong open_subdir); file = mở chính tệp bằng ứng
+                // dụng mặc định. Lỗi mở ghi vào ack, không coi gửi thất
+                // bại khi tệp đã lưu. Ack ghi đường dẫn đầy đủ.
                 let res = win_os::ensure_student_folders(&paths).and_then(|()| {
-                    resolve_student_folder(&paths, &dest_subdir).and_then(|dest_dir| {
-                        actions::receive_teacher_file(&dest_dir, &filename, &data)
-                    })
+                    let dest_dir = resolve_student_folder(&paths, &dest_subdir)?;
+                    let root = student_folder_root(&paths, &dest_subdir);
+                    actions::ensure_dir_under(&root, &dest_dir)?;
+                    actions::receive_teacher_file(&dest_dir, &filename, &data)
                 });
                 match res {
                     Ok(saved_path) => {
                         let mut notes: Vec<String> = Vec::new();
+                        // Gói cuối của một lần gửi cả thư mục: open_subdir
+                        // trỏ thư mục gốc đã gửi, khác thư mục chứa tệp cuối.
+                        let folder_root = if open_subdir.trim().is_empty() {
+                            None
+                        } else {
+                            Some(open_subdir.trim().to_string())
+                        };
                         if options.execute_os_actions {
                             win_os::notify_explorer_changed(&paths.desktop);
                             win_os::notify_explorer_changed(&paths.baitap);
                             win_os::notify_explorer_changed(&paths.nopbai);
                             win_os::notify_explorer_changed(&saved_path);
-                            if screen_lock.is_locked() {
+                            if open_mode == PUSH_OPEN_NONE {
+                                notes.push("chỉ lưu, không mở".to_string());
+                            } else if screen_lock.is_locked() {
                                 notes.push(
-                                    "màn hình đang khóa nên chưa mở thư mục/thông báo"
+                                    "màn hình đang khóa nên chưa mở thư mục/tệp và chưa hiện thông báo"
                                         .to_string(),
                                 );
                             } else {
-                                match win_os::open_folder_select_file(&saved_path) {
-                                    Ok(msg) => notes.push(msg),
-                                    Err(err) => notes.push(err),
+                                let mut opened_file = false;
+                                match open_mode {
+                                    PUSH_OPEN_FILE => {
+                                        match win_os::open_file_default(&saved_path) {
+                                            Ok(msg) => {
+                                                opened_file = true;
+                                                notes.push(msg);
+                                            }
+                                            Err(err) => notes.push(err),
+                                        }
+                                    }
+                                    PUSH_OPEN_FOLDER => {
+                                        let open_res = match &folder_root {
+                                            Some(sub) => resolve_student_folder(&paths, sub)
+                                                .and_then(|dir| {
+                                                    let root =
+                                                        student_folder_root(&paths, sub);
+                                                    actions::ensure_dir_under(&root, &dir)?;
+                                                    win_os::open_folder(&dir)
+                                                }),
+                                            None => {
+                                                win_os::open_folder_select_file(&saved_path)
+                                            }
+                                        };
+                                        match open_res {
+                                            Ok(msg) => notes.push(msg),
+                                            Err(err) => notes.push(err),
+                                        }
+                                    }
+                                    _ => {}
                                 }
-                                let notice = format!(
-                                    "Giáo viên vừa gửi tệp '{}' vào {}. Em mở tệp để làm bài,                                      làm xong đặt file vào Desktop\\NopBai ({}) để giáo viên thu bài.",
-                                    filename,
-                                    saved_path.display(),
-                                    paths.nopbai.display()
-                                );
-                                if let Err(err) = classroom_ui::show_message(
-                                    "Bài tập mới từ giáo viên",
-                                    &notice,
-                                    event_sender(&writer),
-                                    true,
-                                ) {
-                                    notes.push(format!("chưa hiện được thông báo: {err}"));
+                                // Thông báo cho học sinh, trừ khi tệp đã mở
+                                // thẳng bằng ứng dụng mặc định (hộp thông
+                                // báo sẽ che ứng dụng vừa mở). Mở tệp lỗi
+                                // thì vẫn thông báo để học sinh biết tệp
+                                // đã tới.
+                                if !opened_file {
+                                    let notice = match &folder_root {
+                                        Some(sub) => {
+                                            let root_name = sub
+                                                .rsplit('/')
+                                                .next()
+                                                .unwrap_or(sub.as_str());
+                                            format!(
+                                                "Giáo viên vừa gửi thư mục '{}' vào Desktop\\BaiTap\\{}. Em mở thư mục để làm bài, làm xong đặt file vào Desktop\\NopBai ({}) để giáo viên thu bài.",
+                                                root_name,
+                                                root_name,
+                                                paths.nopbai.display()
+                                            )
+                                        }
+                                        None => format!(
+                                            "Giáo viên vừa gửi tệp '{}' vào {}. Em mở tệp để làm bài, làm xong đặt file vào Desktop\\NopBai ({}) để giáo viên thu bài.",
+                                            filename,
+                                            saved_path.display(),
+                                            paths.nopbai.display()
+                                        ),
+                                    };
+                                    if let Err(err) = classroom_ui::show_message(
+                                        "Bài tập mới từ giáo viên",
+                                        &notice,
+                                        event_sender(&writer),
+                                        true,
+                                    ) {
+                                        notes.push(format!("chưa hiện được thông báo: {err}"));
+                                    }
                                 }
                             }
+                        } else if open_mode == PUSH_OPEN_NONE {
+                            notes.push("chỉ lưu, không mở".to_string());
                         }
                         let summary = format!(
                             "Đã nhận tệp '{}' ({} bytes) vào '{}'{}",
@@ -3195,6 +3307,8 @@ mod tests {
                 dest_subdir: "BaiTap".to_string(),
                 filename: "De_Thi.txt".to_string(),
                 data: b"Cau 1: Lap trinh Rust".to_vec(),
+                open_mode: PUSH_OPEN_NONE,
+                open_subdir: String::new(),
             });
             assert!(matches!(
                 teacher.read(),
@@ -3584,15 +3698,69 @@ mod tests {
             assert!(teacher_workdir.join("NopBai").is_dir());
             assert!(teacher_workdir.join("BaiTap").is_dir());
 
-            // Gửi bài vào BaiTap: ack đường dẫn đầy đủ.
+            // Gửi bài vào BaiTap, chỉ lưu không mở: ack đường dẫn đầy đủ
+            // và ghi rõ không mở.
             teacher.send(TeacherPacket::PushFile {
                 request_id: 34,
                 dest_subdir: "BaiTap".into(),
                 filename: "De_Bai.txt".into(),
                 data: b"Lam bai 3".to_vec(),
+                open_mode: PUSH_OPEN_NONE,
+                open_subdir: String::new(),
             });
             let (ok, summary) = ack(&mut teacher, 34);
             assert!(ok && summary.contains("BaiTap") && summary.contains("De_Bai.txt"), "{summary}");
+            assert!(summary.contains("chỉ lưu, không mở"), "{summary}");
+            assert_eq!(
+                fs::read(teacher_workdir.join("BaiTap").join("De_Bai.txt")).unwrap(),
+                b"Lam bai 3"
+            );
+
+            // Gửi cả thư mục: tệp lồng thư mục con giữ cấu trúc dưới
+            // BaiTap/<gốc>/...; gói cuối mở thư mục gốc (execute_os_actions
+            // tắt trong test nên không mở thật, nhưng đường dẫn/ack đúng).
+            teacher.send(TeacherPacket::PushFile {
+                request_id: 340,
+                dest_subdir: "BaiTap/BaiTapTin7/HinhAnh".into(),
+                filename: "Hinh1.txt".into(),
+                data: b"hinh".to_vec(),
+                open_mode: PUSH_OPEN_NONE,
+                open_subdir: String::new(),
+            });
+            assert!(ack(&mut teacher, 340).0);
+            teacher.send(TeacherPacket::PushFile {
+                request_id: 341,
+                dest_subdir: "BaiTap/BaiTapTin7".into(),
+                filename: "De.txt".into(),
+                data: b"de".to_vec(),
+                open_mode: PUSH_OPEN_FOLDER,
+                open_subdir: "BaiTap/BaiTapTin7".into(),
+            });
+            let (ok, summary) = ack(&mut teacher, 341);
+            assert!(ok && summary.contains("BaiTapTin7"), "{summary}");
+            assert_eq!(
+                fs::read(
+                    teacher_workdir
+                        .join("BaiTap")
+                        .join("BaiTapTin7")
+                        .join("HinhAnh")
+                        .join("Hinh1.txt")
+                )
+                .unwrap(),
+                b"hinh"
+            );
+
+            // Traversal trong dest_subdir bị chặn, không ghi ra ngoài.
+            teacher.send(TeacherPacket::PushFile {
+                request_id: 342,
+                dest_subdir: "BaiTap/../NopBai".into(),
+                filename: "evil.txt".into(),
+                data: b"evil".to_vec(),
+                open_mode: PUSH_OPEN_NONE,
+                open_subdir: String::new(),
+            });
+            assert!(!ack(&mut teacher, 342).0);
+            assert!(!teacher_workdir.join("NopBai").join("evil.txt").exists());
 
             // Học sinh đặt file vào NopBai rồi thu lại: ok, số tệp/dung lượng/nguồn.
             fs::write(teacher_workdir.join("NopBai").join("bai_lam.txt"), b"bai lam").unwrap();
@@ -3651,7 +3819,7 @@ mod tests {
         )
         .unwrap();
         server.join().unwrap();
-        assert_eq!(result.commands_handled, 21); // 19 ack + 2 move không ack
+        assert_eq!(result.commands_handled, 24); // 22 ack (gồm 3 PushFile gửi thư mục/traversal) + 2 move không ack
         let _ = fs::remove_dir_all(&workdir);
     }
 

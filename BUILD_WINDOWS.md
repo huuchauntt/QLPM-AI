@@ -44,7 +44,7 @@ Gói phát hành gồm: `QLPM_AI_Server.exe`, `MayTram.exe`, `CaiDat_QLPM_AI.exe
 - Cách truyền qua `ROOM=... PASSWORD=...` trên dòng lệnh vẫn chạy để tương thích, nhưng khi đó bí mật hiện trong danh sách tiến trình lúc cài và có thể bị ghi lại bởi script/lịch sử lệnh. Chỉ dùng khi không dùng được file tham số.
 
 ## Chạy nhanh trên máy giáo viên & máy học sinh
-1. **Máy giáo viên** (giữ `QLPM_AI_Server.exe` và thư mục `teacher-ui` nằm cạnh nhau): khởi chạy server theo hướng dẫn của server, lấy **secret phòng** server sinh ra để cài máy học sinh, rồi mở trình duyệt vào `http://127.0.0.1:8787`.
+1. **Máy giáo viên** (giữ `QLPM_AI_Server.exe` và thư mục `teacher-ui` nằm cạnh nhau): nhấp đúp `QLPM_AI_Server.exe` để mở **cửa sổ chương trình QLPM-AI** (không mở trình duyệt; đóng cửa sổ vẫn chạy nền ở khay hệ thống, nhấp biểu tượng khay để mở lại, **Thoát** trong menu khay mới dừng hẳn). Cửa sổ chương trình cần Microsoft Edge WebView2 Runtime (có sẵn trên Windows 11 và hầu hết Windows 10 đã cập nhật); máy chưa có, chương trình báo rõ và tạm mở giao diện bằng trình duyệt. `--serve --open` là cách dòng lệnh cho kỹ thuật viên.
 
 2. **Máy học sinh — Cài im lặng bằng `.msi` (khuyến nghị cho 30–50 máy):**
    Mở PowerShell / CMD bằng **Run as administrator**:

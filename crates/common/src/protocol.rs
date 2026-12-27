@@ -142,6 +142,36 @@ pub fn validate_machine_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+/// One safe relative path component (folder or file name) for teacher
+/// file/folder sends: no separators, no `.`/`..`, no Windows-invalid or
+/// control characters, no trailing dot/space (Windows silently strips
+/// them, which could alias another folder), and not a reserved Windows
+/// device name (`CON`, `PRN`, `AUX`, `NUL`, `COM1`..`COM9`,
+/// `LPT1`..`LPT9`, with or without extension). Used on both sides: the
+/// teacher scans a folder to send, the agent re-validates every
+/// component before writing under `Desktop\BaiTap`.
+pub fn is_safe_path_component(name: &str) -> bool {
+    if name.is_empty() || name == "." || name == ".." || name.chars().count() > 255 {
+        return false;
+    }
+    if name.ends_with('.') || name.ends_with(' ') {
+        return false;
+    }
+    if name
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '/' | '\\' | '<' | '>' | ':' | '"' | '|' | '?' | '*'))
+    {
+        return false;
+    }
+    let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+    !matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL"
+            | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9"
+            | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+    )
+}
+
 /// Validate and clean a human-readable text field (hostname, student name):
 /// at most `max_chars` characters, control characters stripped, trimmed.
 /// Returns `None` when the input exceeds the length limit.
@@ -195,6 +225,19 @@ mod tests {
         assert!(!validate_machine_id("MAY,01"));
         assert!(!validate_machine_id("../MAY01"));
         assert!(!validate_machine_id("MÁY01"));
+    }
+
+    #[test]
+    fn safe_path_component_rules() {
+        for ok in ["BaiTap", "Bài tập Tin 7", "De_Le.docx", "HinhAnh (1)", "a.b.c"] {
+            assert!(is_safe_path_component(ok), "{ok}");
+        }
+        for bad in [
+            "", ".", "..", "a/b", "a\\b", "CON", "con.txt", "LPT1", "ten.", "ten ", "a:b",
+            "a?b", "a*b", "a|b", "a<b", "a\"b",
+        ] {
+            assert!(!is_safe_path_component(bad), "{bad:?}");
+        }
     }
 
     #[test]

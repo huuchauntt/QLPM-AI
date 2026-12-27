@@ -56,7 +56,7 @@ QLPM-AI v1.1 viết bằng **Rust thuần (0 crate ngoài)**, chạy **100% offl
 
 ```mermaid
 flowchart LR
-    UI["Giao diện Giáo viên<br/>(index.html 100% offline, 0 CDN)"] <-->|"HTTP/1.1 nội bộ<br/>127.0.0.1:8787"| SRV["QLPM_AI_Server.exe<br/>(Teacher Core v1.1)"]
+    UI["Cửa sổ chương trình QLPM-AI<br/>(WebView2, index.html 100% offline, 0 CDN)"] <-->|"HTTP/1.1 nội bộ<br/>127.0.0.1:8787"| SRV["QLPM_AI_Server.exe<br/>(Teacher Core v1.1)"]
     SRV -.->|"UDP 45451 Beacon"| A1["MayTram.exe --watchdog<br/>→ --worker (Máy HS)"]
     SRV -.->|"UDP 9/7 WOL 102B"| A2["Máy HS đang tắt"]
     A1 <-->|"TCP 45450 nhị phân<br/>JPEG 320x180 / HD 1280x720"| SRV
@@ -110,7 +110,7 @@ sequenceDiagram
 
 ```mermaid
 flowchart TD
-    B1["1. Trước tiết học<br/>Mở QLPM_AI_Server.exe & 127.0.0.1:8787<br/>Bấm ⚡ Bật máy (WOL) nếu máy còn tắt"]
+    B1["1. Trước tiết học<br/>Nhấp đúp QLPM_AI_Server.exe mở cửa sổ chương trình<br/>Bấm ⚡ Bật máy (WOL) nếu máy còn tắt"]
     B2["2. Đầu giờ<br/>Kiểm tra Live Server & số máy Online<br/>Bấm 🪪 Điểm danh HS (nếu cần tên/lớp)"]
     B3["3. Vào bài mới<br/>⛔ Tắt hết App → 🚀 Mở 1 App (Word/Python/Scratch)<br/>Hoặc 📤 Gửi bài vào Desktop\\BaiTap"]
     B4["4. Trong giờ thực hành<br/>👁️ Tập trung giám sát (JPEG 320x180)<br/>Nhấp đúp xem HD 1280x720 / Theo dõi TamperAttempt"]

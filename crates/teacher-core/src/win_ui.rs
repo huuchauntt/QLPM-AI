@@ -1,7 +1,13 @@
 //! Click-only Windows UI for the teacher server: first-run room setup
-//! window (room name + teacher-chosen room code) and system-tray icon so
-//! the server runs in the background with no console window to keep open
-//! (teacher feedback 26/12/2026).
+//! window (room name + teacher-chosen room code), a real application
+//! window (WebView2 embedded in our own Win32 window, app icon and
+//! title — double-clicking the .exe does NOT open a browser), and a
+//! system-tray icon so the server keeps running in the background when
+//! the window is closed (teacher feedback 26-27/12/2026).
+//!
+//! Only when Microsoft Edge WebView2 Runtime is missing does the app
+//! fall back to the tray + default browser, with a clear Vietnamese
+//! notice. `--serve` console mode for technicians is unchanged.
 //!
 //! Tray rule contrast: on the *teacher* machine a plain click (left or
 //! right) opens the tray menu — no modifier keys. The Ctrl+Shift+click
@@ -22,6 +28,39 @@ pub fn run_tray(
 ) {
 }
 
+/// Title of the application window: app name + active room when known.
+pub fn app_window_title(room_name: &str) -> String {
+    let room = room_name.trim();
+    if room.is_empty() {
+        "QLPM-AI — Máy giáo viên".to_string()
+    } else {
+        format!("QLPM-AI — {room}")
+    }
+}
+
+#[cfg(not(windows))]
+pub fn run_app_window(
+    _room_name: std::sync::Arc<std::sync::Mutex<String>>,
+    _http_port: u16,
+    _tcp_port: u16,
+    _udp_port: u16,
+    _data_dir: std::path::PathBuf,
+    _show_initially: bool,
+) {
+}
+
+/// Ask the already-running instance to show its application window
+/// (second double-click). `false` when no app window exists (older
+/// build or WebView2 fallback tray mode) — caller then opens the
+/// browser UI of the running instance instead.
+#[cfg(not(windows))]
+pub fn signal_show_app_window() -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+pub fn hide_console() {}
+
 #[cfg(not(windows))]
 pub fn confirm_replace_instance(_old_exe: &str, _new_exe: &str, _room: &str) -> bool { true }
 
@@ -29,7 +68,10 @@ pub fn confirm_replace_instance(_old_exe: &str, _new_exe: &str, _room: &str) -> 
 pub fn info_message(_text: &str, _error: bool) {}
 
 #[cfg(windows)]
-pub use win::{confirm_replace_instance, info_message, room_setup_window, run_tray};
+pub use win::{
+    confirm_replace_instance, hide_console, info_message, room_setup_window, run_app_window,
+    run_tray, signal_show_app_window,
+};
 
 #[cfg(windows)]
 mod win {
@@ -55,6 +97,19 @@ mod win {
     const WM_SETFONT: u32 = 0x0030;
     const WM_USER: u32 = 0x0400;
     const WM_TRAY: u32 = WM_USER + 20;
+    /// Second double-click asks the running instance to show its window.
+    const WM_APP_SHOW: u32 = WM_USER + 21;
+    const WM_TIMER: u32 = 0x0113;
+    const WM_GETMINMAXINFO: u32 = 0x0024;
+    const WM_SETFOCUS: u32 = 0x0007;
+    const WM_LBUTTONDBLCLK: u32 = 0x0203;
+    const WS_OVERLAPPEDWINDOW: u32 = 0x00CF_0000;
+    const WS_CLIPCHILDREN: u32 = 0x0200_0000;
+    const CS_HREDRAW: u32 = 0x0002;
+    const CS_VREDRAW: u32 = 0x0001;
+    const SW_RESTORE: i32 = 9;
+    const APP_TIMER_ID: usize = 1;
+    const APP_WINDOW_CLASS: &str = "QLPM_AppWindowClass";
     const WM_RBUTTONUP: u32 = 0x0205;
     const WM_LBUTTONUP: u32 = 0x0202;
     const MF_SEPARATOR: u32 = 0x0000_0800;
@@ -90,6 +145,14 @@ mod win {
     #[repr(C)]
     #[derive(Default)]
     struct Point { x: i32, y: i32 }
+    #[repr(C)]
+    #[derive(Default, Clone, Copy)]
+    struct Rect { left: i32, top: i32, right: i32, bottom: i32 }
+    #[repr(C)]
+    struct MinMaxInfo {
+        reserved: Point, max_size: Point, max_position: Point,
+        min_track_size: Point, max_track_size: Point,
+    }
     #[repr(C)]
     struct NotifyIconDataW {
         cb_size: u32, hwnd: Hwnd, u_id: u32, u_flags: u32, u_callback_message: u32,
@@ -131,6 +194,21 @@ mod win {
         fn DestroyMenu(menu: *mut c_void) -> i32;
         fn GetCursorPos(pt: *mut Point) -> i32;
         fn SetForegroundWindow(hwnd: Hwnd) -> i32;
+        fn FindWindowW(class: *const u16, name: *const u16) -> Hwnd;
+        fn PostMessageW(hwnd: Hwnd, msg: u32, wp: usize, lp: isize) -> i32;
+        fn SetWindowTextW(hwnd: Hwnd, text: *const u16) -> i32;
+        fn IsIconic(hwnd: Hwnd) -> i32;
+        fn SetTimer(hwnd: Hwnd, id: usize, elapse_ms: u32, proc: *mut c_void) -> usize;
+        fn KillTimer(hwnd: Hwnd, id: usize) -> i32;
+        fn SystemParametersInfoW(action: u32, param: u32, pv: *mut c_void, win_ini: u32) -> i32;
+        fn SetProcessDpiAwarenessContext(value: isize) -> i32;
+    }
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegGetValueW(
+            key: *mut c_void, sub_key: *const u16, value: *const u16, flags: u32,
+            ty: *mut u32, data: *mut c_void, size: *mut u32,
+        ) -> i32;
     }
     #[link(name = "gdi32")]
     extern "system" {
@@ -340,11 +418,35 @@ mod win {
         }
     }
 
-    unsafe fn open_ui() {
+    unsafe fn open_browser_ui() {
         let port = *TRAY_PORT.get().unwrap_or(&8787);
         ShellExecuteW(null_mut(), wide("open").as_ptr(),
             wide(&format!("http://127.0.0.1:{port}")).as_ptr(), null(), null(), SW_SHOWNORMAL);
     }
+
+    /// Open the monitoring UI: the application window when it exists,
+    /// otherwise (WebView2 fallback tray mode) the default browser —
+    /// with the missing-runtime notice shown once, the first time the
+    /// teacher actually opens the UI.
+    unsafe fn open_ui() {
+        let app = APP_HWND.load(std::sync::atomic::Ordering::SeqCst);
+        if app != 0 {
+            show_app_window(app as Hwnd);
+            return;
+        }
+        if FALLBACK_NOTICE_PENDING.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            info_message(WEBVIEW2_MISSING_MESSAGE, true);
+        }
+        open_browser_ui();
+    }
+
+    const WEBVIEW2_MISSING_MESSAGE: &str = "Máy giáo viên chưa có Microsoft Edge WebView2 Runtime nên QLPM-AI chưa mở được cửa sổ chương trình riêng. Em tạm mở giao diện giám sát bằng trình duyệt, máy chủ vẫn chạy ở khay hệ thống như cũ.\n\nĐể dùng cửa sổ chương trình riêng, thầy cài \"Microsoft Edge WebView2 Runtime\" (bản Evergreen, miễn phí từ Microsoft; Windows 11 và hầu hết Windows 10 đã cập nhật đều có sẵn) rồi mở lại QLPM-AI giúp em.";
+
+    static APP_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+    static APP_QUIT: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+    static FALLBACK_NOTICE_PENDING: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
 
     unsafe fn show_tray_menu(hwnd: Hwnd, right_button: bool) {
         let mut pt = Point::default();
@@ -386,7 +488,19 @@ mod win {
                 0
             }
             WM_COMMAND => {
-                match wp & 0xFFFF {
+                handle_menu_command(hwnd, wp & 0xFFFF);
+                0
+            }
+            WM_DESTROY => { PostQuitMessage(0); 0 }
+            _ => DefWindowProcW(hwnd, msg, wp, lp),
+        }
+    }
+
+    /// Tray menu commands, shared by the fallback tray window and the
+    /// application window. Thoát is the only way to stop the server:
+    /// closing the application window just hides it to the tray.
+    unsafe fn handle_menu_command(hwnd: Hwnd, id: usize) {
+                match id {
                     ID_MENU_OPEN => open_ui(),
                     ID_MENU_ROOM => {
                         let room = current_room_name();
@@ -400,7 +514,7 @@ mod win {
                                     Ok(()) => message(
                                         hwnd,
                                         if target {
-                                            "Đã bật tự khởi động: QLPM-AI sẽ tự chạy ở khay hệ thống mỗi lần thầy đăng nhập Windows (không mở trình duyệt, không cần quyền quản trị)."
+                                            "Đã bật tự khởi động: QLPM-AI sẽ tự chạy ở khay hệ thống mỗi lần thầy đăng nhập Windows (không bật cửa sổ, không cần quyền quản trị). Thầy nhấp biểu tượng QLPM-AI ở khay hệ thống để mở cửa sổ giám sát."
                                         } else {
                                             "Đã tắt tự khởi động. QLPM-AI chỉ chạy khi thầy nhấp đúp lối tắt 'QLPM-AI Máy giáo viên' trên Desktop / Start Menu. Bật lại ngay trong menu này."
                                         },
@@ -428,18 +542,17 @@ mod win {
                             }
                         });
                     }
-                    ID_MENU_EXIT => { DestroyWindow(hwnd); }
+                    ID_MENU_EXIT => {
+                        APP_QUIT.store(true, std::sync::atomic::Ordering::SeqCst);
+                        DestroyWindow(hwnd);
+                    }
                     _ => {}
                 }
-                0
-            }
-            WM_DESTROY => { PostQuitMessage(0); 0 }
-            _ => DefWindowProcW(hwnd, msg, wp, lp),
-        }
     }
 
-    /// Hide the console and run the tray icon message loop until the
-    /// teacher chooses Thoát. Closing the browser does not stop the server.
+    /// Fallback tray-only loop (WebView2 Runtime missing): hide the
+    /// console, run the tray icon until the teacher chooses Thoát.
+    /// Closing the browser does not stop the server.
     pub fn run_tray(
         room_name: std::sync::Arc<std::sync::Mutex<String>>,
         http_port: u16,
@@ -454,9 +567,8 @@ mod win {
         let _ = TRAY_PORT.set(http_port);
         let _ = TRAY_TCP.set(tcp_port);
         let _ = TRAY_UDP.set(udp_port);
+        hide_console();
         unsafe {
-            let console = GetConsoleWindow();
-            if !console.is_null() { ShowWindow(console, SW_HIDE); }
             let hinst = GetModuleHandleW(null());
             let class_name = wide("QLPM_TrayClass");
             let wc = WndClassExW {
@@ -471,16 +583,7 @@ mod win {
             let hwnd = CreateWindowExW(0, class_name.as_ptr(), wide("QLPM-AI").as_ptr(),
                 0, 0, 0, 0, 0, null_mut(), null_mut(), hinst, null_mut());
             if hwnd.is_null() { return; }
-            let mut nid: NotifyIconDataW = std::mem::zeroed();
-            nid.cb_size = std::mem::size_of::<NotifyIconDataW>() as u32;
-            nid.hwnd = hwnd;
-            nid.u_id = 1;
-            nid.u_flags = 0x01 | 0x02 | 0x04; // message | icon | tip
-            nid.u_callback_message = WM_TRAY;
-            nid.h_icon = app_icon(hinst, true);
-            let tip = format!("QLPM-AI — {tip_room} (nhấp chuột để mở menu)");
-            for (i, ch) in tip.encode_utf16().take(127).enumerate() { nid.sz_tip[i] = ch; }
-            Shell_NotifyIconW(0, &mut nid); // NIM_ADD
+            let mut nid = add_tray_icon(hwnd, &tip_room);
             let mut msg = Msg::default();
             loop {
                 let rc = GetMessageW(&mut msg, null_mut(), 0, 0);
@@ -490,5 +593,460 @@ mod win {
             }
             Shell_NotifyIconW(2, &mut nid); // NIM_DELETE
         }
+    }
+    // -----------------------------------------------------------------
+    // Application window: WebView2 (wry) embedded in our own Win32
+    // window. Double-click shows this window, never a browser; closing
+    // it hides to the tray and the server keeps running; only Thoát in
+    // the tray menu stops the server. Logon autostart starts tray-only.
+    // -----------------------------------------------------------------
+
+    thread_local! {
+        static APP_WEBVIEW: std::cell::RefCell<Option<wry::WebView>> =
+            const { std::cell::RefCell::new(None) };
+        static APP_LAST_TITLE: std::cell::RefCell<String> =
+            const { std::cell::RefCell::new(String::new()) };
+        static APP_HIDE_BALLOON_SHOWN: std::cell::Cell<bool> =
+            const { std::cell::Cell::new(false) };
+    }
+
+    struct AppWindowHandle(isize);
+
+    impl wry::raw_window_handle::HasWindowHandle for AppWindowHandle {
+        fn window_handle(
+            &self,
+        ) -> Result<
+            wry::raw_window_handle::WindowHandle<'_>,
+            wry::raw_window_handle::HandleError,
+        > {
+            let hwnd = std::num::NonZeroIsize::new(self.0)
+                .ok_or(wry::raw_window_handle::HandleError::Unavailable)?;
+            let handle = wry::raw_window_handle::Win32WindowHandle::new(hwnd);
+            // SAFETY: the HWND belongs to this thread and outlives the
+            // WebView built from it (dropped before the window is
+            // destroyed at the end of run_app_window).
+            Ok(unsafe {
+                wry::raw_window_handle::WindowHandle::borrow_raw(handle.into())
+            })
+        }
+    }
+
+    pub fn hide_console() {
+        unsafe {
+            let console = GetConsoleWindow();
+            if !console.is_null() {
+                ShowWindow(console, SW_HIDE);
+            }
+        }
+    }
+
+    pub fn signal_show_app_window() -> bool {
+        unsafe {
+            let hwnd = FindWindowW(wide(APP_WINDOW_CLASS).as_ptr(), null());
+            if hwnd.is_null() {
+                return false;
+            }
+            PostMessageW(hwnd, WM_APP_SHOW, 0, 0) != 0
+        }
+    }
+
+    /// Microsoft Edge WebView2 Runtime present? Checked in the EdgeUpdate
+    /// client registry keys (per-machine WOW6432Node, per-machine and
+    /// per-user). The builder error is the final arbiter; this only
+    /// chooses the clear "missing runtime" notice over a generic error.
+    fn webview2_runtime_installed() -> bool {
+        const CLIENT: &str =
+            "Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
+        // HKEY_LOCAL_MACHINE / HKEY_CURRENT_USER predefined handles.
+        let roots: [(isize, String); 3] = [
+            (0x8000_0002u32 as i32 as isize, format!("SOFTWARE\\WOW6432Node\\{CLIENT}")),
+            (0x8000_0002u32 as i32 as isize, format!("SOFTWARE\\{CLIENT}")),
+            (0x8000_0001u32 as i32 as isize, format!("Software\\{CLIENT}")),
+        ];
+        for (root, sub_key) in roots {
+            let mut buf = [0u16; 64];
+            let mut size = (buf.len() * 2) as u32;
+            // RRF_RT_REG_SZ = 0x00000002
+            let rc = unsafe {
+                RegGetValueW(
+                    root as *mut c_void,
+                    wide(&sub_key).as_ptr(),
+                    wide("pv").as_ptr(),
+                    0x0000_0002,
+                    null_mut(),
+                    buf.as_mut_ptr() as *mut c_void,
+                    &mut size,
+                )
+            };
+            if rc == 0 {
+                let version = String::from_utf16_lossy(&buf)
+                    .trim_matches(char::from(0))
+                    .trim()
+                    .to_string();
+                if !version.is_empty() && version != "0.0.0.0" {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    unsafe fn show_app_window(hwnd: Hwnd) {
+        APP_WEBVIEW.with(|slot| {
+            if let Some(webview) = slot.borrow().as_ref() {
+                let _ = webview.set_visible(true);
+            }
+        });
+        if IsIconic(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+        } else {
+            ShowWindow(hwnd, SW_SHOWNORMAL);
+        }
+        UpdateWindow(hwnd);
+        SetForegroundWindow(hwnd);
+        APP_WEBVIEW.with(|slot| {
+            if let Some(webview) = slot.borrow().as_ref() {
+                let _ = webview.focus();
+            }
+        });
+    }
+
+    unsafe fn hide_app_window(hwnd: Hwnd) {
+        ShowWindow(hwnd, SW_HIDE);
+        APP_WEBVIEW.with(|slot| {
+            if let Some(webview) = slot.borrow().as_ref() {
+                let _ = webview.set_visible(false);
+            }
+        });
+        // First hide only: balloon so the teacher knows the server is
+        // still running in the tray and how to reopen / quit.
+        if !APP_HIDE_BALLOON_SHOWN.with(|shown| shown.replace(true)) {
+            let mut nid: NotifyIconDataW = std::mem::zeroed();
+            nid.cb_size = std::mem::size_of::<NotifyIconDataW>() as u32;
+            nid.hwnd = hwnd;
+            nid.u_id = 1;
+            nid.u_flags = 0x10; // NIF_INFO
+            let title = "QLPM-AI vẫn chạy nền";
+            for (i, ch) in title.encode_utf16().take(63).enumerate() {
+                nid.sz_info_title[i] = ch;
+            }
+            let info = "Máy chủ phòng máy vẫn chạy ở khay hệ thống. Nhấp biểu tượng QLPM-AI để mở lại cửa sổ giám sát; bấm chuột phải chọn Thoát khi muốn dừng hẳn.";
+            for (i, ch) in info.encode_utf16().take(255).enumerate() {
+                nid.sz_info[i] = ch;
+            }
+            nid.dw_info_flags = 0x01; // NIIF_INFO
+            Shell_NotifyIconW(1, &mut nid); // NIM_MODIFY
+        }
+    }
+
+    unsafe fn add_tray_icon(hwnd: Hwnd, tip_room: &str) -> NotifyIconDataW {
+        let hinst = GetModuleHandleW(null());
+        let mut nid: NotifyIconDataW = std::mem::zeroed();
+        nid.cb_size = std::mem::size_of::<NotifyIconDataW>() as u32;
+        nid.hwnd = hwnd;
+        nid.u_id = 1;
+        nid.u_flags = 0x01 | 0x02 | 0x04; // message | icon | tip
+        nid.u_callback_message = WM_TRAY;
+        nid.h_icon = app_icon(hinst, true);
+        let tip = format!("QLPM-AI — {tip_room} (nhấp để mở cửa sổ giám sát)");
+        for (i, ch) in tip.encode_utf16().take(127).enumerate() {
+            nid.sz_tip[i] = ch;
+        }
+        Shell_NotifyIconW(0, &mut nid); // NIM_ADD
+        nid
+    }
+
+    unsafe fn update_tray_tip(hwnd: Hwnd, tip_room: &str) {
+        let mut nid: NotifyIconDataW = std::mem::zeroed();
+        nid.cb_size = std::mem::size_of::<NotifyIconDataW>() as u32;
+        nid.hwnd = hwnd;
+        nid.u_id = 1;
+        nid.u_flags = 0x04; // NIF_TIP
+        let tip = format!("QLPM-AI — {tip_room} (nhấp để mở cửa sổ giám sát)");
+        for (i, ch) in tip.encode_utf16().take(127).enumerate() {
+            nid.sz_tip[i] = ch;
+        }
+        Shell_NotifyIconW(1, &mut nid); // NIM_MODIFY
+    }
+
+    unsafe extern "system" fn app_proc(hwnd: Hwnd, msg: u32, wp: usize, lp: isize) -> isize {
+        match msg {
+            WM_TRAY => {
+                let event = (lp as u32) & 0xFFFF;
+                // Teacher machine, plain click, no modifier keys: left
+                // click (or double-click) reopens the application
+                // window; right click opens the tray menu.
+                if event == WM_LBUTTONUP || event == WM_LBUTTONDBLCLK {
+                    show_app_window(hwnd);
+                } else if event == WM_RBUTTONUP {
+                    show_tray_menu(hwnd, true);
+                }
+                0
+            }
+            WM_APP_SHOW => {
+                show_app_window(hwnd);
+                0
+            }
+            WM_COMMAND => {
+                handle_menu_command(hwnd, wp & 0xFFFF);
+                0
+            }
+            WM_CLOSE => {
+                if APP_QUIT.load(std::sync::atomic::Ordering::SeqCst) {
+                    DestroyWindow(hwnd);
+                } else {
+                    // Đóng cửa sổ = ẩn xuống khay, server vẫn chạy.
+                    hide_app_window(hwnd);
+                }
+                0
+            }
+            WM_DESTROY => {
+                KillTimer(hwnd, APP_TIMER_ID);
+                PostQuitMessage(0);
+                0
+            }
+            WM_TIMER => {
+                if wp == APP_TIMER_ID {
+                    // Room switches in the UI rename the window + tray
+                    // tip within a second, no restart needed.
+                    let title = super::app_window_title(&current_room_name());
+                    let changed = APP_LAST_TITLE.with(|slot| {
+                        let mut last = slot.borrow_mut();
+                        if *last != title {
+                            *last = title.clone();
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                    if changed {
+                        SetWindowTextW(hwnd, wide(&title).as_ptr());
+                        update_tray_tip(hwnd, &current_room_name());
+                    }
+                }
+                0
+            }
+            WM_GETMINMAXINFO => {
+                if lp != 0 {
+                    let info = &mut *(lp as *mut MinMaxInfo);
+                    info.min_track_size = Point { x: 860, y: 560 };
+                }
+                0
+            }
+            WM_SETFOCUS => {
+                APP_WEBVIEW.with(|slot| {
+                    if let Some(webview) = slot.borrow().as_ref() {
+                        let _ = webview.focus();
+                    }
+                });
+                0
+            }
+            _ => DefWindowProcW(hwnd, msg, wp, lp),
+        }
+    }
+
+    unsafe fn open_external_url(url: &str) {
+        ShellExecuteW(
+            null_mut(),
+            wide("open").as_ptr(),
+            wide(url).as_ptr(),
+            null(),
+            null(),
+            SW_SHOWNORMAL,
+        );
+    }
+
+    /// Run the application window + tray until the teacher chooses
+    /// Thoát. `show_initially` is true for a double-click (window
+    /// opens) and false for logon autostart (tray only, no window).
+    /// Falls back to tray + browser with a clear notice when WebView2
+    /// Runtime is missing or the WebView cannot be created.
+    pub fn run_app_window(
+        room_name: std::sync::Arc<std::sync::Mutex<String>>,
+        http_port: u16,
+        tcp_port: u16,
+        udp_port: u16,
+        data_dir: std::path::PathBuf,
+        show_initially: bool,
+    ) {
+        let tip_room = room_name
+            .lock()
+            .map(|name| name.clone())
+            .unwrap_or_default();
+        let _ = TRAY_ROOM.set(room_name.clone());
+        let _ = TRAY_PORT.set(http_port);
+        let _ = TRAY_TCP.set(tcp_port);
+        let _ = TRAY_UDP.set(udp_port);
+        hide_console();
+
+        if !webview2_runtime_installed() {
+            FALLBACK_NOTICE_PENDING.store(true, std::sync::atomic::Ordering::SeqCst);
+            if show_initially {
+                // Teacher explicitly opened the app: explain now, then
+                // open the browser UI; tray menu stays available.
+                if FALLBACK_NOTICE_PENDING
+                    .swap(false, std::sync::atomic::Ordering::SeqCst)
+                {
+                    info_message(WEBVIEW2_MISSING_MESSAGE, true);
+                }
+                unsafe { open_browser_ui() };
+            }
+            run_tray(room_name, http_port, tcp_port, udp_port);
+            return;
+        }
+
+        unsafe {
+            // Per-monitor DPI awareness so the window + WebView2 stay
+            // sharp on scaled displays. Set before creating the app
+            // window (the room-setup window, if any, already closed).
+            // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4.
+            SetProcessDpiAwarenessContext(-4);
+            let hinst = GetModuleHandleW(null());
+            let class_name = wide(APP_WINDOW_CLASS);
+            let wc = WndClassExW {
+                cb_size: std::mem::size_of::<WndClassExW>() as u32,
+                style: CS_HREDRAW | CS_VREDRAW,
+                lpfn_wnd_proc: Some(app_proc),
+                cb_cls_extra: 0,
+                cb_wnd_extra: 0,
+                h_instance: hinst,
+                h_icon: app_icon(hinst, false),
+                h_cursor: LoadCursorW(null_mut(), 32512usize as *const u16),
+                h_br_background: GetStockObject(0),
+                lpsz_menu_name: null(),
+                lpsz_class_name: class_name.as_ptr(),
+                h_icon_sm: app_icon(hinst, true),
+            };
+            if RegisterClassExW(&wc) == 0 {
+                FALLBACK_NOTICE_PENDING.store(true, std::sync::atomic::Ordering::SeqCst);
+                run_tray(room_name, http_port, tcp_port, udp_port);
+                return;
+            }
+            // Size to the work area (taskbar excluded), capped.
+            let mut work = Rect::default();
+            // SPI_GETWORKAREA = 0x0030
+            let have_work = SystemParametersInfoW(
+                0x0030,
+                0,
+                &mut work as *mut Rect as *mut c_void,
+                0,
+            ) != 0
+                && work.right > work.left
+                && work.bottom > work.top;
+            let (work_w, work_h) = if have_work {
+                (work.right - work.left, work.bottom - work.top)
+            } else {
+                (GetSystemMetrics(0), GetSystemMetrics(1))
+            };
+            let width = (work_w * 92 / 100).clamp(860, 1440).min(work_w.max(860));
+            let height = (work_h * 92 / 100).clamp(560, 920).min(work_h.max(560));
+            let x = work.left + (work_w - width).max(0) / 2;
+            let y = work.top + (work_h - height).max(0) / 2;
+            let title = super::app_window_title(&tip_room);
+            let hwnd = CreateWindowExW(
+                0,
+                class_name.as_ptr(),
+                wide(&title).as_ptr(),
+                WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+                x,
+                y,
+                width,
+                height,
+                null_mut(),
+                null_mut(),
+                hinst,
+                null_mut(),
+            );
+            if hwnd.is_null() {
+                FALLBACK_NOTICE_PENDING.store(true, std::sync::atomic::Ordering::SeqCst);
+                run_tray(room_name, http_port, tcp_port, udp_port);
+                return;
+            }
+            APP_HWND.store(hwnd as isize, std::sync::atomic::Ordering::SeqCst);
+            APP_LAST_TITLE.with(|slot| *slot.borrow_mut() = title);
+
+            // WebView2 user-data under server_data (never next to the
+            // .exe, which may sit in a read-only folder).
+            let webview_data = data_dir.join("WebView2");
+            let _ = std::fs::create_dir_all(&webview_data);
+            let mut web_context = wry::WebContext::new(Some(webview_data));
+            let base_url = format!("http://127.0.0.1:{http_port}");
+            let nav_base = base_url.clone();
+            let webview = wry::WebViewBuilder::new_with_web_context(&mut web_context)
+                .with_url(format!("{base_url}/"))
+                .with_clipboard(true)
+                .with_hotkeys_zoom(true)
+                .with_visible(show_initially)
+                .with_navigation_handler(move |url| {
+                    // The app window only ever shows the local UI;
+                    // external links open in the teacher's browser.
+                    if url.starts_with(&nav_base) || url == "about:blank" {
+                        true
+                    } else {
+                        open_external_url(&url);
+                        false
+                    }
+                })
+                .with_new_window_req_handler(|url, _features| {
+                    open_external_url(&url);
+                    wry::NewWindowResponse::Deny
+                })
+                .build(&AppWindowHandle(hwnd as isize));
+            let webview = match webview {
+                Ok(webview) => webview,
+                Err(err) => {
+                    APP_HWND.store(0, std::sync::atomic::Ordering::SeqCst);
+                    DestroyWindow(hwnd);
+                    if show_initially {
+                        info_message(
+                            &format!(
+                                "Em chưa mở được cửa sổ chương trình riêng của QLPM-AI ({err}). Em tạm mở giao diện giám sát bằng trình duyệt, máy chủ vẫn chạy ở khay hệ thống. Thầy thử cài/cập nhật Microsoft Edge WebView2 Runtime rồi mở lại QLPM-AI giúp em."
+                            ),
+                            true,
+                        );
+                        open_browser_ui();
+                    } else {
+                        FALLBACK_NOTICE_PENDING
+                            .store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    run_tray(room_name, http_port, tcp_port, udp_port);
+                    return;
+                }
+            };
+            APP_WEBVIEW.with(|slot| *slot.borrow_mut() = Some(webview));
+            let mut nid = add_tray_icon(hwnd, &tip_room);
+            SetTimer(hwnd, APP_TIMER_ID, 1000, null_mut());
+            if show_initially {
+                show_app_window(hwnd);
+            }
+            // Message loop until Thoát (WM_DESTROY -> PostQuitMessage).
+            // Closing the window only hides it; this loop keeps running.
+            let mut msg = Msg::default();
+            loop {
+                let rc = GetMessageW(&mut msg, null_mut(), 0, 0);
+                if rc <= 0 {
+                    break;
+                }
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            Shell_NotifyIconW(2, &mut nid); // NIM_DELETE
+            APP_WEBVIEW.with(|slot| *slot.borrow_mut() = None);
+            APP_HWND.store(0, std::sync::atomic::Ordering::SeqCst);
+            drop(web_context);
+        }
+    }
+
+}
+
+#[cfg(test)]
+mod tests {
+    use super::app_window_title;
+
+    #[test]
+    fn app_window_title_shows_room_name() {
+        assert_eq!(app_window_title("Phòng Tin học 1"), "QLPM-AI — Phòng Tin học 1");
+        assert_eq!(app_window_title("  Phòng Tin học 2  "), "QLPM-AI — Phòng Tin học 2");
+        assert_eq!(app_window_title(""), "QLPM-AI — Máy giáo viên");
     }
 }

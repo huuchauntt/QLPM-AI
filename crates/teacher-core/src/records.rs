@@ -13,6 +13,12 @@
 //!   here: successful routine acks are filtered by
 //!   [`ack_activity`], mirroring the classroom-log filter in
 //!   `lan_server`, while failures still get recorded.
+//! - `NhatKyLop/<phòng>/<YYYY-MM-DD>.tsv` — classroom-log lines the
+//!   teacher UI posts (`POST /api/class-log`), so the log panel survives
+//!   a page reload / app-window reopen. `GET /api/class-log` merges
+//!   these with today's server activity rows above (mapped to
+//!   `{time, type, text}`), so server-generated events appear exactly
+//!   once and are never duplicated into this file.
 //!
 //! TSV fields escape `\\`, tab, CR and LF, so a student name or message
 //! can never break the row structure. The room code / room secret is
@@ -34,6 +40,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const ATTENDANCE_DIR: &str = "DiemDanh";
 pub const ACTIVITY_DIR: &str = "NhatKyHoatDong";
+pub const CLASS_LOG_DIR: &str = "NhatKyLop";
+/// Số dòng nhật ký lớp tối đa trả về cho giao diện (dòng cuối cùng).
+pub const MAX_CLASS_LOG_ENTRIES: usize = 500;
+const MAX_CLASS_LOG_TEXT_CHARS: usize = 1000;
+const MAX_CLASS_LOG_TYPE_CHARS: usize = 32;
 
 const MAX_FIELD_CHARS: usize = 512;
 const MAX_DETAIL_CHARS: usize = 1024;
@@ -69,6 +80,17 @@ pub struct ActivityEntry {
     /// `hand-lower`, `violation`, `lock`, `power-shutdown`, `chat-open`.
     pub kind: String,
     pub detail: String,
+}
+
+/// One classroom-log line. Field names match the `/api/class-log`
+/// contract: `time` is local `HH:MM:SS`, `type` is the UI log level
+/// (`info`/`success`/`warn`/`error` or a UI-defined label), `text` is
+/// the rendered line. The room code/secret is never part of a row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClassLogEntry {
+    pub time: String,
+    pub kind: String,
+    pub text: String,
 }
 
 /// Local date/time broken out for file naming, period inference and ISO
@@ -329,6 +351,13 @@ impl RecordsStore {
             .join(format!("{date}.tsv"))
     }
 
+    fn class_log_path(&self, room: &str, date: &str) -> PathBuf {
+        self.data_dir
+            .join(CLASS_LOG_DIR)
+            .join(room_dir_component(room))
+            .join(format!("{date}.tsv"))
+    }
+
     /// Record (or update) one student's check-in. Same machine+room+date
     /// updates the existing row: id, first `checked_at` and a non-empty
     /// `period` are kept; name/class/machine number/user name refresh and
@@ -528,6 +557,99 @@ impl RecordsStore {
         Ok(entries)
     }
 
+    /// Append one UI-posted classroom-log line to today's file for the
+    /// room. Routine screenshot/stream noise is filtered exactly like
+    /// the activity log (`Ok(None)`, nothing written); failures and
+    /// meaningful lines are stored. Returns the stored entry with its
+    /// server-side local timestamp.
+    pub fn append_class_log(
+        &self,
+        room: &str,
+        kind: &str,
+        text: &str,
+        now: &LocalDateTime,
+    ) -> Result<Option<ClassLogEntry>, String> {
+        let room = clean_field(room, MAX_FIELD_CHARS);
+        if room.is_empty() {
+            return Err("Thiếu phòng khi ghi nhật ký lớp.".to_string());
+        }
+        let text = clean_field(text, MAX_CLASS_LOG_TEXT_CHARS);
+        if text.is_empty() {
+            return Err("Nội dung nhật ký lớp không được để trống.".to_string());
+        }
+        if ack_is_routine_noise(true, &text) {
+            return Ok(None);
+        }
+        let kind: String = kind
+            .trim()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+            .take(MAX_CLASS_LOG_TYPE_CHARS)
+            .collect();
+        let entry = ClassLogEntry {
+            time: now.time.clone(),
+            kind: if kind.is_empty() { "info".to_string() } else { kind },
+            text,
+        };
+        let path = self.class_log_path(&room, &now.date);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| {
+                format!("Không tạo được thư mục nhật ký lớp '{}': {e}", parent.display())
+            })?;
+        }
+        let line = [&entry.time, &entry.kind, &entry.text]
+            .iter()
+            .map(|f| escape_tsv_field(f))
+            .collect::<Vec<_>>()
+            .join("\t");
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .map_err(|e| format!("Không mở được tệp nhật ký lớp '{}': {e}", path.display()))?;
+        writeln!(file, "{line}")
+            .map_err(|e| format!("Không ghi được nhật ký lớp: {e}"))?;
+        Ok(Some(entry))
+    }
+
+    /// UI-posted classroom-log lines for one room+date, in file order.
+    pub fn list_class_log(&self, room: &str, date: &str) -> Result<Vec<ClassLogEntry>, String> {
+        if !validate_date(date) {
+            return Err(format!("Ngày không hợp lệ: '{date}' (cần YYYY-MM-DD)"));
+        }
+        Ok(read_class_log_file(&self.class_log_path(room, date)))
+    }
+
+    /// The full classroom log for one room+date as the UI renders it:
+    /// server activity rows (connect/disconnect, commands, violations,
+    /// acks — already noise-filtered when written) merged with the
+    /// UI-posted lines, sorted by local time, capped at the last
+    /// [`MAX_CLASS_LOG_ENTRIES`] lines. A UI line identical to a server
+    /// line in the same second is dropped so an event the UI both
+    /// rendered and the server recorded never shows twice after reload.
+    pub fn class_log_entries(&self, room: &str, date: &str) -> Result<Vec<ClassLogEntry>, String> {
+        let activity = self.list_activity(date)?;
+        let mut entries = activity_to_class_log(
+            activity.into_iter().filter(|e| e.room == room).collect(),
+        );
+        let server_keys: std::collections::HashSet<(String, String)> = entries
+            .iter()
+            .map(|e| (e.time.clone(), e.text.clone()))
+            .collect();
+        for entry in self.list_class_log(room, date)? {
+            if !server_keys.contains(&(entry.time.clone(), entry.text.clone())) {
+                entries.push(entry);
+            }
+        }
+        // Stable sort: server lines keep their order before UI lines
+        // stamped in the same second (the UI posts after the action).
+        entries.sort_by(|a, b| a.time.cmp(&b.time));
+        if entries.len() > MAX_CLASS_LOG_ENTRIES {
+            entries.drain(..entries.len() - MAX_CLASS_LOG_ENTRIES);
+        }
+        Ok(entries)
+    }
+
     pub fn attendance_csv(&self, date: &str) -> Result<Vec<u8>, String> {
         Ok(attendance_csv_bytes(&self.list_attendance(date)?))
     }
@@ -663,6 +785,120 @@ fn read_activity_file(path: &Path) -> Vec<ActivityEntry> {
         .collect()
 }
 
+fn read_class_log_file(path: &Path) -> Vec<ClassLogEntry> {
+    let Ok(text) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    text.lines()
+        .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
+        .filter_map(|line| {
+            let f: Vec<String> = line.split('\t').map(unescape_tsv_field).collect();
+            if f.len() != 3 {
+                return None;
+            }
+            Some(ClassLogEntry {
+                time: f[0].clone(),
+                kind: f[1].clone(),
+                text: f[2].clone(),
+            })
+        })
+        .collect()
+}
+
+/// Activity kinds that originate from the teacher (one row per reached
+/// station in the activity log). In the classroom log they collapse
+/// into a single line — sending a file to 30 machines is one event for
+/// the teacher, not 30 identical lines — with a `(N máy)` suffix.
+fn is_teacher_activity_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "teacher-command"
+            | "teacher-message"
+            | "send-file"
+            | "send-folder"
+            | "collect-request"
+            | "exam-collect-request"
+            | "exam-delete-request"
+            | "lock"
+            | "unlock"
+            | "power-shutdown"
+            | "power-restart"
+            | "power-cancel"
+            | "internet-lock"
+            | "internet-unlock"
+            | "rules"
+            | "usb-lock"
+            | "usb-unlock"
+            | "chat-open"
+            | "chat-close"
+            | "checkin-request"
+            | "checkin-cancel"
+            | "hand-clear"
+            | "wol"
+            | "attendance-updated"
+    )
+}
+
+/// Coarse UI log level for a server activity kind.
+fn class_log_type_for_activity(kind: &str) -> &'static str {
+    match kind {
+        "ack-error" | "collect-error" | "exam-delete-error" | "usb-lock-error" | "violation"
+        | "message-blocked" => "error",
+        "hand-raise" | "need-help" | "disconnected" => "warn",
+        "connected" | "checkin" | "collect" | "done" => "success",
+        _ => "info",
+    }
+}
+
+/// Map server activity rows to classroom-log lines (see
+/// [`RecordsStore::class_log_entries`]). Student-origin rows keep a
+/// `[Máy 07 · Tên]` identity prefix; teacher-origin rows collapse per
+/// (time, kind, detail).
+fn activity_to_class_log(activity: Vec<ActivityEntry>) -> Vec<ClassLogEntry> {
+    let mut out: Vec<ClassLogEntry> = Vec::new();
+    // (time, kind, detail) -> index in `out`, count of collapsed rows.
+    let mut collapsed: std::collections::BTreeMap<(String, String, String), (usize, usize)> =
+        std::collections::BTreeMap::new();
+    for entry in activity {
+        let time = entry.at.get(11..19).unwrap_or_default().to_string();
+        if is_teacher_activity_kind(&entry.kind) {
+            let key = (time.clone(), entry.kind.clone(), entry.detail.clone());
+            if let Some((idx, count)) = collapsed.get_mut(&key) {
+                *count += 1;
+                let base = entry.detail.clone();
+                out[*idx].text = format!("{base} ({count} máy)");
+                continue;
+            }
+            collapsed.insert(key, (out.len(), 1));
+            out.push(ClassLogEntry {
+                time,
+                kind: class_log_type_for_activity(&entry.kind).to_string(),
+                text: entry.detail,
+            });
+        } else {
+            let who = if !entry.machine_number.trim().is_empty() {
+                format!("Máy {}", entry.machine_number.trim())
+            } else {
+                entry.machine_id.clone()
+            };
+            let name = entry.student_name.trim();
+            let prefix = if who.is_empty() {
+                String::new()
+            } else if !name.is_empty() && !entry.detail.contains(name) {
+                format!("[{who} · {name}] ")
+            } else {
+                format!("[{who}] ")
+            };
+            out.push(ClassLogEntry {
+                time,
+                kind: class_log_type_for_activity(&entry.kind).to_string(),
+                text: format!("{prefix}{}", entry.detail),
+            });
+        }
+    }
+    out
+}
+
 fn csv_escape(raw: &str) -> String {
     // Neutralize spreadsheet formula injection from student-typed text.
     let guarded = if raw.trim_start().starts_with(['=', '+', '-', '@']) {
@@ -742,6 +978,7 @@ pub fn activity_kind_label(kind: &str) -> &str {
         "usb-unlock" => "Mở khóa USB",
         "usb-lock-error" => "Khóa USB lỗi",
         "send-file" => "Gửi bài/tệp",
+        "send-folder" => "Gửi cả thư mục",
         "lock" => "Khóa màn hình",
         "unlock" => "Mở khóa màn hình",
         "power-shutdown" => "Tắt máy",
@@ -982,6 +1219,61 @@ mod tests {
         let text = String::from_utf8(csv[3..].to_vec()).unwrap();
         assert!(text.contains("Giơ tay"), "{text}");
         assert!(dir.join("NhatKyHoatDong/Phòng 1/2026-12-27.tsv").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn class_log_persists_merges_server_events_and_filters_noise() {
+        let dir = temp_dir("classlog");
+        let store = RecordsStore::new(dir.clone());
+        let room = "Phòng Tin học 1";
+
+        // Sự kiện server tự sinh nằm trong activity log.
+        for (at, machine, number, kind, detail) in [
+            ("2026-12-27T07:01:00", "MAY01", "01", "connected", "Kết nối và xác thực thành công."),
+            ("2026-12-27T07:02:00", "MAY01", "01", "send-file", "Giáo viên gửi tệp 'De.txt' vào thư mục 'BaiTap' (10 bytes)"),
+            ("2026-12-27T07:02:00", "MAY02", "02", "send-file", "Giáo viên gửi tệp 'De.txt' vào thư mục 'BaiTap' (10 bytes)"),
+            ("2026-12-27T07:03:00", "MAY01", "01", "violation", "Vi phạm quy tắc: game"),
+        ] {
+            store
+                .append_activity(&ActivityEntry {
+                    at: at.into(),
+                    room: room.into(),
+                    machine_id: machine.into(),
+                    machine_number: number.into(),
+                    student_name: String::new(),
+                    kind: kind.into(),
+                    detail: detail.into(),
+                })
+                .unwrap();
+        }
+        // Dòng giao diện POST lên; nhiễu chụp ảnh bị lọc, không ghi file.
+        let stored = store
+            .append_class_log(room, "info", "Giáo viên mở panel gửi bài", &at("2026-12-27", "07:02:30"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.time, "07:02:30");
+        assert!(store
+            .append_class_log(room, "info", "Đã chụp và gửi ảnh màn hình 320x180 JPEG", &at("2026-12-27", "07:02:40"))
+            .unwrap()
+            .is_none());
+        assert!(store.append_class_log(room, "info", "  ", &at("2026-12-27", "07:02:50")).is_err());
+        assert!(dir.join("NhatKyLop/Phòng Tin học 1/2026-12-27.tsv").exists());
+
+        // Store mới trên cùng thư mục (reload/khởi động lại server) đọc
+        // lại đủ: server + UI, đúng thứ tự giờ, lệnh gửi 2 máy gộp 1 dòng.
+        let reopened = RecordsStore::new(dir.clone());
+        let entries = reopened.class_log_entries(room, "2026-12-27").unwrap();
+        let texts: Vec<&str> = entries.iter().map(|e| e.text.as_str()).collect();
+        assert_eq!(entries.len(), 4, "{texts:?}");
+        assert_eq!(entries[0].time, "07:01:00");
+        assert_eq!(entries[0].kind, "success");
+        assert!(entries[0].text.contains("[Máy 01]"), "{}", entries[0].text);
+        assert!(entries[1].text.contains("(2 máy)"), "{}", entries[1].text);
+        assert_eq!(entries[2].text, "Giáo viên mở panel gửi bài");
+        assert_eq!(entries[3].kind, "error");
+        // Phòng khác không lẫn dòng.
+        assert!(reopened.class_log_entries("Phòng khác", "2026-12-27").unwrap().is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 

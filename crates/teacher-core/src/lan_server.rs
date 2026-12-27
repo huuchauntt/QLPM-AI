@@ -8,7 +8,7 @@ use crate::paths_settings::{
     collect_root, load_paths_settings, save_paths_settings, validate_dir_value, PathsSettings,
 };
 use crate::records::{
-    ack_activity, ActivityEntry, AttendanceEntry, LocalDateTime, RecordsStore,
+    ack_activity, ActivityEntry, AttendanceEntry, ClassLogEntry, LocalDateTime, RecordsStore,
 };
 use crate::violation_log;
 use qlpm_common::crypto::{ct_eq, hex_decode, hex_encode, random_bytes};
@@ -291,6 +291,19 @@ struct ServerShared {
     records_mutex: Mutex<()>,
     /// Thư mục gửi/thu bài giáo viên đã chọn (lưu bền vững trong data_dir).
     paths_settings: Mutex<PathsSettings>,
+    /// Request ids of an in-flight folder send, so the per-file acks of
+    /// intermediate files do not flood the classroom/activity logs: only
+    /// failures and the final file's ack (the one that opens the sent
+    /// folder) are logged, enriched with the folder name/total.
+    folder_ack_info: Mutex<BTreeMap<u64, FolderAckInfo>>,
+}
+
+#[derive(Debug, Clone)]
+struct FolderAckInfo {
+    folder_name: String,
+    total_files: usize,
+    is_final: bool,
+    created: Instant,
 }
 
 pub struct TeacherServer;
@@ -362,6 +375,7 @@ impl TeacherServer {
             records: RecordsStore::new(data_dir.clone()),
             records_mutex: Mutex::new(()),
             paths_settings: Mutex::new(load_paths_settings(&data_dir)),
+            folder_ack_info: Mutex::new(BTreeMap::new()),
         });
 
         // Optional UDP discovery: periodic signed beacon broadcast plus a
@@ -532,6 +546,40 @@ impl TeacherServerHandle {
     pub fn activity_csv(&self, date: &str) -> Result<Vec<u8>, String> {
         let _guard = self.shared.records_mutex.lock().unwrap_or_else(|e| e.into_inner());
         self.shared.records.activity_csv(date)
+    }
+
+    /// Today's classroom log for the active room (local date), merged
+    /// from server activity rows + UI-posted lines, so a page reload /
+    /// app-window reopen shows the whole lesson so far. See
+    /// `records::RecordsStore::class_log_entries`.
+    pub fn class_log_entries(&self) -> Result<Vec<ClassLogEntry>, String> {
+        let now = LocalDateTime::now_local();
+        let _guard = self.shared.records_mutex.lock().unwrap_or_else(|e| e.into_inner());
+        self.shared
+            .records
+            .class_log_entries(&self.room_name(), &now.date)
+    }
+
+    /// Append one UI-posted classroom-log line for the active room.
+    /// `Ok(None)` = routine screenshot/stream noise, filtered like the
+    /// activity log. The derived room key is redacted if it ever
+    /// appears in the text; the room code itself is never stored here.
+    pub fn append_class_log(
+        &self,
+        kind: &str,
+        text: &str,
+    ) -> Result<Option<ClassLogEntry>, String> {
+        let derived_key = active_room_snapshot(&self.shared).derived_key;
+        let text = if derived_key.len() >= 24 && text.contains(&derived_key) {
+            text.replace(&derived_key, "***")
+        } else {
+            text.to_string()
+        };
+        let now = LocalDateTime::now_local();
+        let _guard = self.shared.records_mutex.lock().unwrap_or_else(|e| e.into_inner());
+        self.shared
+            .records
+            .append_class_log(&self.room_name(), kind, &text, &now)
     }
 
     /// Teacher correction of a mistyped attendance name/class. When the
@@ -1026,6 +1074,110 @@ impl TeacherServerHandle {
         }
     }
 
+    /// Send a whole folder (already scanned into ordered `PushFile`
+    /// packets by the HTTP layer: intermediate files `open_mode=none`,
+    /// the last one opens the sent root folder) to the target stations.
+    /// Packets go sequentially per station over its existing encrypted
+    /// session, so the agent saves them in order and opens the folder
+    /// exactly once at the end. One activity row per reached station
+    /// (not one per file); per-file acks are de-noised via
+    /// `folder_ack_info`. Returns how many stations received every file;
+    /// `Err` only when no station received the complete folder.
+    pub fn send_folder_packets(
+        &self,
+        machine_ids: Option<&[String]>,
+        packets: &[TeacherPacket],
+        folder_name: &str,
+        total_bytes: u64,
+    ) -> Result<usize, String> {
+        if packets.is_empty() {
+            return Err("Thư mục gửi không có tệp nào để gửi.".to_string());
+        }
+        // Register ack de-noising before anything reaches a station.
+        {
+            let mut guard = self
+                .shared
+                .folder_ack_info
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            guard.retain(|_, info| info.created.elapsed() < Duration::from_secs(3600));
+            for (idx, packet) in packets.iter().enumerate() {
+                if let TeacherPacket::PushFile { request_id, .. } = packet {
+                    guard.insert(
+                        *request_id,
+                        FolderAckInfo {
+                            folder_name: folder_name.to_string(),
+                            total_files: packets.len(),
+                            is_final: idx + 1 == packets.len(),
+                            created: Instant::now(),
+                        },
+                    );
+                }
+            }
+        }
+        let targets: Vec<(String, Arc<Mutex<StationWriter>>)> = {
+            let guard = self.shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+            match machine_ids {
+                Some(ids) => ids
+                    .iter()
+                    .filter_map(|id| {
+                        guard
+                            .get(id)
+                            .filter(|st| st.ready)
+                            .map(|st| (id.clone(), Arc::clone(&st.writer)))
+                    })
+                    .collect(),
+                None => guard
+                    .iter()
+                    .filter(|(_, st)| st.ready)
+                    .map(|(id, st)| (id.clone(), Arc::clone(&st.writer)))
+                    .collect(),
+            }
+        };
+        if targets.is_empty() {
+            return Ok(0);
+        }
+        let mut sent_ids = Vec::new();
+        let mut errors = Vec::new();
+        for (id, writer) in targets {
+            let mut station_error = None;
+            for packet in packets {
+                if let Err(err) = write_teacher_packet(&writer, packet) {
+                    station_error = Some(err);
+                    break;
+                }
+            }
+            match station_error {
+                None => sent_ids.push(id),
+                Some(err) => errors.push(format!("{id}: {err}")),
+            }
+        }
+        if sent_ids.is_empty() && !errors.is_empty() {
+            return Err(format!(
+                "Không gửi được thư mục '{folder_name}' tới máy nào: {}",
+                errors.join("; ")
+            ));
+        }
+        let room = self.room_name();
+        for machine_id in &sent_ids {
+            let (machine_number, student_name) =
+                station_log_identity(&self.shared, &room, machine_id);
+            log_activity(
+                &self.shared,
+                &room,
+                machine_id,
+                &machine_number,
+                &student_name,
+                "send-folder",
+                format!(
+                    "Giáo viên gửi cả thư mục '{folder_name}' ({} tệp, {total_bytes} bytes) vào Desktop\\BaiTap\\{folder_name}",
+                    packets.len()
+                ),
+            );
+        }
+        Ok(sent_ids.len())
+    }
+
     pub fn shutdown(&self) {
         self.shared.shutdown.store(true, Ordering::SeqCst);
         let writers: Vec<Arc<Mutex<StationWriter>>> = {
@@ -1392,12 +1544,18 @@ fn teacher_command_activity(packet: &TeacherPacket) -> Option<(&'static str, Str
             dest_subdir,
             filename,
             data,
+            open_mode,
             ..
         } => Some((
             "send-file",
             format!(
-                "Giáo viên gửi tệp '{filename}' vào thư mục '{dest_subdir}' ({} bytes)",
-                data.len()
+                "Giáo viên gửi tệp '{filename}' vào thư mục '{dest_subdir}' ({} bytes, {})",
+                data.len(),
+                match *open_mode {
+                    qlpm_common::wire::PUSH_OPEN_FILE => "gửi + mở file",
+                    qlpm_common::wire::PUSH_OPEN_FOLDER => "gửi + mở thư mục chứa",
+                    _ => "chỉ gửi",
+                }
             ),
         )),
         TeacherPacket::CollectFiles { source_dir, .. } => Some((
@@ -2432,25 +2590,70 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                         );
                     }
                     None => {
-                        // Classroom + activity logs: only meaningful
-                        // events. Routine screenshot/stream/remote-input
-                        // acks stay out (last_ack above still records
-                        // them); failures always get through.
-                        if !ack_is_routine_noise(ok, &summary) {
-                            push_classroom_log(
-                                &shared,
-                                &machine_id,
-                                request_id,
-                                ok,
-                                summary.clone(),
-                            );
-                        }
-                        if let Some((kind, detail)) = ack_activity(ok, &summary) {
-                            let (number, name) =
-                                station_log_identity(&shared, &room.name, &machine_id);
-                            log_activity(
-                                &shared, &room.name, &machine_id, &number, &name, kind, detail,
-                            );
+                        // Folder-send acks: intermediate files stay out
+                        // of both logs (one folder = one log line per
+                        // machine, from the final file); failures and
+                        // the final ack are enriched with the folder
+                        // name/total so the teacher sees the outcome.
+                        let folder_info = {
+                            let mut guard = shared
+                                .folder_ack_info
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner());
+                            guard.retain(|_, info| {
+                                info.created.elapsed() < Duration::from_secs(3600)
+                            });
+                            guard.get(&request_id).cloned()
+                        };
+                        if let Some(info) = folder_info {
+                            if ok && !info.is_final {
+                                // last_ack above still records it.
+                            } else {
+                                let enriched = format!(
+                                    "Gửi thư mục '{}' ({} tệp): {}",
+                                    info.folder_name, info.total_files, summary
+                                );
+                                push_classroom_log(
+                                    &shared,
+                                    &machine_id,
+                                    request_id,
+                                    ok,
+                                    enriched.clone(),
+                                );
+                                let (number, name) =
+                                    station_log_identity(&shared, &room.name, &machine_id);
+                                log_activity(
+                                    &shared,
+                                    &room.name,
+                                    &machine_id,
+                                    &number,
+                                    &name,
+                                    if ok { "send-folder" } else { "ack-error" },
+                                    enriched,
+                                );
+                            }
+                        } else {
+                            // Classroom + activity logs: only meaningful
+                            // events. Routine screenshot/stream/remote-input
+                            // acks stay out (last_ack above still records
+                            // them); failures always get through.
+                            if !ack_is_routine_noise(ok, &summary) {
+                                push_classroom_log(
+                                    &shared,
+                                    &machine_id,
+                                    request_id,
+                                    ok,
+                                    summary.clone(),
+                                );
+                            }
+                            if let Some((kind, detail)) = ack_activity(ok, &summary) {
+                                let (number, name) =
+                                    station_log_identity(&shared, &room.name, &machine_id);
+                                log_activity(
+                                    &shared, &room.name, &machine_id, &number, &name, kind,
+                                    detail,
+                                );
+                            }
                         }
                     }
                 }
@@ -3893,7 +4096,7 @@ mod tests {
             && snap(&server).student_name.contains("Nguyễn Văn A")));
         // Check-in must not lose the Windows user name from Hello.
         assert_eq!(snap(&server).user_name, "HS MAY01");
-        assert!(server.recent_acks().iter().any(|(_, _, ok, s)| *ok && s.contains("Điểm danh")));
+        assert!(wait_until(1000, || server.recent_acks().iter().any(|(_, _, ok, s)| *ok && s.contains("Điểm danh"))));
 
         // Check-in again, then cancel: pending cleared on cancel send.
         server

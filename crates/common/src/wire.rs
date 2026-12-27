@@ -30,6 +30,21 @@ pub const STUDENT_EVENT_NEED_HELP: u8 = 3;
 pub const STUDENT_EVENT_MESSAGE: u8 = 4;
 pub const STUDENT_EVENT_CLEAR: u8 = 5;
 
+/// PushFile.open_mode: what the student agent does after saving the file.
+/// `NONE` = save silently (also used for every file of a folder send
+/// except the last one, so a folder never pops up dozens of windows);
+/// `FOLDER` = open the containing folder with the file selected (or, when
+/// `open_subdir` is set, open that folder — the root of a sent folder);
+/// `FILE` = open the file itself with its default application.
+pub const PUSH_OPEN_NONE: u8 = 0;
+pub const PUSH_OPEN_FOLDER: u8 = 1;
+pub const PUSH_OPEN_FILE: u8 = 2;
+
+/// Giới hạn độ dài đường dẫn tương đối trong PushFile (dest_subdir /
+/// open_subdir lồng nhau khi gửi cả thư mục) và tên tệp một thành phần.
+pub const MAX_PUSH_SUBDIR_CHARS: usize = 512;
+pub const MAX_PUSH_FILENAME_CHARS: usize = 255;
+
 /// RemoteInput.kind
 pub const REMOTE_INPUT_MOVE: u8 = 1;
 pub const REMOTE_INPUT_BUTTON_DOWN: u8 = 2;
@@ -148,9 +163,19 @@ pub enum TeacherPacket {
     },
     PushFile {
         request_id: u64,
+        /// Thư mục đích tương đối dưới Desktop máy học sinh; có thể lồng
+        /// nhau (`BaiTap/<thư mục gốc>/<thư mục con>`) khi gửi cả thư mục.
+        /// Agent chặn `..`/đường dẫn tuyệt đối và symlink thoát thư mục.
         dest_subdir: String,
+        /// Tên tệp thuần một thành phần (không chứa dấu phân cách).
         filename: String,
         data: Vec<u8>,
+        /// `PUSH_OPEN_*`: chỉ lưu / mở thư mục chứa / mở chính tệp.
+        open_mode: u8,
+        /// Khi gửi cả thư mục, gói cuối mang `open_mode=FOLDER` và
+        /// `open_subdir=BaiTap/<thư mục gốc>` để mở thư mục gốc đã gửi
+        /// đúng một lần. Rỗng = mở theo chính tệp vừa lưu.
+        open_subdir: String,
     },
     CollectFiles {
         request_id: u64,
@@ -642,12 +667,16 @@ impl TeacherPacket {
                 dest_subdir,
                 filename,
                 data,
+                open_mode,
+                open_subdir,
             } => {
                 let mut e = Enc::new(107);
                 e.u64(*request_id);
                 e.str(dest_subdir);
                 e.str(filename);
                 e.bytes(data);
+                e.u8(*open_mode);
+                e.str(open_subdir);
                 e.finish()
             }
             Self::CollectFiles {
@@ -845,12 +874,35 @@ impl TeacherPacket {
                 archive_first: d.bool()?,
                 preserve_shortcuts: d.bool()?,
             }),
-            107 => Ok(Self::PushFile {
-                request_id: d.u64()?,
-                dest_subdir: d.str()?,
-                filename: d.str()?,
-                data: d.bytes()?,
-            }),
+            107 => {
+                let request_id = d.u64()?;
+                let dest_subdir = d.str_limit("PushFile.dest_subdir", MAX_PUSH_SUBDIR_CHARS)?;
+                let filename = d.str_limit("PushFile.filename", MAX_PUSH_FILENAME_CHARS)?;
+                let data = d.bytes()?;
+                let open_mode = d.u8()?;
+                if open_mode > PUSH_OPEN_FILE {
+                    return Err(format!("PushFile.open_mode không hợp lệ: {open_mode}"));
+                }
+                let open_subdir = d.str_limit("PushFile.open_subdir", MAX_PUSH_SUBDIR_CHARS)?;
+                if dest_subdir.chars().any(|c| c.is_control())
+                    || filename.chars().any(|c| c.is_control())
+                    || open_subdir.chars().any(|c| c.is_control())
+                {
+                    return Err(
+                        "PushFile chứa ký tự điều khiển trong đường dẫn/tên tệp".to_string()
+                    );
+                }
+                let packet = Self::PushFile {
+                    request_id,
+                    dest_subdir,
+                    filename,
+                    data,
+                    open_mode,
+                    open_subdir,
+                };
+                d.finish("PushFile")?;
+                Ok(packet)
+            }
             108 => Ok(Self::CollectFiles {
                 request_id: d.u64()?,
                 source_dir: d.str()?,
@@ -1163,16 +1215,41 @@ mod tests {
         ci.write_to(&mut cbuf).unwrap();
         assert_eq!(AgentPacket::read_from(&mut Cursor::new(cbuf)).unwrap(), ci);
 
+        // Gửi cả thư mục: dest_subdir lồng nhau + gói cuối mở thư mục gốc.
         let tp = TeacherPacket::PushFile {
             request_id: 99,
-            dest_subdir: "BaiTap".into(),
+            dest_subdir: "BaiTap/BaiTapTin7/HinhAnh".into(),
             filename: "Đề_Lẻ_Tin7.docx".into(),
             data: vec![0x50, 0x4B, 0x03, 0x04, 0x99],
+            open_mode: PUSH_OPEN_FOLDER,
+            open_subdir: "BaiTap/BaiTapTin7".into(),
         };
         let mut tbuf = Vec::new();
         tp.write_to(&mut tbuf).unwrap();
         let tdec = TeacherPacket::read_from(&mut Cursor::new(tbuf)).unwrap();
         assert_eq!(tdec, tp);
+
+        for mode in [PUSH_OPEN_NONE, PUSH_OPEN_FOLDER, PUSH_OPEN_FILE] {
+            let pkt = TeacherPacket::PushFile {
+                request_id: 100,
+                dest_subdir: "BaiTap".into(),
+                filename: "De.txt".into(),
+                data: b"de".to_vec(),
+                open_mode: mode,
+                open_subdir: String::new(),
+            };
+            assert_eq!(TeacherPacket::decode(&pkt.encode()).unwrap(), pkt);
+        }
+        // open_mode lạ bị từ chối khi decode, không đoán mò.
+        let bad = TeacherPacket::PushFile {
+            request_id: 101,
+            dest_subdir: "BaiTap".into(),
+            filename: "De.txt".into(),
+            data: b"de".to_vec(),
+            open_mode: 9,
+            open_subdir: String::new(),
+        };
+        assert!(TeacherPacket::decode(&bad.encode()).is_err());
 
         let sm = TeacherPacket::SetStreamMode {
             request_id: 100,

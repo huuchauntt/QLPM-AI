@@ -388,6 +388,144 @@ pub fn open_folder_select_file(file_path: &Path) -> Result<String, String> {
     }
 }
 
+/// Mở một thư mục trong Explorer (dùng khi giáo viên gửi cả thư mục:
+/// mở thư mục gốc đã gửi trong `Desktop\BaiTap` đúng một lần).
+pub fn open_folder(folder_path: &Path) -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+        #[link(name = "shell32")]
+        extern "system" {
+            fn ShellExecuteW(
+                hwnd: *mut c_void,
+                lp_operation: *const u16,
+                lp_file: *const u16,
+                lp_parameters: *const u16,
+                lp_directory: *const u16,
+                n_show_cmd: i32,
+            ) -> isize;
+        }
+        fn wide(s: &str) -> Vec<u16> {
+            s.encode_utf16().chain(std::iter::once(0)).collect()
+        }
+        let rc = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                wide("open").as_ptr(),
+                wide("explorer.exe").as_ptr(),
+                wide(&quote_windows_arg(&folder_path.to_string_lossy())).as_ptr(),
+                std::ptr::null(),
+                1, // SW_SHOWNORMAL
+            )
+        };
+        if rc > 32 {
+            Ok(format!("Đã mở thư mục '{}'", folder_path.display()))
+        } else {
+            Err(format!(
+                "Không mở được thư mục '{}' (ShellExecuteW mã {rc})",
+                folder_path.display()
+            ))
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        Err(format!(
+            "Mở thư mục bằng Explorer chỉ hỗ trợ trên Windows: {}",
+            folder_path.display()
+        ))
+    }
+}
+
+/// Định dạng không bao giờ tự mở bằng ứng dụng mặc định trên máy học
+/// sinh: chương trình/script/lối tắt. Giáo viên chọn "gửi + mở file"
+/// với các định dạng này thì tệp vẫn được lưu, agent chỉ không chạy nó
+/// (tránh biến lệnh gửi bài thành lệnh chạy chương trình từ xa).
+pub fn open_file_blocked_reason(file_path: &Path) -> Option<String> {
+    const BLOCKED: &[&str] = &[
+        "exe", "bat", "cmd", "com", "scr", "msi", "msp", "ps1", "psm1", "vbs", "vbe", "js",
+        "jse", "wsf", "wsh", "hta", "lnk", "url", "reg", "cpl", "inf", "jar", "gadget",
+        "application", "appref-ms", "scf", "pif",
+    ];
+    let ext = file_path
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    if BLOCKED.contains(&ext.as_str()) {
+        Some(format!(
+            "không tự mở tệp '.{ext}' vì đây là định dạng chương trình/script (tệp đã lưu an toàn, học sinh tự mở nếu giáo viên yêu cầu)"
+        ))
+    } else {
+        None
+    }
+}
+
+/// Mở chính tệp bằng ứng dụng mặc định của Windows (ShellExecuteW
+/// "open"). Lỗi mở (chưa có ứng dụng gắn với định dạng, v.v.) trả về
+/// `Err` để ghi vào ack — tệp đã lưu rồi nên không coi là gửi thất bại.
+pub fn open_file_default(file_path: &Path) -> Result<String, String> {
+    if let Some(reason) = open_file_blocked_reason(file_path) {
+        return Err(format!("Đã lưu tệp nhưng {reason}"));
+    }
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+        #[link(name = "shell32")]
+        extern "system" {
+            fn ShellExecuteW(
+                hwnd: *mut c_void,
+                lp_operation: *const u16,
+                lp_file: *const u16,
+                lp_parameters: *const u16,
+                lp_directory: *const u16,
+                n_show_cmd: i32,
+            ) -> isize;
+        }
+        fn wide(s: &str) -> Vec<u16> {
+            s.encode_utf16().chain(std::iter::once(0)).collect()
+        }
+        let dir = file_path
+            .parent()
+            .map(|d| wide(&d.to_string_lossy()))
+            .unwrap_or_else(|| wide(""));
+        let rc = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                wide("open").as_ptr(),
+                wide(&file_path.to_string_lossy()).as_ptr(),
+                std::ptr::null(),
+                dir.as_ptr(),
+                1, // SW_SHOWNORMAL
+            )
+        };
+        if rc > 32 {
+            Ok(format!(
+                "Đã mở tệp '{}' bằng ứng dụng mặc định",
+                file_path.display()
+            ))
+        } else {
+            // 31 = SE_ERR_NOASSOC: chưa có ứng dụng gắn với định dạng.
+            let hint = if rc == 31 {
+                "máy học sinh chưa có ứng dụng mặc định cho định dạng tệp này"
+            } else if rc == 5 {
+                "Windows từ chối quyền mở tệp"
+            } else {
+                "Windows không mở được tệp"
+            };
+            Err(format!(
+                "Đã lưu tệp '{}' nhưng chưa mở được: {hint} (ShellExecuteW mã {rc})",
+                file_path.display()
+            ))
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        Err(format!(
+            "Đã lưu tệp '{}' nhưng mở bằng ứng dụng mặc định chỉ hỗ trợ trên Windows",
+            file_path.display()
+        ))
+    }
+}
+
 /// Pure kill-target validation (C8): never PID <= 4 (Idle/System), never the
 /// agent itself, never a protected/system process by name.
 pub fn validate_kill_pid(pid: u32, own_pid: u32, exe_name: Option<&str>) -> Result<(), String> {
@@ -878,6 +1016,20 @@ mod tests {
             Some("AA:BB:CC:DD:EE:FF".to_string())
         );
         assert_eq!(normalize_mac("00:00:00:00:00:00"), None);
+    }
+
+    #[test]
+    fn open_file_never_auto_runs_programs_or_scripts() {
+        for name in ["De.exe", "chay.BAT", "x.ps1", "x.lnk", "x.msi", "x.js", "bai.docx.exe"] {
+            assert!(
+                open_file_blocked_reason(Path::new(name)).is_some(),
+                "{name} must not auto-open"
+            );
+            assert!(open_file_default(Path::new(name)).is_err());
+        }
+        for name in ["De.docx", "Bai.sb3", "Hinh.png", "Bang.xlsx", "De.pdf", "khong-duoi"] {
+            assert!(open_file_blocked_reason(Path::new(name)).is_none(), "{name}");
+        }
     }
 
     #[test]

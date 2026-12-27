@@ -5,7 +5,9 @@
 //! - Collect student homework files (enforces 500 MB safety cap)
 //! - Remote Shutdown / Restart / Cancel power control
 
-use qlpm_common::protocol::{ClearDesktopOptions, PowerAction, MAX_COLLECT_BYTES};
+use qlpm_common::protocol::{
+    is_safe_path_component, ClearDesktopOptions, PowerAction, MAX_COLLECT_BYTES,
+};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -143,20 +145,71 @@ fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
 }
 
 /// Guard against path traversal (`../`) when saving a Teacher-pushed file on the Student PC.
+/// `filename` must be one safe component (no `/` or `\` on any OS — the
+/// folder structure of a folder send travels in `dest_subdir`, never in
+/// the file name).
 pub fn safe_join_filename(dest_dir: &Path, filename: &str) -> Result<PathBuf, String> {
     let candidate = Path::new(filename);
     let mut parts = candidate.components();
     match (parts.next(), parts.next()) {
-        (Some(Component::Normal(base)), None) => Ok(dest_dir.join(base)),
+        (Some(Component::Normal(base)), None)
+            if is_safe_path_component(&base.to_string_lossy()) =>
+        {
+            Ok(dest_dir.join(base))
+        }
         _ => Err(format!("Tên tệp không an toàn (chặn path traversal): '{filename}'")),
     }
 }
 
+/// Create `dest_dir` and prove it really lives under `root` after
+/// resolving symlinks/junctions: a student-planted junction inside
+/// `Desktop\BaiTap` pointing elsewhere must not redirect a teacher file
+/// send outside the allowed folder. Returns the canonical destination.
+pub fn ensure_dir_under(root: &Path, dest_dir: &Path) -> Result<PathBuf, String> {
+    fs::create_dir_all(root)
+        .map_err(|e| format!("Không tạo được thư mục '{}': {e}", root.display()))?;
+    fs::create_dir_all(dest_dir)
+        .map_err(|e| format!("Không tạo được thư mục đích '{}': {e}", dest_dir.display()))?;
+    let canon_root = fs::canonicalize(root)
+        .map_err(|e| format!("Không xác định được thư mục gốc '{}': {e}", root.display()))?;
+    let canon_dest = fs::canonicalize(dest_dir).map_err(|e| {
+        format!("Không xác định được thư mục đích '{}': {e}", dest_dir.display())
+    })?;
+    if !canon_dest.starts_with(&canon_root) {
+        return Err(format!(
+            "Thư mục đích '{}' nằm ngoài thư mục cho phép '{}' (có thể do liên kết/junction) nên không lưu tệp",
+            dest_dir.display(),
+            root.display()
+        ));
+    }
+    Ok(canon_dest)
+}
+
 /// Receive a file sent by the Teacher into `dest_dir` (auto-creates directory).
+/// A pre-planted symlink at the target path is removed first so the write
+/// can never follow it outside `dest_dir`.
 pub fn receive_teacher_file(dest_dir: &Path, filename: &str, data: &[u8]) -> Result<PathBuf, String> {
     fs::create_dir_all(dest_dir)
         .map_err(|e| format!("Không tạo được thư mục đích '{}': {e}", dest_dir.display()))?;
     let target = safe_join_filename(dest_dir, filename)?;
+    if let Ok(meta) = fs::symlink_metadata(&target) {
+        if meta.file_type().is_symlink() {
+            // Junctions to directories need remove_dir on Windows.
+            if fs::remove_file(&target).is_err() {
+                fs::remove_dir(&target).map_err(|e| {
+                    format!(
+                        "Không gỡ được liên kết cũ tại '{}' để lưu tệp an toàn: {e}",
+                        target.display()
+                    )
+                })?;
+            }
+        } else if meta.is_dir() {
+            return Err(format!(
+                "Đã có thư mục trùng tên tệp '{}' nên không lưu đè được",
+                target.display()
+            ));
+        }
+    }
     fs::write(&target, data)
         .map_err(|e| format!("Không lưu được tệp '{}': {e}", target.display()))?;
     Ok(target)
@@ -904,6 +957,45 @@ mod tests {
         assert_eq!(col.files.len(), 1);
         assert!(col.truncated_by_500mb_cap);
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn receive_teacher_file_blocks_traversal_and_symlink_escape() {
+        let root = temp_test_dir("receive_guard");
+        let baitap = root.join("BaiTap");
+        let nested = baitap.join("BaiTapTin7").join("HinhAnh");
+        // Thư mục con lồng nhau hợp lệ (gửi cả thư mục) được tạo và lưu.
+        ensure_dir_under(&baitap, &nested).unwrap();
+        let saved = receive_teacher_file(&nested, "Hinh1.png", b"png").unwrap();
+        assert_eq!(fs::read(&saved).unwrap(), b"png");
+
+        for bad in ["../evil.exe", "ThuMucCon/evil.exe", "ThuMucCon\\evil.exe", "..", "CON.txt"] {
+            assert!(receive_teacher_file(&baitap, bad, b"x").is_err(), "{bad}");
+        }
+
+        #[cfg(unix)]
+        {
+            // Junction/symlink trong BaiTap trỏ ra ngoài: ensure_dir_under
+            // phải chặn, không ghi theo liên kết.
+            let outside = root.join("outside");
+            fs::create_dir_all(&outside).unwrap();
+            std::os::unix::fs::symlink(&outside, baitap.join("lien-ket")).unwrap();
+            assert!(ensure_dir_under(&baitap, &baitap.join("lien-ket")).is_err());
+            assert!(ensure_dir_under(&baitap, &baitap.join("lien-ket").join("con")).is_err());
+
+            // Symlink trùng tên tệp đích bị gỡ, ghi thành tệp thường.
+            let victim = root.join("victim.txt");
+            fs::write(&victim, b"original").unwrap();
+            std::os::unix::fs::symlink(&victim, baitap.join("De.txt")).unwrap();
+            receive_teacher_file(&baitap, "De.txt", b"new").unwrap();
+            assert_eq!(fs::read(&victim).unwrap(), b"original");
+            assert_eq!(fs::read(baitap.join("De.txt")).unwrap(), b"new");
+            assert!(!fs::symlink_metadata(baitap.join("De.txt"))
+                .unwrap()
+                .file_type()
+                .is_symlink());
+        }
         let _ = fs::remove_dir_all(&root);
     }
 

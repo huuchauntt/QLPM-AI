@@ -9,3 +9,12 @@ path = "src/main.rs"
 
 [dependencies]
 qlpm-common = { path = "../common" }
+
+# Cửa sổ chương trình riêng trên Windows (WebView2 nhúng trong cửa sổ
+# Win32 của QLPM-AI, không mở trình duyệt). Chỉ target Windows mới kéo
+# phụ thuộc này; bản Linux/macOS và máy học sinh vẫn thuần Rust như cũ.
+# Máy giáo viên cần Microsoft Edge WebView2 Runtime (có sẵn trên
+# Windows 11 và hầu hết Windows 10 đã cập nhật); thiếu thì chương trình
+# báo rõ và dự phòng mở trình duyệt + khay hệ thống.
+[target.'cfg(windows)'.dependencies]
+wry = { version = "0.53", default-features = false }

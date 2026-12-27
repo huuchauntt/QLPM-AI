@@ -11,6 +11,15 @@
 //! (HKCU Run, no admin) and Desktop/Start Menu shortcuts; the tray menu
 //! toggles autostart. Admin rights are only for the one-time firewall
 //! setup.
+//!
+//! Double-clicking `QLPM_AI_Server.exe` opens the QLPM-AI application
+//! window (WebView2 embedded in our own Win32 window, app icon, room
+//! name in the title) — not a browser. Closing the window hides it to
+//! the tray and the server keeps running; clicking the tray icon or
+//! double-clicking the .exe again shows the window; only Thoát in the
+//! tray menu stops the server. Logon autostart is tray-only. Without
+//! Microsoft Edge WebView2 Runtime the app explains in Vietnamese and
+//! falls back to tray + browser. `--serve` stays for technicians.
 
 pub mod autostart;
 pub mod firewall;
@@ -47,9 +56,12 @@ struct ServeConfig {
     http_port: u16,
     data_dir: PathBuf,
     ui_html: PathBuf,
+    /// Technician `--serve --open`: open the UI in the browser.
     open_browser: bool,
-    /// Run in the system tray (double-click / logon autostart) instead
-    /// of the foreground console loop.
+    /// Double-click: show the application window at startup.
+    show_window: bool,
+    /// Run with tray icon + application window (double-click / logon
+    /// autostart) instead of the foreground console loop.
     tray_mode: bool,
 }
 
@@ -62,6 +74,7 @@ impl Default for ServeConfig {
             data_dir: PathBuf::from("./server_data"),
             ui_html: PathBuf::from("teacher-ui/dist/index.html"),
             open_browser: false,
+            show_window: false,
             tray_mode: false,
         }
     }
@@ -69,12 +82,12 @@ impl Default for ServeConfig {
 
 fn parse_serve_args(args: &[String]) -> Result<Option<ServeConfig>, String> {
     if args.is_empty() {
-        // Double-click: serve immediately and open the monitoring UI in
-        // the browser — no PowerShell, no flags (teacher feedback
-        // 26/12/2026). Data lives next to the executable so the working
-        // directory does not matter.
+        // Double-click: serve immediately and open the QLPM-AI
+        // application window (not a browser) — no PowerShell, no flags
+        // (teacher feedback 26-27/12/2026). Data lives next to the
+        // executable so the working directory does not matter.
         let mut cfg = ServeConfig::default();
-        cfg.open_browser = true;
+        cfg.show_window = true;
         cfg.tray_mode = true;
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
@@ -84,9 +97,9 @@ fn parse_serve_args(args: &[String]) -> Result<Option<ServeConfig>, String> {
         return Ok(Some(cfg));
     }
     if args.iter().all(|a| a == autostart::AUTOSTART_ARG) {
-        // Logon autostart (HKCU Run): serve in the tray, no browser
-        // popup at every Windows logon. The teacher opens the UI from
-        // the tray icon or the Desktop/Start Menu shortcut.
+        // Logon autostart (HKCU Run): serve in the tray only, no window
+        // popup at every Windows logon. The teacher opens the window
+        // from the tray icon or the Desktop/Start Menu shortcut.
         let mut cfg = ServeConfig::default();
         cfg.tray_mode = true;
         if let Ok(exe) = std::env::current_exe() {
@@ -359,7 +372,7 @@ fn print_banner() {
         "- LAN Discovery Beacon v2 (UDP {DEFAULT_UDP_DISCOVERY_PORT}): ký HMAC bằng khóa phòng, không phát bí mật dạng rõ."
     );
     println!("- Control & Stream Port (TCP {DEFAULT_TCP_PORT}): bắt tay challenge-response, mã hóa ChaCha20-Poly1305.");
-    println!("- Nhấp đúp để chạy ở khay hệ thống và mở giao diện; --autostart chạy khay khi đăng nhập Windows (không mở trình duyệt); --serve chạy dòng lệnh.");
+    println!("- Nhấp đúp để mở cửa sổ chương trình QLPM-AI (đóng cửa sổ vẫn chạy nền ở khay hệ thống, Thoát trong menu khay mới dừng hẳn); --autostart chỉ chạy khay khi đăng nhập Windows; --serve chạy dòng lệnh cho kỹ thuật viên.");
     println!("- Hồ sơ nhiều phòng: teacher_rooms.conf cạnh chương trình (chỉ lưu khóa dẫn xuất, không lưu mã phòng). QLPM_ROOM_SECRET ghi đè cho kỹ thuật viên.");
 }
 
@@ -425,6 +438,11 @@ fn open_browser(url: &str) {
 
 
 fn run_serve(cfg: ServeConfig) -> Result<(), String> {
+    if cfg.tray_mode {
+        // Double-click / autostart: no black console window to keep
+        // open. Setup/app windows and message boxes still show.
+        win_ui::hide_console();
+    }
     ensure_teacher_firewall(cfg.tcp_port, cfg.udp_port);
     let config_path = teacher_config_path()?;
     let rooms_path = config_path
@@ -507,14 +525,23 @@ fn run_serve(cfg: ServeConfig) -> Result<(), String> {
     println!("- Thư mục dữ liệu    : {}", cfg.data_dir.display());
     println!("- Giao diện HTML     : {}", ui_html.display());
     if cfg.tray_mode {
+        // Application window + tray: double-click shows the window,
+        // logon autostart stays in the tray. Closing the window hides
+        // it to the tray; only Thoát in the tray menu stops the server.
+        // Without WebView2 Runtime this falls back to tray + browser
+        // with a clear notice (see win_ui).
+        win_ui::run_app_window(
+            shared_room_name,
+            bound_http,
+            cfg.tcp_port,
+            cfg.udp_port,
+            cfg.data_dir.clone(),
+            cfg.show_window || cfg.open_browser,
+        );
+    } else {
         if cfg.open_browser {
             open_browser(&format!("http://127.0.0.1:{bound_http}"));
         }
-        // Background tray mode: no console to keep open; closing the
-        // browser does not stop the server, only Thoát in the tray does.
-        // Logon autostart reaches here with open_browser=false.
-        win_ui::run_tray(shared_room_name, bound_http, cfg.tcp_port, cfg.udp_port);
-    } else {
         println!("- Chế độ dòng lệnh: nhấn Ctrl+C để dừng máy chủ.");
         while !http_shutdown.load(Ordering::SeqCst) {
             thread::sleep(Duration::from_millis(250));
@@ -542,15 +569,21 @@ fn handle_existing_instance(autostart_run: bool) -> bool {
         _ if autostart_run => false,
         instance::InstanceDecision::OpenExisting(info) => {
             // Same build already running: still verify/repair firewall so
-            // a blocked control port gets fixed on re-double-click.
+            // a blocked control port gets fixed on re-double-click, then
+            // show its application window (never a second copy, never a
+            // browser unless that instance is in WebView2 fallback).
             ensure_teacher_firewall(DEFAULT_TCP_PORT, DEFAULT_UDP_DISCOVERY_PORT);
-            open_browser(&format!("http://127.0.0.1:{}", info.http_port));
+            if !win_ui::signal_show_app_window() {
+                open_browser(&format!("http://127.0.0.1:{}", info.http_port));
+            }
             false
         }
         instance::InstanceDecision::AskReplace(info) => {
             let replace = win_ui::confirm_replace_instance(&info.exe, &exe, &info.room_name);
             if !replace {
-                open_browser(&format!("http://127.0.0.1:{}", info.http_port));
+                if !win_ui::signal_show_app_window() {
+                    open_browser(&format!("http://127.0.0.1:{}", info.http_port));
+                }
                 return false;
             }
             if instance::terminate(info.pid) {
@@ -590,9 +623,9 @@ fn main() {
         Ok(Some(cfg)) => {
             // Only the double-click run pops a message box on failure;
             // logon autostart stays silent.
-            let open_browser_on_error = cfg.open_browser;
+            let show_error = cfg.show_window || cfg.open_browser;
             if let Err(err) = run_serve(cfg) {
-                if open_browser_on_error {
+                if show_error {
                     // Ports busy but no registry entry we can trust: tell
                     // the teacher instead of silently opening a possibly
                     // old instance's UI.
@@ -621,7 +654,9 @@ mod tests {
     #[test]
     fn parses_serve_cli_options_and_rejects_room_flag() {
         let double_click = parse_serve_args(&[]).unwrap().unwrap();
-        assert!(double_click.open_browser);
+        // Nhấp đúp: mở cửa sổ chương trình, không mở trình duyệt.
+        assert!(double_click.show_window);
+        assert!(!double_click.open_browser);
         assert_eq!(double_click.http_port, 8787);
 
         let args: Vec<String> = [
@@ -645,11 +680,12 @@ mod tests {
         assert_eq!(cfg.http_port, 9090);
         assert_eq!(cfg.data_dir, PathBuf::from("/tmp/qlpm_data"));
 
-        // Logon autostart: tray mode, no browser popup.
+        // Logon autostart: tray only, no window/browser popup.
         let autostart = parse_serve_args(&["--autostart".to_string()])
             .unwrap()
             .unwrap();
         assert!(autostart.tray_mode);
+        assert!(!autostart.show_window);
         assert!(!autostart.open_browser);
         assert!(double_click.tray_mode);
 

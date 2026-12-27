@@ -264,7 +264,6 @@
     .qbtn-lock { background: #fdb666; color: #1e293b; }
     .qbtn-unlock { background: #a6d9e5; color: #0f4c5c; }
     .qbtn-hd { background: #209fbd; color: #ffffff; }
-    .qbtn-checkin { background: #ffd467; color: #1e293b; }
     .menu-btn { background: #f3f7f9; border-color: #d9ebf0; color: #136c82; }
     .menu-btn:hover { background: #e9f2f6; }
     .menu-btn[aria-expanded="true"] { background: #209fbd; color: #ffffff; border-color: #209fbd; }
@@ -321,17 +320,64 @@
     .thumb-h { height: 104px; }
     @media (min-height: 900px) { .thumb-h { height: 126px; } }
     .machine-number-editor .machine-number-cancel { background: #ffffff; color: #136c82; border-color: #cde3e9; }
-    /* Hover preview: ~1/4 of the teacher screen (50vw x 50vh), never
-       intercepts the pointer, so selecting / rubber-band drag is unaffected */
-    #hover-preview { position: fixed; z-index: 55; width: 50vw; height: 50vh; pointer-events: none; display: none; flex-direction: column; gap: 6px; background: #ffffff; border: 2px solid #209fbd; border-radius: 12px; box-shadow: 0 18px 44px rgba(15, 76, 92, .32); padding: 8px; }
+    /* Hover preview: the student screen keeps its 16:9 shape (thumb is
+       320x180) and the whole box stays around 1/4 of the teacher screen;
+       exact width/height are computed in positionHoverPreview(). It never
+       intercepts the pointer, so selecting / rubber-band drag is unaffected. */
+    #hover-preview { position: fixed; z-index: 55; width: min(50vw, 720px); pointer-events: none; display: none; flex-direction: column; gap: 6px; background: #ffffff; border: 2px solid #209fbd; border-radius: 12px; box-shadow: 0 18px 44px rgba(15, 76, 92, .32); padding: 8px; }
     #hover-preview.show { display: flex; }
-    .hover-preview-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .hover-preview-head { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 0 0 auto; }
     .hover-preview-num { min-width: 2.4rem; text-align: center; font-size: 1.25rem; line-height: 1.15; font-weight: 900; color: #0f4c5c; background: #e0f2fe; border: 1.5px solid #209fbd; border-radius: .5rem; padding: .16rem .3rem; }
     .hover-preview-user { font-weight: 800; font-size: 15px; color: #1e293b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .hover-preview-meta { font-size: 12px; color: #475569; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .hover-preview-screen { flex: 1; min-height: 0; }
-    .hover-preview-screen > * { height: 100% !important; }
+    .hover-preview-screen { aspect-ratio: 16 / 9; width: 100%; flex: 0 0 auto; position: relative; overflow: hidden; border-radius: 8px; }
+    /* Absolute fill: a percentage height here would let the thumbnail's
+       own aspect ratio stretch the 16:9 box taller than intended. */
+    .hover-preview-screen > * { position: absolute; inset: 0; height: auto !important; }
     .hover-preview-screen img { width: 100%; height: 100%; object-fit: contain; }
+    /* Card screen states (no Online/Offline wording on the card):
+       offline = crossed-out screen, online = the student screen itself,
+       online but no picture arriving = blue screen with a flashing "!". */
+    .screen-offline { background: repeating-linear-gradient(45deg, #f1f5f9 0 14px, #e8eef4 14px 28px); border: 1px dashed #94a3b8; color: #64748b; }
+    .screen-offline .ic { width: 30px; height: 30px; }
+    .screen-no-thumb { background: linear-gradient(160deg, #2563eb, #1e40af); border: 1px solid #1d4ed8; color: #ffffff; }
+    .screen-no-thumb-mark { font-size: 44px; line-height: 1; font-weight: 900; color: #ffd467; text-shadow: 0 2px 10px rgba(0,0,0,.45); animation: qlpm-no-thumb-blink 1s steps(2, start) infinite; }
+    .thumb-h .screen-no-thumb-mark { font-size: 34px; }
+    @keyframes qlpm-no-thumb-blink { 50% { opacity: .15; } }
+    @media (prefers-reduced-motion: reduce) { .screen-no-thumb-mark { animation: none; } }
+    .screen-waiting { background: linear-gradient(160deg, #3b82f6, #1d4ed8); border: 1px solid #2563eb; color: #eff6ff; }
+    .screen-waiting .ic { width: 24px; height: 24px; }
+    /* Send options: only send / send + open folder / send + open file */
+    .send-open-options { border: 1px solid #cde3e9; background: #f8fbfc; border-radius: 8px; padding: 6px 8px 7px; margin: 6px 0 2px; }
+    .send-open-options legend { font-size: 11.5px; font-weight: 800; color: #136c82; padding: 0 4px; }
+    .send-open-list { display: flex; flex-wrap: wrap; gap: 5px; }
+    .send-open-option { display: inline-flex; align-items: center; gap: 5px; border: 1px solid #cde3e9; background: #ffffff; color: #334155; border-radius: 999px; padding: 4px 10px 4px 8px; font-size: 12px; font-weight: 700; cursor: pointer; }
+    .send-open-option input { accent-color: #209fbd; width: 15px; height: 15px; cursor: pointer; }
+    .send-open-option.on { background: #209fbd; border-color: #209fbd; color: #ffffff; }
+    .send-open-option:hover { filter: brightness(.98); }
+    /* "Khoa phan mem & noi dung" menu: one plain-language row per lock */
+    .menu-panel.menu-rules-panel { min-width: min(460px, 94vw); max-width: 94vw; }
+    .rules-menu-row { display: flex; align-items: flex-start; gap: 8px; padding: 6px 9px; border-radius: 8px; }
+    .rules-menu-row + .rules-menu-row { border-top: 1px solid #e2eef1; }
+    .rules-menu-main { flex: 1; min-width: 0; }
+    .rules-menu-name { font-size: 12.5px; font-weight: 800; color: #0f4c5c; }
+    .rules-menu-desc { font-size: 11.5px; color: #64748b; line-height: 1.45; margin-top: 1px; }
+    .rule-when { color: #475569; }
+    .rule-when strong { color: #136c82; }
+    /* Grid controls live in the bottom status bar so the grid gets the
+       height the old grid header row used to take. */
+    .statusbar { flex-wrap: wrap; row-gap: 3px; }
+    #status-toast { flex: 1 1 170px; min-width: 0; }
+    .grid-controls { display: inline-flex; align-items: center; gap: 7px; flex: 0 0 auto; margin-left: auto; }
+    .grid-controls-label { font-weight: 800; color: #1e293b; white-space: nowrap; display: inline-flex; align-items: center; gap: 5px; }
+    #grid-count { padding: 1px 8px; border-radius: 999px; background: rgba(166,217,229,.45); color: #136c82; font-weight: 700; white-space: nowrap; }
+    .grid-hint { color: #64748b; white-space: nowrap; }
+    @media (max-width: 1599px) { .grid-hint { display: none; } }
+    .grid-mode-group { display: inline-flex; border: 1px solid #cde3e9; border-radius: 8px; overflow: hidden; }
+    .grid-mode-btn { padding: 3px 9px; background: #ffffff; color: #334155; font-weight: 600; cursor: pointer; white-space: nowrap; }
+    .grid-mode-btn.active { background: #209fbd; color: #ffffff; font-weight: 700; }
+    .grid-cols-label { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; color: #64748b; }
+    #col-count { border-radius: 7px; border: 1px solid #cde3e9; background: #f8fbfc; padding: 2px 5px; font-size: 12px; color: #1e293b; font-weight: 700; cursor: pointer; }
     /* Send/collect menu is a small panel: paths, folder pickers, file list */
     .menu-panel.menu-files { min-width: min(540px, 94vw); max-width: 94vw; max-height: calc(100dvh - 130px); overflow-y: auto; }
     .files-section { padding: 6px 9px; }
@@ -453,7 +499,7 @@
       </div>
       <button id="conn-badge" onclick="probeServerConnection(true)" class="pill-btn" title="Bấm để kiểm tra / kết nối lại Server LAN"><span class="live-dot off"></span>Đang kết nối...</button>
       <span id="firewall-badge" role="status" class="fw-chip fw-unchecked pill-btn" title="Trạng thái tường lửa / cổng điều khiển sẽ hiện sau khi kết nối Live Server"><svg class="ic " aria-hidden="true"><use href="#i-shield"></use></svg>Tường lửa: chưa kiểm tra</span>
-      <div class="kpi-chip" title="Máy trực tuyến / tổng số máy trong sơ đồ"><svg class="ic " aria-hidden="true"><use href="#i-monitor"></use></svg>Online <strong id="kpi-online">0/0</strong></div>
+      <div class="kpi-chip" title="Máy trực tuyến / tổng số máy trong sơ đồ"><svg class="ic " aria-hidden="true"><use href="#i-monitor"></use></svg>Kết nối <strong id="kpi-online">0/0</strong></div>
       <button onclick="quickFilter('hand')" class="kpi-chip" title="Lọc các máy đang giơ tay"><svg class="ic " aria-hidden="true"><use href="#i-hand"></use></svg>Giơ tay <span id="kpi-hand" class="kpi-num">0</span></button>
       <button onclick="quickFilter('alert')" class="kpi-chip" title="Lọc các máy có cảnh báo"><svg class="ic " aria-hidden="true"><use href="#i-alert"></use></svg>Cảnh báo <span id="kpi-alert" class="kpi-num alert">0</span></button>
       <span style="flex:1"></span>
@@ -517,7 +563,6 @@
       <button onclick="applyAction('lock')" class="qbtn qbtn-lock" title="Khóa máy đã chọn (chưa chọn: cả phòng)"><svg class="ic " aria-hidden="true"><use href="#i-lock"></use></svg>Khóa</button>
       <button onclick="applyAction('unlock')" class="qbtn qbtn-unlock" title="Mở khóa máy đã chọn (chưa chọn: cả phòng)"><svg class="ic " aria-hidden="true"><use href="#i-unlock"></use></svg>Mở khóa</button>
       <button onclick="openRemoteModal(inspectedUid, true)" class="qbtn qbtn-hd" title="Xem và điều khiển màn hình máy đang chọn"><svg class="ic " aria-hidden="true"><use href="#i-cursor"></use></svg>Điều khiển HD</button>
-      <button onclick="applyAction('checkin')" class="qbtn qbtn-checkin" title="Học sinh tự gõ Họ tên và Lớp đầu tiết"><svg class="ic " aria-hidden="true"><use href="#i-clipboard-check"></use></svg>Điểm danh</button>
       <span class="cmd-sep"></span>
       <div class="menu-wrap">
         <button class="menu-btn" data-menu-btn="menu-monitor" aria-haspopup="true" aria-expanded="false" title="Nhóm lệnh Giám sát"><svg class="ic " aria-hidden="true"><use href="#i-monitor"></use></svg>Giám sát<svg class="ic ic-sm" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
@@ -556,6 +601,21 @@
           <div class="files-section">
             <div class="files-title"><svg class="ic " aria-hidden="true"><use href="#i-upload"></use></svg>Gửi bài tới máy đã chọn (chưa chọn: cả phòng)</div>
             <div id="files-scope" class="files-note" style="margin-top:0">Phạm vi hiện tại: cả phòng</div>
+            <fieldset class="send-open-options">
+              <legend>Khi gửi tới máy học sinh thì:</legend>
+              <div class="send-open-list" role="radiogroup" aria-label="Cách mở sau khi gửi bài">
+                <label class="send-open-option" title="Chỉ chép file vào Desktop\BaiTap trên máy học sinh, không tự mở gì cả; học sinh tự mở khi thầy dặn">
+                  <input type="radio" name="send-open-mode" value="none" onchange="setSendOpenMode(this.value)" />Chỉ gửi
+                </label>
+                <label class="send-open-option" title="Gửi xong tự mở thư mục chứa file (Desktop\BaiTap) trên máy học sinh để các em nhìn thấy file vừa nhận">
+                  <input type="radio" name="send-open-mode" value="folder" onchange="setSendOpenMode(this.value)" />Gửi và mở thư mục chứa file
+                </label>
+                <label class="send-open-option" title="Gửi xong tự mở luôn file bài trên máy học sinh (cách cũ), các em làm bài ngay">
+                  <input type="radio" name="send-open-mode" value="file" onchange="setSendOpenMode(this.value)" />Gửi và mở file
+                </label>
+              </div>
+              <div class="files-note">Áp dụng cho cả ba cách gửi bên dưới (file chọn từ máy GV, file trong thư mục gửi, gửi cả thư mục). Chương trình nhớ lựa chọn này.</div>
+            </fieldset>
             <div class="files-note">Thư mục gửi trên máy giáo viên (chương trình nhớ lựa chọn):</div>
             <div class="files-path-row">
               <input id="send-dir-input" type="text" autocomplete="off" spellcheck="false" placeholder="Chưa chọn thư mục gửi" title="Đường dẫn thư mục chứa file bài để gửi; bấm Chọn thư mục hoặc sửa đường dẫn rồi bấm Lưu đường dẫn" />
@@ -563,8 +623,12 @@
             </div>
             <div class="files-path-row" style="margin-top:5px">
               <button id="btn-refresh-send-files" data-keep-open="1" onclick="loadSendFiles(true)" class="files-btn secondary" title="Đọc lại danh sách file trong thư mục gửi đã chọn"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-refresh"></use></svg>Làm mới danh sách</button>
-              <button data-keep-open="1" onclick="applyAction('send_file')" class="files-btn secondary" title="Chọn một file bất kỳ trên máy giáo viên để gửi vào Desktop\BaiTap và tự mở trên máy học sinh"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-file"></use></svg>Gửi file chọn từ máy GV</button>
+              <button id="btn-send-file-picker" data-keep-open="1" onclick="applyAction('send_file')" class="files-btn secondary" title="Chọn một file bất kỳ trên máy giáo viên để gửi vào Desktop\BaiTap trên máy đã chọn (chưa chọn: cả phòng), theo tùy chọn mở ở trên"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-file"></use></svg>Gửi file chọn từ máy GV</button>
             </div>
+            <div class="files-path-row" style="margin-top:5px">
+              <button id="btn-send-folder" data-keep-open="1" onclick="sendWholeFolder()" class="files-btn warn" style="flex:1" title="Gửi toàn bộ thư mục gửi đã chọn (kể cả thư mục con, giữ nguyên cấu trúc) vào Desktop\BaiTap trên máy đã chọn (chưa chọn: cả phòng), theo tùy chọn mở ở trên"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-folder"></use></svg>Gửi cả thư mục</button>
+            </div>
+            <div class="files-note">Gửi cả thư mục: chép mọi file trong thư mục gửi (kể cả thư mục con) sang máy học sinh, giữ nguyên cấu trúc thư mục.</div>
             <div id="send-file-list" class="send-file-list" aria-label="File trong thư mục gửi"></div>
           </div>
           <div class="files-section">
@@ -591,7 +655,9 @@
       <div class="menu-wrap">
         <button class="menu-btn" data-menu-btn="menu-checkin" aria-haspopup="true" aria-expanded="false" title="Nhóm lệnh Điểm danh"><svg class="ic " aria-hidden="true"><use href="#i-clipboard-check"></use></svg>Điểm danh<svg class="ic ic-sm" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
         <div id="menu-checkin" class="menu-panel hidden" role="menu" aria-label="Điểm danh">
+          <button onclick="applyAction('checkin')" class="menu-item primary" title="Điểm danh học sinh: hiện hộp thoại để học sinh tự gõ Họ tên và Lớp trên máy đã chọn (chưa chọn: cả phòng)"><svg class="ic " aria-hidden="true"><use href="#i-clipboard-check"></use></svg>Điểm danh học sinh</button>
           <button onclick="applyAction('checkin_cancel')" class="menu-item" title="Hủy hộp thoại điểm danh đang chờ trên máy đã chọn (chưa chọn: cả phòng)"><svg class="ic " aria-hidden="true"><use href="#i-x"></use></svg>Hủy điểm danh</button>
+          <div class="menu-sep"></div>
           <button onclick="openAttendancePanel()" class="menu-item" title="Mở bảng điểm danh và nhật ký tiết theo ngày: sửa tên học sinh, xuất CSV"><svg class="ic " aria-hidden="true"><use href="#i-list-checks"></use></svg>Điểm danh &amp; Nhật ký tiết</button>
         </div>
       </div>
@@ -603,10 +669,33 @@
         </div>
       </div>
       <div class="menu-wrap">
-        <button class="menu-btn" data-menu-btn="menu-rules" aria-haspopup="true" aria-expanded="false" title="Nhóm lệnh Quy tắc lớp học"><svg class="ic " aria-hidden="true"><use href="#i-shield"></use></svg>Quy tắc<svg class="ic ic-sm" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
-        <div id="menu-rules" class="menu-panel menu-right hidden" role="menu" aria-label="Quy tắc lớp học">
-          <button onclick="focusRulesPanel()" class="menu-item" title="Mở panel Quy tắc: SafeGuard, từ khóa nhạy cảm, giả lập/game và Cốc Cốc (khóa mặc định, thầy tắt được tại đây)"><svg class="ic " aria-hidden="true"><use href="#i-shield"></use></svg>Bật / tắt quy tắc</button>
-          <div id="rules-ribbon-status" class="menu-note">Chưa áp dụng</div>
+        <button class="menu-btn" data-menu-btn="menu-rules" aria-haspopup="true" aria-expanded="false" title="Khóa phần mềm &amp; nội dung: SafeGuard chạy nền chặn phần mềm cấm, giả lập/game, nội dung nhạy cảm và Cốc Cốc chạy nền. Mặc định đang khóa, thầy mở từng mục khi cần"><svg class="ic " aria-hidden="true"><use href="#i-shield"></use></svg>Khóa phần mềm &amp; nội dung<svg class="ic ic-sm" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
+        <div id="menu-rules" class="menu-panel menu-right menu-rules-panel hidden" role="menu" aria-label="Khóa phần mềm và nội dung">
+          <div class="menu-note" style="padding-top:6px">Ba mục dưới đây chạy nền trên máy học sinh và <strong>mặc định đang khóa</strong> — cứ để vậy trong giờ học, chỉ mở khi bài học bị chặn nhầm. Áp dụng cho máy đã chọn, chưa chọn thì cả phòng. Khóa/Mở Internet nằm ở menu <strong>Khóa</strong>.</div>
+          <div class="rules-menu-row" title="SafeGuard chạy nền: tự đóng/chặn game, phần mềm giả lập (Android...) và phần mềm cấm ngoài bài học ngay khi học sinh mở">
+            <div class="rules-menu-main">
+              <div class="rules-menu-name"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-ban"></use></svg> SafeGuard: chặn phần mềm cấm, giả lập &amp; game</div>
+              <div class="rules-menu-desc">Khóa gì: game, giả lập, phần mềm ngoài bài học. Khi nào mở: bài học cần phần mềm bị đóng nhầm.</div>
+            </div>
+            <span id="rules-menu-status-app_lock" class="rule-status">Chưa rõ</span>
+          </div>
+          <div class="rules-menu-row" title="Chặn nội dung nhạy cảm: theo dõi tiêu đề cửa sổ, thấy từ khóa 18+/bạo lực là đóng và ghi nhật ký">
+            <div class="rules-menu-main">
+              <div class="rules-menu-name"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-eye-off"></use></svg> Chặn nội dung nhạy cảm (từ khóa 18+/bạo lực)</div>
+              <div class="rules-menu-desc">Khóa gì: cửa sổ có tiêu đề chứa từ khóa nhạy cảm. Khi nào mở: gần như không, nên giữ khóa.</div>
+            </div>
+            <span id="rules-menu-status-sensitive_keywords" class="rule-status">Chưa rõ</span>
+          </div>
+          <div class="rules-menu-row" title="Khóa Cốc Cốc chạy nền: chống học sinh lách qua Sidebar, cửa sổ nổi PiP để xem TikTok/video trong giờ học">
+            <div class="rules-menu-main">
+              <div class="rules-menu-name"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-globe"></use></svg> Khóa Cốc Cốc chạy nền (TikTok/Sidebar/PiP)</div>
+              <div class="rules-menu-desc">Khóa gì: Cốc Cốc chạy nền, Sidebar, PiP. Khi nào mở: bài học cần dùng Cốc Cốc.</div>
+            </div>
+            <span id="rules-menu-status-coccoc_lock" class="rule-status">Chưa rõ</span>
+          </div>
+          <div class="menu-sep"></div>
+          <button onclick="focusRulesPanel()" class="menu-item primary" title="Mở bảng Khóa phần mềm &amp; nội dung để khóa lại hoặc mở từng mục cho máy đã chọn (chưa chọn: cả phòng)"><svg class="ic " aria-hidden="true"><use href="#i-shield"></use></svg>Khóa / mở từng mục…</button>
+          <div id="rules-ribbon-status" class="menu-note">Chưa rõ trạng thái</div>
         </div>
       </div>
       <div class="menu-wrap">
@@ -664,40 +753,40 @@
       </div>
     </section>
 
-    <section id="rules-panel" class="teacher-panel overlay-panel hidden" aria-label="Quy tắc lớp học">
+    <section id="rules-panel" class="teacher-panel overlay-panel hidden" aria-label="Khóa phần mềm và nội dung">
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <h2 style="margin:0"><svg class="ic " aria-hidden="true"><use href="#i-shield"></use></svg> Quy tắc lớp học</h2>
+        <h2 style="margin:0"><svg class="ic " aria-hidden="true"><use href="#i-shield"></use></svg> Khóa phần mềm &amp; nội dung</h2>
         <span id="rules-scope" class="panel-note" style="margin-top:0"></span>
-        <button class="overlay-close" onclick="closeOverlayPanel('rules-panel')" title="Đóng panel Quy tắc lớp học"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-x"></use></svg>Đóng</button>
+        <button class="overlay-close" onclick="closeOverlayPanel('rules-panel')" title="Đóng bảng Khóa phần mềm &amp; nội dung"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-x"></use></svg>Đóng</button>
       </div>
-      <div class="panel-note" style="margin:.35rem 0 .6rem">Áp dụng cho máy đã chọn, chưa chọn thì cả phòng. <strong>SafeGuard (khóa phần mềm/giả lập/game, từ khóa nhạy cảm, Cốc Cốc) đang khóa mặc định</strong> — áp dụng ngay không hỏi lại; thầy tắt được từng quy tắc tại đây khi cần. Khóa/Mở Internet nằm trong menu <strong>Khóa</strong> trên thanh lệnh.</div>
+      <div class="panel-note" style="margin:.35rem 0 .6rem">Đây là ba khóa chạy nền trên máy học sinh, <strong>mặc định đang khóa</strong> — trong giờ học cứ để nguyên, chỉ <strong>Mở khóa</strong> từng mục khi bài học bị chặn nhầm, học xong bấm <strong>Khóa lại</strong>. Áp dụng cho máy đã chọn, chưa chọn thì cả phòng, áp dụng ngay không hỏi lại. Nhãn bên phải mỗi mục cho biết đang khóa hay đang mở ở bao nhiêu máy. Khóa/Mở Internet nằm trong menu <strong>Khóa</strong> trên thanh lệnh.</div>
       <div class="rules-grid">
         <div class="rule-row">
-          <div class="rule-head"><span class="rule-name"><svg class="ic " aria-hidden="true"><use href="#i-ban"></use></svg> Khóa phần mềm / ứng dụng</span><span id="rule-status-app_lock" class="rule-status">Chưa rõ</span></div>
-          <div class="rule-desc">Đóng/chặn game, giả lập, ứng dụng ngoài bài học.</div>
+          <div class="rule-head"><span class="rule-name"><svg class="ic " aria-hidden="true"><use href="#i-ban"></use></svg> SafeGuard: chặn phần mềm cấm, giả lập &amp; game</span><span id="rule-status-app_lock" class="rule-status">Chưa rõ</span></div>
+          <div class="rule-desc">Khóa gì: SafeGuard chạy nền, tự đóng/chặn game, phần mềm giả lập (Android…) và phần mềm cấm ngoài bài học ngay khi học sinh mở.<br><span class="rule-when"><strong>Khi nào mở:</strong> chỉ khi phần mềm của bài học bị đóng nhầm; xong việc khóa lại.</span></div>
           <div class="rule-actions">
-            <button data-rule-btn="app_lock:true" onclick="setClassroomRule('app_lock', true)" title="Bật khóa phần mềm/giả lập/game trên máy đã chọn (chưa chọn: cả phòng), áp dụng ngay không hỏi lại">Bật khóa</button>
-            <button data-rule-btn="app_lock:false" onclick="setClassroomRule('app_lock', false)" title="Tắt khóa phần mềm/giả lập/game trên máy đã chọn (chưa chọn: cả phòng)">Tắt khóa</button>
+            <button data-rule-btn="app_lock:true" onclick="setClassroomRule('app_lock', true)" title="Khóa lại SafeGuard (chặn phần mềm cấm, giả lập &amp; game) trên máy đã chọn (chưa chọn: cả phòng), áp dụng ngay không hỏi lại">Khóa lại</button>
+            <button data-rule-btn="app_lock:false" onclick="setClassroomRule('app_lock', false)" title="Mở khóa SafeGuard trên máy đã chọn (chưa chọn: cả phòng): học sinh mở được game/giả lập/phần mềm cấm cho tới khi thầy khóa lại">Mở khóa</button>
           </div>
         </div>
         <div class="rule-row">
-          <div class="rule-head"><span class="rule-name"><svg class="ic " aria-hidden="true"><use href="#i-eye-off"></use></svg> Từ khóa nhạy cảm</span><span id="rule-status-sensitive_keywords" class="rule-status">Chưa rõ</span></div>
-          <div class="rule-desc">Chặn nội dung nhạy cảm, 18+, bạo lực. Nên giữ bật.</div>
+          <div class="rule-head"><span class="rule-name"><svg class="ic " aria-hidden="true"><use href="#i-eye-off"></use></svg> Chặn nội dung nhạy cảm (từ khóa 18+/bạo lực)</span><span id="rule-status-sensitive_keywords" class="rule-status">Chưa rõ</span></div>
+          <div class="rule-desc">Khóa gì: theo dõi tiêu đề cửa sổ trên máy học sinh, thấy từ khóa nhạy cảm 18+/bạo lực là đóng cửa sổ đó và ghi nhật ký.<br><span class="rule-when"><strong>Khi nào mở:</strong> gần như không nên mở; chỉ mở tạm nếu bài học bị chặn nhầm vì trùng từ khóa.</span></div>
           <div class="rule-actions">
-            <button data-rule-btn="sensitive_keywords:true" onclick="setClassroomRule('sensitive_keywords', true)" title="Bật lọc từ khóa nhạy cảm trên máy đã chọn (chưa chọn: cả phòng), áp dụng ngay không hỏi lại">Bật lọc</button>
-            <button data-rule-btn="sensitive_keywords:false" onclick="setClassroomRule('sensitive_keywords', false)" title="Tắt lọc từ khóa nhạy cảm trên máy đã chọn (chưa chọn: cả phòng)">Tắt lọc</button>
+            <button data-rule-btn="sensitive_keywords:true" onclick="setClassroomRule('sensitive_keywords', true)" title="Khóa lại chặn nội dung nhạy cảm (từ khóa 18+/bạo lực trên tiêu đề cửa sổ) trên máy đã chọn (chưa chọn: cả phòng), áp dụng ngay không hỏi lại">Khóa lại</button>
+            <button data-rule-btn="sensitive_keywords:false" onclick="setClassroomRule('sensitive_keywords', false)" title="Mở khóa chặn nội dung nhạy cảm trên máy đã chọn (chưa chọn: cả phòng): cửa sổ có từ khóa 18+/bạo lực sẽ không bị đóng nữa cho tới khi thầy khóa lại">Mở khóa</button>
           </div>
         </div>
         <div class="rule-row">
-          <div class="rule-head"><span class="rule-name"><svg class="ic " aria-hidden="true"><use href="#i-globe"></use></svg> Khóa nền / trình duyệt Cốc Cốc</span><span id="rule-status-coccoc_lock" class="rule-status">Chưa rõ</span></div>
-          <div class="rule-desc">Chặn Cốc Cốc chạy nền, sidebar, cửa sổ nổi PiP.</div>
+          <div class="rule-head"><span class="rule-name"><svg class="ic " aria-hidden="true"><use href="#i-globe"></use></svg> Khóa Cốc Cốc chạy nền (TikTok/Sidebar/PiP)</span><span id="rule-status-coccoc_lock" class="rule-status">Chưa rõ</span></div>
+          <div class="rule-desc">Khóa gì: không cho Cốc Cốc chạy nền, mở Sidebar hay cửa sổ nổi PiP — chống học sinh lách xem TikTok/video trong giờ học.<br><span class="rule-when"><strong>Khi nào mở:</strong> khi bài học cần dùng trình duyệt Cốc Cốc; xong việc khóa lại.</span></div>
           <div class="rule-actions">
-            <button data-rule-btn="coccoc_lock:true" onclick="setClassroomRule('coccoc_lock', true)" title="Bật khóa Cốc Cốc chạy nền trên máy đã chọn (chưa chọn: cả phòng), áp dụng ngay không hỏi lại">Bật khóa</button>
-            <button data-rule-btn="coccoc_lock:false" onclick="setClassroomRule('coccoc_lock', false)" title="Tắt khóa Cốc Cốc chạy nền trên máy đã chọn (chưa chọn: cả phòng)">Tắt khóa</button>
+            <button data-rule-btn="coccoc_lock:true" onclick="setClassroomRule('coccoc_lock', true)" title="Khóa lại Cốc Cốc chạy nền (Sidebar/PiP/TikTok) trên máy đã chọn (chưa chọn: cả phòng), áp dụng ngay không hỏi lại">Khóa lại</button>
+            <button data-rule-btn="coccoc_lock:false" onclick="setClassroomRule('coccoc_lock', false)" title="Mở khóa Cốc Cốc chạy nền trên máy đã chọn (chưa chọn: cả phòng): học sinh dùng được Sidebar/PiP cho tới khi thầy khóa lại">Mở khóa</button>
           </div>
         </div>
       </div>
-      <div class="rules-warning" style="margin-top:.65rem"><svg class="ic " aria-hidden="true"><use href="#i-alert"></use></svg> Khóa phần mềm/Cốc Cốc đang khóa mặc định và có thể đóng nhầm app bài học chưa lưu — nhắc học sinh lưu bài, tắt quy tắc tại đây nếu app bài học bị đóng nhầm.</div>
+      <div class="rules-warning" style="margin-top:.65rem"><svg class="ic " aria-hidden="true"><use href="#i-alert"></use></svg> Lưu ý: các khóa trên đang khóa mặc định và có thể đóng nhầm phần mềm bài học chưa lưu — nhắc học sinh lưu bài thường xuyên; nếu phần mềm bài học bị đóng nhầm, thầy <strong>Mở khóa</strong> đúng mục đó tại đây.</div>
       <div id="rules-status" class="panel-status" role="status" aria-live="polite"></div>
     </section>
 
@@ -825,33 +914,8 @@
           </div>
         </section>
 
-        <!-- MONITOR GRID PANEL -->
-        <section id="tab-monitor" class="bg-[#ffffff] rounded-xl border border-[#d9ebf0] card-shadow p-3 space-y-3">
-          <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#e8f2f5] text-xs">
-            <div class="flex flex-wrap items-center gap-2">
-              <span class="font-bold text-[#1e293b]">Lưới màn hình trực tiếp</span>
-              <span id="grid-count" class="px-2 py-0.5 rounded-full bg-[#a6d9e5]/45 text-[#136c82] font-semibold">12 máy</span>
-              <span class="text-[#64748b]" title="Kéo chuột từ vùng trống trên lưới để khoanh chọn nhiều máy; giữ Ctrl khi kéo/bấm để cộng thêm vào lựa chọn">Kéo chuột trên lưới để chọn nhiều máy · Ctrl+kéo cộng thêm</span>
-              <div class="inline-flex rounded-lg border border-[#cde3e9] overflow-hidden">
-                <button id="mode-grouped" onclick="setViewMode('grouped')" title="Hiện lưới máy theo từng dãy, có nút chọn cả dãy" class="px-2.5 py-1 bg-[#209fbd] text-[#ffffff] font-semibold cursor-pointer">Theo từng dãy</button>
-                <button id="mode-flat" onclick="setViewMode('flat')" title="Hiện toàn bộ máy thành một lưới liền mạch" class="px-2.5 py-1 bg-[#ffffff] text-[#334155] font-medium cursor-pointer">Lưới liền mạch</button>
-              </div>
-            </div>
-
-            <div class="flex flex-wrap items-center gap-2.5 text-[#64748b]">
-              <label class="flex items-center gap-1.5">
-                <span>Số cột:</span>
-                <select id="col-count" onchange="renderGrid()" class="rounded-md border border-[#cde3e9] bg-[#f8fbfc] px-1.5 py-0.5 text-xs text-[#1e293b] font-semibold">
-                  <option value="3">3 cột (Rất rõ)</option>
-                  <option value="4" selected>4 cột (Tối ưu)</option>
-                  <option value="5">5 cột (Nhiều máy)</option>
-                  <option value="6">6 cột (30–40 máy)</option>
-                </select>
-              </label>
-              
-            </div>
-          </div>
-
+        <!-- MONITOR GRID PANEL (grid controls live in the bottom status bar) -->
+        <section id="tab-monitor" class="bg-[#ffffff] rounded-xl border border-[#d9ebf0] card-shadow" aria-label="Lưới màn hình trực tiếp">
           <!-- Workstation Grid Container (Supports grouped-by-row OR flat grid) -->
           <div id="pc-grid-root" class="space-y-2"></div>
         </section>
@@ -884,21 +948,40 @@
         <div class="bg-[#ffffff] rounded-xl border border-[#d9ebf0] card-shadow p-3 space-y-2">
           <div class="flex items-center justify-between border-b border-[#e8f2f5] pb-1.5">
             <h3 class="text-xs font-bold uppercase tracking-wider text-[#1e293b]">Nhật ký lớp học</h3>
-            <span class="text-xs px-2 py-0.5 rounded-full bg-[#209fbd]/15 text-[#209fbd] font-semibold">Live</span>
+            <span id="event-log-count" class="text-xs px-2 py-0.5 rounded-full bg-[#209fbd]/15 text-[#209fbd] font-semibold" title="Số dòng nhật ký lớp học hôm nay đang hiện (tải lại từ máy giáo viên sau khi tải lại trang)">Live</span>
           </div>
           <ul id="event-log" class="space-y-1.5 text-xs max-h-56 overflow-y-auto pr-1"></ul>
         </div>
       </aside>
     </div>
 
-    <!-- 4. Slim status bar: latest actionable message only -->
+    <!-- 4. Status bar: latest message + grid controls (moved down from the
+         old grid header row so the machine grid gets more height) -->
     <footer class="statusbar">
       <svg class="ic ic-sm" aria-hidden="true"><use href="#i-info"></use></svg>
-      <div id="status-toast">Sẵn sàng giám sát</div>
+      <div id="status-toast" title="Thông báo mới nhất của lớp học (chi tiết đầy đủ ở Chi tiết máy &amp; nhật ký)">Sẵn sàng giám sát</div>
+      <div class="grid-controls" aria-label="Điều khiển lưới màn hình trực tiếp">
+        <span class="grid-controls-label" title="Lưới màn hình trực tiếp của cả phòng"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-monitor"></use></svg>Lưới màn hình trực tiếp</span>
+        <span id="grid-count" title="Số máy đang hiện trên lưới / tổng số máy trong sơ đồ">12 máy</span>
+        <span class="grid-hint" title="Kéo chuột từ vùng trống trên lưới để khoanh chọn nhiều máy; giữ Ctrl khi kéo/bấm để cộng thêm vào lựa chọn">Kéo chuột trên lưới để chọn nhiều máy · Ctrl+kéo cộng thêm</span>
+        <div class="grid-mode-group" role="group" aria-label="Cách xếp lưới máy">
+          <button id="mode-grouped" onclick="setViewMode('grouped')" aria-pressed="true" title="Hiện lưới máy theo từng dãy, có nút Chọn dãy để chọn cả dãy" class="grid-mode-btn active">Theo từng dãy</button>
+          <button id="mode-flat" onclick="setViewMode('flat')" aria-pressed="false" title="Hiện toàn bộ máy thành một lưới liền mạch, không chia dãy" class="grid-mode-btn">Lưới liền mạch</button>
+        </div>
+        <label class="grid-cols-label" title="Số cột thẻ máy trên lưới: ít cột thì màn hình học sinh to và rõ hơn, nhiều cột thì xem được nhiều máy cùng lúc (6 cột cho phòng 30–40 máy)">
+          <span>Số cột:</span>
+          <select id="col-count" onchange="renderGrid()" title="Số cột thẻ máy trên lưới: 3 cột rất rõ, 4 cột tối ưu, 5 cột nhiều máy, 6 cột cho phòng 30–40 máy">
+            <option value="3">3 cột (Rất rõ)</option>
+            <option value="4" selected>4 cột (Tối ưu)</option>
+            <option value="5">5 cột (Nhiều máy)</option>
+            <option value="6">6 cột (30–40 máy)</option>
+          </select>
+        </label>
+      </div>
     </footer>
   </div>
 
-  <!-- Hover preview (~1/4 screen, pointer-events none) -->
+  <!-- Hover preview (16:9, ~1/4 screen, pointer-events none) -->
   <div id="hover-preview" aria-hidden="true"></div>
 
   <!-- REMOTE LIVE VIEW & CONTROL MODAL (HD Stream) -->
@@ -1265,6 +1348,41 @@
     const seenUsbErrorKeys = new Set();
     // Teacher-chosen send/collect folders (remembered by the server).
     let filePaths = { send_dir: "", collect_dir: "" };
+    // What happens on the student PC after a send: "none" = only copy the
+    // file, "folder" = open the folder containing it, "file" = open the
+    // file itself (the old behaviour, hence the default). Remembered.
+    const SEND_OPEN_KEY = "qlpm_ai_send_open_mode_v1";
+    let sendOpenMode = (() => {
+      try {
+        const saved = localStorage.getItem(SEND_OPEN_KEY);
+        return ["none", "folder", "file"].includes(saved) ? saved : "file";
+      } catch (e) { return "file"; }
+    })();
+    function sendOpenLabel(mode = sendOpenMode) {
+      return mode === "none" ? "Chỉ gửi"
+        : mode === "folder" ? "Gửi và mở thư mục chứa file"
+        : "Gửi và mở file";
+    }
+    function sendOpenSuffix(mode = sendOpenMode) {
+      return mode === "none" ? "chỉ gửi, không tự mở gì trên máy học sinh"
+        : mode === "folder" ? "gửi xong mở thư mục chứa file trên máy học sinh"
+        : "gửi xong tự mở file trên máy học sinh";
+    }
+    function setSendOpenMode(mode) {
+      if (!["none", "folder", "file"].includes(mode)) return;
+      sendOpenMode = mode;
+      try { localStorage.setItem(SEND_OPEN_KEY, mode); } catch (e) {}
+      sendFilesRenderKey = ""; // file-row tooltips mention the open mode
+      updateFilesPanel();
+    }
+    let sendFilesRenderKey = "";
+    function syncSendOpenUI() {
+      document.querySelectorAll('input[name="send-open-mode"]').forEach(radio => {
+        radio.checked = radio.value === sendOpenMode;
+        const label = radio.closest(".send-open-option");
+        if (label) label.classList.toggle("on", radio.checked);
+      });
+    }
     let sendFiles = [];
     let sendFilesState = "idle"; // idle | loading | ok | error | offline
     let sendFilesError = "";
@@ -1277,9 +1395,17 @@
     const CLASS_RULE_KEYS = ["internet_lock", "app_lock", "sensitive_keywords", "coccoc_lock"];
     const CLASS_RULE_LABELS = {
       internet_lock: "Khóa Internet",
-      app_lock: "Khóa phần mềm / ứng dụng",
-      sensitive_keywords: "Từ khóa nhạy cảm",
-      coccoc_lock: "Khóa nền / trình duyệt Cốc Cốc"
+      app_lock: "SafeGuard (chặn phần mềm cấm, giả lập & game)",
+      sensitive_keywords: "Chặn nội dung nhạy cảm (từ khóa 18+/bạo lực)",
+      coccoc_lock: "Khóa Cốc Cốc chạy nền (TikTok/Sidebar/PiP)"
+    };
+    // Short forms for the small badges on machine cards (full wording is
+    // in the badge tooltip and in the "Khoa phan mem & noi dung" panel).
+    const CLASS_RULE_SHORT_LABELS = {
+      internet_lock: "Khóa Internet",
+      app_lock: "SafeGuard",
+      sensitive_keywords: "Chặn từ khóa nhạy cảm",
+      coccoc_lock: "Cốc Cốc khóa nền"
     };
     // SafeGuard rules are locked by default: app/emulator/game lock,
     // sensitive-keyword filtering and CocCoc background lock start ON and
@@ -1292,9 +1418,16 @@
     let classroomRulesBusy = false;
     let lastCollectResult = null;
 
+    // Class log entries, newest first. The server keeps today's log
+    // (GET/POST /api/class-log) so reloading the page no longer loses it:
+    // loaded entries are shown as-is and never posted back, every new
+    // addLog() line is posted once. Demo mode never calls the API.
     const logs = [
-      { time: currentHHMM(), type: "info", text: "Đang kết nối Server LAN..." }
+      { time: currentHHMM(), type: "info", text: "Đang kết nối Server LAN...", placeholder: true }
     ];
+    let classLogLoaded = false;
+    let classLogLoading = false;
+    let classLogEverLive = false;
 
     function currentHHMM() {
       const now = new Date();
@@ -1307,6 +1440,81 @@
       const isError = type === "alert" || /(lỗi|thất bại|không thể|failed|error)/i.test(value);
       if (isError) return false;
       return /(chụp (lưu )?ảnh màn hình|ảnh màn hình mới|luồng xem|stream|thumbnail|thumb|screenshot|screen capture|refresh-thumb|stream-mode|live (jpeg|bmp)|hd \(1280|đang mở luồng)/i.test(low);
+    }
+
+    function persistClassLogEntry(entry) {
+      // Fire-and-forget: a failed POST must never block the UI.
+      if (!entry || entry.persisted || entry.placeholder || entry.demo) return;
+      if (!liveMode || forceDemoPreview) return;
+      entry.persisted = true;
+      try {
+        fetch(`${API_BASE}/api/class-log`, {
+          method: "POST",
+          cache: "no-store",
+          headers: authHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({ type: entry.type, text: entry.text })
+        }).catch(() => {});
+      } catch (e) {}
+    }
+
+    function classLogDisplayTime(value) {
+      const raw = String(value || "").trim();
+      const iso = raw.match(/T(\d{2}:\d{2})/);
+      if (iso) return iso[1];
+      const hhmm = raw.match(/^(\d{2}:\d{2})/);
+      if (hhmm) return hhmm[1];
+      return raw ? raw.slice(0, 8) : currentHHMM();
+    }
+
+    async function loadClassLog() {
+      if (classLogLoaded || classLogLoading) return;
+      if (!liveMode || forceDemoPreview) return;
+      classLogLoading = true;
+      try {
+        const data = await fetchJsonWithTimeout(`${API_BASE}/api/class-log`, 4000);
+        const entries = (Array.isArray(data && data.entries) ? data.entries : [])
+          .filter(e => e && typeof e.text === "string" && e.text.trim())
+          .map(e => ({
+            time: classLogDisplayTime(e.time),
+            type: ["info", "alert", "hand"].includes(e.type) ? e.type : "info",
+            text: e.text,
+            persisted: true,
+            loaded: true
+          }))
+          .filter(e => !isRoutineScreenLog(e.type, e.text));
+        classLogLoaded = true;
+        if (entries.length) {
+          // Server returns today in chronological order; the panel shows
+          // newest first. A line this page already posted before the GET
+          // landed is already on screen, so its loaded copy is skipped
+          // instead of duplicated.
+          const localKeys = new Map();
+          logs.forEach(l => {
+            const key = `${l.type}|${l.time}|${l.text}`;
+            localKeys.set(key, (localKeys.get(key) || 0) + 1);
+          });
+          const loadedNewestFirst = entries.slice().reverse().filter(e => {
+            const key = `${e.type}|${e.time}|${e.text}`;
+            const seen = localKeys.get(key) || 0;
+            if (seen > 0) { localKeys.set(key, seen - 1); return false; }
+            return true;
+          });
+          const keptLocal = logs.filter(l => !l.placeholder);
+          logs.length = 0;
+          logs.push(...keptLocal, ...loadedNewestFirst);
+        }
+        renderLogs();
+        // Startup lines written before the first connection are real
+        // events of today: post them now (oldest first), once.
+        logs.slice().reverse().forEach(entry => {
+          if (entry.pending) { entry.pending = false; persistClassLogEntry(entry); }
+        });
+      } catch (err) {
+        // Older server without /api/class-log: keep the in-page log and
+        // retry on the next successful connection probe.
+      } finally {
+        classLogLoading = false;
+      }
     }
 
     function addLog(type, text) {
@@ -1324,15 +1532,23 @@
         renderLogs();
         return;
       }
-      logs.unshift({ time: currentHHMM(), type, text });
-      if (logs.length > 60) logs.length = 60;
+      const entry = { time: currentHHMM(), type, text };
+      if (forceDemoPreview) entry.demo = true;
+      else if (liveMode) persistClassLogEntry(entry);
+      else if (!classLogEverLive) entry.pending = true;
+      else entry.demo = true; // server dropped: do not post stale lines later
+      logs.unshift(entry);
+      if (logs.length > 1000) logs.length = 1000;
       renderLogs();
     }
 
     function renderLogs() {
       const el = document.getElementById("event-log");
       if (!el) return;
-      const visible = logs.filter(l => !isRoutineScreenLog(l.type, l.text)).slice(0, 18);
+      // Show every loaded line (the list scrolls), not just the newest few.
+      const visible = logs.filter(l => !isRoutineScreenLog(l.type, l.text));
+      const count = document.getElementById("event-log-count");
+      if (count) count.textContent = visible.length ? `${visible.length} dòng hôm nay` : "Live";
       el.innerHTML = visible.length ? visible.map(l => {
         const dot = l.type === "alert" ? "bg-[#fdb666]" : l.type === "hand" ? "bg-[#ffd467]" : "bg-[#209fbd]";
         return `<li class="flex items-start gap-2 p-1.5 rounded-lg bg-[#f8fbfc] border border-[#e8f2f5]">
@@ -1436,7 +1652,7 @@
       }
       CLASS_RULE_KEYS.forEach(key => {
         if (ruleValueOf(s, key) === true) {
-          badges.push(`<span class="station-badge badge-rule">${icon("shield", "ic-sm")}${escapeHtml(CLASS_RULE_LABELS[key])}</span>`);
+          badges.push(`<span class="station-badge badge-rule" title="Đang khóa: ${escapeHtml(CLASS_RULE_LABELS[key])} (mở ở nhóm Khóa phần mềm &amp; nội dung)">${icon("shield", "ic-sm")}${escapeHtml(CLASS_RULE_SHORT_LABELS[key] || CLASS_RULE_LABELS[key])}</span>`);
         }
       });
       if (s.usb_locked === true) badges.push(`<span class="station-badge badge-rule" title="Cổng USB lưu trữ đang khóa">${icon("plug", "ic-sm")}USB khóa</span>`);
@@ -1445,13 +1661,32 @@
       return badges.join("");
     }
 
+    // Card wording: no "online/offline" text at all. A crossed-out screen
+    // means not connected, the student screen itself means connected, a
+    // blue flashing "!" means connected but no picture is arriving. Only
+    // the other states (locked, blanked, hand, alert) keep a word.
     function stationStatusText(s) {
-      if (!s || s.status === "offline") return "Ngoại tuyến";
+      if (!s || s.status === "offline") return "";
       if (s.blank) return "Che màn";
       if (s.locked) return "Đang khóa";
       if (s.hand) return "Giơ tay";
       if (s.alert) return "Cảnh báo";
-      return "Trực tuyến";
+      return "";
+    }
+    function stationScreenHint(s) {
+      if (!s || s.status === "offline") return "Máy chưa kết nối (màn hình gạch chéo)";
+      if (s.blank) return "Màn hình đang che";
+      if (s.locked) return "Máy đang khóa";
+      if (s.hand) return "Học sinh đang giơ tay";
+      if (s.alert) return "Máy có cảnh báo";
+      return "Máy đang kết nối, màn hình học sinh hiện trên thẻ";
+    }
+    // Name shown on the compact card: the Windows user, or a dash when a
+    // not-yet-connected machine has no user name to show.
+    function cardUserName(s) {
+      const user = stationUserName(s);
+      if (user) return user;
+      return s && s.status === "offline" ? "—" : "(Chưa có tên user)";
     }
     function usbStatusText(s) {
       if (!s || s.status === "offline") return "USB: máy ngoại tuyến";
@@ -1567,7 +1802,7 @@
       if (status) {
         status.textContent = selectedUids.size > 0 && !selectAllExplicit
           ? `Đã chọn ${selectedOnline}/${online.length} máy`
-          : `Cả phòng · ${online.length} online`;
+          : `Cả phòng · ${online.length} máy`;
       }
       if (chip) chip.title = full + ". Nhấp thẻ: chọn 1 máy · Kéo chuột trên lưới: khoanh chọn nhiều máy · Ctrl+kéo/Ctrl+nhấp: cộng thêm · Shift+nhấp: chọn một khoảng · Bỏ chọn: áp dụng cả phòng";
       const scope = document.getElementById("message-scope");
@@ -1911,28 +2146,35 @@
         let text, cls, effectiveOn, effectiveOff;
         const isDefaultLocked = DEFAULT_LOCKED_RULE_KEYS.includes(key);
         if (!targets.length) {
-          text = isDefaultLocked && classroomRulesState[key] ? "Đang khóa mặc định" : "Chưa có máy trực tuyến"; cls = "rule-status";
+          text = classroomRulesState[key]
+            ? `Đang khóa${isDefaultLocked ? " (mặc định)" : ""} · chưa có máy kết nối`
+            : "Đang mở · chưa có máy kết nối";
+          cls = classroomRulesState[key] ? "rule-status on" : "rule-status off";
           effectiveOn = classroomRulesState[key]; effectiveOff = !effectiveOn;
         } else if (reported.length === targets.length) {
-          if (onCount === targets.length) { text = isDefaultLocked ? `Đang khóa mặc định · ${onCount}/${targets.length} máy` : `Đang bật · ${onCount}/${targets.length} máy`; cls = "rule-status on"; }
-          else if (onCount === 0) { text = isDefaultLocked ? `Đang tắt (mặc định: khóa) · 0/${targets.length} máy` : `Đang tắt · 0/${targets.length} máy`; cls = "rule-status off"; }
-          else { text = `Bật ở ${onCount}/${targets.length} máy`; cls = "rule-status mixed"; }
+          if (onCount === targets.length) { text = `Đang khóa${isDefaultLocked ? " (mặc định)" : ""} · ${onCount}/${targets.length} máy`; cls = "rule-status on"; }
+          else if (onCount === 0) { text = `Đang mở${isDefaultLocked ? " (mặc định là khóa)" : ""} · 0/${targets.length} máy`; cls = "rule-status off"; }
+          else { text = `Đang khóa ở ${onCount}/${targets.length} máy`; cls = "rule-status mixed"; }
           effectiveOn = onCount === targets.length;
           effectiveOff = onCount === 0;
         } else if (reported.length > 0) {
-          text = `Bật ở ${onCount}/${reported.length} máy đã báo`;
+          text = onCount === 0
+            ? `Đang mở · 0/${reported.length} máy đã báo`
+            : `Đang khóa ở ${onCount}/${reported.length} máy đã báo`;
           cls = onCount === 0 ? "rule-status off" : (onCount === reported.length ? "rule-status on" : "rule-status mixed");
           effectiveOn = onCount === reported.length;
           effectiveOff = onCount === 0;
         } else {
           effectiveOn = !!classroomRulesState[key];
           effectiveOff = !effectiveOn;
-          text = isDefaultLocked && effectiveOn
-            ? `Đang khóa mặc định · ${targets.length} máy trong phạm vi`
-            : `${effectiveOn ? "Đang bật" : "Đang tắt"} theo panel · ${classroomRulesKnown ? "đã áp dụng lần gần nhất" : "chưa áp dụng"}`;
+          text = effectiveOn
+            ? `Đang khóa${isDefaultLocked ? " (mặc định)" : ""} · ${targets.length} máy trong phạm vi`
+            : `Đang mở · ${targets.length} máy trong phạm vi`;
           cls = effectiveOn ? "rule-status on" : "rule-status off";
         }
         if (statusEl) { statusEl.textContent = text; statusEl.className = cls; }
+        const menuStatusEl = document.getElementById(`rules-menu-status-${key}`);
+        if (menuStatusEl) { menuStatusEl.textContent = text; menuStatusEl.className = cls; }
         document.querySelectorAll(`[data-rule-btn^="${key}:"]`).forEach(btn => {
           const wantOn = btn.dataset.ruleBtn === `${key}:true`;
           const active = wantOn ? effectiveOn : effectiveOff;
@@ -1944,7 +2186,9 @@
       const ribbon = document.getElementById("rules-ribbon-status");
       if (ribbon) {
         const onLabels = CLASS_RULE_KEYS.filter(k => classroomRulesState[k]).map(k => CLASS_RULE_LABELS[k]);
-        ribbon.textContent = onLabels.length ? `Đang khóa/bật: ${onLabels.join(", ")}` : "Không quy tắc nào đang bật";
+        ribbon.textContent = onLabels.length
+          ? `Đang khóa: ${onLabels.join("; ")}`
+          : "Đang mở tất cả (không mục nào đang khóa)";
       }
       // Internet lock/unlock lives in menu Khoa; show scope status there.
       const netStatus = document.getElementById("internet-lock-status");
@@ -2001,15 +2245,15 @@
           CLASS_RULE_KEYS.forEach(k => { s[k] = next[k]; });
         });
         const onLabels = CLASS_RULE_KEYS.filter(k => next[k]).map(k => CLASS_RULE_LABELS[k]);
-        const msg = `${liveMode && !forceDemoPreview ? "" : "[Demo] "}Đã ${enabled ? "bật" : "tắt"} “${label}” cho ${sent} máy (${scope}). ` +
-          (onLabels.length ? `Quy tắc đang bật: ${onLabels.join(", ")}.` : "Không quy tắc nào đang bật.");
+        const msg = `${liveMode && !forceDemoPreview ? "" : "[Demo] "}Đã ${enabled ? "khóa lại" : "mở khóa"} “${label}” cho ${sent} máy (${scope}). ` +
+          (onLabels.length ? `Đang khóa: ${onLabels.join("; ")}.` : "Không mục nào đang khóa.");
         setPanelStatus("rules-status", msg, "ok");
         addLog(enabled ? "alert" : "info", ` ${msg}`);
         renderGrid();
         return true;
       } catch (err) {
-        const msg = `Không áp dụng được Quy tắc lớp học “${label}” (${scope}): ${err.message}. ` +
-`API /api/action/rules có thể chưa sẵn trên server; trạng thái quy tắc cũ được giữ nguyên, thầy thử lại sau khi server cập nhật.`;
+        const msg = `Không áp dụng được “${label}” (${scope}): ${err.message}. ` +
+`Trạng thái khóa/mở cũ được giữ nguyên, thầy thử lại sau ít phút.`;
         setPanelStatus("rules-status", msg, "error");
         addLog("alert", msg);
         return false;
@@ -2490,6 +2734,8 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
         await loadRooms();
         await pollLiveServer();
         loadFilePaths();
+        classLogEverLive = true;
+        loadClassLog();
         addLog("info", "Đã chuyển về chế độ Live Server thật");
         if (serverInfo) updateFirewallBadge(serverInfo.firewall_state, serverInfo.firewall_message);
         return;
@@ -2507,6 +2753,8 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
         updateConnectionBadge();
         await pollLiveServer();
         loadFilePaths();
+        classLogEverLive = true;
+        loadClassLog();
         if (!pollTimer) {
           pollTimer = setInterval(() => {
             if (liveMode && !forceDemoPreview && !editLayoutMode) {
@@ -2643,6 +2891,17 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
           thumbSize: Number(st.thumb_size || 0),
           thumbFormat: st.thumb_format || "jpeg",
           thumbSeq: Number(st.thumb_seq || 0),
+          // Since when this connected machine has had no picture at all /
+          // the same frozen picture, so the card can switch to the blue
+          // flashing "!" screen instead of pretending all is well.
+          thumbMissingSince: st.has_thumb ? 0
+            : (prev && prev.status !== "offline" && !prev.hasThumb && prev.thumbMissingSince
+              ? prev.thumbMissingSince : Date.now()),
+          thumbSeqSince: st.has_thumb
+            ? (prev && prev.status !== "offline" && prev.hasThumb
+                && prev.thumbSeq === Number(st.thumb_seq || 0) && prev.thumbSeqSince
+              ? prev.thumbSeqSince : Date.now())
+            : 0,
           violationsCount: Number(st.violations_count || 0),
           lastAck: st.last_ack || null,
           mode: "normal",
@@ -2738,6 +2997,8 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
           thumbSize: 0,
           thumbFormat: "jpeg",
           thumbSeq: 0,
+          thumbMissingSince: 0,
+          thumbSeqSince: 0,
           violationsCount: 0,
           lastAck: null,
           mode: "normal",
@@ -2955,12 +3216,16 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
 
     function setViewMode(mode) {
       viewMode = mode;
-      document.getElementById("mode-grouped").className = mode === "grouped"
-        ? "px-2.5 py-1 bg-[#209fbd] text-[#ffffff] font-semibold cursor-pointer"
-        : "px-2.5 py-1 bg-[#ffffff] text-[#334155] font-medium cursor-pointer";
-      document.getElementById("mode-flat").className = mode === "flat"
-        ? "px-2.5 py-1 bg-[#209fbd] text-[#ffffff] font-semibold cursor-pointer"
-        : "px-2.5 py-1 bg-[#ffffff] text-[#334155] font-medium cursor-pointer";
+      const grouped = document.getElementById("mode-grouped");
+      const flat = document.getElementById("mode-flat");
+      if (grouped) {
+        grouped.classList.toggle("active", mode === "grouped");
+        grouped.setAttribute("aria-pressed", mode === "grouped" ? "true" : "false");
+      }
+      if (flat) {
+        flat.classList.toggle("active", mode === "flat");
+        flat.setAttribute("aria-pressed", mode === "flat" ? "true" : "false");
+      }
       renderGrid();
     }
 
@@ -3299,14 +3564,20 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
 
     // Thumbnails need the token header, so they are fetched as blobs and
     // shown via object URLs (an <img src> cannot send headers).
-    const thumbCache = new Map(); // machineId -> { seq, url, pendingSeq }
+    const thumbCache = new Map(); // machineId -> { seq, url, pendingSeq, pendingSince, errorSeq }
+    // Connected but no picture for this long / same frozen picture for
+    // this long counts as "not transmitting" (blue flashing "!"). The
+    // agent sends a thumb about every 2.5s, so these are generous.
+    const THUMB_MISSING_MS = 10000;
+    const THUMB_STALE_MS = 20000;
     function thumbObjectUrl(s) {
       const seq = s.thumbSeq || 0;
       const entry = thumbCache.get(s.machineId);
       if (entry && entry.seq === seq && entry.url) return entry.url;
       if (!entry || entry.pendingSeq !== seq) {
-        const next = entry || { seq: -1, url: "", pendingSeq: -1 };
+        const next = entry || { seq: -1, url: "", pendingSeq: -1, pendingSince: 0, errorSeq: -1 };
         next.pendingSeq = seq;
+        next.pendingSince = Date.now();
         thumbCache.set(s.machineId, next);
         fetch(`${API_BASE}/api/thumb/${encodeURIComponent(s.machineId)}?seq=${seq}`, {
           cache: "no-store",
@@ -3317,45 +3588,114 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
           const url = URL.createObjectURL(blob);
           const current = thumbCache.get(s.machineId);
           if (current && current.url && current.url !== url) URL.revokeObjectURL(current.url);
-          thumbCache.set(s.machineId, { seq, url, pendingSeq: seq });
+          thumbCache.set(s.machineId, { seq, url, pendingSeq: seq, pendingSince: 0, errorSeq: -1 });
           document.querySelectorAll("img[data-thumb-machine]").forEach(img => {
             if (img.dataset.thumbMachine === s.machineId) {
               img.src = url;
               img.style.display = "";
             }
           });
+          document.querySelectorAll("[data-thumb-waiting]").forEach(el => {
+            if (el.dataset.thumbWaiting === s.machineId) el.remove();
+          });
         }).catch(() => {
           const current = thumbCache.get(s.machineId);
-          if (current && current.pendingSeq === seq) current.pendingSeq = -1;
+          if (current && current.pendingSeq === seq) {
+            current.pendingSeq = -1;
+            current.errorSeq = seq;
+            // No picture to show at all: switch the card to the blue
+            // flashing "!" right away instead of waiting for the next poll.
+            if (!current.url && liveMode && !forceDemoPreview
+                && stations.some(st => st.machineId === s.machineId && st.status !== "offline")) {
+              renderGrid();
+            }
+          }
         });
       }
       return entry && entry.url ? entry.url : "";
+    }
+    // A blob that is not a decodable image counts as a picture error too.
+    function markThumbImgError(img) {
+      if (!img || !img.dataset) return;
+      const machineId = img.dataset.thumbMachine || "";
+      const seq = Number(img.dataset.thumbSeq || 0);
+      if (!machineId) return;
+      const entry = thumbCache.get(machineId) || { seq, url: "", pendingSeq: -1, pendingSince: 0, errorSeq: -1 };
+      if (entry.errorSeq === seq && !entry.url) return;
+      entry.errorSeq = seq;
+      entry.url = "";
+      entry.pendingSeq = -1;
+      thumbCache.set(machineId, entry);
+      if (liveMode && !forceDemoPreview) renderGrid();
+    }
+    // "" = picture fine (or demo/offline/blanked), "waiting" = connected,
+    // picture not here yet but still within the grace period, otherwise
+    // the reason no picture is arriving: missing | error | stale.
+    function thumbProblem(s) {
+      if (!s || s.status === "offline" || s.blank) return "";
+      if (!liveMode || forceDemoPreview) return "";
+      const now = Date.now();
+      if (!s.hasThumb) {
+        return s.thumbMissingSince && now - s.thumbMissingSince >= THUMB_MISSING_MS
+          ? "missing" : "waiting";
+      }
+      const entry = thumbCache.get(s.machineId);
+      if (entry && entry.errorSeq === (s.thumbSeq || 0) && !entry.url) return "error";
+      if (s.thumbSeqSince && now - s.thumbSeqSince >= THUMB_STALE_MS) return "stale";
+      if (entry && !entry.url && entry.pendingSeq === (s.thumbSeq || 0)
+          && entry.pendingSince && now - entry.pendingSince >= THUMB_MISSING_MS) return "error";
+      return "";
+    }
+    function thumbProblemHint(problem) {
+      if (problem === "missing") return "Máy đang kết nối nhưng chưa nhận được hình màn hình quá 10 giây. Kiểm tra máy học sinh còn bật, phần mềm MayTram còn chạy và mạng LAN ổn định; thử bấm Điều khiển HD để xem trực tiếp.";
+      if (problem === "stale") return "Hình màn hình không cập nhật quá 20 giây (có thể đang đứng hình) dù máy vẫn kết nối. Kiểm tra máy học sinh và mạng LAN; thử bấm Điều khiển HD để xem trực tiếp.";
+      return "Máy đang kết nối nhưng không tải được hình màn hình. Kiểm tra máy học sinh và mạng LAN; thử bấm Điều khiển HD để xem trực tiếp.";
     }
 
     function screenPreviewHTML(s, large = false) {
       const hCls = large ? "h-80" : "thumb-h";
       if (s.status === "offline") {
-        return `<div class="${hCls} rounded-lg bg-slate-100 border border-dashed border-slate-300 flex flex-col items-center justify-center gap-1 text-xs text-slate-500 p-2 text-center">
+        // Crossed-out screen only, no wording: not connected.
+        return `<div class="${hCls} screen-offline rounded-lg flex flex-col items-center justify-center gap-1 text-xs p-2 text-center" title="Máy chưa kết nối (màn hình gạch chéo). Bật máy học sinh và kiểm tra đã cài đặt, chọn đúng tên phòng và mã phòng chưa." role="img" aria-label="Máy chưa kết nối">
           ${icon("monitor-off")}
-          <span>Ngoại tuyến</span>
         </div>`;
       }
       if (s.blank) {
-        return `<div class="${hCls} rounded-lg bg-slate-800 text-[#ffffff] flex flex-col items-center justify-center text-xs p-2 text-center">
+        return `<div class="${hCls} rounded-lg bg-slate-800 text-[#ffffff] flex flex-col items-center justify-center text-xs p-2 text-center" title="Màn hình học sinh đang được che để chú ý nghe giảng">
           <span class="font-bold text-[#ffd467]">MÀN HÌNH ĐANG CHE</span>
           <span class="text-slate-300 mt-0.5">Chú ý nghe giảng</span>
+        </div>`;
+      }
+      const stateBadge = s.locked
+        ? `<span class="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-[#fdb666] text-[#1e293b] font-bold text-xs shadow">${icon("lock", "ic-sm")} ĐANG KHÓA</span>`
+        : (s.alert
+          ? `<span class="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-[#fdb666] text-[#1e293b] font-bold text-xs shadow">${icon("alert", "ic-sm")} ${s.violationsCount} VI PHẠM</span>`
+          : "");
+      const problem = thumbProblem(s);
+      if (problem && problem !== "waiting") {
+        // Connected but no picture arriving: blue screen, flashing "!".
+        return `<div class="relative ${hCls} screen-no-thumb rounded-lg overflow-hidden flex flex-col items-center justify-center gap-1 text-xs p-2 text-center" title="${escapeHtml(thumbProblemHint(problem))}" role="img" aria-label="Máy đang kết nối nhưng không nhận được hình màn hình">
+          ${stateBadge}
+          <span class="screen-no-thumb-mark" aria-hidden="true">!</span>
+          <span class="font-semibold">Không nhận được hình màn hình</span>
+        </div>`;
+      }
+      if (problem === "waiting") {
+        return `<div class="relative ${hCls} screen-waiting rounded-lg overflow-hidden flex flex-col items-center justify-center gap-1 text-xs p-2 text-center" title="Máy vừa kết nối, đang chờ hình màn hình đầu tiên gửi về" role="img" aria-label="Đang chờ hình màn hình">
+          ${stateBadge}
+          ${icon("clock")}
+          <span class="font-semibold">Đang chờ hình màn hình…</span>
         </div>`;
       }
       if (liveMode && !forceDemoPreview && s.hasThumb && s.machineId) {
         const thumbUrl = thumbObjectUrl(s);
         const fmtLabel = String(s.thumbFormat || "jpeg").toLowerCase() === "bmp" ? "LIVE BMP" : "LIVE JPEG";
-        const overlayBadge = s.locked
-          ? `<span class="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-[#fdb666] text-[#1e293b] font-bold text-xs shadow">${icon("lock", "ic-sm")} ĐANG KHÓA</span>`
-          : (s.alert
-            ? `<span class="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-[#fdb666] text-[#1e293b] font-bold text-xs shadow">${icon("alert", "ic-sm")} ${s.violationsCount} VI PHẠM</span>`
-            : `<span class="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-slate-900/65 text-white text-[10px] font-semibold">${fmtLabel}</span>`);
-        return `<div class="relative ${hCls} rounded-lg overflow-hidden border ${s.locked || s.alert ? "border-[#fdb666]" : "border-[#cde3e9]"} bg-[#0f172a] flex items-center justify-center">
-          <img data-thumb-machine="${escapeHtml(s.machineId)}" src="${escapeHtml(thumbUrl || "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==")}" alt="${escapeHtml(s.id)}" class="w-full h-full object-contain" />
+        const overlayBadge = stateBadge
+          || `<span class="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-slate-900/65 text-white text-[10px] font-semibold">${fmtLabel}</span>`;
+        const waitingOverlay = thumbUrl ? "" : `<div data-thumb-waiting="${escapeHtml(s.machineId)}" class="absolute inset-0 screen-waiting flex flex-col items-center justify-center gap-1 text-xs p-2 text-center" title="Đang tải hình màn hình học sinh">${icon("clock")}<span class="font-semibold">Đang tải hình màn hình…</span></div>`;
+        return `<div class="relative ${hCls} rounded-lg overflow-hidden border ${s.locked || s.alert ? "border-[#fdb666]" : "border-[#cde3e9]"} bg-[#0f172a] flex items-center justify-center" title="Màn hình trực tiếp của máy học sinh">
+          <img data-thumb-machine="${escapeHtml(s.machineId)}" data-thumb-seq="${escapeHtml(s.thumbSeq || 0)}" onerror="markThumbImgError(this)" src="${escapeHtml(thumbUrl || "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==")}" alt="Màn hình ${escapeHtml(stationNumberLabel(s))}" class="w-full h-full object-contain" />
+          ${waitingOverlay}
           ${overlayBadge}
         </div>`;
       }
@@ -3387,7 +3727,7 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
       const collectInfo = collectSummaryInfo(s);
       const assignedNumber = machineNumberOf(s);
       const shownNumber = displayMachineNumber(s);
-      const userName = stationDisplayName(s);
+      const userName = cardUserName(s);
       const studentLabel = String(s.student || "").trim();
       const showStudent = studentLabel && studentLabel !== userName
         && !/^\(.*\)$/.test(studentLabel);
@@ -3441,8 +3781,8 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
           <input type="checkbox" ${isSel ? "checked" : ""} data-action="toggle-check" data-uid="${safeUid}" aria-label="Chọn ${escapeHtml(stationNumberLabel(s))} ${escapeHtml(userName)}" class="accent-[#209fbd] cursor-pointer shrink-0" />
           <div class="machine-number-big${assignedNumber ? "" : " unset"}" title="${assignedNumber ? `Số máy đã lưu: ${escapeHtml(assignedNumber)}` : "Chưa đặt số máy; số mờ là số trong tên sơ đồ"}">${escapeHtml(shownNumber)}</div>
           <div class="card-user">
-            <div class="card-user-name" title="Tên user đăng nhập máy học sinh: ${escapeHtml(userName)}">${escapeHtml(userName)}</div>
-            <div class="card-status"><span class="status-dot ${dotCls}"></span><span class="truncate">${escapeHtml(statusText)}${showStudent ? ` · ${escapeHtml(studentLabel)}` : ""}</span></div>
+            <div class="card-user-name" title="${offline && userName === "—" ? "Máy chưa kết nối, chưa có tên user" : `Tên user đăng nhập máy học sinh: ${escapeHtml(userName)}`}">${escapeHtml(userName)}</div>
+            <div class="card-status" title="${escapeHtml(stationScreenHint(s))}"><span class="status-dot ${dotCls}" aria-hidden="true"></span><span class="truncate">${escapeHtml(statusText)}${showStudent ? `${statusText ? " · " : ""}${escapeHtml(studentLabel)}` : ""}</span></div>
           </div>
           <button data-action="edit-machine-number" data-uid="${safeUid}" class="icon-btn" title="Sửa số máy (nhập 1 lần, lưu lại cho các lần sau)">${icon("pencil", "ic-sm")}</button>
           ${!offline ? `<button data-action="open-remote" data-uid="${safeUid}" title="Xem và điều khiển màn hình cỡ lớn" class="icon-btn">${icon("search", "ic-sm")}</button>` : ""}
@@ -3451,7 +3791,7 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
         ${numberEditor}
         ${screenPreviewHTML(s, false)}
         <div class="card-foot">
-          <span class="card-app" title="${escapeHtml(s.app || s.appName || "")}">${escapeHtml(s.appName || "")}</span>
+          <span class="card-app" title="${offline ? "Máy chưa kết nối" : escapeHtml(s.app || s.appName || "")}">${offline ? "" : escapeHtml(s.appName || "")}</span>
           ${s.submitted ? `<span class="station-badge badge-online" title="Đã nộp bài">${icon("check", "ic-sm")}Đã nộp</span>` : ""}
         </div>
         ${s.student_message ? `<div class="student-message"><strong>Tin nhắn:</strong> ${escapeHtml(s.student_message)}</div>` : ""}
@@ -4122,23 +4462,32 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
       input.value = "";
       if (!file) return;
       const targets = getTargetStations();
-      const scope = selectedUids.size > 0 ? `${targets.length} máy chọn` : `toàn phòng (${targets.length} máy)`;
+      const scope = commandScopeText();
       if (liveMode && !forceDemoPreview) {
         const tq = targetQueryParam(targets);
-        if (!tq) {
-          addLog("alert", "Không gửi tệp: máy đã chọn đang ngoại tuyến, không còn máy đích trực tuyến nào.");
+        if (!tq || !targets.length) {
+          const msg = `Không gửi được tệp "${file.name}": không còn máy đích nào đang kết nối trong phạm vi hiện tại.`;
+          setFilesStatus(msg, "error");
+          addLog("alert", msg);
           return;
         }
+        setFilesStatus(`Đang gửi tệp "${file.name}" (${formatBytes(file.size)}) tới ${targets.length} máy đích (${scope}) — ${sendOpenSuffix()}…`, "", true);
         try {
           const buf = await file.arrayBuffer();
-          const url = `/api/action/send-file?filename=${encodeURIComponent(file.name)}&subdir=BaiTap&${tq}`;
+          const url = `/api/action/send-file?filename=${encodeURIComponent(file.name)}&subdir=BaiTap&open=${sendOpenMode}&${tq}`;
           const res = await postApi(url, buf);
-          addLog("info", ` Đã gửi tệp "${file.name}" (${Math.max(1, Math.round(file.size / 1024))} KB) tới ${res.sent ?? targets.length} máy — file vào Desktop\\BaiTap và tự mở trên máy học sinh`);
+          const msg = `Đã gửi tệp "${file.name}" (${formatBytes(file.size)}) tới ${res.sent ?? targets.length} máy (${scope}) — file vào Desktop\\BaiTap, ${sendOpenSuffix()}.`;
+          setFilesStatus(msg, "ok", true);
+          addLog("info", msg);
         } catch (err) {
-          addLog("alert", `Lỗi gửi tệp "${file.name}": ${err.message}`);
+          const msg = `Lỗi gửi tệp "${file.name}": ${err.message}`;
+          setFilesStatus(msg, "error", true);
+          addLog("alert", msg);
         }
       } else {
-        addLog("info", ` [Demo] Đã gửi tệp "${file.name}" vào Desktop\\BaiTap trên ${scope} và tự mở trên máy học sinh`);
+        const msg = `[Demo] Đã gửi tệp "${file.name}" (${formatBytes(file.size)}) vào Desktop\\BaiTap trên ${scope} — ${sendOpenSuffix()}.`;
+        setFilesStatus(msg, "ok");
+        addLog("info", msg);
       }
     }
 
@@ -4551,13 +4900,17 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
 
     // === Send / collect folders, send-file list, exam collect ===
     let lastPathsErrorKey = "";
-    let sendFilesRenderKey = "";
 
-    function setFilesStatus(text, kind = "") {
+    function setFilesStatus(text, kind = "", scroll = false) {
       const el = document.getElementById("files-status");
       if (!el) return;
       el.textContent = text || "";
       el.className = `files-note${kind ? ` ${kind}` : ""}`;
+      // The panel is taller than small teacher screens: bring send
+      // progress/results into view instead of leaving them below the fold.
+      if (scroll && text && el.offsetParent) {
+        try { el.scrollIntoView({ block: "nearest" }); } catch (e) {}
+      }
     }
 
     function applyFilePaths(data) {
@@ -4574,7 +4927,7 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
       const box = document.getElementById("send-file-list");
       if (!box) return;
       const live = liveMode && !forceDemoPreview;
-      const key = JSON.stringify([sendFilesState, sendFilesError, live, pathsBusy,
+      const key = JSON.stringify([sendFilesState, sendFilesError, live, pathsBusy, sendOpenMode,
         sendFiles.map(f => [f.name, f.size])]);
       if (key === sendFilesRenderKey) return;
       sendFilesRenderKey = key;
@@ -4595,7 +4948,7 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
         return;
       }
       if (!sendFiles.length) {
-        box.innerHTML = `<div class="files-note">Thư mục gửi đang trống. Thầy chép file bài vào <code>${escapeHtml(filePaths.send_dir)}</code> rồi bấm Làm mới danh sách.</div>`;
+        box.innerHTML = `<div class="files-note">Thư mục gửi chưa có file ở cấp ngoài cùng. Thầy chép file bài vào <code>${escapeHtml(filePaths.send_dir)}</code> rồi bấm Làm mới danh sách — hoặc nếu file nằm trong thư mục con, bấm <strong>Gửi cả thư mục</strong> ở trên để gửi toàn bộ.</div>`;
         return;
       }
       box.innerHTML = sendFiles.map(f => `
@@ -4604,14 +4957,27 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
           <span class="send-file-size">${escapeHtml(formatBytes(f.size))}</span>
           <button data-keep-open="1" data-action="send-from-folder" data-filename="${escapeHtml(f.name)}"
             ${pathsBusy ? "disabled" : ""}
-            class="files-btn" title="Gửi file ${escapeHtml(f.name)} từ thư mục gửi vào Desktop\\BaiTap và tự mở trên máy đã chọn (chưa chọn: cả phòng)">${icon("upload", "ic-sm")}Gửi</button>
+            class="files-btn" title="Gửi file ${escapeHtml(f.name)} từ thư mục gửi vào Desktop\\BaiTap trên máy đã chọn (chưa chọn: cả phòng) — ${escapeHtml(sendOpenSuffix())}">${icon("upload", "ic-sm")}Gửi</button>
         </div>`).join("");
     }
 
     function updateFilesPanel() {
       const live = liveMode && !forceDemoPreview;
+      syncSendOpenUI();
       const scope = document.getElementById("files-scope");
-      if (scope) scope.textContent = `Phạm vi hiện tại: ${commandScopeText()}`;
+      if (scope) scope.textContent = `Phạm vi hiện tại: ${commandScopeText()} · Cách gửi: ${sendOpenLabel()}`;
+      const sendFolderBtn = document.getElementById("btn-send-folder");
+      if (sendFolderBtn) {
+        sendFolderBtn.disabled = pathsBusy || !live;
+        sendFolderBtn.title = !live
+          ? "Gửi cả thư mục cần kết nối Live Server trên máy giáo viên (thư mục gửi nằm trên máy giáo viên)"
+          : `Gửi toàn bộ thư mục gửi${filePaths.send_dir ? ` "${filePaths.send_dir}"` : " đã chọn"} (kể cả thư mục con, giữ nguyên cấu trúc) vào Desktop\\BaiTap trên máy đã chọn (chưa chọn: cả phòng) — ${sendOpenSuffix()}`;
+      }
+      const pickerBtn = document.getElementById("btn-send-file-picker");
+      if (pickerBtn) {
+        pickerBtn.disabled = pathsBusy;
+        pickerBtn.title = `Chọn một file bất kỳ trên máy giáo viên để gửi vào Desktop\\BaiTap trên máy đã chọn (chưa chọn: cả phòng) — ${sendOpenSuffix()}`;
+      }
       const sendInput = document.getElementById("send-dir-input");
       const collectInput = document.getElementById("collect-dir-input");
       if (sendInput && document.activeElement !== sendInput) sendInput.value = filePaths.send_dir || "";
@@ -4682,8 +5048,8 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
         sendFilesError = "";
         if (manual) {
           setFilesStatus(sendFiles.length
-            ? `Thư mục gửi có ${sendFiles.length} file. Bấm Gửi ở từng file để phát bài.`
-            : "Thư mục gửi đang trống.", "ok");
+            ? `Thư mục gửi có ${sendFiles.length} file. Bấm Gửi ở từng file, hoặc Gửi cả thư mục để phát toàn bộ.`
+            : "Thư mục gửi chưa có file ở cấp ngoài cùng (file trong thư mục con vẫn gửi được bằng Gửi cả thư mục).", "ok");
         }
       } catch (err) {
         sendFilesState = "error";
@@ -4774,28 +5140,94 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
       const targets = getTargetStations();
       const scope = commandScopeText();
       if (!targets.length) {
-        addLog("alert", `Không gửi được file "${name}": không có máy trực tuyến nào trong phạm vi hiện tại.`);
+        const msg = `Không gửi được file "${name}": không có máy nào đang kết nối trong phạm vi hiện tại.`;
+        setFilesStatus(msg, "error");
+        addLog("alert", msg);
         return;
       }
       if (!liveMode || forceDemoPreview) {
-        addLog("alert", `Chưa gửi được file "${name}" từ thư mục gửi ở chế độ Demo — kết nối Live Server rồi gửi lại.`);
+        const msg = `Chưa gửi được file "${name}" từ thư mục gửi ở chế độ Demo — kết nối Live Server rồi gửi lại.`;
+        setFilesStatus(msg, "error");
+        addLog("alert", msg);
         return;
       }
       const tq = targetQueryParam(targets);
       if (!tq) {
-        addLog("alert", `Không gửi được file "${name}": danh sách máy đích trống.`);
+        const msg = `Không gửi được file "${name}": danh sách máy đích trống.`;
+        setFilesStatus(msg, "error");
+        addLog("alert", msg);
         return;
       }
       pathsBusy = true;
+      setFilesStatus(`Đang gửi file "${name}" tới ${targets.length} máy đích (${scope}) — ${sendOpenSuffix()}…`, "", true);
       updateFilesPanel();
       try {
         const res = await postApi(
-          `/api/action/send-from-folder?filename=${encodeURIComponent(name)}&${tq}`);
-        setFilesStatus(`Đã gửi "${name}" tới ${res.sent ?? targets.length} máy (${scope}) — file vào Desktop\\BaiTap và tự mở trên máy học sinh.`, "ok");
-        addLog("info", `Đã gửi file "${name}" từ thư mục gửi tới ${res.sent ?? targets.length} máy (${scope}) — vào Desktop\\BaiTap và tự mở`);
+          `/api/action/send-from-folder?filename=${encodeURIComponent(name)}&open=${sendOpenMode}&${tq}`);
+        const msg = `Đã gửi "${name}" tới ${res.sent ?? targets.length} máy (${scope}) — file vào Desktop\\BaiTap, ${sendOpenSuffix()}.`;
+        setFilesStatus(msg, "ok", true);
+        addLog("info", msg);
       } catch (err) {
-        setFilesStatus(`Chưa gửi được file "${name}": ${err.message}`, "error");
+        const msg = `Chưa gửi được file "${name}": ${err.message}`;
+        setFilesStatus(msg, "error");
         addLog("alert", `Lỗi gửi file "${name}" từ thư mục gửi: ${err.message}`);
+      } finally {
+        pathsBusy = false;
+        updateFilesPanel();
+      }
+    }
+
+    // Send the whole chosen send folder, subfolders included, keeping the
+    // folder structure on the student PCs (Desktop\BaiTap).
+    async function sendWholeFolder() {
+      if (pathsBusy) return;
+      const targets = getTargetStations();
+      const scope = commandScopeText();
+      if (!liveMode || forceDemoPreview) {
+        const msg = "Chưa gửi được cả thư mục ở chế độ Demo — thư mục gửi nằm trên máy giáo viên, cần kết nối Live Server rồi gửi lại.";
+        setFilesStatus(msg, "error");
+        addLog("alert", msg);
+        return;
+      }
+      if (!filePaths.send_dir) {
+        const msg = "Chưa chọn thư mục gửi — thầy bấm Chọn thư mục ở trên để chọn thư mục chứa bài, rồi bấm Gửi cả thư mục.";
+        setFilesStatus(msg, "error");
+        addLog("alert", msg);
+        return;
+      }
+      if (!targets.length) {
+        const msg = "Không gửi được cả thư mục: không có máy nào đang kết nối trong phạm vi hiện tại.";
+        setFilesStatus(msg, "error");
+        addLog("alert", msg);
+        return;
+      }
+      const tq = targetQueryParam(targets);
+      if (!tq) {
+        const msg = "Không gửi được cả thư mục: danh sách máy đích trống.";
+        setFilesStatus(msg, "error");
+        addLog("alert", msg);
+        return;
+      }
+      pathsBusy = true;
+      const startMsg = `Đang gửi cả thư mục "${filePaths.send_dir}" tới ${targets.length} máy đích (${scope}), giữ nguyên cấu trúc thư mục con — ${sendOpenSuffix()}…`;
+      setFilesStatus(startMsg, "", true);
+      addLog("info", startMsg);
+      updateFilesPanel();
+      try {
+        const res = await postApi(`/api/action/send-folder?${tq}&open=${sendOpenMode}`);
+        const files = Number(res && res.files);
+        const bytes = Number(res && res.bytes);
+        const detail = Number.isFinite(files)
+          ? `${files} file${Number.isFinite(bytes) && bytes > 0 ? ` · ${formatBytes(bytes)}` : ""}`
+          : "toàn bộ thư mục";
+        const serverMsg = res && typeof res.message === "string" ? res.message.trim() : "";
+        const msg = `Đã gửi cả thư mục: ${detail} tới ${targets.length} máy đích (${scope}) — vào Desktop\\BaiTap, giữ nguyên cấu trúc, ${sendOpenSuffix()}.${serverMsg ? ` ${serverMsg}` : ""}`;
+        setFilesStatus(msg, "ok", true);
+        addLog("info", msg);
+      } catch (err) {
+        const msg = `Chưa gửi được cả thư mục "${filePaths.send_dir}": ${err.message}`;
+        setFilesStatus(msg, "error", true);
+        addLog("alert", msg);
       } finally {
         pathsBusy = false;
         updateFilesPanel();
@@ -4810,7 +5242,8 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
         : "Đã tắt chế độ kiểm tra: thu bài thường, bài vẫn còn trên máy học sinh");
     }
 
-    // === Hover preview: dwell ~300ms on a card -> ~50vw x 50vh preview ===
+    // === Hover preview: dwell ~300ms on a card -> 16:9 preview, taller
+    // than the old 50vw x 50vh box but still about 1/4 of the screen ====
     let hoverUid = "";
     let hoverVisibleUid = "";
     let hoverShowTimer = null;
@@ -4842,20 +5275,44 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
     function positionHoverPreview(card) {
       const box = document.getElementById("hover-preview");
       if (!box || !card) return;
-      const w = window.innerWidth * 0.5;
-      const h = window.innerHeight * 0.5;
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
       const rect = card.getBoundingClientRect();
       const bar = document.querySelector(".commandbar");
       const minTop = (bar ? bar.getBoundingClientRect().bottom : 0) + 8;
+      // Size from the student screen's 16:9 shape: solve for the screen
+      // width whose whole preview box (screen + head + padding) covers
+      // about 1/4 of the teacher screen, then clamp so the box always
+      // fits under the command bar and inside the viewport. This makes
+      // the preview taller than the old 50vh box with no letterbox bars.
+      const head = box.querySelector(".hover-preview-head");
+      const overhead = (head ? head.offsetHeight : 40) + 22; // padding + gap
+      const targetArea = vw * vh * 0.25;
+      // (screenW + 16) * (screenW * 9/16 + overhead) = targetArea
+      const a = 9 / 16;
+      const b = overhead + 9;
+      const c = 16 * overhead - targetArea;
+      let screenW = (-b + Math.sqrt(Math.max(0, b * b - 4 * a * c))) / (2 * a);
+      const maxBoxW = Math.min(vw * 0.56, vw - 16);
+      const maxBoxH = vh - minTop - 8;
+      screenW = Math.min(screenW, maxBoxW - 16, (maxBoxH - overhead) * 16 / 9);
+      screenW = Math.max(240, screenW);
+      // Final safety clamp for very small windows: fitting wins.
+      screenW = Math.min(screenW, Math.max(160, vw - 32), Math.max(160, (vh - minTop - 8 - overhead) * 16 / 9));
+      const w = Math.round(screenW + 16);
+      const h = Math.round(screenW * 9 / 16 + overhead);
+      box.style.width = `${w}px`;
+      box.style.height = `${h}px`;
       // Preview occupies the opposite half from the hovered card and
-      // never covers the banner / command bar.
-      const left = rect.left + rect.width / 2 < window.innerWidth / 2
-        ? window.innerWidth - w - 8
+      // never covers the banner / command bar. It is position:fixed, so
+      // the grid underneath never moves.
+      const left = rect.left + rect.width / 2 < vw / 2
+        ? vw - w - 8
         : 8;
       let top = rect.top + rect.height / 2 - h / 2;
-      top = Math.max(minTop, Math.min(top, window.innerHeight - h - 8));
+      top = Math.max(minTop, Math.min(top, vh - h - 8));
       if (top < minTop) top = minTop;
-      box.style.left = `${Math.round(left)}px`;
+      box.style.left = `${Math.round(Math.max(8, Math.min(left, vw - w - 8)))}px`;
       box.style.top = `${Math.round(top)}px`;
     }
 
@@ -4868,17 +5325,19 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
         return;
       }
       ensureStationSignals(station);
-      const meta = [stationStatusText(station), station.row,
-        station.appName || "", usbStatusText(station)]
+      const statusText = stationStatusText(station);
+      const meta = [statusText, station.row,
+        station.status === "offline" ? "" : (station.appName || ""), usbStatusText(station)]
         .filter(Boolean).join(" · ");
+      const hoverUser = cardUserName(station);
       const html = `
         <div class="hover-preview-head">
           <div class="hover-preview-num" title="Số máy">${escapeHtml(displayMachineNumber(station))}</div>
           <div style="min-width:0;flex:1">
-            <div class="hover-preview-user" title="${escapeHtml(stationDisplayName(station))}">${escapeHtml(stationDisplayName(station))}</div>
+            <div class="hover-preview-user" title="${escapeHtml(hoverUser)}">${escapeHtml(hoverUser)}</div>
             <div class="hover-preview-meta" title="${escapeHtml(meta)}">${escapeHtml(meta)}</div>
           </div>
-          <span class="station-badge ${station.status === "offline" ? "badge-offline" : station.locked || station.blank ? "badge-locked" : station.hand || station.alert ? "badge-hand" : "badge-online"}">${escapeHtml(stationStatusText(station))}</span>
+          ${statusText ? `<span class="station-badge ${station.locked || station.blank ? "badge-locked" : "badge-hand"}" title="${escapeHtml(stationScreenHint(station))}">${escapeHtml(statusText)}</span>` : ""}
         </div>
         <div class="hover-preview-screen">${screenPreviewHTML(station, true)}</div>`;
       if (html !== hoverPreviewHtml) {
