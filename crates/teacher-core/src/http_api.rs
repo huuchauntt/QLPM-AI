@@ -1269,11 +1269,14 @@ fn build_message_packet(query: Option<&str>, request_id: u64) -> Result<TeacherP
 }
 
 /// Open a server-derived folder in Windows Explorer. Returns whether a
-/// folder window was actually launched (false on non-Windows dev/test
-/// builds, where the path is still reported to the UI). Explorer exits
-/// with code 1 even on success, so only spawn errors are failures.
+/// folder window was actually launched (false on non-Windows builds and
+/// in unit tests, where the path is still reported to the UI). Explorer
+/// exits with code 1 even on success, so only spawn errors are failures.
+/// Tests must never launch a real Explorer window: on a Windows CI runner
+/// it can hold the collected-files directory open and pollute the run,
+/// while the route/path-derivation behaviour under test is identical.
 fn open_folder_in_explorer(path: &std::path::Path) -> Result<bool, String> {
-    #[cfg(windows)]
+    #[cfg(all(windows, not(test)))]
     {
         std::process::Command::new("explorer")
             .arg(path)
@@ -1281,7 +1284,7 @@ fn open_folder_in_explorer(path: &std::path::Path) -> Result<bool, String> {
             .map(|_| true)
             .map_err(|e| format!("Không mở được Explorer cho '{}': {e}", path.display()))
     }
-    #[cfg(not(windows))]
+    #[cfg(any(not(windows), test))]
     {
         let _ = path;
         Ok(false)
@@ -2461,7 +2464,7 @@ mod tests {
             let frame = read_frame(agent).unwrap();
             TeacherPacket::decode(&session.open(&frame).unwrap()).unwrap()
         };
-        for _ in 0..100 {
+        for _ in 0..500 {
             if server.connected_stations().len() == 1 { break; }
             thread::sleep(Duration::from_millis(10));
         }

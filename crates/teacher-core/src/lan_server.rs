@@ -2360,7 +2360,11 @@ mod tests {
     }
 
     fn wait_until<F: Fn() -> bool>(timeout_ms: u64, cond: F) -> bool {
-        let steps = (timeout_ms / 10).max(1);
+        // Floor of 5 s: on a loaded Windows CI runner (parallel tests,
+        // Defender scanning fresh binaries/temp files) a 1 s deadline for
+        // a localhost packet to be processed can expire spuriously. The
+        // condition itself is unchanged; only the deadline grows.
+        let steps = (timeout_ms.max(5_000) / 10).max(1);
         for _ in 0..steps {
             if cond() {
                 return true;

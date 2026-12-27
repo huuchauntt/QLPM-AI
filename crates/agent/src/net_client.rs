@@ -2397,6 +2397,21 @@ mod tests {
     use super::*;
     use std::net::TcpListener;
 
+    /// `classroom_ui` state (check-in window, bubble, chat toggle) is a
+    /// process-wide global, and every finished agent session resets it via
+    /// `clear_session_callbacks`. Session e2e tests therefore must not run
+    /// in parallel: a neighbouring test ending its session between two
+    /// packets would clear check-in/chat state mid-assertion (timing
+    /// dependent, far more likely on a multi-core Windows CI runner than
+    /// on a dev box). Serialize the session tests; assertions unchanged.
+    static SESSION_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn session_test_guard() -> std::sync::MutexGuard<'static, ()> {
+        SESSION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     fn temp_session_dir(tag: &str) -> PathBuf {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -2609,6 +2624,7 @@ mod tests {
 
     #[test]
     fn run_agent_session_executes_every_teacher_command_genuinely() {
+        let _session_guard = session_test_guard();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();
         let workdir = temp_session_dir("full_e2e");
@@ -2937,6 +2953,7 @@ mod tests {
 
     #[test]
     fn classroom_callbacks_and_new_teacher_packets_e2e() {
+        let _session_guard = session_test_guard();
         // --- Callback điểm danh / StudentEvent qua writer (logic thuần) ---
         let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(8);
         let writer = Arc::new(SessionWriter {
@@ -3396,6 +3413,7 @@ mod tests {
 
     #[test]
     fn set_rules_session_e2e_transitions_and_legacy_preserves_coccoc() {
+        let _session_guard = session_test_guard();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();
         let workdir = temp_session_dir("set_rules_e2e");

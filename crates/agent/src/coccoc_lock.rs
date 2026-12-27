@@ -35,7 +35,7 @@
 //! Known limit: the complement rules cover IPv4. IPv6 outbound from browsers
 //! is not covered by these rules and must be verified on a real machine.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const FIREWALL_RULE_PREFIX: &str = "QLPM_Block_Browser_";
 /// Rule prefix for the Cốc Cốc-only scope. Distinct from the Internet scope
@@ -353,6 +353,35 @@ pub fn build_browser_lock_plan(
     teacher_lan_subnet: &str,
     scope: BrowserLockScope,
 ) -> Result<CocCocLockPlan, String> {
+    // On Windows only browsers that are actually installed get a firewall
+    // rule (netsh would reject/ignore a program path that does not exist,
+    // and a school PC without Cốc Cốc must not fail the whole lock).
+    // Off Windows this is a dry-run plan, so every known browser is listed.
+    build_browser_lock_plan_with_existence(blocked_domains, teacher_lan_subnet, scope, &|path| {
+        #[cfg(windows)]
+        {
+            path.is_file()
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = path;
+            true
+        }
+    })
+}
+
+/// Plan builder with the installed-browser check injected, so tests can
+/// verify the full plan deterministically on any machine. Without this, a
+/// Windows CI runner with no Cốc Cốc installed produces an empty
+/// `firewall_add_commands` for the CocCoc scope even though the plan logic
+/// is correct (this is exactly what failed the 89a7d3f Windows build),
+/// while a Linux dev box lists every browser.
+fn build_browser_lock_plan_with_existence(
+    blocked_domains: &[String],
+    teacher_lan_subnet: &str,
+    scope: BrowserLockScope,
+    exe_exists: &dyn Fn(&Path) -> bool,
+) -> Result<CocCocLockPlan, String> {
     let (network, prefix) = parse_ipv4_cidr(teacher_lan_subnet)?;
     let subnet = format_cidr(network, prefix);
 
@@ -373,8 +402,7 @@ pub fn build_browser_lock_plan(
             let Some(exe_path) = expand_browser_path(template) else {
                 continue;
             };
-            #[cfg(windows)]
-            if !std::path::Path::new(&exe_path).is_file() {
+            if !exe_exists(Path::new(&exe_path)) {
                 continue;
             }
             for proto in ["TCP", "UDP"] {
@@ -994,7 +1022,18 @@ mod tests {
     #[test]
     fn hard_lock_plan_blocks_outside_lan_only_and_unlock_plan_is_empty() {
         let domains = vec!["tiktok.com".to_string(), "*.tiktokcdn.com".to_string()];
-        let plan = build_coccoc_lock_plan(&domains, "192.168.1.0/24", true).unwrap();
+        // Inject "every browser installed": on a Windows machine/CI runner
+        // without some browsers the production builder legitimately emits
+        // fewer (or, for CocCoc-only, zero) firewall rules.
+        let plan = build_browser_lock_plan_with_existence(
+            &domains,
+            "192.168.1.0/24",
+            BrowserLockScope::Internet,
+            &|_| true,
+        )
+        .unwrap();
+        assert!(plan.hard_lock);
+        assert_eq!(plan.scope, BrowserLockScope::Internet);
 
         assert!(plan.registry_policies.iter().any(|p| {
             p.hive_key.contains("CocCoc")
@@ -1027,10 +1066,11 @@ mod tests {
     #[test]
     fn coccoc_scope_is_distinct_from_internet_scope_and_rollback_covers_both() {
         let domains = vec!["tiktok.com".to_string(), "roblox.com".to_string()];
-        let coccoc = build_browser_lock_plan(
+        let coccoc = build_browser_lock_plan_with_existence(
             &domains,
             "192.168.1.0/24",
             BrowserLockScope::CocCoc,
+            &|_| true,
         )
         .unwrap();
         assert_eq!(coccoc.scope, BrowserLockScope::CocCoc);
@@ -1056,10 +1096,11 @@ mod tests {
             }
         }
 
-        let internet = build_browser_lock_plan(
+        let internet = build_browser_lock_plan_with_existence(
             &domains,
             "192.168.1.0/24",
             BrowserLockScope::Internet,
+            &|_| true,
         )
         .unwrap();
         assert_eq!(internet.scope, BrowserLockScope::Internet);
@@ -1094,6 +1135,45 @@ mod tests {
                 .firewall_delete_commands
                 .iter()
                 .any(|argv| argv.join(" ").contains(prefix)));
+        }
+    }
+
+    #[test]
+    fn browser_lock_plan_only_rules_installed_browsers() {
+        // A Windows PC/CI runner without Cốc Cốc (only Edge installed):
+        // the CocCoc scope must still produce its registry policies and
+        // kill list, with zero firewall rules instead of an error, and the
+        // Internet scope must rule only the installed browser.
+        let domains = vec!["tiktok.com".to_string()];
+        let only_edge = |path: &Path| {
+            path.to_string_lossy()
+                .to_ascii_lowercase()
+                .ends_with("msedge.exe")
+        };
+        let coccoc = build_browser_lock_plan_with_existence(
+            &domains,
+            "192.168.1.0/24",
+            BrowserLockScope::CocCoc,
+            &only_edge,
+        )
+        .unwrap();
+        assert!(coccoc.firewall_add_commands.is_empty());
+        assert!(!coccoc.registry_policies.is_empty());
+        assert_eq!(coccoc.kill_image_names, vec!["browser.exe"]);
+
+        let internet = build_browser_lock_plan_with_existence(
+            &domains,
+            "192.168.1.0/24",
+            BrowserLockScope::Internet,
+            &only_edge,
+        )
+        .unwrap();
+        assert!(!internet.firewall_add_commands.is_empty());
+        for argv in &internet.firewall_add_commands {
+            let joined = argv.join(" ").to_ascii_lowercase();
+            assert!(joined.contains("msedge.exe"), "{joined}");
+            assert!(!joined.contains("browser.exe"), "{joined}");
+            assert!(!joined.contains("chrome.exe"), "{joined}");
         }
     }
 
