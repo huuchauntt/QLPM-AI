@@ -157,6 +157,8 @@ mod win {
         fn MessageBoxW(hwnd: Hwnd, text: *const u16, caption: *const u16, u_type: u32) -> i32;
         fn GetSystemMetrics(index: i32) -> i32;
         fn LoadCursorW(h_instance: Hinstance, lp_cursor_name: *const u16) -> *mut c_void;
+        fn LoadIconW(h_instance: Hinstance, lp_icon_name: *const u16) -> *mut c_void;
+        fn LoadImageW(h_instance: Hinstance, lp_name: *const u16, u_type: u32, cx: i32, cy: i32, fu_load: u32) -> *mut c_void;
     }
     #[link(name = "gdi32")]
     extern "system" {
@@ -195,6 +197,32 @@ mod win {
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
+
+    /// QLPM-AI app icon embedded in this .exe as resource ID 1 (see
+    /// assets/qlpm-ai.rc). Falls back to the default Windows application
+    /// icon if the resource is missing, so the tray/window never ends up
+    /// icon-less.
+    unsafe fn app_icon(hinst: Hinstance, small: bool) -> *mut c_void {
+        const IMAGE_ICON: u32 = 1;
+        const LR_SHARED: u32 = 0x8000;
+        // SM_CXICON/SM_CYICON = 11/12, SM_CXSMICON/SM_CYSMICON = 49/50.
+        let (cx, cy) = if small {
+            (GetSystemMetrics(49), GetSystemMetrics(50))
+        } else {
+            (GetSystemMetrics(11), GetSystemMetrics(12))
+        };
+        let icon = LoadImageW(hinst, 1usize as *const u16, IMAGE_ICON, cx, cy, LR_SHARED);
+        if !icon.is_null() {
+            return icon;
+        }
+        let icon = LoadIconW(hinst, 1usize as *const u16);
+        if !icon.is_null() {
+            icon
+        } else {
+            LoadIconW(null_mut(), 32512usize as *const u16) // IDI_APPLICATION
+        }
+    }
+
 
     unsafe fn control(
         parent: Hwnd,
@@ -513,12 +541,12 @@ mod win {
                 cb_cls_extra: 0,
                 cb_wnd_extra: 0,
                 h_instance: hinst,
-                h_icon: null_mut(),
+                h_icon: app_icon(hinst, false),
                 h_cursor: LoadCursorW(null_mut(), 32512usize as *const u16),
                 hbr_background: GetStockObject(0), // WHITE_BRUSH
                 lpsz_menu_name: null(),
                 lpsz_class_name: class_name.as_ptr(),
-                h_icon_sm: null_mut(),
+                h_icon_sm: app_icon(hinst, true),
             };
             if RegisterClassExW(&wc) == 0 {
                 return 1;

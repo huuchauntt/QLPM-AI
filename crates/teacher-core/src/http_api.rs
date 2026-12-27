@@ -1853,10 +1853,11 @@ pub fn serialize_stations_json(stations: &[ConnectedStationSnapshot]) -> String 
             None => "null".to_string(),
         };
         out.push_str(&format!(
-            r#"{{"machine_id":"{}","hostname":"{}","student_name":"{}","mac_address":"{}","peer_addr":"{}","active_app":"{}","window_title":"{}","cpu_pct":{},"ram_pct":{},"locked":{},"running_apps":{},"has_thumb":{},"thumb_size":{},"thumb_format":"{}","thumb_seq":{},"violations_count":{},"collected_files":{},"last_ack":{},"hand":{},"help":{},"done":{},"student_message":"{}","student_event_at":"{}","checkin_pending":{},"collected_dir":"{}","last_collect_summary":"{}","machine_number":"{}","bubble_enabled":{},"bubble_locked":{},"chat_enabled":{},"internet_lock":{},"app_lock":{},"sensitive_keywords":{},"coccoc_lock":{}}}"#,
+            r#"{{"machine_id":"{}","hostname":"{}","student_name":"{}","user_name":"{}","mac_address":"{}","peer_addr":"{}","active_app":"{}","window_title":"{}","cpu_pct":{},"ram_pct":{},"locked":{},"running_apps":{},"has_thumb":{},"thumb_size":{},"thumb_format":"{}","thumb_seq":{},"violations_count":{},"collected_files":{},"last_ack":{},"hand":{},"help":{},"done":{},"student_message":"{}","student_event_at":"{}","checkin_pending":{},"collected_dir":"{}","last_collect_summary":"{}","machine_number":"{}","bubble_enabled":{},"bubble_locked":{},"chat_enabled":{},"internet_lock":{},"app_lock":{},"sensitive_keywords":{},"coccoc_lock":{}}}"#,
             json_escape(&st.machine_id),
             json_escape(&st.hostname),
             json_escape(&st.student_name),
+            json_escape(&st.user_name),
             json_escape(&st.mac_address),
             json_escape(&st.peer_addr),
             json_escape(&st.active_app),

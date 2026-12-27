@@ -124,6 +124,7 @@ mod win {
         fn GetSystemMetrics(index: i32) -> i32;
         fn LoadCursorW(inst: *mut c_void, name: *const u16) -> *mut c_void;
         fn LoadIconW(inst: *mut c_void, name: *const u16) -> *mut c_void;
+        fn LoadImageW(inst: *mut c_void, name: *const u16, ty: u32, cx: i32, cy: i32, load: u32) -> *mut c_void;
         fn CreatePopupMenu() -> *mut c_void;
         fn AppendMenuW(menu: *mut c_void, flags: u32, id: usize, text: *const u16) -> i32;
         fn TrackPopupMenu(menu: *mut c_void, flags: u32, x: i32, y: i32, reserved: i32, hwnd: Hwnd, rect: *const c_void) -> i32;
@@ -143,6 +144,32 @@ mod win {
     }
 
     fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() }
+
+    /// QLPM-AI app icon embedded in this .exe as resource ID 1 (see
+    /// assets/qlpm-ai.rc). Falls back to the default Windows application
+    /// icon if the resource is missing, so the tray/window never ends up
+    /// icon-less.
+    unsafe fn app_icon(hinst: *mut c_void, small: bool) -> *mut c_void {
+        const IMAGE_ICON: u32 = 1;
+        const LR_SHARED: u32 = 0x8000;
+        // SM_CXICON/SM_CYICON = 11/12, SM_CXSMICON/SM_CYSMICON = 49/50.
+        let (cx, cy) = if small {
+            (GetSystemMetrics(49), GetSystemMetrics(50))
+        } else {
+            (GetSystemMetrics(11), GetSystemMetrics(12))
+        };
+        let icon = LoadImageW(hinst, 1usize as *const u16, IMAGE_ICON, cx, cy, LR_SHARED);
+        if !icon.is_null() {
+            return icon;
+        }
+        let icon = LoadIconW(hinst, 1usize as *const u16);
+        if !icon.is_null() {
+            icon
+        } else {
+            LoadIconW(null_mut(), 32512usize as *const u16) // IDI_APPLICATION
+        }
+    }
+
 
     unsafe fn control(parent: Hwnd, class: &str, text: &str, style: u32, x: i32, y: i32, w: i32, h: i32, id: usize, font: *mut c_void) -> Hwnd {
         let hwnd = CreateWindowExW(0, wide(class).as_ptr(), wide(text).as_ptr(),
@@ -234,10 +261,10 @@ mod win {
             let wc = WndClassExW {
                 cb_size: std::mem::size_of::<WndClassExW>() as u32, style: 0,
                 lpfn_wnd_proc: Some(setup_proc), cb_cls_extra: 0, cb_wnd_extra: 0,
-                h_instance: hinst, h_icon: null_mut(),
+                h_instance: hinst, h_icon: app_icon(hinst, false),
                 h_cursor: LoadCursorW(null_mut(), 32512usize as *const u16),
                 h_br_background: GetStockObject(0), lpsz_menu_name: null(),
-                lpsz_class_name: class_name.as_ptr(), h_icon_sm: null_mut(),
+                lpsz_class_name: class_name.as_ptr(), h_icon_sm: app_icon(hinst, true),
             };
             if RegisterClassExW(&wc) == 0 { return None; }
             let (w, h) = (560, if legacy { 500 } else { 440 });
@@ -435,10 +462,10 @@ mod win {
             let wc = WndClassExW {
                 cb_size: std::mem::size_of::<WndClassExW>() as u32, style: 0,
                 lpfn_wnd_proc: Some(tray_proc), cb_cls_extra: 0, cb_wnd_extra: 0,
-                h_instance: hinst, h_icon: null_mut(),
+                h_instance: hinst, h_icon: app_icon(hinst, false),
                 h_cursor: LoadCursorW(null_mut(), 32512usize as *const u16),
                 h_br_background: GetStockObject(0), lpsz_menu_name: null(),
-                lpsz_class_name: class_name.as_ptr(), h_icon_sm: null_mut(),
+                lpsz_class_name: class_name.as_ptr(), h_icon_sm: app_icon(hinst, true),
             };
             if RegisterClassExW(&wc) == 0 { return; }
             let hwnd = CreateWindowExW(0, class_name.as_ptr(), wide("QLPM-AI").as_ptr(),
@@ -450,7 +477,7 @@ mod win {
             nid.u_id = 1;
             nid.u_flags = 0x01 | 0x02 | 0x04; // message | icon | tip
             nid.u_callback_message = WM_TRAY;
-            nid.h_icon = LoadIconW(null_mut(), 32512usize as *const u16);
+            nid.h_icon = app_icon(hinst, true);
             let tip = format!("QLPM-AI — {tip_room} (nhấp chuột để mở menu)");
             for (i, ch) in tip.encode_utf16().take(127).enumerate() { nid.sz_tip[i] = ch; }
             Shell_NotifyIconW(0, &mut nid); // NIM_ADD

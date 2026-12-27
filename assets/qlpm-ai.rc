@@ -1,0 +1,7 @@
+/* QLPM-AI application icon, embedded in every Windows .exe
+   (QLPM_AI_Server, MayTram, CaiDat_QLPM_AI) by each crate's build.rs.
+   Resource ID 1 is what the tray/window code loads via
+   LoadImageW(hInstance, MAKEINTRESOURCE(1), IMAGE_ICON, ...).
+   The .ico path is resolved through the compiler include directory
+   (build.rs passes the assets/ directory with /I or -I). */
+1 ICON "qlpm-ai.ico"

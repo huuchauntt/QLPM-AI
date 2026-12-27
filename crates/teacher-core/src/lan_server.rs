@@ -39,6 +39,11 @@ pub struct ConnectedStationSnapshot {
     pub machine_id: String,
     pub hostname: String,
     pub student_name: String,
+    /// Windows user name of the student PC, captured at Hello (the agent
+    /// sends USERNAME as the initial student_name). Kept separately so
+    /// check-in overwriting student_name with "Họ tên (Lớp)" never loses
+    /// the user name the teacher UI shows on the machine card.
+    pub user_name: String,
     pub mac_address: String,
     pub peer_addr: String,
     pub active_app: String,
@@ -100,6 +105,7 @@ struct StationState {
     machine_id: String,
     hostname: String,
     student_name: String,
+    user_name: String,
     mac_address: String,
     peer_addr: String,
     active_app: String,
@@ -153,6 +159,7 @@ impl StationState {
             machine_id: self.machine_id.clone(),
             hostname: self.hostname.clone(),
             student_name: self.student_name.clone(),
+            user_name: self.user_name.clone(),
             mac_address: self.mac_address.clone(),
             peer_addr: self.peer_addr.clone(),
             active_app: self.active_app.clone(),
@@ -1530,6 +1537,7 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                     room_generation: room.generation,
                     machine_id: machine_id.clone(),
                     hostname,
+                    user_name: student_name.clone(),
                     student_name,
                     mac_address,
                     peer_addr: peer_addr.clone(),
@@ -2947,6 +2955,8 @@ mod tests {
         });
         assert!(wait_until(1000, || !snap(&server).checkin_pending
             && snap(&server).student_name.contains("Nguyễn Văn A")));
+        // Check-in must not lose the Windows user name from Hello.
+        assert_eq!(snap(&server).user_name, "HS MAY01");
         assert!(server.recent_acks().iter().any(|(_, _, ok, s)| *ok && s.contains("Điểm danh")));
 
         // Check-in again, then cancel: pending cleared on cancel send.

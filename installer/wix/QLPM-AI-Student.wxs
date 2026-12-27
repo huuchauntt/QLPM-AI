@@ -10,6 +10,13 @@
     <MajorUpgrade DowngradeErrorMessage="A newer version of QLPM-AI Student Agent is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
+    <!-- Icon QLPM-AI cho MSI / Apps and Features. Build script cua cac
+         crate sinh assets/qlpm-ai.ico tu ban base64 trong repo truoc khi
+         dong goi MSI; duong dan tinh tu thu muc goc repo (noi chay
+         wix build trong workflow). -->
+    <Icon Id="QlpmAiIcon" SourceFile="assets\qlpm-ai.ico" />
+    <Property Id="ARPPRODUCTICON" Value="QlpmAiIcon" />
+
     <!--
       Tham số cài đặt. KHÔNG có giá trị mặc định cho ROOM/PASSWORD:
       - ROOM: secret phòng dài >= 24 ký tự do server giáo viên sinh.
