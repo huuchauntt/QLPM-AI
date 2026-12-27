@@ -141,8 +141,15 @@
     .selection-bar { flex:1 1 100%; display:flex; flex-wrap:wrap; align-items:center; gap:.5rem; padding:.45rem .6rem; border-radius:.65rem; background:#e9f2f6; color:#0f4c5c; font-size:.78rem; }
     .selection-bar strong { color:#0f4c5c; }
     .selection-bar .selection-hint { color:#64748b; }
-    .station-badges { display:flex; flex-wrap:wrap; gap:.25rem; }
+    .station-badges { display:flex; flex-wrap:wrap; gap:.25rem; align-items:center; }
     .station-badge { display:inline-flex; align-items:center; gap:.2rem; border-radius:9999px; padding:.12rem .45rem; font-size:.68rem; line-height:1.25; font-weight:700; border:1px solid transparent; white-space:nowrap; }
+    /* Card signal badges are icon-only: the wording lives in the
+       Vietnamese tooltip + aria-label. A count number may sit by the icon. */
+    .station-badge.icon-only { width:24px; height:20px; padding:0; justify-content:center; flex:0 1 24px; min-width:19px; }
+    .station-badge.icon-only.has-count { width:auto; min-width:24px; padding:0 4px; gap:2px; flex:0 0 auto; }
+    .station-badge .badge-count { font-size:10px; font-weight:800; line-height:1; }
+    .pc-card .station-actions { display:inline-flex; flex-wrap:nowrap; gap:4px; flex:0 0 auto; }
+    .pc-card .station-actions button { width:24px; height:20px; padding:0; justify-content:center; border-radius:9999px; flex:0 0 auto; }
     .badge-online { background:#dcfce7; color:#166534; border-color:#86efac; }
     .badge-offline { background:#e2e8f0; color:#475569; border-color:#cbd5e1; }
     .badge-locked,.badge-alert { background:#ffedd5; color:#9a3412; border-color:#fdba74; }
@@ -207,15 +214,21 @@
     .collect-result.show { display:flex; flex-wrap:wrap; gap:.6rem; align-items:center; justify-content:space-between; }
     .collect-result.warn { border-color:#fdba74; background:#fff7ed; color:#7c2d12; }
     .collect-result code { overflow-wrap:anywhere; }
-    #remote-modal .remote-shell { width:min(96vw,1500px); max-height:96vh; display:flex; flex-direction:column; }
-    #rm-viewport { position:relative; height:min(72vh,820px); min-height:320px; background:#0f172a; outline:none; overflow:hidden; }
+    /* HD modal sits above the banner (z-65), command bar (z-60) and the
+       dropdown menus inside them (z-85), so its header buttons (view /
+       control / close) are always visible and clickable. */
+    #remote-modal { z-index:200; padding:12px; }
+    #remote-modal .remote-shell { width:min(calc(100vw - 24px),1500px); max-height:calc(100dvh - 24px); display:flex; flex-direction:column; }
+    #remote-modal .remote-head { flex:0 0 auto; position:relative; z-index:1; }
+    #remote-modal .remote-body { flex:1 1 auto; min-height:0; overflow-y:auto; }
+    #rm-viewport { position:relative; height:min(72dvh,820px); min-height:min(320px,50dvh); background:#0f172a; outline:none; overflow:hidden; }
     #rm-viewport:focus { box-shadow:0 0 0 3px rgba(255,212,103,.9); }
     #rm-viewport.remote-controlling { cursor:crosshair; }
     #rm-screen-img { width:100%; height:100%; object-fit:contain; user-select:none; -webkit-user-drag:none; touch-action:none; }
     #rm-placeholder { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:#e2e8f0; text-align:center; padding:1rem; }
     #rm-placeholder > div { width:100%; }
     .remote-mode-btn[aria-pressed="true"] { background:#fdb666 !important; color:#1e293b !important; }
-    @media (max-width:700px) { #rm-viewport { height:58vh; min-height:260px; } .command-group { flex:1 1 100%; } }
+    @media (max-width:700px) { #rm-viewport { height:58dvh; min-height:min(260px,50dvh); } .command-group { flex:1 1 100%; } }
 
     /* ===== Compact teacher UI: one-row banner + command bar, dropdown
        menus, overlay panels, grid as the main scroll area ===== */
@@ -301,24 +314,54 @@
     .collect-result.show { position: fixed; right: 12px; bottom: 40px; z-index: 56; max-width: min(560px, 94vw); box-shadow: 0 14px 34px rgba(15, 76, 92, .24); }
     .statusbar { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; background: #ffffff; border: 1px solid #d9ebf0; border-radius: 8px; padding: 3px 10px; font-size: 12px; color: #475569; min-height: 26px; }
     #status-toast { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; color: #136c82; }
-    .pc-card { padding: 7px; display: flex; flex-direction: column; gap: 6px; }
-    #pc-grid-root .grid { align-items: start; }
-    .card-head { display: flex; align-items: center; gap: 7px; min-width: 0; }
+    .pc-card { padding: 7px; display: flex; flex-direction: column; gap: 6px; height: 100%; min-width: 0; }
+    /* Exact column count comes from the inline style set in renderGrid()
+       (no responsive overrides); cards stretch to equal row height. */
+    .pc-grid { display: grid; align-items: stretch; }
+    .pc-grid > * { min-width: 0; }
+    #pc-grid-root .grid { align-items: stretch; }
+    .card-head { display: flex; align-items: center; gap: 7px; min-width: 0; height: 40px; flex: 0 0 auto; overflow: hidden; }
     /* Compact machine number: clear at a glance without dominating the card */
     .machine-number-big { min-width: 2.05rem; font-size: 1.02rem; line-height: 1.15; padding: .14rem .24rem; border-width: 1.5px; border-radius: .45rem; }
     .card-user { min-width: 0; flex: 1; }
     .card-user-name { font-weight: 800; font-size: 13px; color: #1e293b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .card-status { font-size: 11px; color: #64748b; display: flex; align-items: center; gap: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .card-status { font-size: 11px; line-height: 14px; height: 14px; color: #64748b; display: flex; align-items: center; gap: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .status-dot { width: 8px; height: 8px; border-radius: 50%; background: #22c55e; flex: 0 0 auto; }
     .status-dot.off { background: #94a3b8; }
     .status-dot.warn { background: #f59e0b; }
     .status-dot.lock { background: #f97316; }
     .icon-btn { padding: 5px; border-radius: 7px; background: #e9f2f6; color: #136c82; cursor: pointer; flex: 0 0 auto; }
     .icon-btn:hover { background: #a6d9e5; }
-    .card-foot { display: flex; align-items: center; gap: 6px; font-size: 12px; min-width: 0; }
+    .card-foot { display: flex; align-items: center; gap: 6px; font-size: 12px; min-width: 0; height: 22px; flex: 0 0 auto; margin-top: auto; overflow: hidden; }
     .card-app { color: #334155; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; min-width: 0; }
-    .thumb-h { height: 104px; }
-    @media (min-height: 900px) { .thumb-h { height: 126px; } }
+    /* Every student screen frame keeps the same 16:9 shape at any column
+       count and window size; the picture is contained, never distorted. */
+    .thumb-h, .screen-frame { width: 100%; aspect-ratio: 16 / 9; height: auto; flex: 0 0 auto; overflow: hidden; }
+    .screen-frame-large { width: min(100%, calc((min(72dvh, 820px) - 32px) * 16 / 9)); margin-inline: auto; }
+    .thumb-h img, .screen-frame img { width: 100%; height: 100%; object-fit: contain; display: block; }
+    .screen-state-badge { position: absolute; top: 6px; left: 6px; display: inline-flex; align-items: center; justify-content: center; gap: 2px; min-width: 24px; height: 20px; padding: 0 4px; border-radius: 9999px; background: #fdb666; color: #1e293b; font-size: 10px; font-weight: 800; line-height: 1; box-shadow: 0 1px 3px rgba(0,0,0,.25); }
+    .screen-state-icon { display: inline-flex; align-items: center; justify-content: center; }
+    .screen-state-icon .ic { width: 30px; height: 30px; }
+    .screen-frame-large .screen-state-icon .ic { width: 44px; height: 44px; }
+    /* Fixed-height badge row: signals, message/collect info and signal
+       actions are icons in this row, never extra text rows, so card
+       heights stay equal (number editor / edit bar may still expand). */
+    .pc-card .station-badges { height: 24px; flex: 0 0 auto; flex-wrap: nowrap; overflow: hidden; }
+    /* Many columns: tighten the card head/badges so nothing overflows. */
+    #pc-grid-root[data-cols="7"] .pc-card, #pc-grid-root[data-cols="8"] .pc-card,
+    #pc-grid-root[data-cols="9"] .pc-card, #pc-grid-root[data-cols="10"] .pc-card { padding: 5px; gap: 5px; }
+    #pc-grid-root[data-cols="7"] .card-head, #pc-grid-root[data-cols="8"] .card-head,
+    #pc-grid-root[data-cols="9"] .card-head, #pc-grid-root[data-cols="10"] .card-head { gap: 4px; }
+    #pc-grid-root[data-cols="7"] .machine-number-big, #pc-grid-root[data-cols="8"] .machine-number-big,
+    #pc-grid-root[data-cols="9"] .machine-number-big, #pc-grid-root[data-cols="10"] .machine-number-big { min-width: 1.65rem; font-size: .88rem; padding: .1rem .15rem; }
+    #pc-grid-root[data-cols="7"] .icon-btn, #pc-grid-root[data-cols="8"] .icon-btn,
+    #pc-grid-root[data-cols="9"] .icon-btn, #pc-grid-root[data-cols="10"] .icon-btn { padding: 3px; }
+    #pc-grid-root[data-cols="9"] .card-user-name, #pc-grid-root[data-cols="10"] .card-user-name { font-size: 11.5px; }
+    #pc-grid-root[data-cols="9"] .machine-number-big, #pc-grid-root[data-cols="10"] .machine-number-big { min-width: 1.45rem; font-size: .8rem; }
+    #pc-grid-root[data-cols="9"] .icon-btn, #pc-grid-root[data-cols="10"] .icon-btn { padding: 2px; }
+    #pc-grid-root[data-cols="9"] .station-badge.icon-only, #pc-grid-root[data-cols="10"] .station-badge.icon-only,
+    #pc-grid-root[data-cols="9"] .pc-card .station-actions button, #pc-grid-root[data-cols="10"] .pc-card .station-actions button { width: 21px; }
+    #pc-grid-root[data-cols="9"] .station-badge.icon-only.has-count, #pc-grid-root[data-cols="10"] .station-badge.icon-only.has-count { width: auto; }
     .machine-number-editor .machine-number-cancel { background: #ffffff; color: #136c82; border-color: #cde3e9; }
     /* Hover preview: the student screen keeps its 16:9 shape (thumb is
        320x180) and the whole box stays around 1/4 of the teacher screen;
@@ -331,9 +374,9 @@
     .hover-preview-user { font-weight: 800; font-size: 15px; color: #1e293b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .hover-preview-meta { font-size: 12px; color: #475569; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .hover-preview-screen { aspect-ratio: 16 / 9; width: 100%; flex: 0 0 auto; position: relative; overflow: hidden; border-radius: 8px; }
-    /* Absolute fill: a percentage height here would let the thumbnail's
-       own aspect ratio stretch the 16:9 box taller than intended. */
-    .hover-preview-screen > * { position: absolute; inset: 0; height: auto !important; }
+    /* Absolute fill of the fixed 16:9 preview box (out of flow, so the
+       frame inside can never stretch the box taller than intended). */
+    .hover-preview-screen > * { position: absolute; inset: 0; width: 100% !important; height: 100% !important; margin: 0 !important; }
     .hover-preview-screen img { width: 100%; height: 100%; object-fit: contain; }
     /* Card screen states (no Online/Offline wording on the card):
        offline = crossed-out screen, online = the student screen itself,
@@ -377,7 +420,10 @@
     .grid-mode-btn { padding: 3px 9px; background: #ffffff; color: #334155; font-weight: 600; cursor: pointer; white-space: nowrap; }
     .grid-mode-btn.active { background: #209fbd; color: #ffffff; font-weight: 700; }
     .grid-cols-label { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; color: #64748b; }
-    #col-count { border-radius: 7px; border: 1px solid #cde3e9; background: #f8fbfc; padding: 2px 5px; font-size: 12px; color: #1e293b; font-weight: 700; cursor: pointer; }
+    .grid-cols-control { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; color: #64748b; }
+    #col-count-range { width: 92px; accent-color: #209fbd; cursor: pointer; }
+    #col-count { width: 48px; border-radius: 7px; border: 1px solid #cde3e9; background: #f8fbfc; padding: 2px 4px; font-size: 12px; color: #1e293b; font-weight: 700; text-align: center; }
+    .grid-cols-unit { color: #64748b; }
     /* Send/collect menu is a small panel: paths, folder pickers, file list */
     .menu-panel.menu-files { min-width: min(540px, 94vw); max-width: 94vw; max-height: calc(100dvh - 130px); overflow-y: auto; }
     .files-section { padding: 6px 9px; }
@@ -968,15 +1014,12 @@
           <button id="mode-grouped" onclick="setViewMode('grouped')" aria-pressed="true" title="Hiện lưới máy theo từng dãy, có nút Chọn dãy để chọn cả dãy" class="grid-mode-btn active">Theo từng dãy</button>
           <button id="mode-flat" onclick="setViewMode('flat')" aria-pressed="false" title="Hiện toàn bộ máy thành một lưới liền mạch, không chia dãy" class="grid-mode-btn">Lưới liền mạch</button>
         </div>
-        <label class="grid-cols-label" title="Số cột thẻ máy trên lưới: ít cột thì màn hình học sinh to và rõ hơn, nhiều cột thì xem được nhiều máy cùng lúc (6 cột cho phòng 30–40 máy)">
+        <div class="grid-cols-control" title="Số cột thẻ máy trên lưới (3–10 cột): ít cột thì màn hình học sinh to và rõ hơn, nhiều cột thì xem được nhiều máy cùng lúc. Kéo thanh trượt hoặc nhập số; lựa chọn được ghi nhớ.">
           <span>Số cột:</span>
-          <select id="col-count" onchange="renderGrid()" title="Số cột thẻ máy trên lưới: 3 cột rất rõ, 4 cột tối ưu, 5 cột nhiều máy, 6 cột cho phòng 30–40 máy">
-            <option value="3">3 cột (Rất rõ)</option>
-            <option value="4" selected>4 cột (Tối ưu)</option>
-            <option value="5">5 cột (Nhiều máy)</option>
-            <option value="6">6 cột (30–40 máy)</option>
-          </select>
-        </label>
+          <input id="col-count-range" type="range" min="3" max="10" step="1" value="4" oninput="setGridCols(this.value)" aria-label="Số cột thẻ máy trên lưới, kéo để chỉnh từ 3 đến 10 cột" title="Kéo để chỉnh số cột thẻ máy (3–10 cột)" />
+          <input id="col-count" type="number" min="3" max="10" step="1" value="4" inputmode="numeric" oninput="syncGridColsInput(this.value)" onchange="setGridCols(this.value)" aria-label="Số cột thẻ máy trên lưới, nhập số từ 3 đến 10" title="Nhập số cột thẻ máy (3–10) rồi nhấn Enter hoặc bấm ra ngoài" />
+          <span class="grid-cols-unit">cột</span>
+        </div>
       </div>
     </footer>
   </div>
@@ -985,9 +1028,9 @@
   <div id="hover-preview" aria-hidden="true"></div>
 
   <!-- REMOTE LIVE VIEW & CONTROL MODAL (HD Stream) -->
-  <div id="remote-modal" class="hidden fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-3 sm:p-6">
+  <div id="remote-modal" class="hidden fixed inset-0 bg-slate-900/60 flex items-center justify-center">
     <div class="remote-shell bg-[#ffffff] rounded-2xl border border-[#cde3e9] card-shadow w-full overflow-hidden">
-      <div class="bg-[#209fbd] text-[#ffffff] px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+      <div class="remote-head bg-[#209fbd] text-[#ffffff] px-4 py-3 flex flex-wrap items-center justify-between gap-2">
         <div class="flex items-center gap-2.5">
           <span class="px-2 py-0.5 rounded bg-[#ffffff] text-[#209fbd] font-bold text-xs" id="rm-id">MÁY 03</span>
           <div>
@@ -1002,7 +1045,7 @@
           <button onclick="closeRemoteModal()" title="Thoát điều khiển và đóng cửa sổ màn hình máy học sinh" class="ribbon-btn px-3 py-1.5 rounded-lg bg-[#fdb666] text-[#1e293b] font-bold cursor-pointer"><svg class="ic " aria-hidden="true"><use href="#i-x"></use></svg>Thoát điều khiển / Đóng</button>
         </div>
       </div>
-      <div class="p-4 bg-[#f3f7f9] space-y-3">
+      <div class="remote-body p-4 bg-[#f3f7f9] space-y-3">
         <div id="rm-viewport" tabindex="0" role="application" aria-label="Màn hình máy học sinh. Bật Điều khiển rồi dùng chuột và bàn phím tại đây." class="rounded-xl border-2 border-[#209fbd]/35 card-shadow">
           <img id="rm-screen-img" alt="Màn hình trực tiếp của máy học sinh" draggable="false" />
           <div id="rm-placeholder">Đang chờ ảnh màn hình HD…</div>
@@ -1339,6 +1382,22 @@
     let inspectedId = stations[0]?.id || "";
     let editLayoutMode = false;
     let viewMode = "grouped"; // 'grouped' | 'flat'
+    // Grid column count (3-10), adjusted by slider or by typing a number
+    // in the status bar and remembered across reloads. Default 4.
+    const GRID_COLS_KEY = "qlpm_ai_grid_cols_v1";
+    const GRID_COLS_MIN = 3;
+    const GRID_COLS_MAX = 10;
+    function clampGridCols(value) {
+      const n = Math.round(Number(value));
+      if (!Number.isFinite(n)) return 4;
+      return Math.min(GRID_COLS_MAX, Math.max(GRID_COLS_MIN, n));
+    }
+    let gridCols = (() => {
+      try {
+        const saved = localStorage.getItem(GRID_COLS_KEY);
+        return saved === null ? 4 : clampGridCols(saved);
+      } catch (e) { return 4; }
+    })();
     let focusMode = false;
     // Exam collect: when on, collect sends exam=1 and the server deletes
     // the collected work on the student PC after saving + verifying it.
@@ -1640,31 +1699,47 @@
     }
     stations.forEach(ensureStationSignals);
 
+    // Icon-only signal badges (machine cards + inspector): wording lives
+    // in the Vietnamese tooltip + aria-label so cards stay compact and
+    // equal-height. Alert / collected counts may show a small number.
+    function iconBadge(cls, iconName, label, count = "") {
+      const countHtml = count !== "" && count !== null && count !== undefined && Number(count) > 0
+        ? `<span class="badge-count" aria-hidden="true">${escapeHtml(count)}</span>` : "";
+      return `<span class="station-badge icon-only${countHtml ? " has-count" : ""} ${cls}" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}" role="img">${icon(iconName, "ic-sm")}${countHtml}</span>`;
+    }
     function stationSignalBadges(s) {
       ensureStationSignals(s);
       const badges = [];
-      if (!machineNumberOf(s)) badges.push(`<span class="station-badge badge-chat-closed">${icon("hash", "ic-sm")}Chưa đặt số máy</span>`);
-      if (s.hand) badges.push(`<span class="station-badge badge-hand">${icon("hand", "ic-sm")}Giơ tay</span>`);
-      if (s.checkin_pending) badges.push(`<span class="station-badge badge-checkin">${icon("clipboard-check", "ic-sm")}Chờ điểm danh</span>`);
-      if (s.student_message) badges.push(`<span class="station-badge badge-message">${icon("message", "ic-sm")}Tin nhắn mới</span>`);
+      if (s.hand) badges.push(iconBadge("badge-hand", "hand", "Học sinh đang giơ tay"));
+      if (s.alert) badges.push(iconBadge("badge-alert", "alert",
+        s.violationsCount ? `Cảnh báo vi phạm: ${s.violationsCount} lần` : "Máy có cảnh báo",
+        s.violationsCount || ""));
+      if (s.submitted) badges.push(iconBadge("badge-online", "check", "Đã nộp bài"));
+      if (s.blank) badges.push(iconBadge("badge-locked", "eye-off", "Màn hình đang che để chú ý nghe giảng"));
+      else if (s.locked) badges.push(iconBadge("badge-locked", "lock", "Máy đang khóa (khóa phím và chuột)"));
+      if (s.checkin_pending) badges.push(iconBadge("badge-checkin", "clipboard-check", "Chờ điểm danh"));
+      if (s.student_message) badges.push(iconBadge("badge-message", "message", `Tin nhắn mới từ học sinh: ${s.student_message}`));
       if (s.status !== "offline" && s.chat_enabled) {
-        badges.push(`<span class="station-badge badge-chat-open">${icon("message", "ic-sm")}Giao tiếp mở</span>`);
+        badges.push(iconBadge("badge-chat-open", "message", "Giao tiếp đang mở: học sinh có thể nhắn tin cho giáo viên"));
       }
+      if (!machineNumberOf(s)) badges.push(iconBadge("badge-chat-closed", "hash", "Chưa đặt số máy: bấm nút bút chì trên thẻ để đặt số máy"));
+      if (s.usb_lock_error) badges.push(iconBadge("badge-alert", "alert", `Lỗi khóa/mở USB: ${s.usb_lock_error}`));
+      if (s.usb_locked === true) badges.push(iconBadge("badge-rule", "plug", "Cổng USB lưu trữ đang khóa"));
+      const ruleIcons = { internet_lock: "globe", app_lock: "shield", sensitive_keywords: "eye-off", coccoc_lock: "ban" };
       CLASS_RULE_KEYS.forEach(key => {
         if (ruleValueOf(s, key) === true) {
-          badges.push(`<span class="station-badge badge-rule" title="Đang khóa: ${escapeHtml(CLASS_RULE_LABELS[key])} (mở ở nhóm Khóa phần mềm &amp; nội dung)">${icon("shield", "ic-sm")}${escapeHtml(CLASS_RULE_SHORT_LABELS[key] || CLASS_RULE_LABELS[key])}</span>`);
+          badges.push(iconBadge("badge-rule", ruleIcons[key] || "shield",
+            `Đang khóa: ${CLASS_RULE_LABELS[key]} (mở ở nhóm Khóa phần mềm & nội dung)`));
         }
       });
-      if (s.usb_locked === true) badges.push(`<span class="station-badge badge-rule" title="Cổng USB lưu trữ đang khóa">${icon("plug", "ic-sm")}USB khóa</span>`);
-      if (s.usb_lock_error) badges.push(`<span class="station-badge badge-alert" title="Lỗi khóa/mở USB: ${escapeHtml(s.usb_lock_error)}">${icon("alert", "ic-sm")}Lỗi USB</span>`);
-      if (s.alert) badges.push(`<span class="station-badge badge-alert">${icon("alert", "ic-sm")}Cảnh báo${s.violationsCount ? ` (${s.violationsCount})` : ""}</span>`);
       return badges.join("");
     }
 
-    // Card wording: no "online/offline" text at all. A crossed-out screen
-    // means not connected, the student screen itself means connected, a
-    // blue flashing "!" means connected but no picture is arriving. Only
-    // the other states (locked, blanked, hand, alert) keep a word.
+    // Card wording: no status words on the card at all. A crossed-out
+    // screen means not connected, the student screen itself means
+    // connected, a blue flashing "!" means connected but no picture is
+    // arriving; locked / blanked / hand / alert show as icons with
+    // Vietnamese tooltips. stationStatusText only feeds those tooltips.
     function stationStatusText(s) {
       if (!s || s.status === "offline") return "";
       if (s.blank) return "Che màn";
@@ -3470,7 +3545,7 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
 
     // === LIVE DESKTOP THUMBNAIL RENDERER ===
     function liveDesktopThumbnail(s, large = false) {
-      const hCls = large ? "h-80" : "thumb-h";
+      const hCls = large ? "screen-frame screen-frame-large" : "thumb-h screen-frame";
       const safeApp = escapeHtml(s.app);
       if (s.appType === "python") {
         return `<div class="${hCls} rounded-lg overflow-hidden border border-[#cde3e9] bg-[#1e293b] flex flex-col">
@@ -3653,7 +3728,7 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
     }
 
     function screenPreviewHTML(s, large = false) {
-      const hCls = large ? "h-80" : "thumb-h";
+      const hCls = large ? "screen-frame screen-frame-large" : "thumb-h screen-frame";
       if (s.status === "offline") {
         // Crossed-out screen only, no wording: not connected.
         return `<div class="${hCls} screen-offline rounded-lg flex flex-col items-center justify-center gap-1 text-xs p-2 text-center" title="Máy chưa kết nối (màn hình gạch chéo). Bật máy học sinh và kiểm tra đã cài đặt, chọn đúng tên phòng và mã phòng chưa." role="img" aria-label="Máy chưa kết nối">
@@ -3661,15 +3736,17 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
         </div>`;
       }
       if (s.blank) {
-        return `<div class="${hCls} rounded-lg bg-slate-800 text-[#ffffff] flex flex-col items-center justify-center text-xs p-2 text-center" title="Màn hình học sinh đang được che để chú ý nghe giảng">
-          <span class="font-bold text-[#ffd467]">MÀN HÌNH ĐANG CHE</span>
-          <span class="text-slate-300 mt-0.5">Chú ý nghe giảng</span>
+        // Icon-only blank overlay; wording is in the tooltip / aria-label.
+        return `<div class="${hCls} rounded-lg bg-slate-800 text-[#ffffff] flex flex-col items-center justify-center text-xs p-2 text-center" title="Màn hình học sinh đang được che để chú ý nghe giảng" role="img" aria-label="Màn hình đang che">
+          <span class="screen-state-icon text-[#ffd467]" aria-hidden="true">${icon("eye-off")}</span>
         </div>`;
       }
+      const stateLabel = s.locked ? "Máy đang khóa (khóa phím và chuột)"
+        : (s.alert ? (s.violationsCount ? `Cảnh báo vi phạm: ${s.violationsCount} lần` : "Máy có cảnh báo") : "");
       const stateBadge = s.locked
-        ? `<span class="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-[#fdb666] text-[#1e293b] font-bold text-xs shadow">${icon("lock", "ic-sm")} ĐANG KHÓA</span>`
+        ? `<span class="screen-state-badge" title="${escapeHtml(stateLabel)}" aria-label="${escapeHtml(stateLabel)}" role="img">${icon("lock", "ic-sm")}</span>`
         : (s.alert
-          ? `<span class="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-[#fdb666] text-[#1e293b] font-bold text-xs shadow">${icon("alert", "ic-sm")} ${s.violationsCount} VI PHẠM</span>`
+          ? `<span class="screen-state-badge" title="${escapeHtml(stateLabel)}" aria-label="${escapeHtml(stateLabel)}" role="img">${icon("alert", "ic-sm")}${s.violationsCount ? `<span aria-hidden="true">${escapeHtml(s.violationsCount)}</span>` : ""}</span>`
           : "");
       const problem = thumbProblem(s);
       if (problem && problem !== "waiting") {
@@ -3690,26 +3767,23 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
       if (liveMode && !forceDemoPreview && s.hasThumb && s.machineId) {
         const thumbUrl = thumbObjectUrl(s);
         const fmtLabel = String(s.thumbFormat || "jpeg").toLowerCase() === "bmp" ? "LIVE BMP" : "LIVE JPEG";
-        const overlayBadge = stateBadge
-          || `<span class="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-slate-900/65 text-white text-[10px] font-semibold">${fmtLabel}</span>`;
         const waitingOverlay = thumbUrl ? "" : `<div data-thumb-waiting="${escapeHtml(s.machineId)}" class="absolute inset-0 screen-waiting flex flex-col items-center justify-center gap-1 text-xs p-2 text-center" title="Đang tải hình màn hình học sinh">${icon("clock")}<span class="font-semibold">Đang tải hình màn hình…</span></div>`;
-        return `<div class="relative ${hCls} rounded-lg overflow-hidden border ${s.locked || s.alert ? "border-[#fdb666]" : "border-[#cde3e9]"} bg-[#0f172a] flex items-center justify-center" title="Màn hình trực tiếp của máy học sinh">
+        return `<div class="relative ${hCls} rounded-lg overflow-hidden border ${s.locked || s.alert ? "border-[#fdb666]" : "border-[#cde3e9]"} bg-[#0f172a] flex items-center justify-center" title="Màn hình trực tiếp của máy học sinh (${fmtLabel})">
           <img data-thumb-machine="${escapeHtml(s.machineId)}" data-thumb-seq="${escapeHtml(s.thumbSeq || 0)}" onerror="markThumbImgError(this)" src="${escapeHtml(thumbUrl || "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==")}" alt="Màn hình ${escapeHtml(stationNumberLabel(s))}" class="w-full h-full object-contain" />
           ${waitingOverlay}
-          ${overlayBadge}
+          ${stateBadge}
         </div>`;
       }
       if (s.locked) {
-        return `<div class="${hCls} rounded-lg bg-[#fdb666]/25 border border-[#fdb666] flex flex-col items-center justify-center text-xs p-2 text-center">
-          <span class="font-bold text-[#9a4a00]">${icon("lock", "ic-sm")} ĐANG KHÓA MÁY</span>
-          <span class="text-[#1e293b] mt-0.5">Khóa phím &amp; chuột</span>
+        return `<div class="${hCls} rounded-lg bg-[#fdb666]/25 border border-[#fdb666] flex flex-col items-center justify-center text-xs p-2 text-center" title="Máy đang khóa (khóa phím và chuột)" role="img" aria-label="Máy đang khóa">
+          <span class="screen-state-icon text-[#9a4a00]" aria-hidden="true">${icon("lock")}</span>
         </div>`;
       }
       if (s.alert) {
         return `<div class="${hCls} rounded-lg overflow-hidden border border-[#fdb666] bg-[#fff8ef] flex flex-col">
           <div class="bg-[#fdb666] px-2 py-1 flex items-center justify-between gap-1 text-xs text-[#1e293b] font-bold">
             <span class="truncate">${icon("globe", "ic-sm")} ${escapeHtml(s.appName)}</span>
-            <span class="shrink-0">${icon("alert", "ic-sm")} CHẶN</span>
+            <span class="shrink-0" title="${escapeHtml(stateLabel)}" aria-label="${escapeHtml(stateLabel)}" role="img">${icon("alert", "ic-sm")}</span>
           </div>
           <div class="p-2 flex-1 flex flex-col justify-center text-xs">
             <div class="font-bold text-[#9a4a00] truncate">Đã tự đóng &amp; ghi nhật ký</div>
@@ -3732,16 +3806,24 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
       const showStudent = studentLabel && studentLabel !== userName
         && !/^\(.*\)$/.test(studentLabel);
       const offline = s.status === "offline";
-      const statusText = stationStatusText(s);
       const dotCls = offline ? "off" : (s.locked || s.blank ? "lock" : (s.hand || s.alert ? "warn" : ""));
       const draftNumber = Object.prototype.hasOwnProperty.call(machineNumberDrafts, s.uid)
         ? machineNumberDrafts[s.uid] : assignedNumber;
       const badges = stationSignalBadges(s);
+      // Signal actions are icon-only buttons in the fixed badge row
+      // (same handlers, Vietnamese tooltip + aria-label, no text rows).
       const signalActions = hasStudentSignal(s) && !offline ? `
         <div class="station-actions">
-          <button data-action="hand-clear" data-uid="${safeUid}" title="Hạ tay và đánh dấu đã xử lý cho máy này">${icon("hand")}Hạ tay / Đã xử lý</button>
-          ${s.student_message ? `<button data-action="reply-student" data-uid="${safeUid}" title="Trả lời/gửi thông báo cho riêng máy này">${icon(s.chat_enabled ? "reply" : "message")}${s.chat_enabled ? "Trả lời" : "Gửi thông báo"}</button>` : ""}
+          <button data-action="hand-clear" data-uid="${safeUid}" title="Hạ tay và đánh dấu đã xử lý cho máy này" aria-label="Hạ tay và đánh dấu đã xử lý cho máy này">${icon("hand", "ic-sm")}</button>
+          ${s.student_message ? `<button data-action="reply-student" data-uid="${safeUid}" title="Trả lời/gửi thông báo cho riêng máy này" aria-label="${s.chat_enabled ? "Trả lời tin nhắn của máy này" : "Gửi thông báo cho riêng máy này"}">${icon(s.chat_enabled ? "reply" : "message", "ic-sm")}</button>` : ""}
         </div>` : "";
+      // Collected-work info is an icon badge too; the full summary
+      // (files, size, save folder) is in its tooltip.
+      const collectBadge = collectInfo.files || collectInfo.dir
+        ? iconBadge("badge-bubble-on", "download",
+            `Đã thu ${collectInfo.files} tệp${collectInfo.bytes ? ` · ${formatBytes(collectInfo.bytes)}` : ""}${collectInfo.dir ? ` · Thư mục lưu: ${collectInfo.dir}` : ""}`,
+            collectInfo.files || "")
+        : "";
       // The number editor only appears after clicking the pencil button;
       // the saved number itself is always shown (also when offline).
       const numberEditor = editingNumberUid === s.uid ? `
@@ -3782,37 +3864,54 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
           <div class="machine-number-big${assignedNumber ? "" : " unset"}" title="${assignedNumber ? `Số máy đã lưu: ${escapeHtml(assignedNumber)}` : "Chưa đặt số máy; số mờ là số trong tên sơ đồ"}">${escapeHtml(shownNumber)}</div>
           <div class="card-user">
             <div class="card-user-name" title="${offline && userName === "—" ? "Máy chưa kết nối, chưa có tên user" : `Tên user đăng nhập máy học sinh: ${escapeHtml(userName)}`}">${escapeHtml(userName)}</div>
-            <div class="card-status" title="${escapeHtml(stationScreenHint(s))}"><span class="status-dot ${dotCls}" aria-hidden="true"></span><span class="truncate">${escapeHtml(statusText)}${showStudent ? `${statusText ? " · " : ""}${escapeHtml(studentLabel)}` : ""}</span></div>
+            <div class="card-status" title="${escapeHtml(stationScreenHint(s) + (showStudent ? ` · Học sinh điểm danh: ${studentLabel}` : ""))}"><span class="status-dot ${dotCls}" aria-hidden="true"></span>${showStudent ? `<span class="truncate">${escapeHtml(studentLabel)}</span>` : ""}</div>
           </div>
-          <button data-action="edit-machine-number" data-uid="${safeUid}" class="icon-btn" title="Sửa số máy (nhập 1 lần, lưu lại cho các lần sau)">${icon("pencil", "ic-sm")}</button>
-          ${!offline ? `<button data-action="open-remote" data-uid="${safeUid}" title="Xem và điều khiển màn hình cỡ lớn" class="icon-btn">${icon("search", "ic-sm")}</button>` : ""}
+          <button data-action="edit-machine-number" data-uid="${safeUid}" class="icon-btn" title="Sửa số máy (nhập 1 lần, lưu lại cho các lần sau)" aria-label="Sửa số máy">${icon("pencil", "ic-sm")}</button>
+          ${!offline ? `<button data-action="open-remote" data-uid="${safeUid}" title="Xem và điều khiển màn hình cỡ lớn" aria-label="Xem và điều khiển màn hình cỡ lớn" class="icon-btn">${icon("search", "ic-sm")}</button>` : ""}
         </div>
-        ${badges ? `<div class="station-badges">${badges}</div>` : ""}
+        <div class="station-badges card-badge-row">${signalActions}${badges}${collectBadge}</div>
         ${numberEditor}
         ${screenPreviewHTML(s, false)}
         <div class="card-foot">
           <span class="card-app" title="${offline ? "Máy chưa kết nối" : escapeHtml(s.app || s.appName || "")}">${offline ? "" : escapeHtml(s.appName || "")}</span>
-          ${s.submitted ? `<span class="station-badge badge-online" title="Đã nộp bài">${icon("check", "ic-sm")}Đã nộp</span>` : ""}
         </div>
-        ${s.student_message ? `<div class="student-message"><strong>Tin nhắn:</strong> ${escapeHtml(s.student_message)}</div>` : ""}
-        ${collectInfo.files || collectInfo.dir ? `<div class="text-xs text-[#475569] truncate" title="${escapeHtml(collectInfo.dir)}">${icon("download", "ic-sm")} Đã thu ${collectInfo.files} tệp${collectInfo.bytes ? ` · ${escapeHtml(formatBytes(collectInfo.bytes))}` : ""}</div>` : ""}
-        ${signalActions}
         ${editBar}
       </div>`;
     }
 
-    function gridClassForCols(cols) {
-      if (cols === 3) return "grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5";
-      if (cols === 5) return "grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-2";
-      if (cols === 6) return "grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6 gap-2";
-      return "grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-2.5";
+    // Exact chosen column count via inline style (never responsive
+    // overrides); the gap shrinks as the column count grows.
+    function gridStyleForCols(cols) {
+      const gap = Math.max(5, 13 - cols);
+      return `grid-template-columns:repeat(${cols},minmax(0,1fr));gap:${gap}px`;
+    }
+    function syncGridColsUI() {
+      const range = document.getElementById("col-count-range");
+      const number = document.getElementById("col-count");
+      if (range) range.value = String(gridCols);
+      if (number) number.value = String(gridCols);
+    }
+    function setGridCols(value) {
+      if (value === "" || value === null || value === undefined) { syncGridColsUI(); return; }
+      gridCols = clampGridCols(value);
+      try { localStorage.setItem(GRID_COLS_KEY, String(gridCols)); } catch (e) {}
+      syncGridColsUI();
+      renderGrid();
+    }
+    // Typing in the number box applies as soon as a valid 3-10 value is
+    // typed; partial / out-of-range text is clamped on change (Enter or
+    // blur) by setGridCols, so typing "10" is not fought by clamping "1".
+    function syncGridColsInput(value) {
+      const n = Number(value);
+      if (Number.isInteger(n) && n >= GRID_COLS_MIN && n <= GRID_COLS_MAX) setGridCols(n);
     }
 
     function renderGrid() {
       const checked = Array.from(document.querySelectorAll(".status-filter:checked")).map(i => i.value);
       const rowVal = document.getElementById("row-select").value || "all";
-      const cols = Number(document.getElementById("col-count").value || 4);
+      const cols = gridCols;
       const root = document.getElementById("pc-grid-root");
+      if (root) root.dataset.cols = String(cols);
 
       if (liveMode && !forceDemoPreview && stations.length === 0) {
         document.getElementById("grid-count").textContent = "0 máy đang kết nối";
@@ -3875,13 +3974,13 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
               ${editLayoutMode ? `<span class="text-[#209fbd] font-medium">Thả thẻ máy vào đây để chuyển sang ${safeRow}</span>` : ""}
             </div>
             ${rowStations.length
-              ? `<div class="${gridClassForCols(cols)}">${rowStations.map(s => cardHTML(s)).join("")}</div>`
+              ? `<div class="pc-grid" style="${gridStyleForCols(cols)}">${rowStations.map(s => cardHTML(s)).join("")}</div>`
               : `<div class="py-4 text-center text-xs text-[#64748b] border border-dashed border-[#cde3e9] rounded-lg">Chưa có máy nào trong ${safeRow}</div>`
             }
           </div>`;
         }).join("");
       } else {
-        gridHtml = `<div class="${gridClassForCols(cols)}">${filtered.map(s => cardHTML(s)).join("")}</div>`;
+        gridHtml = `<div class="pc-grid" style="${gridStyleForCols(cols)}">${filtered.map(s => cardHTML(s)).join("")}</div>`;
       }
       // Same no-op guard as the empty state: only rewrite the grid when
       // something actually changed (status, thumbnail URL, selection...),
@@ -3979,12 +4078,31 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
         else selectedUids.add(uid);
         lastClickedUid = uid;
       } else if (!editLayoutMode) {
-        // Plain click means exactly this machine. Whole-room scope is the
-        // explicit no-selection / select-all state shown in the ribbon.
-        selectedUids = new Set([uid]);
+        // Plain click: an unselected machine becomes the only selection;
+        // clicking the sole selected machine again deselects it. Clicking
+        // a machine inside a multi-selection narrows to just that machine.
+        // Whole-room scope stays the explicit no-selection / select-all
+        // state shown in the ribbon.
+        if (selectedUids.size === 1 && selectedUids.has(uid)) selectedUids = new Set();
+        else selectedUids = new Set([uid]);
         selectAllExplicit = false;
         lastClickedUid = uid;
       }
+      renderGrid();
+    }
+
+    // Double-click fires two plain clicks first (select, then toggle off),
+    // so restore the machine as selected/inspected before opening HD:
+    // the HD view must never end with its machine deselected.
+    function ensureDblclickSelection(uid, ev) {
+      const s = stations.find(x => x.uid === uid);
+      if (!s) return;
+      inspectedUid = uid;
+      inspectedId = s.id;
+      lastClickedUid = uid;
+      if (ev && (ev.ctrlKey || ev.metaKey)) selectedUids.add(uid);
+      else if (!(ev && ev.shiftKey && selectedUids.has(uid))) selectedUids = new Set([uid]);
+      selectAllExplicit = false;
       renderGrid();
     }
 
@@ -5326,7 +5444,9 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
       }
       ensureStationSignals(station);
       const statusText = stationStatusText(station);
-      const meta = [statusText, station.row,
+      const statusIcon = station.blank ? "eye-off" : station.locked ? "lock"
+        : station.hand ? "hand" : station.alert ? "alert" : "";
+      const meta = [station.row,
         station.status === "offline" ? "" : (station.appName || ""), usbStatusText(station)]
         .filter(Boolean).join(" · ");
       const hoverUser = cardUserName(station);
@@ -5337,7 +5457,7 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
             <div class="hover-preview-user" title="${escapeHtml(hoverUser)}">${escapeHtml(hoverUser)}</div>
             <div class="hover-preview-meta" title="${escapeHtml(meta)}">${escapeHtml(meta)}</div>
           </div>
-          ${statusText ? `<span class="station-badge ${station.locked || station.blank ? "badge-locked" : "badge-hand"}" title="${escapeHtml(stationScreenHint(station))}">${escapeHtml(statusText)}</span>` : ""}
+          ${statusText && statusIcon ? iconBadge(station.locked || station.blank ? "badge-locked" : "badge-hand", statusIcon, `${statusText} — ${stationScreenHint(station)}`) : ""}
         </div>
         <div class="hover-preview-screen">${screenPreviewHTML(station, true)}</div>`;
       if (html !== hoverPreviewHtml) {
@@ -5748,9 +5868,17 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
     });
     document.addEventListener("dblclick", (ev) => {
       const inspector = ev.target.closest("[data-inspector-uid]");
-      if (inspector) { openRemoteModal(inspector.dataset.inspectorUid); return; }
+      if (inspector) {
+        ensureDblclickSelection(inspector.dataset.inspectorUid, ev);
+        openRemoteModal(inspector.dataset.inspectorUid);
+        return;
+      }
+      if (ev.target.closest("button, input, select, textarea, a, [data-edit-bar], [data-machine-number-editor]")) return;
       const card = ev.target.closest("[data-card-uid]");
-      if (card && !ev.target.closest("[data-edit-bar]") && !ev.target.closest("[data-machine-number-editor]")) openRemoteModal(card.dataset.cardUid);
+      if (card) {
+        ensureDblclickSelection(card.dataset.cardUid, ev);
+        openRemoteModal(card.dataset.cardUid);
+      }
     });
     document.addEventListener("dragstart", (ev) => {
       const card = ev.target.closest("[data-card-uid]");
@@ -5787,6 +5915,7 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
     updateCommunicationPanel();
     renderRulesPanel();
     renderLogs();
+    syncGridColsUI(); // restore remembered column count (3-10)
     renderGrid();
     updateSelectionUI();
     probeServerConnection(false);
