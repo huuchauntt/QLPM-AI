@@ -38,11 +38,37 @@ pub struct UnlockThrottle {
     consecutive_failures: u32,
     next_allowed: Option<Instant>,
     locked_until: Option<Instant>,
+    /// Một lần thử đang chạy PBKDF2: giữ chỗ suốt quá trình kiểm chứng
+    /// để đóng/mở lại prompt hay gọi song song không lách được throttle
+    /// (trước đây check xong thả khóa, nhiều lần thử cùng qua trước khi
+    /// lần đầu ghi nhận thất bại).
+    attempt_in_flight: bool,
 }
 
 impl UnlockThrottle {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Kiểm tra và giữ chỗ cho một lần thử. Chỉ một lần thử tại một
+    /// thời điểm; lần thử chồng lên bị từ chối như đang bị throttle.
+    /// Caller phải gọi [`UnlockThrottle::finish_attempt`] khi xong
+    /// (kể cả khi verify panic — dùng guard ở tầng gọi).
+    pub fn check_and_reserve(&mut self, now: Instant) -> Result<(), Duration> {
+        if self.attempt_in_flight {
+            return Err(Duration::from_secs(1));
+        }
+        self.check(now)?;
+        self.attempt_in_flight = true;
+        Ok(())
+    }
+
+    pub fn finish_attempt(&mut self) {
+        self.attempt_in_flight = false;
+    }
+
+    pub fn attempt_in_flight(&self) -> bool {
+        self.attempt_in_flight
     }
 
     /// `Ok(())` when an attempt may proceed now; `Err(wait)` when the caller must wait.
@@ -163,7 +189,7 @@ impl LockInner {
         let now = Instant::now();
         {
             let mut throttle = self.throttle.lock().unwrap_or_else(|e| e.into_inner());
-            if let Err(wait) = throttle.check(now) {
+            if let Err(wait) = throttle.check_and_reserve(now) {
                 log_unlock_event(&format!(
                     "Mở khóa khẩn cấp bị chặn tạm thời, còn phải chờ {} giây.",
                     wait.as_secs().max(1)
@@ -171,6 +197,20 @@ impl LockInner {
                 return UnlockOutcome::Throttled { wait };
             }
         }
+        // Giữ chỗ throttle suốt PBKDF2; guard thả chỗ kể cả khi verify
+        // panic, và chỉ sau khi record_success/record_failure đã đặt
+        // mốc chờ tiếp theo.
+        struct AttemptGuard<'a>(&'a LockInner);
+        impl Drop for AttemptGuard<'_> {
+            fn drop(&mut self) {
+                self.0
+                    .throttle
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .finish_attempt();
+            }
+        }
+        let _attempt_guard = AttemptGuard(self);
         if verify_password(candidate, &hash) {
             self.throttle
                 .lock()
@@ -288,9 +328,9 @@ impl ScreenLockController {
             );
         }
         self.inner.locked.store(locked, Ordering::SeqCst);
-        if locked && self.inner.enable_os_ui.load(Ordering::SeqCst) {
-            // Thả mọi phím/chuột điều khiển từ xa đang giữ để học sinh
-            // không bị kẹt phím bổ trợ dưới overlay khóa.
+        if locked {
+            // Thả mọi phím (thường + bổ trợ)/chuột điều khiển từ xa
+            // đang giữ để học sinh không bị kẹt phím dưới overlay khóa.
             crate::remote_input::release_all_inputs();
         }
         if !message.trim().is_empty() {
@@ -412,6 +452,7 @@ mod win32 {
     const WM_PAINT: u32 = 0x000F;
     const WM_CLOSE: u32 = 0x0010;
     const WM_COMMAND: u32 = 0x0111;
+    const WM_TIMER: u32 = 0x0113;
     const WM_APP: u32 = 0x8000;
     const WM_QLPM_SYNC_LOCK: u32 = WM_APP + 1;
     const WM_QLPM_SHOW_PROMPT: u32 = WM_APP + 2;
@@ -597,6 +638,8 @@ mod win32 {
         fn UnhookWindowsHookEx(hhk: HHOOK) -> i32;
         fn CallNextHookEx(hhk: HHOOK, n_code: i32, w_param: usize, l_param: isize) -> isize;
         fn EnableWindow(hwnd: HWND, b_enable: i32) -> i32;
+        fn SetTimer(hwnd: HWND, n_id_event: usize, u_elapse: u32, lp_timer_func: *mut c_void) -> usize;
+        fn KillTimer(hwnd: HWND, n_id_event: usize) -> i32;
         fn SetWindowTextW(hwnd: HWND, lp_string: *const u16) -> i32;
     }
 
@@ -630,6 +673,12 @@ mod win32 {
         overlay_hwnd: isize,
         prompt_hwnd: isize,
         hook_handle: isize,
+        /// Đang kiểm chứng mật khẩu trên luồng riêng: prompt không đóng/
+        /// hủy/gửi thêm được cho tới khi có kết quả.
+        prompt_verify_in_flight: bool,
+        /// Thế hệ prompt hiện tại; kết quả verify của prompt cũ (đã bị
+        /// hủy bởi mở khóa từ xa, HWND có thể tái dùng) bị bỏ qua.
+        prompt_generation: usize,
     }
 
     static GLOBAL_UI: OnceLock<Mutex<GlobalUiState>> = OnceLock::new();
@@ -841,8 +890,8 @@ mod win32 {
         let cls = to_wide("QLPM_UnlockPromptClass");
         let title = to_wide("Mở khóa khẩn cấp — Mật khẩu GV");
         let (vx, vy, vw, vh) = virtual_screen_bounds();
-        let px = vx + (vw - 380) / 2;
-        let py = vy + (vh - 180) / 2;
+        let px = vx + (vw - 460) / 2;
+        let py = vy + (vh - 240) / 2;
 
         let dlg = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
@@ -851,8 +900,8 @@ mod win32 {
             WS_OVERLAPPED | WS_CAPTION | WS_VISIBLE,
             px,
             py,
-            380,
-            180,
+            460,
+            240,
             parent,
             null_mut(),
             hinst,
@@ -863,6 +912,8 @@ mod win32 {
         }
         if let Ok(mut state) = cell.lock() {
             state.prompt_hwnd = dlg as isize;
+            state.prompt_generation = state.prompt_generation.wrapping_add(1);
+            state.prompt_verify_in_flight = false;
         }
 
         let static_cls = to_wide("STATIC");
@@ -873,9 +924,9 @@ mod win32 {
             label.as_ptr(),
             WS_CHILD | WS_VISIBLE,
             18,
-            16,
-            330,
-            24,
+            14,
+            412,
+            54,
             dlg,
             ID_LBL_STATUS as HMENU,
             hinst,
@@ -890,9 +941,9 @@ mod win32 {
             empty.as_ptr(),
             WS_CHILD | WS_VISIBLE | WS_BORDER | WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL,
             18,
-            46,
-            326,
-            28,
+            76,
+            412,
+            30,
             dlg,
             ID_PWD_EDIT as HMENU,
             hinst,
@@ -906,10 +957,10 @@ mod win32 {
             btn_cls.as_ptr(),
             ok_txt.as_ptr(),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
-            152,
-            90,
-            96,
-            32,
+            222,
+            122,
+            100,
+            34,
             dlg,
             ID_BTN_OK as HMENU,
             hinst,
@@ -921,10 +972,10 @@ mod win32 {
             btn_cls.as_ptr(),
             cancel_txt.as_ptr(),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP,
-            258,
-            90,
-            86,
-            32,
+            332,
+            122,
+            98,
+            34,
             dlg,
             ID_BTN_CANCEL as HMENU,
             hinst,
@@ -940,14 +991,53 @@ mod win32 {
         w_param: usize,
         l_param: isize,
     ) -> isize {
+        // Kết quả verify đóng gói: w_param = mã | (generation << 3),
+        // l_param = số giây chờ. Mã: 0 mở được, 1 sai mật khẩu,
+        // 2 chưa cấu hình, 3 đang bị giới hạn thử.
+        fn verify_in_flight() -> bool {
+            GLOBAL_UI
+                .get()
+                .and_then(|cell| cell.lock().ok().map(|state| state.prompt_verify_in_flight))
+                .unwrap_or(false)
+        }
+        fn set_verify_in_flight(value: bool) {
+            if let Some(cell) = GLOBAL_UI.get() {
+                if let Ok(mut state) = cell.lock() {
+                    state.prompt_verify_in_flight = value;
+                }
+            }
+        }
+        fn set_controls_enabled(hwnd: HWND, enabled: bool) {
+            let flag = if enabled { 1 } else { 0 };
+            unsafe {
+                EnableWindow(GetDlgItem(hwnd, ID_PWD_EDIT as i32), flag);
+                EnableWindow(GetDlgItem(hwnd, ID_BTN_OK as i32), flag);
+                EnableWindow(GetDlgItem(hwnd, ID_BTN_CANCEL as i32), flag);
+            }
+        }
+        fn set_status(hwnd: HWND, text: &str) {
+            let wide = to_wide(text);
+            unsafe {
+                SetWindowTextW(GetDlgItem(hwnd, ID_LBL_STATUS as i32), wide.as_ptr());
+            }
+        }
+
         match msg {
             WM_COMMAND => {
                 let id = w_param & 0xFFFF;
                 if id == ID_BTN_CANCEL {
+                    // Đang kiểm chứng thì không hủy/đóng được: hủy rồi
+                    // mở lại prompt để thử chồng là đường lách throttle.
+                    if verify_in_flight() {
+                        return 0;
+                    }
                     DestroyWindow(hwnd);
                     return 0;
                 }
                 if id == ID_BTN_OK {
+                    if verify_in_flight() {
+                        return 0;
+                    }
                     let edit = GetDlgItem(hwnd, ID_PWD_EDIT as i32);
                     let mut buf = [0u16; 256];
                     let len = GetWindowTextW(edit, buf.as_mut_ptr(), 255).max(0) as usize;
@@ -955,21 +1045,24 @@ mod win32 {
 
                     // Clone the inner Arc out; never hold GLOBAL_UI while verifying
                     // the password or calling any WinAPI (C5).
-                    let inner = GLOBAL_UI
-                        .get()
-                        .and_then(|cell| cell.lock().ok().map(|state| Arc::clone(&state.inner)));
-                    let Some(inner) = inner else {
-                        return 0;
+                    let (inner, generation) = match GLOBAL_UI.get().and_then(|cell| {
+                        cell.lock()
+                            .ok()
+                            .map(|state| (Arc::clone(&state.inner), state.prompt_generation))
+                    }) {
+                        Some(pair) => pair,
+                        None => return 0,
                     };
                     // PBKDF2 + callback mạng chạy trên luồng riêng: luồng
                     // này cũng bơm message cho WH_KEYBOARD_LL, chặn nó
                     // (verify chậm/MessageBox modal) khiến Windows gỡ
-                    // hook lặng lẽ. Vô hiệu ô nhập trong lúc chờ, kết quả
-                    // quay lại qua WM_QLPM_UNLOCK_RESULT.
-                    EnableWindow(edit, 0);
-                    EnableWindow(GetDlgItem(hwnd, ID_BTN_OK as i32), 0);
-                    let status = to_wide("Đang kiểm tra mật khẩu…");
-                    SetWindowTextW(GetDlgItem(hwnd, ID_LBL_STATUS as i32), status.as_ptr());
+                    // hook lặng lẽ. Khóa toàn bộ nút/ô nhập (kể cả Hủy)
+                    // suốt quá trình, kết quả quay lại qua
+                    // WM_QLPM_UNLOCK_RESULT kèm generation của prompt.
+                    set_verify_in_flight(true);
+                    KillTimer(hwnd, 1);
+                    set_controls_enabled(hwnd, false);
+                    set_status(hwnd, "Đang kiểm tra mật khẩu…");
                     let prompt_hwnd = hwnd as isize;
                     let spawned = thread::Builder::new()
                         .name("qlpm-unlock-verify".to_string())
@@ -981,9 +1074,11 @@ mod win32 {
                                     }
                                     (0usize, 0isize)
                                 }
-                                UnlockOutcome::WrongPassword { wait }
-                                | UnlockOutcome::Throttled { wait } => {
+                                UnlockOutcome::WrongPassword { wait } => {
                                     (1usize, wait.as_secs().max(1) as isize)
+                                }
+                                UnlockOutcome::Throttled { wait } => {
+                                    (3usize, wait.as_secs().max(1) as isize)
                                 }
                                 UnlockOutcome::NoPasswordConfigured => (2usize, 0isize),
                             };
@@ -991,80 +1086,113 @@ mod win32 {
                                 PostMessageW(
                                     prompt_hwnd as HWND,
                                     WM_QLPM_UNLOCK_RESULT,
-                                    code,
+                                    code | (generation << 3),
                                     wait_secs,
                                 );
                             }
                         });
                     if spawned.is_err() {
-                        EnableWindow(edit, 1);
-                        EnableWindow(GetDlgItem(hwnd, ID_BTN_OK as i32), 1);
-                        let status =
-                            to_wide("Không kiểm tra được mật khẩu lúc này, thử lại nhé.");
-                        SetWindowTextW(
-                            GetDlgItem(hwnd, ID_LBL_STATUS as i32),
-                            status.as_ptr(),
+                        set_verify_in_flight(false);
+                        set_controls_enabled(hwnd, true);
+                        set_status(
+                            hwnd,
+                            "Không kiểm tra được mật khẩu lúc này. Em chờ một lát rồi thử lại nhé.",
                         );
                     }
                     return 0;
                 }
             }
             WM_QLPM_UNLOCK_RESULT => {
-                match w_param {
+                let code = w_param & 0x7;
+                let generation = w_param >> 3;
+                let current = GLOBAL_UI
+                    .get()
+                    .and_then(|cell| cell.lock().ok().map(|state| state.prompt_generation))
+                    .unwrap_or(0);
+                if generation != current {
+                    // Kết quả của prompt cũ đã bị hủy (mở khóa từ xa):
+                    // không tác động lên prompt hiện tại/HWND tái dùng.
+                    return 0;
+                }
+                set_verify_in_flight(false);
+                match code {
                     0 => {
                         // attempt_emergency_unlock đã đồng bộ overlay và
                         // chạy callback trên luồng verify.
                         DestroyWindow(hwnd);
                     }
-                    1 => {
+                    1 | 3 => {
                         let secs = l_param.max(1);
-                        let edit = GetDlgItem(hwnd, ID_PWD_EDIT as i32);
-                        if secs >= super::UNLOCK_LOCKOUT.as_secs() as isize {
-                            // Khóa chính ô nhập (C12); trạng thái throttle
-                            // nằm trong LockInner nên đóng/mở lại prompt
-                            // không qua mặt được.
-                            EnableWindow(edit, 0);
-                            EnableWindow(GetDlgItem(hwnd, ID_BTN_OK as i32), 0);
+                        // Khóa ô nhập + nút Mở khóa trong suốt thời gian
+                        // chờ throttle (kể cả lockout 300 giây); Hủy vẫn
+                        // bấm được vì throttle nằm trong LockInner, đóng/
+                        // mở lại prompt không qua mặt được. Hết chờ,
+                        // timer mở lại ô nhập ngay trên prompt này.
+                        EnableWindow(GetDlgItem(hwnd, ID_PWD_EDIT as i32), 0);
+                        EnableWindow(GetDlgItem(hwnd, ID_BTN_OK as i32), 0);
+                        EnableWindow(GetDlgItem(hwnd, ID_BTN_CANCEL as i32), 1);
+                        SetTimer(hwnd, 1, (secs as u32).saturating_mul(1000), null_mut());
+                        if code == 1 {
+                            set_status(
+                                hwnd,
+                                &format!(
+                                    "Mật khẩu không đúng. Chờ {secs} giây rồi thử lại. Nếu quên mật khẩu, báo giáo viên mở khóa từ máy chủ."
+                                ),
+                            );
                         } else {
-                            EnableWindow(edit, 1);
-                            EnableWindow(GetDlgItem(hwnd, ID_BTN_OK as i32), 1);
-                            SetFocus(edit);
+                            set_status(
+                                hwnd,
+                                &format!(
+                                    "Đã thử sai nhiều lần nên tạm khóa ô nhập. Chờ {secs} giây rồi thử lại, hoặc báo giáo viên mở khóa từ máy chủ."
+                                ),
+                            );
                         }
-                        let text = to_wide(&format!(
-                            "Mật khẩu không đúng hoặc đang bị giới hạn thử. Chờ {secs} giây rồi thử lại."
-                        ));
-                        SetWindowTextW(
-                            GetDlgItem(hwnd, ID_LBL_STATUS as i32),
-                            text.as_ptr(),
-                        );
                     }
                     _ => {
-                        let edit = GetDlgItem(hwnd, ID_PWD_EDIT as i32);
-                        EnableWindow(edit, 1);
-                        EnableWindow(GetDlgItem(hwnd, ID_BTN_OK as i32), 1);
-                        let text = to_wide(
+                        set_controls_enabled(hwnd, true);
+                        set_status(
+                            hwnd,
                             "Máy chưa cấu hình mật khẩu mở khóa khẩn cấp. Liên hệ giáo viên để mở khóa từ máy chủ.",
-                        );
-                        SetWindowTextW(
-                            GetDlgItem(hwnd, ID_LBL_STATUS as i32),
-                            text.as_ptr(),
                         );
                     }
                 }
                 return 0;
             }
-            WM_CLOSE | WM_DESTROY => {
+            WM_TIMER => {
+                // Hết thời gian chờ throttle: mở lại ô nhập/nút.
+                KillTimer(hwnd, 1);
+                if !verify_in_flight() {
+                    set_controls_enabled(hwnd, true);
+                    set_status(
+                        hwnd,
+                        "Nhập mật khẩu giáo viên để mở khóa tại chỗ:",
+                    );
+                    SetFocus(GetDlgItem(hwnd, ID_PWD_EDIT as i32));
+                }
+                return 0;
+            }
+            WM_CLOSE => {
+                if verify_in_flight() {
+                    return 0;
+                }
+                DestroyWindow(hwnd);
+                return 0;
+            }
+            WM_DESTROY => {
+                KillTimer(hwnd, 1);
                 if let Some(cell) = GLOBAL_UI.get() {
                     if let Ok(mut state) = cell.lock() {
                         if state.prompt_hwnd == hwnd as isize {
                             state.prompt_hwnd = 0;
+                            state.prompt_verify_in_flight = false;
+                            // Vô hiệu kết quả verify còn đang bay của
+                            // prompt này.
+                            state.prompt_generation =
+                                state.prompt_generation.wrapping_add(1);
                         }
                     }
                 }
-                if msg == WM_CLOSE {
-                    DestroyWindow(hwnd);
-                    return 0;
-                }
+                return 0;
             }
             _ => {}
         }
@@ -1169,6 +1297,8 @@ mod win32 {
                 overlay_hwnd: 0,
                 prompt_hwnd: 0,
                 hook_handle: 0,
+                prompt_verify_in_flight: false,
+                prompt_generation: 0,
             })
         });
         // Always point the UI at the latest (shared) inner and, if the overlay
@@ -1413,4 +1543,23 @@ mod tests {
         }
         assert_eq!(last, MAX_UNLOCK_WAIT);
     }
+
+    #[test]
+    fn unlock_throttle_reservation_blocks_parallel_attempts() {
+        let mut throttle = UnlockThrottle::new();
+        let now = Instant::now();
+        assert!(throttle.check_and_reserve(now).is_ok());
+        // Lần thử chồng lên trong lúc PBKDF2 đang chạy bị từ chối.
+        assert!(throttle.check_and_reserve(now).is_err());
+        let wait = throttle.record_failure(Instant::now());
+        throttle.finish_attempt();
+        // Sau thất bại vẫn phải chờ hết mốc throttle mới thử tiếp được.
+        assert!(wait >= Duration::from_secs(1));
+        assert!(throttle.check_and_reserve(Instant::now()).is_err());
+        assert!(throttle
+            .check_and_reserve(Instant::now() + wait + Duration::from_millis(10))
+            .is_ok());
+        throttle.finish_attempt();
+    }
+
 }

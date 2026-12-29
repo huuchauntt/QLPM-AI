@@ -43,8 +43,8 @@ use qlpm_common::protocol::{
     ViolationCategory, MAX_FRAME_BYTES,
 };
 use qlpm_common::wire::{
-    agent_proof, teacher_proof, AgentPacket, SecureSession, TeacherPacket, PUSH_OPEN_FILE,
-    PUSH_OPEN_FOLDER, PUSH_OPEN_NONE,
+    agent_proof, encode_hello_with_capabilities, teacher_proof, AgentPacket, SecureSession,
+    TeacherPacket, AGENT_CAPABILITIES_CURRENT, PUSH_OPEN_FILE, PUSH_OPEN_FOLDER, PUSH_OPEN_NONE,
 };
 use std::collections::HashSet;
 use std::fs;
@@ -671,6 +671,25 @@ impl SharedRulesState {
         std::mem::take(&mut *self.queued_violations.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
+    /// Đưa violation chưa gửi được (hàng đợi ghi đầy) trở lại đầu hàng
+    /// đợi để nhịp sau gửi tiếp, thay vì mất cảnh báo.
+    fn requeue_violations(&self, violations: Vec<QueuedViolation>) {
+        if violations.is_empty() {
+            return;
+        }
+        let mut queue = self
+            .queued_violations
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut merged = violations;
+        merged.append(&mut queue);
+        if merged.len() > MAX_QUEUED_VIOLATIONS {
+            let excess = merged.len() - MAX_QUEUED_VIOLATIONS;
+            merged.drain(..excess);
+        }
+        *queue = merged;
+    }
+
     fn queue_violation(&self, violation: QueuedViolation) {
         let mut queue = self
             .queued_violations
@@ -782,9 +801,13 @@ pub fn start_always_on_safeguard(
                     let foreground_pid = win_os::get_foreground_pid();
                     let student_now = state.student_name();
                     for proc_info in &procs {
+                        // Bảo vệ theo đường dẫn: exe giả mạo tên hệ
+                        // thống/MayTram ở thư mục học sinh vẫn bị quét.
                         if proc_info.pid == own_pid
-                            || proc_info.exe_name.eq_ignore_ascii_case("maytram.exe")
-                            || actions::is_protected_process(&proc_info.exe_name)
+                            || actions::is_protected_process_at(
+                                &proc_info.exe_name,
+                                &proc_info.exe_path,
+                            )
                         {
                             continue;
                         }
@@ -936,11 +959,26 @@ fn safe_resolve_subdir(base: &Path, subdir: &str) -> Result<PathBuf, String> {
 
 fn resolve_student_folder(paths: &StudentPaths, subdir: &str) -> Result<PathBuf, String> {
     let trimmed = subdir.trim();
-    if trimmed.eq_ignore_ascii_case("BaiTap") {
-        return Ok(paths.baitap.clone());
-    }
-    if trimmed.eq_ignore_ascii_case("NopBai") {
-        return Ok(paths.nopbai.clone());
+    // Đoạn đầu BaiTap/NopBai khớp không phân biệt hoa/thường và được
+    // chuẩn hóa về đúng thư mục gốc: "baitap/BaiTapTin7" không tạo thư
+    // mục "baitap" riêng (trên hệ tệp phân biệt hoa/thường) và không
+    // lệch gốc kiểm tra ensure_dir_under.
+    let (first, rest) = match trimmed.split_once('/') {
+        Some((first, rest)) => (first, Some(rest)),
+        None => (trimmed, None),
+    };
+    let known_root = if first.eq_ignore_ascii_case("BaiTap") {
+        Some(&paths.baitap)
+    } else if first.eq_ignore_ascii_case("NopBai") {
+        Some(&paths.nopbai)
+    } else {
+        None
+    };
+    if let Some(root) = known_root {
+        return match rest {
+            None | Some("") => Ok(root.clone()),
+            Some(rest) => safe_resolve_subdir(root, rest),
+        };
     }
     if paths.is_override {
         let base = paths.desktop.parent().unwrap_or(&paths.desktop);
@@ -991,6 +1029,26 @@ struct SessionWriter {
     inner: Mutex<mpsc::SyncSender<Vec<u8>>>,
 }
 
+/// Lỗi ghi gói đã phân loại: `Full` là tạm thời (hàng đợi 64 khung đang
+/// đầy vì thu nhiều tệp — bỏ qua nhịp heartbeat/ảnh này, luồng nền
+/// không được chết), `Closed` là phiên đã mất thật.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum WriteQueueError {
+    Full,
+    Closed(String),
+}
+
+impl WriteQueueError {
+    fn into_string(self) -> String {
+        match self {
+            WriteQueueError::Full => {
+                "Hàng đợi ghi TCP đầy hoặc đã đóng (mất phiên)".to_string()
+            }
+            WriteQueueError::Closed(msg) => msg,
+        }
+    }
+}
+
 impl SessionWriter {
     fn sender(&self) -> Result<mpsc::SyncSender<Vec<u8>>, String> {
         self.inner
@@ -1015,10 +1073,23 @@ impl SessionWriter {
     }
 
     fn write_packet(&self, packet: &AgentPacket) -> Result<(), String> {
-        let plaintext = Self::encode_checked(packet)?;
-        self.sender()?
-            .try_send(plaintext)
-            .map_err(|_| "Hàng đợi ghi TCP đầy hoặc đã đóng (mất phiên)".to_string())
+        self.write_packet_classified(packet)
+            .map_err(WriteQueueError::into_string)
+    }
+
+    fn write_packet_classified(
+        &self,
+        packet: &AgentPacket,
+    ) -> Result<(), WriteQueueError> {
+        let plaintext = Self::encode_checked(packet).map_err(WriteQueueError::Closed)?;
+        let sender = self.sender().map_err(WriteQueueError::Closed)?;
+        match sender.try_send(plaintext) {
+            Ok(()) => Ok(()),
+            Err(mpsc::TrySendError::Full(_)) => Err(WriteQueueError::Full),
+            Err(mpsc::TrySendError::Disconnected(_)) => Err(WriteQueueError::Closed(
+                "Hàng đợi ghi TCP đã đóng (mất phiên)".to_string(),
+            )),
+        }
     }
 
     /// Gửi có backpressure: hàng đợi đầy thì chờ (có hạn) thay vì lỗi
@@ -1193,6 +1264,18 @@ fn submit_checkin(
     })
 }
 
+/// Đọc tệp tối đa `limit + 1` byte (đủ để phát hiện vượt giới hạn mà
+/// không nạp tệp khổng lồ vào bộ nhớ nếu tệp lớn lên sau khi quét).
+fn read_file_limited(path: &Path, limit: u64) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut file = fs::File::open(path)?;
+    let mut buf = Vec::new();
+    std::io::Read::by_ref(&mut file)
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut buf)?;
+    Ok(buf)
+}
+
 fn send_heartbeat(
     writer: &Arc<SessionWriter>,
     active_app: &str,
@@ -1201,6 +1284,18 @@ fn send_heartbeat(
     running_apps: &[String],
     use_real_metrics: bool,
 ) -> Result<(), String> {
+    send_heartbeat_classified(writer, active_app, window_title, locked, running_apps, use_real_metrics)
+        .map_err(WriteQueueError::into_string)
+}
+
+fn send_heartbeat_classified(
+    writer: &Arc<SessionWriter>,
+    active_app: &str,
+    window_title: &str,
+    locked: bool,
+    running_apps: &[String],
+    use_real_metrics: bool,
+) -> Result<(), WriteQueueError> {
     let cpu_pct = (10 + (running_apps.len() * 4)).min(95) as u8;
     let ram_pct = if use_real_metrics {
         let real = win_os::get_memory_pct();
@@ -1212,8 +1307,7 @@ fn send_heartbeat(
     } else {
         (28 + (running_apps.len() * 5)).min(95) as u8
     };
-    write_packet(
-        writer,
+    writer.write_packet_classified(
         &AgentPacket::Heartbeat {
             active_app: active_app.to_string(),
             window_title: window_title.to_string(),
@@ -1232,6 +1326,17 @@ fn send_screen_jpeg(
     stream_cfg: &StreamConfig,
     use_real_capture: bool,
 ) -> Result<usize, String> {
+    send_screen_jpeg_classified(writer, active_app, locked, stream_cfg, use_real_capture)
+        .map_err(WriteQueueError::into_string)
+}
+
+fn send_screen_jpeg_classified(
+    writer: &Arc<SessionWriter>,
+    active_app: &str,
+    locked: bool,
+    stream_cfg: &StreamConfig,
+    use_real_capture: bool,
+) -> Result<usize, WriteQueueError> {
     let image_bytes = if use_real_capture {
         capture_screen_jpeg(
             stream_cfg.width,
@@ -1250,8 +1355,7 @@ fn send_screen_jpeg(
         )
     };
     let byte_len = image_bytes.len();
-    write_packet(
-        writer,
+    writer.write_packet_classified(
         &AgentPacket::ScreenThumb {
             width: stream_cfg.width,
             height: stream_cfg.height,
@@ -1404,15 +1508,20 @@ pub fn run_agent_session_with_options(
     } else {
         "00:00:00:00:00:00".to_string()
     };
-    AgentPacket::Hello {
+    let hello = AgentPacket::Hello {
         machine_id: machine_id.to_string(),
         hostname,
         student_name: hello_student_name,
         mac_address,
         proof: agent_proof(room_secret, &agent_nonce, &server_nonce, machine_id),
         agent_nonce: agent_nonce.clone(),
-    }
-    .write_to(&mut read_stream)?;
+    };
+    // Quảng bá khả năng (hiểu checks của DeleteCollectedFiles) để
+    // teacher mới gửi gói xóa kèm kiểm chứng size/SHA-256; teacher cũ
+    // bỏ qua 4 byte cuối, proof giữ nguyên công thức cũ.
+    let hello_frame = encode_hello_with_capabilities(&hello, AGENT_CAPABILITIES_CURRENT)
+        .ok_or_else(|| "Không mã hóa được gói Hello kèm cờ khả năng".to_string())?;
+    write_frame(&mut read_stream, &hello_frame)?;
     read_stream
         .flush()
         .map_err(|e| format!("Lỗi gửi Hello: {e}"))?;
@@ -1717,16 +1826,28 @@ pub fn run_agent_session_with_options(
                             }
                         }
                         // Forward SafeGuard findings as they are queued.
-                        for violation in bg_rules.drain_queued_violations() {
-                            let _ = write_packet(
-                                &bg_writer,
+                        // Hàng đợi ghi đầy (đang thu >64 tệp) thì đưa
+                        // cảnh báo chưa gửi trở lại hàng đợi, không mất
+                        // và không giết luồng nền.
+                        let mut pending = bg_rules.drain_queued_violations().into_iter();
+                        while let Some(violation) = pending.next() {
+                            match bg_writer.write_packet_classified(
                                 &AgentPacket::SafetyViolation {
                                     category_code: violation.category_code,
-                                    matched_rule: violation.matched_rule,
-                                    detail: violation.detail,
+                                    matched_rule: violation.matched_rule.clone(),
+                                    detail: violation.detail.clone(),
                                     auto_locked: violation.auto_locked,
                                 },
-                            );
+                            ) {
+                                Ok(()) => {}
+                                Err(WriteQueueError::Full) => {
+                                    let mut rest = vec![violation];
+                                    rest.extend(pending);
+                                    bg_rules.requeue_violations(rest);
+                                    break;
+                                }
+                                Err(WriteQueueError::Closed(_)) => break,
+                            }
                         }
                     }
 
@@ -1747,13 +1868,31 @@ pub fn run_agent_session_with_options(
                     if last_stream.elapsed() >= Duration::from_millis(u64::from(interval_ms)) {
                         last_stream = Instant::now();
                         let locked_now = bg_lock.is_locked();
-                        if send_heartbeat(&bg_writer, &app, &title, locked_now, &apps, execute_os)
-                            .is_err()
-                        {
-                            break;
+                        // Hàng đợi đầy tạm thời (thu >64 tệp đang chiếm
+                        // 64 khung): bỏ qua nhịp này, nhịp sau gửi tiếp
+                        // heartbeat/ảnh. Chỉ dừng luồng nền khi hàng đợi
+                        // đã đóng thật (phiên mất).
+                        match send_heartbeat_classified(
+                            &bg_writer,
+                            &app,
+                            &title,
+                            locked_now,
+                            &apps,
+                            execute_os,
+                        ) {
+                            Ok(()) => {}
+                            Err(WriteQueueError::Full) => continue,
+                            Err(WriteQueueError::Closed(_)) => break,
                         }
-                        if send_screen_jpeg(&bg_writer, &app, locked_now, &cfg, execute_os).is_err() {
-                            break;
+                        match send_screen_jpeg_classified(
+                            &bg_writer,
+                            &app,
+                            locked_now,
+                            &cfg,
+                            execute_os,
+                        ) {
+                            Ok(_) | Err(WriteQueueError::Full) => {}
+                            Err(WriteQueueError::Closed(_)) => break,
                         }
                     }
                 }
@@ -2230,30 +2369,50 @@ pub fn run_agent_session_with_options(
                 extra_preserve,
                 force,
             } => {
-                let candidate_procs: Vec<String> = if options.execute_os_actions {
-                    let live = win_os::enumerate_live_processes();
-                    if live.is_empty() {
+                let candidates: Vec<actions::CloseCandidate> =
+                    if options.execute_os_actions {
+                        let live = win_os::enumerate_live_processes();
+                        if live.is_empty() {
+                            shared
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .running_apps
+                                .iter()
+                                .map(|name| actions::CloseCandidate {
+                                    pid: None,
+                                    exe_name: name.clone(),
+                                    exe_path: String::new(),
+                                })
+                                .collect()
+                        } else {
+                            live.into_iter()
+                                .filter(|p| !p.window_title.trim().is_empty())
+                                .map(|p| actions::CloseCandidate {
+                                    pid: Some(p.pid),
+                                    exe_name: p.exe_name,
+                                    exe_path: p.exe_path,
+                                })
+                                .collect()
+                        }
+                    } else {
                         shared
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
                             .running_apps
-                            .clone()
-                    } else {
-                        live.into_iter()
-                            .filter(|p| !p.window_title.trim().is_empty())
-                            .map(|p| p.exe_name)
+                            .iter()
+                            .map(|name| actions::CloseCandidate {
+                                pid: None,
+                                exe_name: name.clone(),
+                                exe_path: String::new(),
+                            })
                             .collect()
-                    }
-                } else {
-                    shared
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .running_apps
-                        .clone()
-                };
+                    };
 
-                let plan =
-                    actions::plan_close_all_student_apps(&candidate_procs, &extra_preserve, force);
+                let plan = actions::plan_close_all_student_apps_at(
+                    &candidates,
+                    &extra_preserve,
+                    force,
+                );
                 let closed_count = plan.processes_to_close.len();
 
                 let mut close_failures: Vec<String> = Vec::new();
@@ -2598,6 +2757,8 @@ pub fn run_agent_session_with_options(
                             ));
                         }
 
+                        let canon_src = fs::canonicalize(&src_path).ok();
+                        let mut send_failed = false;
                         for (file_path, sz) in &report.files {
                             let relative_path = file_path
                                 .strip_prefix(&src_path)
@@ -2613,7 +2774,29 @@ pub fn run_agent_session_with_options(
                                 ));
                                 continue;
                             }
-                            match fs::read(file_path) {
+                            // Kiểm tra lại sát lúc đọc: tệp/thư mục bị
+                            // tráo thành junction sau khi quét không
+                            // được thu theo liên kết ra ngoài NopBai.
+                            let link_swapped = match fs::symlink_metadata(file_path) {
+                                Ok(meta) => {
+                                    !actions::metadata_is_file(&meta)
+                                        || actions::is_dangerous_link(file_path, &meta)
+                                }
+                                Err(_) => true,
+                            };
+                            let outside = match (&canon_src, fs::canonicalize(file_path)) {
+                                (Some(canon_src), Ok(canon_file)) => {
+                                    !canon_file.starts_with(canon_src)
+                                }
+                                _ => false,
+                            };
+                            if link_swapped || outside {
+                                problems.push(format!(
+                                    "tệp '{relative_path}' đã thay đổi thành liên kết hoặc nằm ngoài thư mục thu bài nên chưa thu được"
+                                ));
+                                continue;
+                            }
+                            match read_file_limited(file_path, MAX_COLLECT_FILE_BYTES) {
                                 Ok(bytes) => {
                                     if bytes.len() as u64 > MAX_COLLECT_FILE_BYTES {
                                         problems.push(format!(
@@ -2622,18 +2805,33 @@ pub fn run_agent_session_with_options(
                                         ));
                                         continue;
                                     }
-                                    sent_bytes = sent_bytes.saturating_add(bytes.len() as u64);
-                                    sent_files += 1;
+                                    let byte_len = bytes.len() as u64;
                                     // Backpressure: >64 tệp chờ hàng đợi
                                     // thay vì try_send lỗi làm rớt phiên.
-                                    write_packet_blocking(
+                                    // Chỉ đếm sau khi gói đã vào hàng đợi;
+                                    // gửi lỗi thì dừng thu, báo trong ack
+                                    // thay vì `?` giết cả phiên.
+                                    match write_packet_blocking(
                                         &writer,
                                         &AgentPacket::FileCollected {
                                             request_id,
-                                            relative_path,
+                                            relative_path: relative_path.clone(),
                                             data: bytes,
                                         },
-                                    )?;
+                                    ) {
+                                        Ok(()) => {
+                                            sent_bytes =
+                                                sent_bytes.saturating_add(byte_len);
+                                            sent_files += 1;
+                                        }
+                                        Err(e) => {
+                                            problems.push(format!(
+                                                "không gửi được tệp thu bài '{relative_path}': {e}"
+                                            ));
+                                            send_failed = true;
+                                            break;
+                                        }
+                                    }
                                 }
                                 Err(e) => {
                                     problems.push(format!(
@@ -2677,14 +2875,27 @@ pub fn run_agent_session_with_options(
                         // thất bại một phần (ok=false): máy giáo viên
                         // không được coi là đã nhận đủ bài, nhất là
                         // không xóa bài trên máy học sinh ở chế độ kiểm tra.
-                        write_packet_blocking(
-                            &writer,
-                            &AgentPacket::ActionAck {
-                                request_id,
-                                ok: collect_ok,
-                                summary: summary.clone(),
-                            },
-                        )?;
+                        if send_failed {
+                            // Hàng đợi vừa đầy/đóng: ack thử một lần,
+                            // không chờ thêm COLLECT_SEND_TIMEOUT nữa.
+                            let _ = write_packet(
+                                &writer,
+                                &AgentPacket::ActionAck {
+                                    request_id,
+                                    ok: collect_ok,
+                                    summary: summary.clone(),
+                                },
+                            );
+                        } else {
+                            write_packet_blocking(
+                                &writer,
+                                &AgentPacket::ActionAck {
+                                    request_id,
+                                    ok: collect_ok,
+                                    summary: summary.clone(),
+                                },
+                            )?;
+                        }
                         push_log(&mut log_lines, format!("[#{request_id}] CollectFiles{} -> {summary}", if collect_ok { "" } else { " PARTIAL" }));
                     }
                     Err(err) => {
@@ -3107,7 +3318,13 @@ mod tests {
             }
             .write_to(&mut conn)
             .unwrap();
-            let (machine_id, agent_nonce) = match AgentPacket::read_from(&mut conn).unwrap() {
+            let hello_raw = read_frame(&mut conn).unwrap();
+            assert_eq!(
+                qlpm_common::wire::hello_capabilities(&hello_raw),
+                AGENT_CAPABILITIES_CURRENT,
+                "agent must advertise current capabilities in Hello"
+            );
+            let (machine_id, agent_nonce) = match AgentPacket::decode(&hello_raw).unwrap() {
                 AgentPacket::Hello {
                     machine_id,
                     agent_nonce,
@@ -4487,4 +4704,53 @@ mod tests {
         assert!(log.contains("không trình duyệt nào"), "{log}");
         let _ = fs::remove_dir_all(&workdir);
     }
+
+    #[test]
+    fn writer_queue_full_is_classified_not_fatal() {
+        let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(1);
+        let writer = SessionWriter {
+            inner: Mutex::new(tx),
+        };
+        let packet = AgentPacket::Heartbeat {
+            active_app: "Desktop".into(),
+            window_title: "Desktop".into(),
+            cpu_pct: 1,
+            ram_pct: 1,
+            locked: false,
+            running_apps: vec![],
+        };
+        assert!(writer.write_packet_classified(&packet).is_ok());
+        // Hàng đợi đầy: Full (bỏ nhịp), không phải mất phiên.
+        assert_eq!(
+            writer.write_packet_classified(&packet),
+            Err(WriteQueueError::Full)
+        );
+        drop(rx);
+        assert!(matches!(
+            writer.write_packet_classified(&packet),
+            Err(WriteQueueError::Closed(_))
+        ));
+    }
+
+    #[test]
+    fn resolve_student_folder_canonicalizes_baitap_case() {
+        let base = std::env::temp_dir().join("qlpm_case_test");
+        let paths = StudentPaths {
+            desktop: base.join("Desktop"),
+            baitap: base.join("Desktop").join("BaiTap"),
+            nopbai: base.join("Desktop").join("NopBai"),
+            archive: base.join("Archive"),
+            is_override: false,
+        };
+        assert_eq!(
+            resolve_student_folder(&paths, "baitap/BaiTapTin7").unwrap(),
+            paths.baitap.join("BaiTapTin7")
+        );
+        assert_eq!(
+            resolve_student_folder(&paths, "NOPBAI").unwrap(),
+            paths.nopbai
+        );
+        assert!(resolve_student_folder(&paths, "baitap/../NopBai").is_err());
+    }
+
 }

@@ -8,8 +8,8 @@ use crate::paths_settings::{
     collect_root, load_paths_settings, save_paths_settings, validate_dir_value, PathsSettings,
 };
 use crate::records::{
-    ack_activity, is_windows_reserved_name, ActivityEntry, AttendanceEntry, ClassLogEntry,
-    LocalDateTime, RecordsStore,
+    ack_activity, is_windows_reserved_name, period_for_time, ActivityEntry, AttendanceEntry,
+    ClassLogEntry, LocalDateTime, RecordsStore,
 };
 use crate::violation_log;
 use qlpm_common::crypto::{ct_eq, hex_decode, hex_encode, random_bytes, sha256};
@@ -19,9 +19,9 @@ use qlpm_common::protocol::{
     SafetyViolationEvent, ViolationCategory, MAX_COLLECT_BYTES, MAX_FRAME_BYTES,
 };
 use qlpm_common::wire::{
-    agent_proof, teacher_proof, AgentPacket, SecureSession, TeacherPacket,
-    STUDENT_EVENT_CLEAR, STUDENT_EVENT_DONE, STUDENT_EVENT_MESSAGE, STUDENT_EVENT_NEED_HELP,
-    STUDENT_EVENT_RAISE_HAND,
+    agent_proof, hello_capabilities, teacher_proof, AgentPacket, SecureSession, TeacherPacket,
+    AEAD_TAG_BYTES, AGENT_CAP_DELETE_COLLECTED_CHECKS, STUDENT_EVENT_CLEAR, STUDENT_EVENT_DONE,
+    STUDENT_EVENT_MESSAGE, STUDENT_EVENT_NEED_HELP, STUDENT_EVENT_RAISE_HAND,
 };
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fs;
@@ -152,6 +152,10 @@ impl CollectSession {
 
 struct StationState {
     conn_id: u64,
+    /// Cờ khả năng agent quảng bá trong Hello (0 = agent cũ). Quyết định
+    /// teacher có gửi `checks` kèm gói xóa bài kiểm tra hay gửi gói dạng
+    /// cũ mà agent cũ decode được.
+    agent_capabilities: u32,
     /// Room generation this station authenticated under. A room switch
     /// bumps the generation and disconnects every older station.
     room_generation: u64,
@@ -285,14 +289,18 @@ struct ServerShared {
     next_conn_id: AtomicU64,
     stations: Mutex<BTreeMap<String, StationState>>,
     global_acks: Mutex<Vec<(String, u64, bool, String)>>,
-    recent_violations: Mutex<Vec<SafetyViolationEvent>>,
+/// Vi phạm gần đây gắn room generation của kết nối đã gửi: gói đang
+    /// ghi dở lúc chuyển phòng không được hiện trong phòng mới.
+    recent_violations: Mutex<Vec<(u64, SafetyViolationEvent)>>,
     connection_events: Mutex<VecDeque<ConnectionEvent>>,
     probe_seen: Mutex<BTreeMap<String, Instant>>,
     log_mutex: Mutex<()>,
     layout_mutex: Mutex<()>,
     /// Most recent collection directory across all stations (for the
-    /// "open collected folder" API); survives station disconnects.
-    latest_collected_dir: Mutex<Option<PathBuf>>,
+    /// "open collected folder" API); survives station disconnects. Gắn
+    /// room generation của phiên thu: tệp ghi xong sau khi đã chuyển
+    /// phòng không ghi ngược thành thư mục gần nhất của phòng mới.
+    latest_collected_dir: Mutex<Option<(u64, PathBuf)>>,
     /// Teacher-assigned machine numbers keyed by (room_name, machine_id),
     /// persisted to `data_dir/machine_numbers.tsv`.
     machine_numbers: Mutex<BTreeMap<(String, String), String>>,
@@ -301,7 +309,9 @@ struct ServerShared {
     machine_numbers_save_mutex: Mutex<()>,
     /// Last logged violation per (machine, category, rule) for dedupe, so
     /// a repeated detection does not flood the violation log/CSV.
-    violation_dedupe: Mutex<BTreeMap<String, Instant>>,
+/// Giá trị gắn room generation để khóa chống trùng của phòng cũ
+    /// không chặn cảnh báo đầu tiên của phòng mới.
+    violation_dedupe: Mutex<BTreeMap<String, (u64, Instant)>>,
     /// Persistent attendance list + activity log under `data_dir`
     /// (`DiemDanh/`, `NhatKyHoatDong/`); `records_mutex` serializes all
     /// file access so concurrent stations/HTTP edits cannot interleave.
@@ -564,12 +574,17 @@ impl TeacherServerHandle {
     }
 
     pub fn recent_violations(&self) -> Vec<SafetyViolationEvent> {
+        let generation = active_room_snapshot(&self.shared).generation;
         let guard = self
             .shared
             .recent_violations
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        guard.clone()
+        guard
+            .iter()
+            .filter(|(gen, _)| *gen == generation)
+            .map(|(_, event)| event.clone())
+            .collect()
     }
 
     /// Attendance rows saved for one date (all rooms), from
@@ -631,9 +646,11 @@ impl TeacherServerHandle {
     }
 
     /// Teacher correction of a mistyped attendance name/class. When the
-    /// row is today's, in the active room, and that station is online,
-    /// its displayed `student_name` updates immediately too. The edit
-    /// itself is written to the activity log.
+    /// row is today's, in the active room, in the *current* period and
+    /// that station is online, its displayed `student_name` updates
+    /// immediately too. Sửa một dòng của tiết cũ trong ngày không được
+    /// ghi đè tên đang hiện của tiết hiện tại. The edit itself is
+    /// written to the activity log.
     pub fn update_attendance(
         &self,
         id: &str,
@@ -647,7 +664,8 @@ impl TeacherServerHandle {
                 .records
                 .update_attendance(id, student_name, class_name, &now)?
         };
-        if entry.date == now.date && entry.room == self.room_name() {
+        let active_room = active_room_snapshot(&self.shared);
+        if attendance_edit_updates_display(&entry, &now, &active_room.name) {
             let display_name = if entry.class_name.is_empty() {
                 entry.student_name.clone()
             } else {
@@ -655,7 +673,7 @@ impl TeacherServerHandle {
             };
             let mut guard = self.shared.stations.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(st) = guard.get_mut(&entry.machine_id) {
-                if st.ready {
+                if st.ready && st.room_generation == active_room.generation {
                     st.student_name = display_name;
                 }
             }
@@ -750,14 +768,15 @@ impl TeacherServerHandle {
     }
 
     pub fn send_to_station(&self, machine_id: &str, packet: &TeacherPacket) -> Result<(), String> {
-        let writer = {
+        let (writer, agent_capabilities) = {
             let guard = self.shared.stations.lock().unwrap_or_else(|e| e.into_inner());
             guard
                 .get(machine_id)
                 .filter(|st| st.ready)
-                .map(|st| Arc::clone(&st.writer))
+                .map(|st| (Arc::clone(&st.writer), st.agent_capabilities))
                 .ok_or_else(|| format!("Máy trạm '{machine_id}' không đang kết nối"))?
         };
+        let packet = &packet_for_agent_capabilities(packet, agent_capabilities);
         // Lệnh thu gửi trực tiếp: đăng ký phiên chờ TRƯỚC khi ghi
         // socket, nếu không máy học sinh trả tệp rất nhanh có thể tới
         // trước lúc đăng ký và bị từ chối oan như tệp không được yêu cầu.
@@ -918,13 +937,15 @@ impl TeacherServerHandle {
         // Chỉ clone đường dẫn trong khóa; kiểm tra/quét đĩa làm ngoài
         // khóa và chỉ trong thư mục của phòng đang phục vụ, để chuyển
         // phòng không mở nhầm bài thu của phòng cũ còn trên đĩa.
+        let generation = active_room_snapshot(&self.shared).generation;
         let latest = {
             self.shared
                 .latest_collected_dir
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .clone()
-        };
+        }
+        .and_then(|(gen, dir)| (gen == generation).then_some(dir));
         let latest = latest
             .filter(|p| p.is_dir())
             .or_else(|| newest_collected_dir_on_disk(&root, &self.room_name()));
@@ -1132,12 +1153,12 @@ impl TeacherServerHandle {
     }
 
     pub fn send_to_all(&self, packet: &TeacherPacket) -> Result<usize, String> {
-        let targets: Vec<(String, Arc<Mutex<StationWriter>>)> = {
+        let targets: Vec<(String, Arc<Mutex<StationWriter>>, u32)> = {
             let guard = self.shared.stations.lock().unwrap_or_else(|e| e.into_inner());
             guard
                 .iter()
                 .filter(|(_, st)| st.ready)
-                .map(|(id, st)| (id.clone(), Arc::clone(&st.writer)))
+                .map(|(id, st)| (id.clone(), Arc::clone(&st.writer), st.agent_capabilities))
                 .collect()
         };
 
@@ -1145,12 +1166,13 @@ impl TeacherServerHandle {
             return Ok(0);
         }
 
-        let target_ids: Vec<String> = targets.iter().map(|(id, _)| id.clone()).collect();
+        let target_ids: Vec<String> = targets.iter().map(|(id, _, _)| id.clone()).collect();
         let newly_registered = register_collect_sessions(&self.shared, &target_ids, packet);
         let mut sent_ids = Vec::new();
         let mut errors = Vec::new();
-        for (id, writer) in targets {
-            match write_teacher_packet(&writer, packet) {
+        for (id, writer, agent_capabilities) in targets {
+            let adapted = packet_for_agent_capabilities(packet, agent_capabilities);
+            match write_teacher_packet(&writer, &adapted) {
                 Ok(()) => sent_ids.push(id),
                 Err(err) => {
                     if newly_registered.contains(&id) {
@@ -1978,6 +2000,50 @@ fn handshake_failure_reason(err: &str) -> String {
     }
 }
 
+/// Sửa điểm danh có cập nhật tên đang hiện trên thẻ máy không: chỉ khi
+/// dòng thuộc hôm nay, phòng đang phục vụ và đúng tiết hiện tại (suy từ
+/// giờ như lúc điểm danh). Sửa dòng tiết cũ chỉ sửa danh sách đã lưu,
+/// không ghi đè tên học sinh của tiết đang học.
+fn attendance_edit_updates_display(
+    entry: &AttendanceEntry,
+    now: &LocalDateTime,
+    active_room_name: &str,
+) -> bool {
+    entry.date == now.date
+        && entry.room == active_room_name
+        && entry.period == period_for_time(now.hour, now.minute)
+}
+
+/// Gói đúng khả năng agent đã quảng bá trong Hello. Agent cũ (không có
+/// `AGENT_CAP_DELETE_COLLECTED_CHECKS`) nhận `DeleteCollectedFiles`
+/// không `checks` — encode thành khung dạng cũ kết thúc sau
+/// `relative_paths`, agent cũ xóa theo đường dẫn như trước thay vì báo
+/// byte thừa và ngắt phiên. Agent mới giữ nguyên `checks` để chỉ xóa
+/// tệp còn khớp size/SHA-256 đã thu. Mọi gói khác giữ nguyên.
+fn packet_for_agent_capabilities(
+    packet: &TeacherPacket,
+    agent_capabilities: u32,
+) -> std::borrow::Cow<'_, TeacherPacket> {
+    match packet {
+        TeacherPacket::DeleteCollectedFiles {
+            request_id,
+            source_dir,
+            relative_paths,
+            checks,
+        } if !checks.is_empty()
+            && agent_capabilities & AGENT_CAP_DELETE_COLLECTED_CHECKS == 0 =>
+        {
+            std::borrow::Cow::Owned(TeacherPacket::DeleteCollectedFiles {
+                request_id: *request_id,
+                source_dir: source_dir.clone(),
+                relative_paths: relative_paths.clone(),
+                checks: Vec::new(),
+            })
+        }
+        _ => std::borrow::Cow::Borrowed(packet),
+    }
+}
+
 fn write_teacher_packet(
     writer: &Arc<Mutex<StationWriter>>,
     packet: &TeacherPacket,
@@ -1985,7 +2051,20 @@ fn write_teacher_packet(
     let mut guard = writer
         .lock()
         .map_err(|_| "Khóa luồng ghi TCP bị lỗi (poisoned)".to_string())?;
-    let sealed = guard.session.seal(&packet.encode());
+    let plaintext = packet.encode();
+    // Kiểm tra kích thước TRƯỚC khi seal: seal() tăng counter AEAD, nên
+    // nếu seal xong mới phát hiện khung vượt MAX_FRAME_BYTES và không
+    // gửi, counter phía teacher lệch một nhịp so với agent và mọi khung
+    // sau đều không xác thực được (ngắt phiên). Khung trên dây là
+    // ciphertext + thẻ AEAD 16 byte.
+    if plaintext.len().saturating_add(AEAD_TAG_BYTES) > MAX_FRAME_BYTES {
+        return Err(format!(
+            "Khung dữ liệu vượt quá giới hạn {} bytes ({} bytes sau mã hóa); chưa gửi gói nào, phiên vẫn nguyên",
+            MAX_FRAME_BYTES,
+            plaintext.len().saturating_add(AEAD_TAG_BYTES)
+        ));
+    }
+    let sealed = guard.session.seal(&plaintext);
     write_frame(&mut guard.stream, &sealed)?;
     guard
         .stream
@@ -2274,6 +2353,9 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
             }
         };
 
+    // Cờ khả năng nối cuối Hello (agent cũ = 0): quyết định gói xóa bài
+    // kiểm tra có kèm checks hay gửi dạng cũ cho agent này.
+    let agent_capabilities = hello_capabilities(&hello_frame);
     let hostname = sanitize_limited_text(&hostname_raw, 128);
     let student_name = sanitize_limited_text(&student_raw, 128);
     let mac_address = sanitize_limited_text(&mac_raw, 32).filter(|mac| {
@@ -2361,6 +2443,7 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                 machine_id.clone(),
                 StationState {
                     conn_id,
+                    agent_capabilities,
                     room_generation: room.generation,
                     machine_id: machine_id.clone(),
                     hostname,
@@ -2641,6 +2724,7 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                     &shared,
                     &machine_id,
                     conn_id,
+                    &room,
                     request_id,
                     &relative_path,
                     &data,
@@ -2704,6 +2788,14 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                                         relative_paths.len(),
                                         session.total_bytes
                                     ));
+                                    if agent_capabilities
+                                        & AGENT_CAP_DELETE_COLLECTED_CHECKS
+                                        == 0
+                                    {
+                                        enriched.push_str(
+                                            " (máy học sinh dùng agent cũ chưa hỗ trợ kiểm chứng nội dung khi xóa: lệnh xóa gửi dạng cũ theo đường dẫn, nên cập nhật agent)",
+                                        );
+                                    }
                                     pending_exam_delete =
                                         Some(TeacherPacket::DeleteCollectedFiles {
                                             // Id riêng, truy vết được về
@@ -2713,8 +2805,20 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                                             relative_paths,
                                             // Song song relative_paths:
                                             // (size, sha256_hex) dữ liệu đã
-                                            // nhận/lưu ở pha thu.
-                                            checks,
+                                            // nhận/lưu ở pha thu. Agent cũ
+                                            // không quảng bá khả năng này thì
+                                            // bỏ checks để khung là dạng cũ
+                                            // agent cũ decode được (xóa theo
+                                            // đường dẫn như trước), thay vì
+                                            // byte thừa ngắt phiên.
+                                            checks: if agent_capabilities
+                                                & AGENT_CAP_DELETE_COLLECTED_CHECKS
+                                                != 0
+                                            {
+                                                checks
+                                            } else {
+                                                Vec::new()
+                                            },
                                         });
                                 }
                                 Err(reason) => {
@@ -3005,12 +3109,17 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                         .violation_dedupe
                         .lock()
                         .unwrap_or_else(|e| e.into_inner());
+                    // Chỉ chống trùng trong cùng room generation: khóa
+                    // còn sót của phòng cũ (gói ghi dở lúc chuyển phòng)
+                    // không chặn cảnh báo đầu tiên của phòng mới.
                     let dup = seen
                         .get(&dedupe_key)
-                        .map(|t| t.elapsed() < Duration::from_secs(60))
+                        .map(|(gen, t)| {
+                            *gen == room.generation && t.elapsed() < Duration::from_secs(60)
+                        })
                         .unwrap_or(false);
                     if !dup {
-                        seen.insert(dedupe_key, Instant::now());
+                        seen.insert(dedupe_key, (room.generation, Instant::now()));
                     }
                     dup
                 };
@@ -3023,7 +3132,12 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                         if vlist.len() >= MAX_RECENT_VIOLATIONS {
                             vlist.remove(0);
                         }
-                        vlist.push(event.clone());
+                        // Gắn generation của kết nối gửi gói: nếu giáo
+                        // viên đã chuyển phòng trong lúc gói này đang
+                        // xử lý, vi phạm của phòng cũ không hiện trong
+                        // danh sách của phòng mới (recent_violations lọc
+                        // theo generation đang phục vụ).
+                        vlist.push((room.generation, event.clone()));
                     }
                     {
                         let _log_guard =
@@ -3401,11 +3515,16 @@ fn handle_file_collected(
     shared: &ServerShared,
     machine_id: &str,
     conn_id: u64,
+    // Phòng của chính kết nối đã xác thực (không phải phòng đang phục
+    // vụ lúc ghi xong): chuyển phòng giữa chừng không đổi thư mục lưu
+    // bài của phòng cũ sang phòng mới, và latest_collected_dir gắn
+    // generation này nên không ghi ngược vào phòng mới.
+    room: &ActiveRoom,
     request_id: u64,
     relative_path: &str,
     data: &[u8],
 ) -> Result<PathBuf, String> {
-    let room_name = active_room_snapshot(shared).name;
+    let room_name = room.name.clone();
     // Lấy thư mục thu ngoài khóa stations (tránh khóa lồng nhau).
     let collect_dir_setting = shared
         .paths_settings
@@ -3515,7 +3634,7 @@ fn handle_file_collected(
             .latest_collected_dir
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        *latest = Some(session_dir);
+        *latest = Some((room.generation, session_dir));
     }
     Ok(saved_path)
 }
@@ -3721,6 +3840,7 @@ fn local_date_time_strings() -> (String, String) {
 mod tests {
     use super::*;
     use qlpm_common::protocol::{read_frame, write_frame};
+    use qlpm_common::wire::{encode_hello_with_capabilities, AGENT_CAPABILITIES_CURRENT};
 
     const TEST_SECRET: &str = "test-room-secret-0123456789abcdef";
 
@@ -3747,13 +3867,31 @@ mod tests {
         cond()
     }
 
-    /// Perform the full challenge-response handshake as an agent.
-    /// Returns the socket and the agent-side encrypted session.
+    /// Perform the full challenge-response handshake as a current agent
+    /// (advertises AGENT_CAPABILITIES_CURRENT in Hello).
     fn connect_agent(
         port: u16,
         secret: &str,
         machine_id: &str,
         student_name: &str,
+    ) -> (TcpStream, SecureSession) {
+        connect_agent_with_capabilities(
+            port,
+            secret,
+            machine_id,
+            student_name,
+            AGENT_CAPABILITIES_CURRENT,
+        )
+    }
+
+    /// Handshake with explicit Hello capabilities; 0 simulates an old
+    /// agent that predates capability negotiation.
+    fn connect_agent_with_capabilities(
+        port: u16,
+        secret: &str,
+        machine_id: &str,
+        student_name: &str,
+        capabilities: u32,
     ) -> (TcpStream, SecureSession) {
         let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
         stream
@@ -3764,16 +3902,20 @@ mod tests {
             other => panic!("Expected Challenge, got {other:?}"),
         };
         let agent_nonce = hex_encode(&random_bytes(16));
-        AgentPacket::Hello {
+        let hello = AgentPacket::Hello {
             machine_id: machine_id.into(),
             hostname: format!("PC-{machine_id}"),
             student_name: student_name.into(),
             mac_address: "AA:BB:CC:DD:EE:01".into(),
             agent_nonce: agent_nonce.clone(),
             proof: agent_proof(secret, &agent_nonce, &server_nonce, machine_id),
+        };
+        if capabilities == 0 {
+            hello.write_to(&mut stream).unwrap();
+        } else {
+            let frame = encode_hello_with_capabilities(&hello, capabilities).unwrap();
+            write_frame(&mut stream, &frame).unwrap();
         }
-        .write_to(&mut stream)
-        .unwrap();
         stream.flush().unwrap();
         match TeacherPacket::read_from(&mut stream).unwrap() {
             TeacherPacket::Welcome {
@@ -4931,6 +5073,134 @@ mod tests {
     }
 
     #[test]
+    fn attendance_edit_only_updates_display_for_current_period_and_room() {
+        let now = LocalDateTime::new("2026-12-29", "09:00:00").unwrap();
+        let mut entry = AttendanceEntry {
+            id: "x".into(),
+            room: "Phòng Tin 1".into(),
+            class_name: "7A9".into(),
+            date: "2026-12-29".into(),
+            period: period_for_time(9, 0),
+            machine_id: "MAY01".into(),
+            machine_number: "1".into(),
+            user_name: "hs".into(),
+            student_name: "Nguyễn Văn A".into(),
+            checked_at: "2026-12-29T09:00:00".into(),
+            updated_at: String::new(),
+        };
+        assert!(attendance_edit_updates_display(&entry, &now, "Phòng Tin 1"));
+        // Tiết cũ cùng ngày/phòng: không ghi đè tên tiết hiện tại.
+        entry.period = period_for_time(7, 0);
+        assert!(!attendance_edit_updates_display(&entry, &now, "Phòng Tin 1"));
+        // Đúng tiết nhưng phòng khác / ngày khác: cũng không.
+        entry.period = period_for_time(9, 0);
+        assert!(!attendance_edit_updates_display(&entry, &now, "Phòng Tin 2"));
+        entry.date = "2026-12-28".into();
+        assert!(!attendance_edit_updates_display(&entry, &now, "Phòng Tin 1"));
+    }
+
+    #[test]
+    fn exam_collect_with_old_agent_sends_legacy_delete_without_checks() {
+        // Agent cũ (Hello không cờ khả năng): teacher mới vẫn thu kiểm
+        // tra được, gói xóa gửi dạng cũ không checks (agent cũ decode
+        // được, xóa theo đường dẫn) thay vì byte thừa ngắt phiên.
+        let dir = temp_data_dir("examoldagent");
+        fs::create_dir_all(&dir).unwrap();
+        let server = TeacherServer::start_with_room_name(
+            "127.0.0.1", 0, 0, TEST_SECRET.into(), "Phòng Tin 1".into(), dir.clone(),
+        )
+        .unwrap();
+        let port = server.bound_tcp_port();
+        let (mut client, mut session) =
+            connect_agent_with_capabilities(port, TEST_SECRET, "MAY01", "HS MAY01", 0);
+        assert!(wait_until(1000, || server.connected_stations().len() == 1));
+        server
+            .send_collect(
+                Some(&["MAY01".to_string()]),
+                &TeacherPacket::CollectFiles {
+                    request_id: 70,
+                    source_dir: "NopBai".into(),
+                    max_bytes: 1_000_000,
+                },
+                true,
+            )
+            .unwrap();
+        // Bỏ qua CollectFiles (+ SetBubble/keepalive chen ngang).
+        loop {
+            if matches!(recv_teacher(&mut client, &mut session), TeacherPacket::CollectFiles { .. }) {
+                break;
+            }
+        }
+        send_agent(&mut client, &mut session, &AgentPacket::FileCollected {
+            request_id: 70,
+            relative_path: "BaiLam.txt".into(),
+            data: b"bai lam".to_vec(),
+        });
+        send_agent(&mut client, &mut session, &AgentPacket::ActionAck {
+            request_id: 70,
+            ok: true,
+            summary: "Đã thu 1 tệp (7 bytes) từ 'NopBai'".into(),
+        });
+        loop {
+            match recv_teacher(&mut client, &mut session) {
+                TeacherPacket::DeleteCollectedFiles { relative_paths, checks, .. } => {
+                    assert_eq!(relative_paths, vec!["BaiLam.txt"]);
+                    assert!(checks.is_empty(), "agent cũ không được nhận checks: {checks:?}");
+                    break;
+                }
+                TeacherPacket::RequestThumb { .. } => continue,
+                other => panic!("Expected DeleteCollectedFiles, got {other:?}"),
+            }
+        }
+        // Phiên còn nguyên sau gói xóa dạng cũ.
+        assert!(wait_until(1000, || server
+            .connected_stations()
+            .iter()
+            .any(|st| st.last_collect_summary.contains("agent cũ"))));
+        server.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn oversized_teacher_packet_is_rejected_before_seal_counter_advances() {
+        // Gói vượt MAX_FRAME_BYTES phải bị từ chối trước seal(): counter
+        // AEAD không tăng nên gói hợp lệ gửi ngay sau vẫn xác thực được
+        // phía agent (không lệch counter, không ngắt phiên).
+        let dir = temp_data_dir("oversizepacket");
+        fs::create_dir_all(&dir).unwrap();
+        let server = TeacherServer::start_with_room_name(
+            "127.0.0.1", 0, 0, TEST_SECRET.into(), "Phòng Tin 1".into(), dir.clone(),
+        )
+        .unwrap();
+        let port = server.bound_tcp_port();
+        let (mut client, mut session) = connect_agent(port, TEST_SECRET, "MAY01", "HS MAY01");
+        assert!(wait_until(1000, || server.connected_stations().len() == 1));
+        let huge = TeacherPacket::PushFile {
+            request_id: 1,
+            dest_subdir: String::new(),
+            filename: "big.bin".into(),
+            data: vec![0u8; MAX_FRAME_BYTES],
+            open_mode: 0,
+            open_subdir: String::new(),
+        };
+        let err = server.send_to_station("MAY01", &huge).unwrap_err();
+        assert!(err.contains("vượt quá giới hạn"), "{err}");
+        // Gói nhỏ gửi tiếp phải tới nơi và giải mã được (counter khớp).
+        server
+            .send_to_station("MAY01", &TeacherPacket::RequestThumb { request_id: 42 })
+            .unwrap();
+        loop {
+            match recv_teacher(&mut client, &mut session) {
+                TeacherPacket::RequestThumb { request_id: 42 } => break,
+                TeacherPacket::RequestThumb { .. } => continue,
+                other => panic!("Expected RequestThumb 42, got {other:?}"),
+            }
+        }
+        server.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn layout_is_per_room_legacy_migrates_and_switch_clears_room_state() {
         const KEY2: &str = "derived-key-phong-2-0123456789abcdef";
         let dir = temp_data_dir("layoutrooms");
@@ -4949,14 +5219,15 @@ mod tests {
 
         // Trạng thái tạm của phòng 1.
         push_classroom_log(&server.shared, "MAY01", 1, true, "ack phòng 1".into());
+        let room1_generation = active_room_snapshot(&server.shared).generation;
         *server.shared.latest_collected_dir.lock().unwrap() =
-            Some(dir.join("BaiDaThu").join("Phòng Tin 1"));
+            Some((room1_generation, dir.join("BaiDaThu").join("Phòng Tin 1")));
         server
             .shared
             .recent_violations
             .lock()
             .unwrap()
-            .push(SafetyViolationEvent {
+            .push((room1_generation, SafetyViolationEvent {
                 timestamp_iso: "2026-12-29T07:00:00Z".into(),
                 machine_id: "MAY01".into(),
                 student_name: "A".into(),
@@ -4965,7 +5236,7 @@ mod tests {
                 detail: "x".into(),
                 auto_locked: false,
                 process_terminated: false,
-            });
+            }));
 
         // Chuyển phòng: trạng thái tạm bị xóa, sơ đồ phòng 2 trống
         // (không mang sơ đồ phòng 1 sang).
@@ -4979,6 +5250,31 @@ mod tests {
             .unwrap()
             .is_none());
         assert_eq!(server.load_layout_json(), None);
+        // Gói FileCollected/SafetyViolation của phòng 1 ghi xong SAU khi
+        // đã chuyển phòng (gắn generation cũ) không được hiện trong
+        // phòng 2: recent_violations lọc theo generation, thư mục thu
+        // gần nhất của phòng cũ không thành của phòng mới.
+        server
+            .shared
+            .recent_violations
+            .lock()
+            .unwrap()
+            .push((room1_generation, SafetyViolationEvent {
+                timestamp_iso: "2026-12-29T07:01:00Z".into(),
+                machine_id: "MAY01".into(),
+                student_name: "A".into(),
+                category: ViolationCategory::BlockedGame,
+                matched_rule: "game".into(),
+                detail: "gói ghi dở của phòng cũ".into(),
+                auto_locked: false,
+                process_terminated: false,
+            }));
+        assert!(server.recent_violations().is_empty());
+        let stale_dir = dir.join("BaiDaThu").join("Phòng Tin 1").join("cu");
+        fs::create_dir_all(&stale_dir).unwrap();
+        *server.shared.latest_collected_dir.lock().unwrap() =
+            Some((room1_generation, stale_dir.clone()));
+        assert_ne!(server.collected_open_target(), stale_dir);
         server.save_layout_json("{\"rows\":[\"phong2\"]}").unwrap();
         assert_ne!(
             layout_path(&dir, "Phòng Tin 1"),

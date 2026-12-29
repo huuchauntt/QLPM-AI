@@ -92,6 +92,44 @@ pub fn is_allowed_usb_backup_entry(hive_key: &str, value_name: &str) -> bool {
         .any(|e| e.hive_key == hive_key && e.value_name == value_name)
 }
 
+/// Ràng buộc kiểu + dữ liệu sao lưu USB theo đúng mục: cả ba mục đều
+/// REG_DWORD, `Deny_Read`/`Deny_Write` chỉ 0/1, `USBSTOR Start` chỉ
+/// 0..=4 (kiểu khởi động dịch vụ). Tệp trạng thái bị sửa không khôi
+/// phục được kiểu/dữ liệu tùy ý vào các khóa này. `(None, None)` =
+/// giá trị vốn không có; cặp lệch bị từ chối.
+pub fn is_valid_usb_backup_entry(
+    hive_key: &str,
+    value_name: &str,
+    value_type: Option<&str>,
+    value_data: Option<&str>,
+) -> bool {
+    if !is_allowed_usb_backup_entry(hive_key, value_name) {
+        return false;
+    }
+    let (ty, data) = match (value_type, value_data) {
+        (None, None) => return true,
+        (Some(ty), Some(data)) => (ty, data),
+        _ => return false,
+    };
+    if ty != "REG_DWORD" {
+        return false;
+    }
+    match dword_value(data) {
+        Some(v) if value_name == "Start" => v <= 4,
+        Some(v) => v <= 1,
+        None => false,
+    }
+}
+
+fn is_valid_usb_backup(e: &RegistryBackupEntry) -> bool {
+    is_valid_usb_backup_entry(
+        &e.hive_key,
+        &e.value_name,
+        e.value_type.as_deref(),
+        e.value_data.as_deref(),
+    )
+}
+
 /// Trạng thái bền vững: đang khóa hay không + giá trị gốc trước khi khóa.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UsbLockState {
@@ -161,8 +199,11 @@ pub fn parse_state(raw: &str) -> Result<UsbLockState, String> {
     let locked = locked.ok_or_else(|| {
         "File trạng thái USB thiếu dòng locked= (file hỏng hoặc của phiên bản khác)".to_string()
     })?;
-    let backup =
-        parse_registry_backup_with(&backup_lines.join("\n"), is_allowed_usb_backup_entry)?;
+    let backup = parse_registry_backup_with(
+        &backup_lines.join("\n"),
+        is_valid_usb_backup_entry,
+        usb_lock_entries().len(),
+    )?;
     Ok(UsbLockState { locked, backup })
 }
 
@@ -210,19 +251,30 @@ pub fn merge_backup(
 ) -> Vec<RegistryBackupEntry> {
     let mut out: Vec<RegistryBackupEntry> = existing
         .iter()
-        .filter(|e| is_allowed_usb_backup_entry(&e.hive_key, &e.value_name))
+        .filter(|e| is_valid_usb_backup(e))
         .cloned()
         .collect();
     for (key, name, value) in current {
         let covered = out
             .iter()
             .any(|e| &e.hive_key == key && &e.value_name == name);
-        if !covered {
+        if !covered && is_allowed_usb_backup_entry(key, name) {
+            // Giá trị hiện tại sai kiểu/khoảng theo mục (đặt lạ từ
+            // trước) ghi nhận như chưa có: mở khóa xóa giá trị QLPM
+            // thay vì sao lưu thứ parse sẽ từ chối làm kẹt trạng thái.
+            let (value_type, value_data) = match value {
+                Some((ty, data))
+                    if is_valid_usb_backup_entry(key, name, Some(ty), Some(data)) =>
+                {
+                    (Some(ty.clone()), Some(data.clone()))
+                }
+                _ => (None, None),
+            };
             out.push(RegistryBackupEntry {
                 hive_key: key.clone(),
                 value_name: name.clone(),
-                value_type: value.as_ref().map(|(ty, _)| ty.clone()),
-                value_data: value.as_ref().map(|(_, data)| data.clone()),
+                value_type,
+                value_data,
             });
         }
     }
@@ -260,7 +312,7 @@ pub fn restore_plan(backup: &[RegistryBackupEntry]) -> Vec<RestoreAction> {
     }
     backup
         .iter()
-        .filter(|e| is_allowed_usb_backup_entry(&e.hive_key, &e.value_name))
+        .filter(|e| is_valid_usb_backup(e))
         .map(|e| match (&e.value_type, &e.value_data) {
             (Some(ty), Some(data)) => RestoreAction::Set {
                 hive_key: e.hive_key.clone(),
@@ -924,4 +976,32 @@ mod tests {
         assert!(outcome.error.contains("Windows"));
         assert!(!path.exists(), "không ghi trạng thái khóa giả ngoài Windows");
     }
+
+    #[test]
+    fn state_parse_binds_usb_value_type_and_range() {
+        // Deny_Read sai kiểu.
+        let wrong_type = format!(
+            "locked=1\n{HKCU_REMOVABLE_KEY}\tDeny_Read\tREG_SZ\t1\n"
+        );
+        assert!(parse_state(&wrong_type).is_err());
+        // Deny_Write ngoài 0/1.
+        let out_of_range = format!(
+            "locked=1\n{HKCU_REMOVABLE_KEY}\tDeny_Write\tREG_DWORD\t0x2\n"
+        );
+        assert!(parse_state(&out_of_range).is_err());
+        // USBSTOR Start ngoài 0..=4.
+        let bad_start = format!(
+            "locked=1\n{HKLM_USBSTOR_KEY}\tStart\tREG_DWORD\t0x9\n"
+        );
+        assert!(parse_state(&bad_start).is_err());
+        // restore_plan lọc mục sai ràng buộc kể cả dựng trong bộ nhớ.
+        let plan = restore_plan(&[RegistryBackupEntry {
+            hive_key: HKLM_USBSTOR_KEY.into(),
+            value_name: "Start".into(),
+            value_type: Some("REG_SZ".into()),
+            value_data: Some("C:\\evil.exe".into()),
+        }]);
+        assert!(plan.is_empty(), "{plan:?}");
+    }
+
 }

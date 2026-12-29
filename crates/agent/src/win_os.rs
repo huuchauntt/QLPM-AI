@@ -529,6 +529,18 @@ pub fn open_file_default(file_path: &Path) -> Result<String, String> {
 /// Pure kill-target validation (C8): never PID <= 4 (Idle/System), never the
 /// agent itself, never a protected/system process by name.
 pub fn validate_kill_pid(pid: u32, own_pid: u32, exe_name: Option<&str>) -> Result<(), String> {
+    validate_kill_pid_at(pid, own_pid, exe_name, None)
+}
+
+/// Như [`validate_kill_pid`] nhưng xét bảo vệ theo đường dẫn exe thật:
+/// exe giả mạo tên hệ thống ở thư mục học sinh thì đóng được theo PID,
+/// tiến trình hệ thống thật (neo thư mục hệ thống) vẫn bị từ chối.
+pub fn validate_kill_pid_at(
+    pid: u32,
+    own_pid: u32,
+    exe_name: Option<&str>,
+    exe_path: Option<&str>,
+) -> Result<(), String> {
     if pid <= 4 {
         return Err(format!("Từ chối kết thúc tiến trình hệ thống PID {pid}."));
     }
@@ -536,7 +548,7 @@ pub fn validate_kill_pid(pid: u32, own_pid: u32, exe_name: Option<&str>) -> Resu
         return Err("Từ chối tự kết thúc chính MayTram.".to_string());
     }
     if let Some(name) = exe_name {
-        if crate::actions::is_protected_process(name) {
+        if crate::actions::is_protected_process_at(name, exe_path.unwrap_or("")) {
             return Err(format!(
                 "Từ chối kết thúc tiến trình hệ thống/được bảo vệ '{name}' (PID {pid})."
             ));
@@ -552,11 +564,15 @@ pub fn kill_pid(pid: u32) -> Result<String, String> {
     let own_pid = std::process::id();
     #[cfg(windows)]
     {
-        let exe_name = enumerate_live_processes()
+        let target = enumerate_live_processes()
             .into_iter()
-            .find(|p| p.pid == pid)
-            .map(|p| p.exe_name);
-        validate_kill_pid(pid, own_pid, exe_name.as_deref())?;
+            .find(|p| p.pid == pid);
+        validate_kill_pid_at(
+            pid,
+            own_pid,
+            target.as_ref().map(|p| p.exe_name.as_str()),
+            target.as_ref().map(|p| p.exe_path.as_str()),
+        )?;
         return run_hidden_command(
             "taskkill.exe",
             &["/F".into(), "/PID".into(), pid.to_string()],
@@ -806,20 +822,25 @@ mod win_telemetry {
             }
             // UNICODE_STRING { Length: u16, MaximumLength: u16, (đệm),
             // Buffer: *mut u16 } ở đầu buffer; chuỗi nằm trong cùng cấp phát.
+            // Đọc con trỏ theo đúng kích thước con trỏ của kiến trúc
+            // (i686: 4 byte — mảng [u8; 8] cố định không biên dịch được).
             let length = u16::from_ne_bytes([buffer[0], buffer[1]]) as usize;
             let max_length = u16::from_ne_bytes([buffer[2], buffer[3]]) as usize;
             let ptr_offset = std::mem::size_of::<usize>();
-            let mut ptr_bytes = [0u8; 8];
-            let copy_len = ptr_offset.min(8);
-            ptr_bytes[..copy_len]
-                .copy_from_slice(&buffer[ptr_offset..ptr_offset + copy_len]);
-            let str_ptr = usize::from_ne_bytes(ptr_bytes);
+            if buffer.len() < ptr_offset + std::mem::size_of::<usize>() {
+                continue;
+            }
+            let str_ptr = std::ptr::read_unaligned(
+                buffer.as_ptr().add(ptr_offset) as *const usize,
+            );
             let base = buffer.as_ptr() as usize;
             if length == 0
                 || length % 2 != 0
                 || length > max_length
                 || str_ptr < base
-                || str_ptr + length > base + buffer.len()
+                || str_ptr
+                    .checked_add(length)
+                    .map_or(true, |end| end > base + buffer.len())
             {
                 continue;
             }
@@ -859,10 +880,13 @@ mod win_telemetry {
                     let exe_name = String::from_utf16_lossy(&entry.sz_exe_file[..nul]);
                     let pid = entry.th32_process_id;
                     let window_title = titles.remove(&pid).unwrap_or_default();
-                    // Chỉ đọc đường dẫn cho ứng dụng học tập (phân biệt
-                    // exe đổi tên) và command line cho Java (Minecraft
+                    // Chỉ đọc đường dẫn cho ứng dụng học tập và tiến
+                    // trình tên hệ thống/được bảo vệ (phân biệt exe đổi
+                    // tên giả mạo) và command line cho Java (Minecraft
                     // qua javaw không hiện tên game ở exe).
-                    let exe_path = if crate::safeguard::is_learning_app(&exe_name) {
+                    let exe_path = if crate::safeguard::is_learning_app(&exe_name)
+                        || crate::actions::is_protected_process(&exe_name)
+                    {
                         process_image_path(pid)
                     } else {
                         String::new()

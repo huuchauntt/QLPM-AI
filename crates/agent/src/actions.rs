@@ -30,10 +30,149 @@ pub struct CollectFilesReport {
     pub skipped_link_count: usize,
 }
 
-/// True khi metadata (symlink_metadata, không đi theo liên kết) là
-/// symlink hoặc Windows reparse point (junction). Junction trên Windows
-/// không phải lúc nào cũng báo `is_symlink`, nên kiểm thêm thuộc tính
-/// FILE_ATTRIBUTE_REPARSE_POINT (0x400).
+/// Reparse tag nguy hiểm: junction (`IO_REPARSE_TAG_MOUNT_POINT`),
+/// symlink (`IO_REPARSE_TAG_SYMLINK`) và mọi tag lạ (fail-closed) có thể
+/// trỏ ra ngoài thư mục cho phép. Tag trong suốt/không đổi đích thì cho
+/// qua, nếu không OneDrive Files On-Demand và MSIX alias bị chặn oan:
+/// - `IO_REPARSE_TAG_CLOUD*` (0x9000001A, biến thể 1..F ở bit 12..15):
+///   placeholder OneDrive, đọc/ghi vẫn đúng tệp đó (có thể hydrate).
+/// - `IO_REPARSE_TAG_APPEXECLINK` (0x8000001B): alias ứng dụng MSIX.
+/// - `IO_REPARSE_TAG_WOF` (0x80000017): nén hệ thống Windows Overlay
+///   Filter, trong suốt với ứng dụng.
+/// - `IO_REPARSE_TAG_DEDUP` (0x80000013) / `IO_REPARSE_TAG_SIS`
+///   (0x80000007): khử trùng lặp phía máy chủ, nội dung vẫn là tệp đó.
+pub fn reparse_tag_is_dangerous(tag: u32) -> bool {
+    const IO_REPARSE_TAG_WOF: u32 = 0x8000_0017;
+    const IO_REPARSE_TAG_DEDUP: u32 = 0x8000_0013;
+    const IO_REPARSE_TAG_SIS: u32 = 0x8000_0007;
+    const IO_REPARSE_TAG_APPEXECLINK: u32 = 0x8000_001B;
+    const IO_REPARSE_TAG_CLOUD: u32 = 0x9000_001A;
+    // Biến thể cloud 1..F nằm ở nibble bit 12..15 của tag.
+    if tag & !0x0000_F000 == IO_REPARSE_TAG_CLOUD {
+        return false;
+    }
+    !matches!(
+        tag,
+        IO_REPARSE_TAG_WOF | IO_REPARSE_TAG_DEDUP | IO_REPARSE_TAG_SIS | IO_REPARSE_TAG_APPEXECLINK
+    )
+}
+
+/// Đọc reparse tag của `path` qua `FindFirstFileW`
+/// (`WIN32_FIND_DATAW.dwReserved0` chứa tag khi có
+/// FILE_ATTRIBUTE_REPARSE_POINT). `None` khi không đọc được.
+#[cfg(windows)]
+fn reparse_tag_of(path: &Path) -> Option<u32> {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+
+    #[repr(C)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+    #[repr(C)]
+    struct FindDataW {
+        file_attributes: u32,
+        creation_time: FileTime,
+        last_access_time: FileTime,
+        last_write_time: FileTime,
+        file_size_high: u32,
+        file_size_low: u32,
+        reserved0: u32, // reparse tag khi là reparse point
+        reserved1: u32,
+        file_name: [u16; 260],
+        alternate_file_name: [u16; 14],
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn FindFirstFileW(name: *const u16, data: *mut FindDataW) -> *mut c_void;
+        fn FindClose(handle: *mut c_void) -> i32;
+    }
+    // Đường dẫn dài hơn MAX_PATH cần tiền tố \\?\ (chỉ với đường dẫn
+    // tuyệt đối dạng ổ đĩa; UNC dùng \\?\UNC\).
+    let raw: Vec<u16> = path.as_os_str().encode_wide().collect();
+    let mut wide: Vec<u16> = Vec::with_capacity(raw.len() + 8);
+    if raw.len() > 240 && !raw.starts_with(&[b'\\' as u16, b'\\' as u16, b'?' as u16]) {
+        if raw.starts_with(&[b'\\' as u16, b'\\' as u16]) {
+            wide.extend(r"\\?\UNC\".encode_utf16());
+            wide.extend_from_slice(&raw[2..]);
+        } else {
+            wide.extend(r"\\?\".encode_utf16());
+            wide.extend_from_slice(&raw);
+        }
+    } else {
+        wide.extend_from_slice(&raw);
+    }
+    wide.push(0);
+    unsafe {
+        let mut data: FindDataW = std::mem::zeroed();
+        let handle = FindFirstFileW(wide.as_ptr(), &mut data);
+        if handle.is_null() || handle as isize == -1 {
+            return None;
+        }
+        let tag = data.reserved0;
+        FindClose(handle);
+        Some(tag)
+    }
+}
+
+/// True khi `path` là liên kết nguy hiểm phải chặn: symlink, junction
+/// hoặc reparse point có tag lạ/nguy hiểm. Reparse trong suốt (OneDrive
+/// cloud placeholder, MSIX appexec alias, WOF...) trả `false` để gửi/thu
+/// bài qua thư mục OneDrive không bị chặn oan. Không đọc được tag thì
+/// fail-closed (coi là nguy hiểm). `meta` phải từ `symlink_metadata`.
+pub fn is_dangerous_link(path: &Path, meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // FILE_ATTRIBUTE_REPARSE_POINT = 0x400: quyết định theo tag,
+        // không theo is_symlink (std có thể báo cả cloud placeholder
+        // là symlink tùy phiên bản, và junction có thể không báo).
+        if meta.file_attributes() & 0x400 != 0 {
+            return match reparse_tag_of(path) {
+                Some(tag) => reparse_tag_is_dangerous(tag),
+                None => true,
+            };
+        }
+        return meta.file_type().is_symlink();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        meta.file_type().is_symlink()
+    }
+}
+
+/// `meta` là thư mục, kể cả thư mục reparse trong suốt (OneDrive
+/// cloud): xét bit FILE_ATTRIBUTE_DIRECTORY trực tiếp thay vì
+/// `is_dir()` có thể trả false cho reparse point.
+pub fn metadata_is_dir(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        return meta.file_attributes() & 0x10 != 0;
+    }
+    #[cfg(not(windows))]
+    {
+        meta.is_dir()
+    }
+}
+
+/// `meta` là tệp (không phải thư mục), kể cả tệp cloud/WOF/appexec.
+pub fn metadata_is_file(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        return meta.file_attributes() & 0x10 == 0;
+    }
+    #[cfg(not(windows))]
+    {
+        meta.is_file()
+    }
+}
+
+/// Bản bảo thủ khi không có đường dẫn để đọc tag: mọi reparse point đều
+/// bị coi là liên kết. Ưu tiên [`is_dangerous_link`] khi có `path`.
 pub fn is_link_or_reparse(meta: &fs::Metadata) -> bool {
     if meta.file_type().is_symlink() {
         return true;
@@ -86,6 +225,25 @@ pub fn clear_desktop(
             continue;
         }
 
+        // Symlink/junction trên Desktop: chỉ gỡ chính liên kết, tuyệt
+        // đối không sao chép/xóa đệ quy theo đích (đích có thể nằm
+        // ngoài Desktop). Reparse trong suốt (OneDrive/WOF) xử lý như
+        // tệp/thư mục thường ở nhánh dưới.
+        let entry_meta = fs::symlink_metadata(&path).ok();
+        if entry_meta
+            .as_ref()
+            .is_some_and(|meta| is_dangerous_link(&path, meta))
+        {
+            if fs::remove_file(&path).is_err() {
+                fs::remove_dir(&path).map_err(|e| {
+                    format!("Không gỡ được liên kết '{}': {e}", path.display())
+                })?;
+            }
+            cleaned_items.push(name);
+            continue;
+        }
+        let entry_is_dir = entry_meta.as_ref().is_some_and(|meta| metadata_is_dir(meta));
+
         if opts.archive_first {
             if archive_created.is_none() {
                 fs::create_dir_all(archive_root)
@@ -94,7 +252,7 @@ pub fn clear_desktop(
             }
             let dest = unique_archive_dest(archive_root, &name);
             if fs::rename(&path, &dest).is_err() {
-                if path.is_dir() {
+                if entry_is_dir {
                     copy_dir_all(&path, &dest).map_err(|e| {
                         format!("Không sao chép được thư mục '{}' vào lưu tạm: {e}", path.display())
                     })?;
@@ -110,7 +268,7 @@ pub fn clear_desktop(
                     })?;
                 }
             }
-        } else if path.is_dir() {
+        } else if entry_is_dir {
             fs::remove_dir_all(&path)
                 .map_err(|e| format!("Không xóa được thư mục '{}': {e}", path.display()))?;
         } else {
@@ -155,12 +313,19 @@ fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
     fs::create_dir_all(dst)?;
     for entry in fs::read_dir(src)? {
         let entry = entry?;
-        let ty = entry.file_type()?;
+        let src_path = entry.path();
+        // Không đi theo symlink/junction lồng trong thư mục lưu tạm:
+        // đích ngoài Desktop không bị sao chép vào archive (và bước
+        // xóa gốc sau đó chỉ xóa cây thật trong Desktop).
+        let meta = fs::symlink_metadata(&src_path)?;
+        if is_dangerous_link(&src_path, &meta) {
+            continue;
+        }
         let dst_path = dst.join(entry.file_name());
-        if ty.is_dir() {
-            copy_dir_all(&entry.path(), &dst_path)?;
-        } else {
-            fs::copy(entry.path(), dst_path)?;
+        if metadata_is_dir(&meta) {
+            copy_dir_all(&src_path, &dst_path)?;
+        } else if metadata_is_file(&meta) {
+            fs::copy(&src_path, dst_path)?;
         }
     }
     Ok(())
@@ -191,13 +356,13 @@ pub fn ensure_dir_under(root: &Path, dest_dir: &Path) -> Result<PathBuf, String>
     // Gốc tự nó là junction/symlink thì canonical-check bên dưới vẫn "đạt"
     // trong khi tệp thật ra nằm ngoài: từ chối ngay.
     if let Ok(meta) = fs::symlink_metadata(root) {
-        if is_link_or_reparse(&meta) {
+        if is_dangerous_link(root, &meta) {
             return Err(format!(
                 "Thư mục gốc '{}' là liên kết/junction nên không lưu tệp qua đó",
                 root.display()
             ));
         }
-        if !meta.is_dir() {
+        if !metadata_is_dir(&meta) {
             return Err(format!(
                 "Thư mục gốc '{}' không phải thư mục",
                 root.display()
@@ -207,7 +372,7 @@ pub fn ensure_dir_under(root: &Path, dest_dir: &Path) -> Result<PathBuf, String>
     fs::create_dir_all(root)
         .map_err(|e| format!("Không tạo được thư mục '{}': {e}", root.display()))?;
     if let Ok(meta) = fs::symlink_metadata(root) {
-        if is_link_or_reparse(&meta) {
+        if is_dangerous_link(root, &meta) {
             return Err(format!(
                 "Thư mục gốc '{}' là liên kết/junction nên không lưu tệp qua đó",
                 root.display()
@@ -220,9 +385,18 @@ pub fn ensure_dir_under(root: &Path, dest_dir: &Path) -> Result<PathBuf, String>
     // Tạo từng cấp một và kiểm tra liên kết ở MỌI cấp trước khi đi xuống:
     // create_dir_all(dest) một mạch sẽ tạo thư mục thật ở đích của một
     // junction trung gian trước khi canonical-check kịp từ chối.
-    let rel = match dest_dir.strip_prefix(root) {
-        Ok(rel) => rel.to_path_buf(),
-        Err(_) => {
+    // dest_subdir hoa/thường khác gốc ("baitap/BaiTapTin7" so với gốc
+    // "Desktop\BaiTap") vẫn là cùng thư mục trên Windows: khớp tiền tố
+    // không phân biệt hoa/thường để tạo đúng cấp con trong gốc thay vì
+    // rơi vào nhánh canonical (thư mục chưa tồn tại thì bị từ chối oan).
+    let rel = match dest_dir
+        .strip_prefix(root)
+        .map(|rel| rel.to_path_buf())
+        .ok()
+        .or_else(|| relative_under_case_insensitive(root, dest_dir))
+    {
+        Some(rel) => rel,
+        None => {
             // Đích không nằm dưới gốc theo đường dẫn chữ: chỉ chấp nhận
             // khi nó đã tồn tại và canonical thật sự nằm trong gốc
             // (không tự tạo gì ở ngoài).
@@ -254,14 +428,14 @@ pub fn ensure_dir_under(root: &Path, dest_dir: &Path) -> Result<PathBuf, String>
         cur.push(seg);
         match fs::symlink_metadata(&cur) {
             Ok(meta) => {
-                if is_link_or_reparse(&meta) {
+                if is_dangerous_link(&cur, &meta) {
                     return Err(format!(
                         "Thư mục đích '{}' đi qua liên kết/junction '{}' nên không lưu tệp",
                         dest_dir.display(),
                         cur.display()
                     ));
                 }
-                if !meta.is_dir() {
+                if !metadata_is_dir(&meta) {
                     return Err(format!(
                         "Đường dẫn '{}' đã tồn tại nhưng không phải thư mục",
                         cur.display()
@@ -281,7 +455,9 @@ pub fn ensure_dir_under(root: &Path, dest_dir: &Path) -> Result<PathBuf, String>
             }
         }
     }
-    let canon_dest = fs::canonicalize(dest_dir).map_err(|e| {
+    // Canonical của `cur` (đã tạo từng cấp trong gốc), không phải của
+    // dest_dir chữ: hai đường dẫn có thể khác hoa/thường.
+    let canon_dest = fs::canonicalize(&cur).map_err(|e| {
         format!("Không xác định được thư mục đích '{}': {e}", dest_dir.display())
     })?;
     if !canon_dest.starts_with(&canon_root) {
@@ -294,12 +470,34 @@ pub fn ensure_dir_under(root: &Path, dest_dir: &Path) -> Result<PathBuf, String>
     Ok(canon_dest)
 }
 
+/// Phần tương đối của `dest` dưới `root` khi khớp từng thành phần không
+/// phân biệt hoa/thường (hệ tệp Windows). `None` khi không nằm dưới gốc.
+fn relative_under_case_insensitive(root: &Path, dest: &Path) -> Option<PathBuf> {
+    let root_comps: Vec<Component> = root.components().collect();
+    let dest_comps: Vec<Component> = dest.components().collect();
+    if dest_comps.len() < root_comps.len() {
+        return None;
+    }
+    for (want, got) in root_comps.iter().zip(dest_comps.iter()) {
+        let want = want.as_os_str().to_string_lossy().to_lowercase();
+        let got = got.as_os_str().to_string_lossy().to_lowercase();
+        if want != got {
+            return None;
+        }
+    }
+    let mut rel = PathBuf::new();
+    for comp in &dest_comps[root_comps.len()..] {
+        rel.push(comp.as_os_str());
+    }
+    Some(rel)
+}
+
 /// Receive a file sent by the Teacher into `dest_dir` (auto-creates directory).
 /// A pre-planted symlink at the target path is removed first so the write
 /// can never follow it outside `dest_dir`.
 pub fn receive_teacher_file(dest_dir: &Path, filename: &str, data: &[u8]) -> Result<PathBuf, String> {
     if let Ok(meta) = fs::symlink_metadata(dest_dir) {
-        if is_link_or_reparse(&meta) {
+        if is_dangerous_link(dest_dir, &meta) {
             return Err(format!(
                 "Thư mục đích '{}' là liên kết/junction nên không lưu tệp qua đó",
                 dest_dir.display()
@@ -309,40 +507,105 @@ pub fn receive_teacher_file(dest_dir: &Path, filename: &str, data: &[u8]) -> Res
     fs::create_dir_all(dest_dir)
         .map_err(|e| format!("Không tạo được thư mục đích '{}': {e}", dest_dir.display()))?;
     let target = safe_join_filename(dest_dir, filename)?;
-    if let Ok(meta) = fs::symlink_metadata(&target) {
-        if is_link_or_reparse(&meta) {
-            // Junctions to directories need remove_dir on Windows.
-            if fs::remove_file(&target).is_err() {
-                fs::remove_dir(&target).map_err(|e| {
-                    format!(
-                        "Không gỡ được liên kết cũ tại '{}' để lưu tệp an toàn: {e}",
-                        target.display()
-                    )
-                })?;
+    // Ghi qua handle mở không đi theo liên kết và chỉ cắt/ghi sau khi
+    // kiểm chứng handle là tệp thường: học sinh tráo đích thành
+    // symlink/junction giữa lúc kiểm tra và lúc ghi (TOCTOU) thì mở
+    // handle chạm chính liên kết và bị từ chối, không ghi ra ngoài.
+    for _attempt in 0..3 {
+        let existing = fs::symlink_metadata(&target).ok();
+        if let Some(meta) = &existing {
+            if is_dangerous_link(&target, meta) {
+                // Junctions to directories need remove_dir on Windows.
+                if fs::remove_file(&target).is_err() {
+                    fs::remove_dir(&target).map_err(|e| {
+                        format!(
+                            "Không gỡ được liên kết cũ tại '{}' để lưu tệp an toàn: {e}",
+                            target.display()
+                        )
+                    })?;
+                }
+                continue;
             }
-        } else if meta.is_dir() {
-            return Err(format!(
-                "Đã có thư mục trùng tên tệp '{}' nên không lưu đè được",
-                target.display()
+            if metadata_is_dir(&meta) {
+                return Err(format!(
+                    "Đã có thư mục trùng tên tệp '{}' nên không lưu đè được",
+                    target.display()
+                ));
+            }
+        }
+        match open_target_for_write(&target, existing.is_some()) {
+            Ok(mut file) => {
+                use std::io::Write;
+                file.set_len(0)
+                    .and_then(|()| file.write_all(data))
+                    .map_err(|e| {
+                        format!("Không lưu được tệp '{}': {e}", target.display())
+                    })?;
+                return Ok(target);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err(format!(
+                    "Không lưu được tệp '{}': {e}",
+                    target.display()
+                ));
+            }
+        }
+    }
+    Err(format!(
+        "Không lưu được tệp '{}': đích liên tục thay đổi trong lúc ghi",
+        target.display()
+    ))
+}
+
+/// Mở `target` để ghi đè mà không đi theo symlink/junction tráo vào
+/// giữa chừng. Chưa tồn tại thì `create_new` (tráo liên kết vào sẽ
+/// AlreadyExists thay vì bị đi theo). Đã tồn tại tệp thường/cloud/WOF
+/// thì mở không cắt trước, kiểm chứng handle rồi mới để caller cắt.
+fn open_target_for_write(target: &Path, exists: bool) -> std::io::Result<fs::File> {
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true);
+    if !exists {
+        opts.create_new(true);
+    }
+    // Không cắt tại lúc mở: nếu đích bị tráo thành liên kết trước khi
+    // mở, handle có thể trỏ ra ngoài nhưng kiểm chứng ngay dưới đây
+    // từ chối trước khi caller set_len/ghi, nên tệp ngoài không bị
+    // sửa. Sau khi mở, set_len/ghi tác động lên đúng tệp của handle
+    // dù đường dẫn bị tráo tiếp. Không dùng FILE_FLAG_OPEN_REPARSE_POINT
+    // để tệp OneDrive cloud/WOF vẫn ghi qua bộ lọc bình thường.
+    let file = opts.open(target)?;
+    let meta = file.metadata()?;
+    if !metadata_is_file(&meta) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "đích không phải tệp thường",
+        ));
+    }
+    // Handle chạm reparse point nguy hiểm (liên kết tráo vào sau kiểm
+    // tra) thì từ chối trước khi caller cắt/ghi.
+    if let Ok(path_meta) = fs::symlink_metadata(target) {
+        if is_dangerous_link(target, &path_meta) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "đích là liên kết/junction",
             ));
         }
     }
-    fs::write(&target, data)
-        .map_err(|e| format!("Không lưu được tệp '{}': {e}", target.display()))?;
-    Ok(target)
+    Ok(file)
 }
 
 /// Recursively scan a student submission directory while strictly enforcing the 500 MB collection cap.
 pub fn collect_student_files(source_dir: &Path, max_bytes: u64) -> Result<CollectFilesReport, String> {
     let limit = max_bytes.min(MAX_COLLECT_BYTES);
     match fs::symlink_metadata(source_dir) {
-        Ok(meta) if is_link_or_reparse(&meta) => {
+        Ok(meta) if is_dangerous_link(source_dir, &meta) => {
             return Err(format!(
                 "Thư mục thu bài '{}' là liên kết/junction nên không thu qua đó",
                 source_dir.display()
             ));
         }
-        Ok(meta) if !meta.is_dir() => {
+        Ok(meta) if !metadata_is_dir(&meta) => {
             return Err(format!(
                 "Thư mục thu bài không tồn tại: {}",
                 source_dir.display()
@@ -376,13 +639,13 @@ pub fn collect_student_files(source_dir: &Path, max_bytes: u64) -> Result<Collec
                 Ok(meta) => meta,
                 Err(_) => continue,
             };
-            if is_link_or_reparse(&meta) {
+            if is_dangerous_link(&path, &meta) {
                 skipped_link_count += 1;
                 continue;
             }
-            if meta.is_dir() {
+            if metadata_is_dir(&meta) {
                 stack.push(path);
-            } else if meta.is_file() {
+            } else if metadata_is_file(&meta) {
                 let sz = meta.len();
                 if total_bytes.saturating_add(sz) > limit {
                     truncated = true;
@@ -441,7 +704,7 @@ pub fn delete_collected_files(
         return report;
     }
     if let Ok(meta) = fs::symlink_metadata(source_dir) {
-        if is_link_or_reparse(&meta) {
+        if is_dangerous_link(source_dir, &meta) {
             for relative_path in relative_paths {
                 report.failed.push((
                     relative_path.clone(),
@@ -488,7 +751,7 @@ pub fn delete_collected_files(
             if let Component::Normal(seg) = comp {
                 cur.push(seg);
                 if let Ok(meta) = fs::symlink_metadata(&cur) {
-                    if is_link_or_reparse(&meta) {
+                    if is_dangerous_link(&cur, &meta) {
                         link_at = Some(cur.clone());
                         break;
                     }
@@ -506,7 +769,7 @@ pub fn delete_collected_files(
             continue;
         }
         match fs::symlink_metadata(&dest) {
-            Ok(meta) if !meta.is_file() => {
+            Ok(meta) if !metadata_is_file(&meta) => {
                 report.failed.push((
                     relative_path.clone(),
                     "không phải tệp thường (không xóa thư mục)".to_string(),
@@ -538,29 +801,77 @@ pub fn delete_collected_files(
                         continue;
                     }
                 }
-                match fs::read(&dest) {
-                    Ok(bytes) => {
-                        let got = hex_encode(&sha256(&bytes));
-                        if bytes.len() as u64 != *want_size
-                            || !got.eq_ignore_ascii_case(want_sha256.trim())
-                        {
+                // Mở handle rồi đọc/hash qua chính handle đó, kiểm tra
+                // lại danh tính đường dẫn sát lúc xóa: tráo tệp/thư mục
+                // thành liên kết giữa kiểm chứng và xóa (TOCTOU) bị
+                // phát hiện qua danh tính lệch, và trên Windows xóa
+                // theo handle (FileDispositionInfo) chạm đúng tệp đã
+                // kiểm chứng kể cả khi đường dẫn đã bị tráo.
+                let mut file = match open_collected_for_delete(&dest) {
+                    Ok(file) => file,
+                    Err(e) => {
+                        report.failed.push((
+                            relative_path.clone(),
+                            format!("không mở được tệp để kiểm chứng SHA-256: {e}"),
+                        ));
+                        continue;
+                    }
+                };
+                let handle_identity = file_identity(&file);
+                let bytes = {
+                    use std::io::Read;
+                    let mut buf = Vec::new();
+                    match file
+                        .by_ref()
+                        .take(want_size.saturating_add(1))
+                        .read_to_end(&mut buf)
+                    {
+                        Ok(_) => buf,
+                        Err(e) => {
                             report.failed.push((
                                 relative_path.clone(),
-                                "tệp đã thay đổi sau khi thu (SHA-256 không khớp bản đã thu) nên không xóa"
-                                    .to_string(),
+                                format!("không đọc được tệp để kiểm chứng SHA-256: {e}"),
                             ));
                             continue;
                         }
                     }
-                    Err(e) => {
-                        report.failed.push((
-                            relative_path.clone(),
-                            format!("không đọc được tệp để kiểm chứng SHA-256: {e}"),
-                        ));
-                        continue;
-                    }
+                };
+                let got = hex_encode(&sha256(&bytes));
+                if bytes.len() as u64 != *want_size
+                    || !got.eq_ignore_ascii_case(want_sha256.trim())
+                {
+                    report.failed.push((
+                        relative_path.clone(),
+                        "tệp đã thay đổi sau khi thu (SHA-256 không khớp bản đã thu) nên không xóa"
+                            .to_string(),
+                    ));
+                    continue;
                 }
-                match fs::remove_file(&dest) {
+                // Kiểm tra lại sát xóa: vẫn đúng tệp của handle, không
+                // phải liên kết nguy hiểm, vẫn nằm trong NopBai.
+                let still_same = match fs::symlink_metadata(&dest) {
+                    Ok(now_meta) => {
+                        metadata_is_file(&now_meta)
+                            && now_meta.len() == *want_size
+                            && !is_dangerous_link(&dest, &now_meta)
+                            && path_identity(&dest) == handle_identity
+                    }
+                    Err(_) => false,
+                };
+                let still_inside = match (&canon_source, fs::canonicalize(&dest)) {
+                    (Some(canon_source), Ok(canon_dest)) => {
+                        canon_dest.starts_with(canon_source)
+                    }
+                    _ => true,
+                };
+                if !still_same || !still_inside {
+                    report.failed.push((
+                        relative_path.clone(),
+                        "tệp đã thay đổi trong lúc kiểm chứng nên không xóa".to_string(),
+                    ));
+                    continue;
+                }
+                match delete_open_file(file, &dest) {
                     Ok(()) => report.deleted.push(relative_path.clone()),
                     Err(e) => report
                         .failed
@@ -581,6 +892,149 @@ pub fn delete_collected_files(
         }
     }
     report
+}
+
+/// Danh tính ổn định của một tệp (thiết bị + inode/file-index) để phát
+/// hiện tráo tệp giữa kiểm chứng và xóa. `None` khi nền tảng không cho
+/// đọc danh tính — khi đó chỉ còn kiểm tra liên kết/size/canonical.
+fn file_identity(file: &fs::File) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = file.metadata().ok()?;
+        Some((meta.dev(), meta.ino()))
+    }
+    #[cfg(windows)]
+    {
+        windows_file_identity(file)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = file;
+        None
+    }
+}
+
+fn path_identity(path: &Path) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = fs::symlink_metadata(path).ok()?;
+        Some((meta.dev(), meta.ino()))
+    }
+    #[cfg(windows)]
+    {
+        // Mở đường dẫn hiện tại (đi theo liên kết nếu bị tráo) và so
+        // danh tính với handle đã kiểm chứng: lệch là bị tráo.
+        let file = fs::File::open(path).ok()?;
+        windows_file_identity(&file)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+#[cfg(windows)]
+fn windows_file_identity(file: &fs::File) -> Option<(u64, u64)> {
+    use std::ffi::c_void;
+    use std::os::windows::io::AsRawHandle;
+
+    #[repr(C)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+    #[repr(C)]
+    struct ByHandleFileInformation {
+        file_attributes: u32,
+        creation_time: FileTime,
+        last_access_time: FileTime,
+        last_write_time: FileTime,
+        volume_serial_number: u32,
+        file_size_high: u32,
+        file_size_low: u32,
+        number_of_links: u32,
+        file_index_high: u32,
+        file_index_low: u32,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetFileInformationByHandle(
+            handle: *mut c_void,
+            info: *mut ByHandleFileInformation,
+        ) -> i32;
+    }
+    unsafe {
+        let mut info: ByHandleFileInformation = std::mem::zeroed();
+        if GetFileInformationByHandle(file.as_raw_handle(), &mut info) == 0 {
+            return None;
+        }
+        let index = ((info.file_index_high as u64) << 32) | info.file_index_low as u64;
+        Some((info.volume_serial_number as u64, index))
+    }
+}
+
+/// Mở tệp đã thu để đọc kiểm chứng và xóa. Trên Windows xin thêm quyền
+/// DELETE để xóa theo handle được; không được (chia sẻ/khóa tệp) thì
+/// mở chỉ-đọc và xóa theo đường dẫn sau kiểm tra danh tính.
+fn open_collected_for_delete(dest: &Path) -> std::io::Result<fs::File> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const GENERIC_READ: u32 = 0x8000_0000;
+        const DELETE: u32 = 0x0001_0000;
+        // FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE.
+        if let Ok(file) = fs::OpenOptions::new()
+            .access_mode(GENERIC_READ | DELETE)
+            .share_mode(0x0000_0007)
+            .open(dest)
+        {
+            return Ok(file);
+        }
+    }
+    fs::File::open(dest)
+}
+
+/// Xóa đúng tệp của `file`. Windows: `FileDispositionInfo` đánh dấu xóa
+/// theo handle (đóng handle là xóa, bất kể đường dẫn đã bị tráo); không
+/// có quyền DELETE trên handle thì xóa theo đường dẫn như thường.
+fn delete_open_file(file: fs::File, dest: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+        use std::os::windows::io::AsRawHandle;
+        #[repr(C)]
+        struct FileDispositionInfo {
+            delete_file: u8,
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn SetFileInformationByHandle(
+                handle: *mut c_void,
+                class: i32,
+                info: *const c_void,
+                size: u32,
+            ) -> i32;
+        }
+        const FILE_DISPOSITION_INFO: i32 = 4;
+        let info = FileDispositionInfo { delete_file: 1 };
+        let ok = unsafe {
+            SetFileInformationByHandle(
+                file.as_raw_handle(),
+                FILE_DISPOSITION_INFO,
+                &info as *const FileDispositionInfo as *const c_void,
+                std::mem::size_of::<FileDispositionInfo>() as u32,
+            )
+        };
+        if ok != 0 {
+            drop(file); // đóng handle hoàn tất việc xóa
+            return Ok(());
+        }
+    }
+    drop(file);
+    fs::remove_file(dest)
 }
 
 fn sanitize_power_reason(reason: &str) -> String {
@@ -677,6 +1131,68 @@ pub fn is_protected_process(process_name: &str) -> bool {
     PROTECTED_SYSTEM_PROCESSES.iter().any(|p| *p == low)
 }
 
+/// Chuẩn hóa đường dẫn Windows để so khớp: bỏ tiền tố `\\?\`, `/` thành
+/// `\`, chữ thường. Không giải liên kết — chỉ dạng chữ.
+pub fn normalize_windows_path(path: &str) -> String {
+    let mut p = path.trim().replace('/', "\\");
+    if let Some(rest) = p.strip_prefix(r"\\?\UNC\") {
+        p = format!(r"\\{rest}");
+    } else if let Some(rest) = p.strip_prefix(r"\\?\") {
+        p = rest.to_string();
+    }
+    p.to_ascii_lowercase()
+}
+
+/// Đường dẫn neo tại gốc ổ đĩa vào thư mục hệ thống thật
+/// (`C:\Windows\...`, Windows Defender). `Desktop\windows\system32\...`
+/// giả mạo không khớp vì không neo ở gốc ổ.
+pub fn is_anchored_system_path(normalized_path: &str) -> bool {
+    let bytes = normalized_path.as_bytes();
+    if bytes.len() < 3 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' || bytes[2] != b'\\' {
+        return false;
+    }
+    let rest = &normalized_path[3..];
+    rest.starts_with("windows\\")
+        || rest.starts_with("program files\\windows defender\\")
+        || rest.starts_with("program files (x86)\\windows defender\\")
+        || rest.starts_with("programdata\\microsoft\\windows defender\\")
+}
+
+/// Đường dẫn trong hồ sơ người dùng nơi học sinh thả tệp được (Desktop,
+/// Documents, Downloads, Temp...), trừ vị trí cài đặt theo người dùng
+/// hợp lệ (`AppData\Local\Programs`, WindowsApps của MSIX).
+pub fn is_user_drop_path(normalized_path: &str) -> bool {
+    if !normalized_path.contains("\\users\\") {
+        return false;
+    }
+    !(normalized_path.contains("\\appdata\\local\\programs\\")
+        || normalized_path.contains("\\appdata\\local\\microsoft\\windowsapps\\")
+        || normalized_path.contains("\\appdata\\local\\geogebra\\"))
+}
+
+/// Tiến trình được bảo vệ theo cả tên lẫn đường dẫn exe thật: một game
+/// đổi tên thành `explorer.exe`/`svchost.exe` ở Desktop không còn được
+/// miễn đóng/kiểm tra. Không đọc được đường dẫn (rỗng) thì giữ bảo vệ
+/// theo tên (fail-safe: không giết nhầm tiến trình hệ thống thật).
+/// MayTram/bộ gõ tiếng Việt được bảo vệ khi cài ngoài hồ sơ người dùng.
+pub fn is_protected_process_at(process_name: &str, exe_path: &str) -> bool {
+    if !is_protected_process(process_name) {
+        return false;
+    }
+    let path = normalize_windows_path(exe_path);
+    if path.is_empty() {
+        return true;
+    }
+    if is_anchored_system_path(&path) {
+        return true;
+    }
+    let low = process_name.trim().to_ascii_lowercase();
+    matches!(
+        low.as_str(),
+        "maytram.exe" | "unikeynt.exe" | "evkey64.exe" | "evkey32.exe"
+    ) && !is_user_drop_path(&path)
+}
+
 /// Validate a process image name for CloseApp / kill-by-image (C8): a plain
 /// `name.exe` file name only — no paths, no wildcards (taskkill /IM honours
 /// `*`/`?`), no quotes/control characters, and never a protected process or
@@ -739,10 +1255,40 @@ pub fn build_close_app_command(process_name: &str, force: bool) -> Result<Vec<St
     Ok(args)
 }
 
+/// Một tiến trình ứng viên đóng hàng loạt, kèm PID và đường dẫn exe
+/// thật để phân biệt tiến trình hệ thống thật với exe đổi tên giả mạo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloseCandidate {
+    pub pid: Option<u32>,
+    pub exe_name: String,
+    pub exe_path: String,
+}
+
 /// Plan closing ALL student-opened applications on a workstation while strictly protecting
 /// Windows OS processes, Vietnamese IMEs, and `MayTram.exe` itself.
 pub fn plan_close_all_student_apps(
     running_processes: &[String],
+    extra_preserve: &[String],
+    force: bool,
+) -> CloseAllAppsPlan {
+    let candidates: Vec<CloseCandidate> = running_processes
+        .iter()
+        .map(|name| CloseCandidate {
+            pid: None,
+            exe_name: name.clone(),
+            exe_path: String::new(),
+        })
+        .collect();
+    plan_close_all_student_apps_at(&candidates, extra_preserve, force)
+}
+
+/// Như [`plan_close_all_student_apps`] nhưng xét bảo vệ theo đường dẫn:
+/// exe giả mạo tên hệ thống (đường dẫn ngoài vị trí hệ thống) bị đóng
+/// theo PID — không dùng `taskkill /IM` vì sẽ giết cả tiến trình hệ
+/// thống thật trùng tên. Không có PID thì không đóng được an toàn nên
+/// giữ lại.
+pub fn plan_close_all_student_apps_at(
+    candidates: &[CloseCandidate],
     extra_preserve: &[String],
     force: bool,
 ) -> CloseAllAppsPlan {
@@ -751,38 +1297,54 @@ pub fn plan_close_all_student_apps(
         .map(|s| s.trim().to_ascii_lowercase())
         .collect();
 
-    let mut to_close = Vec::new();
-    let mut preserved = Vec::new();
-    let mut seen_close = Vec::new();
+    let mut to_close: Vec<String> = Vec::new();
+    let mut preserved: Vec<String> = Vec::new();
+    let mut commands: Vec<Vec<String>> = Vec::new();
+    let mut seen_close: Vec<String> = Vec::new();
+    let mut seen_pid: Vec<u32> = Vec::new();
 
-    for proc_name in running_processes {
-        let trimmed = proc_name.trim();
+    for candidate in candidates {
+        let trimmed = candidate.exe_name.trim();
         if trimmed.is_empty() {
             continue;
         }
         let low = trimmed.to_ascii_lowercase();
-        let is_protected = PROTECTED_SYSTEM_PROCESSES.iter().any(|p| *p == low)
-            || extra_low.iter().any(|p| p == &low);
-
-        if is_protected {
+        if is_protected_process_at(trimmed, &candidate.exe_path)
+            || extra_low.iter().any(|p| p == &low)
+        {
             preserved.push(trimmed.to_string());
-        } else if !seen_close.contains(&low) {
+            continue;
+        }
+        if is_protected_process(trimmed) {
+            // Tên hệ thống nhưng đường dẫn chứng minh là giả mạo: chỉ
+            // đóng đúng PID đó, không bao giờ /IM theo tên.
+            match candidate.pid {
+                Some(pid) if pid > 4 && !seen_pid.contains(&pid) => {
+                    seen_pid.push(pid);
+                    let mut cmd = vec!["taskkill.exe".to_string()];
+                    if force {
+                        cmd.push("/F".to_string());
+                    }
+                    cmd.push("/PID".to_string());
+                    cmd.push(pid.to_string());
+                    commands.push(cmd);
+                    to_close.push(trimmed.to_string());
+                }
+                _ => preserved.push(trimmed.to_string()),
+            }
+            continue;
+        }
+        if seen_close.contains(&low) {
+            continue;
+        }
+        // Every command is validated; anything invalid is dropped from
+        // the close list instead of reaching taskkill.
+        if let Ok(cmd) = build_close_app_command(trimmed, force) {
             seen_close.push(low);
             to_close.push(trimmed.to_string());
-        }
-    }
-
-    // Every command is validated; anything invalid or protected is dropped
-    // from the close list instead of reaching taskkill.
-    let mut validated_close = Vec::new();
-    let mut commands = Vec::new();
-    for p in to_close {
-        if let Ok(cmd) = build_close_app_command(&p, force) {
-            validated_close.push(p);
             commands.push(cmd);
         }
     }
-    let to_close = validated_close;
 
     CloseAllAppsPlan {
         processes_to_close: to_close,
@@ -1160,7 +1722,7 @@ pub fn resolve_launch_path(spec: &LaunchSpec) -> Result<PathBuf, String> {
         match matched {
             Some(candidate) if candidate.is_file() => {
                 if let Ok(meta) = fs::symlink_metadata(candidate) {
-                    if is_link_or_reparse(&meta) {
+                    if is_dangerous_link(candidate, &meta) {
                         return Err(format!(
                             "Từ chối chạy ứng dụng qua liên kết/junction: {}",
                             candidate.display()
@@ -1187,7 +1749,7 @@ pub fn resolve_launch_path(spec: &LaunchSpec) -> Result<PathBuf, String> {
     for candidate in candidates {
         if candidate.is_file() {
             if let Ok(meta) = fs::symlink_metadata(&candidate) {
-                if is_link_or_reparse(&meta) {
+                if is_dangerous_link(&candidate, &meta) {
                     continue;
                 }
             }
@@ -1542,4 +2104,100 @@ mod tests {
             assert!(build_close_app_command(bad, true).is_err());
         }
     }
+
+    #[test]
+    fn reparse_tag_classification_allows_cloud_appexec_wof_only() {
+        // Junction/symlink/tag lạ: chặn.
+        assert!(reparse_tag_is_dangerous(0xA000_0003)); // MOUNT_POINT
+        assert!(reparse_tag_is_dangerous(0xA000_000C)); // SYMLINK
+        assert!(reparse_tag_is_dangerous(0x8000_000A)); // DFS
+        assert!(reparse_tag_is_dangerous(0xDEAD_BEEF));
+        // OneDrive cloud + biến thể 1..F, MSIX appexec, WOF: cho qua.
+        assert!(!reparse_tag_is_dangerous(0x9000_001A));
+        assert!(!reparse_tag_is_dangerous(0x9000_101A));
+        assert!(!reparse_tag_is_dangerous(0x9000_F01A));
+        assert!(!reparse_tag_is_dangerous(0x8000_001B)); // APPEXECLINK
+        assert!(!reparse_tag_is_dangerous(0x8000_0017)); // WOF
+    }
+
+    #[test]
+    fn protected_process_by_path_rejects_desktop_fakes() {
+        assert!(is_protected_process_at(
+            "explorer.exe",
+            r"C:\Windows\explorer.exe"
+        ));
+        assert!(is_protected_process_at(
+            "svchost.exe",
+            r"C:\Windows\System32\svchost.exe"
+        ));
+        assert!(!is_protected_process_at(
+            "explorer.exe",
+            r"C:\Users\hocsinh\Desktop\explorer.exe"
+        ));
+        assert!(!is_protected_process_at(
+            "svchost.exe",
+            r"C:\Users\hocsinh\Desktop\windows\system32\svchost.exe"
+        ));
+        // Không đọc được đường dẫn: giữ bảo vệ theo tên.
+        assert!(is_protected_process_at("lsass.exe", ""));
+        assert!(is_protected_process_at(
+            "UniKeyNT.exe",
+            r"C:\Program Files (x86)\UniKey\UniKeyNT.exe"
+        ));
+        assert!(!is_protected_process_at(
+            "UniKeyNT.exe",
+            r"C:\Users\hocsinh\Downloads\UniKeyNT.exe"
+        ));
+    }
+
+    #[test]
+    fn close_all_fake_system_exe_killed_by_pid_never_by_image() {
+        let candidates = vec![
+            CloseCandidate {
+                pid: Some(100),
+                exe_name: "explorer.exe".into(),
+                exe_path: r"C:\Windows\explorer.exe".into(),
+            },
+            CloseCandidate {
+                pid: Some(200),
+                exe_name: "explorer.exe".into(),
+                exe_path: r"C:\Users\hocsinh\Desktop\explorer.exe".into(),
+            },
+            CloseCandidate {
+                pid: None,
+                exe_name: "svchost.exe".into(),
+                exe_path: r"C:\Users\hocsinh\Desktop\svchost.exe".into(),
+            },
+            CloseCandidate {
+                pid: Some(300),
+                exe_name: "RobloxPlayerBeta.exe".into(),
+                exe_path: r"C:\Users\hocsinh\AppData\Local\Roblox\RobloxPlayerBeta.exe"
+                    .into(),
+            },
+        ];
+        let plan = plan_close_all_student_apps_at(&candidates, &[], true);
+        assert!(plan
+            .commands
+            .contains(&vec!["taskkill.exe".into(), "/F".into(), "/PID".into(), "200".into()]));
+        assert!(!plan
+            .commands
+            .iter()
+            .any(|cmd| cmd.contains(&"explorer.exe".to_string())));
+        assert!(plan.preserved_processes.contains(&"svchost.exe".to_string()));
+        assert!(plan
+            .processes_to_close
+            .contains(&"RobloxPlayerBeta.exe".to_string()));
+    }
+
+    #[test]
+    fn ensure_dir_under_matches_root_case_insensitively() {
+        let root = temp_test_dir("ensure_case");
+        let baitap = root.join("BaiTap");
+        let dest = root.join("baitap").join("BaiTapTin7");
+        let canon = ensure_dir_under(&baitap, &dest).unwrap();
+        assert!(canon.ends_with("BaiTapTin7"));
+        assert!(baitap.join("BaiTapTin7").is_dir());
+        let _ = fs::remove_dir_all(&root);
+    }
+
 }

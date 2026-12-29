@@ -1998,6 +1998,14 @@ mod tests {
         assert_eq!(params.room.as_deref(), Some(TEST_ROOM));
         assert_eq!(params.password.as_deref(), Some("Mat Khau Co Dau = Bang"));
         assert!(params.purge_archive);
+        // Mật khẩu chứa dấu nháy kép và kết thúc bằng gạch chéo ngược
+        // (vỡ ExeCommand của MSI nếu nội suy trực tiếp) giữ nguyên qua
+        // PARAMSFILE: không cắt, không escape.
+        let tricky = parse_params_content(
+            "room=0123456789abcdef0123456789abcdef\npassword=Mat\"Khau\\\n",
+        )
+        .unwrap();
+        assert_eq!(tricky.password.as_deref(), Some("Mat\"Khau\\"));
         assert!(parse_params_content("unknown_key=x\n").is_err());
         assert!(parse_params_content("room=a\nroom=b\n").is_err());
         assert!(parse_params_content("khong-co-dau-bang\n").is_err());

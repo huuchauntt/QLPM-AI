@@ -1057,6 +1057,35 @@ mod win32 {
         }
     }
 
+    /// Hạ mọi cửa sổ lớp học xuống dưới overlay khóa và hủy kéo bong
+    /// bóng đang dở. Gọi định kỳ từ timer bong bóng khi màn hình khóa,
+    /// vì khóa có thể bật sau lần apply_sync gần nhất.
+    unsafe fn demote_below_lock_overlay() {
+        let h = hwnds();
+        for hwnd in [h.checkin, h.bubble, h.panel] {
+            if hwnd != 0 {
+                SetWindowPos(
+                    hwnd as HWND,
+                    HWND_NOTOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            }
+        }
+        let was_dragging = with_inner(|inner| {
+            let was = inner.drag.dragging;
+            inner.drag.dragging = false;
+            inner.drag.moved = false;
+            was
+        });
+        if was_dragging {
+            ReleaseCapture();
+        }
+    }
+
     /// Đồng bộ cửa sổ theo trạng thái (chạy trên luồng UI). Không giữ khóa
     /// khi gọi WinAPI có thể gửi message đồng bộ (WM_PAINT...).
     unsafe fn apply_sync() {
@@ -1110,7 +1139,7 @@ mod win32 {
                 if !screen_locked {
                     SetForegroundWindow(checkin);
                 }
-                if !was_visible || state.checkin_fresh {
+                if !screen_locked && (!was_visible || state.checkin_fresh) {
                     SetFocus(GetDlgItem(checkin, ID_CHECKIN_NAME as i32));
                 }
             } else {
@@ -1246,8 +1275,12 @@ mod win32 {
             WM_CLOSE => return 0, // Alt+F4 / đóng: chặn, điểm danh là bắt buộc
             WM_SYSCOMMAND if w_param & 0xFFF0 == SC_CLOSE => return 0,
             WM_TIMER => {
+                if crate::screen_lock::shared_desired_locked() {
+                    demote_below_lock_overlay();
+                    return 0;
+                }
                 let open = with_inner(|inner| inner.state.checkin_open);
-                if open && !crate::screen_lock::shared_desired_locked() {
+                if open {
                     SetWindowPos(
                         hwnd,
                         HWND_TOPMOST,
@@ -1395,10 +1428,14 @@ mod win32 {
             WM_CLOSE => return 0,
             WM_SYSCOMMAND if w_param & 0xFFF0 == SC_CLOSE => return 0,
             WM_TIMER => {
+                if crate::screen_lock::shared_desired_locked() {
+                    demote_below_lock_overlay();
+                    return 0;
+                }
                 let (enabled, checkin_open) = with_inner(|inner| {
                     (inner.state.bubble_enabled, inner.state.checkin_open)
                 });
-                if enabled && !checkin_open && !crate::screen_lock::shared_desired_locked() {
+                if enabled && !checkin_open {
                     SetWindowPos(
                         hwnd,
                         HWND_TOPMOST,
@@ -1412,6 +1449,11 @@ mod win32 {
                 return 0;
             }
             WM_LBUTTONDOWN => {
+                if crate::screen_lock::shared_desired_locked() {
+                    // Màn hình đang khóa: bong bóng không nhận thao tác,
+                    // không kéo lên trên overlay khóa được.
+                    return 0;
+                }
                 let mut cursor = Point { x: 0, y: 0 };
                 GetCursorPos(&mut cursor);
                 let mut rect = Rect { left: 0, top: 0, right: 0, bottom: 0 };
@@ -1448,9 +1490,16 @@ mod win32 {
                         });
                         let nx = (wx + dx).clamp(vx, (vx + vw - w).max(vx));
                         let ny = (wy + dy).clamp(vy, (vy + vh - BUBBLE_H).max(vy));
+                        // Kéo trong lúc khóa vừa bật: không đẩy bong
+                        // bóng lên topmost trên overlay khóa.
+                        let insert_after = if crate::screen_lock::shared_desired_locked() {
+                            HWND_NOTOPMOST
+                        } else {
+                            HWND_TOPMOST
+                        };
                         SetWindowPos(
                             hwnd,
-                            HWND_TOPMOST,
+                            insert_after,
                             nx,
                             ny,
                             0,
@@ -1510,6 +1559,9 @@ mod win32 {
                 return 0;
             }
             WM_LBUTTONDBLCLK => {
+                if crate::screen_lock::shared_desired_locked() {
+                    return 0;
+                }
                 // Nhấp đúp số máy: thu gọn (nếu giáo viên không khóa).
                 let mut cursor = Point { x: 0, y: 0 };
                 GetCursorPos(&mut cursor);

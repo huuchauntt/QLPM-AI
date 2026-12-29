@@ -82,28 +82,34 @@ pub fn is_learning_app_at(exe_name: &str, exe_path: &str) -> bool {
     if !LEARNING_APP_ALLOWLIST.iter().any(|a| *a == low) {
         return false;
     }
-    let path = exe_path.trim().replace('/', "\\").to_ascii_lowercase();
+    let path = crate::actions::normalize_windows_path(exe_path);
     if path.is_empty() {
         return true;
     }
     if SYSTEM_LEARNING_APPS.contains(&low.as_str()) {
-        return path.contains("\\windows\\system32\\")
-            || path.contains("\\windows\\syswow64\\")
-            || path.ends_with("\\windows\\explorer.exe")
-            || path.ends_with("\\windows\\notepad.exe")
-            || path.contains("\\windowsapps\\microsoft.");
+        // Neo tại gốc ổ đĩa: `Desktop\windows\system32\notepad.exe`
+        // giả mạo không còn khớp chuỗi con như trước.
+        return crate::actions::is_anchored_system_path(&path)
+            || is_anchored_windowsapps_path(&path);
     }
-    for drop_dir in [
-        "\\desktop\\",
-        "\\downloads\\",
-        "\\appdata\\local\\temp\\",
-        "\\temp\\",
-    ] {
-        if path.contains(drop_dir) {
-            return false;
-        }
+    // Ứng dụng học tập cài đặt thật nằm ngoài hồ sơ người dùng (Program
+    // Files, ổ đĩa phần mềm của trường...) hoặc ở vị trí cài theo người
+    // dùng hợp lệ (AppData\Local\Programs của VS Code/Scratch/Python,
+    // WindowsApps). `Documents\WINWORD.EXE`, Desktop/Downloads/Temp và
+    // mọi thư mục thả tệp khác trong hồ sơ đều không được warn-only.
+    !crate::actions::is_user_drop_path(&path)
+}
+
+/// `C:\Program Files\WindowsApps\Microsoft.*` (ứng dụng MSIX của
+/// Microsoft như Notepad/Calculator mới), neo tại gốc ổ đĩa.
+fn is_anchored_windowsapps_path(normalized_path: &str) -> bool {
+    let bytes = normalized_path.as_bytes();
+    if bytes.len() < 3 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' || bytes[2] != b'\\' {
+        return false;
     }
-    true
+    let rest = &normalized_path[3..];
+    rest.starts_with("program files\\windowsapps\\microsoft.")
+        || rest.starts_with("program files (x86)\\windowsapps\\microsoft.")
 }
 
 /// Quyết định thực thi một finding theo cooldown: cooldown chỉ giới hạn
@@ -965,4 +971,44 @@ mod tests {
         assert!(cd.check_and_mark("sex", "phim sex", t0 + VIOLATION_COOLDOWN));
         assert!(cd.check_and_mark("sex", "tieu de khac", t0));
     }
+
+    #[test]
+    fn learning_app_path_anchoring_rejects_fakes() {
+        // Giả mạo thư mục hệ thống trong hồ sơ học sinh.
+        assert!(!is_learning_app_at(
+            "notepad.exe",
+            r"C:\Users\hocsinh\Desktop\windows\system32\notepad.exe"
+        ));
+        assert!(!is_learning_app_at(
+            "explorer.exe",
+            r"C:\Users\hocsinh\Desktop\windows\explorer.exe"
+        ));
+        // WINWORD thả ở Documents/Desktop không được warn-only.
+        assert!(!is_learning_app_at(
+            "WINWORD.EXE",
+            r"C:\Users\hocsinh\Documents\WINWORD.EXE"
+        ));
+        assert!(!is_learning_app_at(
+            "WINWORD.EXE",
+            r"C:\Users\hocsinh\OneDrive\Desktop\WINWORD.EXE"
+        ));
+        // Bản cài thật: Program Files, AppData Local Programs, MSIX.
+        assert!(is_learning_app_at(
+            "WINWORD.EXE",
+            r"C:\Program Files\Microsoft Office\root\Office16\WINWORD.EXE"
+        ));
+        assert!(is_learning_app_at(
+            "Code.exe",
+            r"C:\Users\hocsinh\AppData\Local\Programs\Microsoft VS Code\Code.exe"
+        ));
+        assert!(is_learning_app_at(
+            "notepad.exe",
+            r"C:\Program Files\WindowsApps\Microsoft.WindowsNotepad_11.0\Notepad\Notepad.exe"
+        ));
+        assert!(is_learning_app_at(
+            "notepad.exe",
+            r"C:\Windows\System32\notepad.exe"
+        ));
+    }
+
 }

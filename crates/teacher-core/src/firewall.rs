@@ -362,7 +362,21 @@ struct CachedFirewallStatus {
     at: std::time::Instant,
     tcp_port: u16,
     udp_port: u16,
+    /// Generation tại thời điểm bắt đầu kiểm chứng; invalidate tăng
+    /// generation nên kết quả tính dở trước lúc sửa tường lửa không
+    /// ghi ngược vào cache sau khi đã bị xóa.
+    generation: u64,
     status: FirewallStatus,
+}
+
+/// Tăng mỗi lần invalidate. `/api/info` đang kiểm chứng dở (netsh chậm)
+/// trong khi giáo viên bấm Sửa tường lửa: lần kiểm chứng cũ xong sau
+/// lúc invalidate sẽ thấy generation đã đổi và không lưu kết quả cũ.
+static FIREWALL_STATUS_GENERATION: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+fn firewall_status_generation() -> u64 {
+    FIREWALL_STATUS_GENERATION.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 static FIREWALL_STATUS_CACHE: std::sync::Mutex<Option<CachedFirewallStatus>> =
@@ -384,26 +398,47 @@ fn cached_firewall_status(
     guard.as_ref().and_then(|cached| {
         (cached.tcp_port == tcp_port
             && cached.udp_port == udp_port
+            && cached.generation == firewall_status_generation()
             && now.duration_since(cached.at) < FIREWALL_STATUS_TTL)
             .then(|| cached.status.clone())
     })
 }
 
-fn store_firewall_status(tcp_port: u16, udp_port: u16, status: FirewallStatus) {
+/// Chỉ lưu khi generation chưa đổi từ lúc bắt đầu kiểm chứng. Trả
+/// `false` nếu đã có invalidate (sửa tường lửa) trong lúc tính: kết quả
+/// này thuộc trạng thái trước khi sửa, lưu vào sẽ che kết quả thật.
+fn store_firewall_status_if_current(
+    generation: u64,
+    tcp_port: u16,
+    udp_port: u16,
+    status: FirewallStatus,
+) -> bool {
+    if generation != firewall_status_generation() {
+        return false;
+    }
     let mut guard = FIREWALL_STATUS_CACHE
         .lock()
         .unwrap_or_else(|e| e.into_inner());
+    // Kiểm lại trong khóa: invalidate có thể chen giữa hai bước trên.
+    if generation != firewall_status_generation() {
+        return false;
+    }
     *guard = Some(CachedFirewallStatus {
         at: std::time::Instant::now(),
         tcp_port,
         udp_port,
+        generation,
         status,
     });
+    true
 }
 
 /// Xóa cache sau khi sửa/tạo lại quy tắc để lần kiểm chứng kế tiếp là
 /// kết quả thật, không phải trạng thái cũ trước khi sửa.
 fn invalidate_firewall_status_cache() {
+    // Tăng generation trước khi xóa: lần kiểm chứng đang chạy dở ở
+    // luồng /api/info khác sẽ không ghi ngược kết quả cũ vào cache.
+    FIREWALL_STATUS_GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let mut guard = FIREWALL_STATUS_CACHE
         .lock()
         .unwrap_or_else(|e| e.into_inner());
@@ -412,19 +447,33 @@ fn invalidate_firewall_status_cache() {
 
 /// Trạng thái tường lửa (có cache TTL 45 giây, xem trên).
 pub fn teacher_firewall_status(tcp_port: u16, udp_port: u16) -> FirewallStatus {
-    if let Some(status) = cached_firewall_status(tcp_port, udp_port, std::time::Instant::now()) {
-        return status;
+    // Tối đa vài vòng: nếu invalidate (sửa tường lửa) chen vào lúc đang
+    // kiểm chứng, tính lại từ trạng thái mới thay vì trả/lưu kết quả cũ.
+    let mut last_status = None;
+    for _ in 0..3 {
+        if let Some(status) =
+            cached_firewall_status(tcp_port, udp_port, std::time::Instant::now())
+        {
+            return status;
+        }
+        let _compute = FIREWALL_STATUS_COMPUTE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        // Yêu cầu khác có thể đã kiểm chứng xong trong lúc chờ khóa.
+        if let Some(status) =
+            cached_firewall_status(tcp_port, udp_port, std::time::Instant::now())
+        {
+            return status;
+        }
+        let generation = firewall_status_generation();
+        let status = teacher_firewall_status_uncached(tcp_port, udp_port);
+        if store_firewall_status_if_current(generation, tcp_port, udp_port, status.clone()) {
+            return status;
+        }
+        last_status = Some(status);
+        // generation đã đổi trong lúc tính: vòng sau kiểm chứng lại.
     }
-    let _compute = FIREWALL_STATUS_COMPUTE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    // Yêu cầu khác có thể đã kiểm chứng xong trong lúc chờ khóa.
-    if let Some(status) = cached_firewall_status(tcp_port, udp_port, std::time::Instant::now()) {
-        return status;
-    }
-    let status = teacher_firewall_status_uncached(tcp_port, udp_port);
-    store_firewall_status(tcp_port, udp_port, status.clone());
-    status
+    last_status.unwrap_or_else(|| teacher_firewall_status_uncached(tcp_port, udp_port))
 }
 
 #[cfg(windows)]
@@ -463,11 +512,18 @@ fn teacher_firewall_status_uncached(_tcp_port: u16, _udp_port: u16) -> FirewallS
 /// (‘ ’ ‚ ‛ — PowerShell nhận cả dấu nháy cong làm dấu phân cách
 /// chuỗi) có thể xuất hiện trong tên thư mục của giáo viên; qua biến
 /// môi trường thì giá trị không bao giờ bị phân tích như mã lệnh.
+/// Chỉ xóa rule chặn thật sự cản QLPM: đúng chương trình này, hoặc đúng
+/// cặp giao thức+cổng (TCP/cổng TCP, UDP/cổng UDP; giao thức Any cản cả
+/// hai). Rule chặn UDP trên số cổng TCP (hay ngược lại) không cản lưu
+/// lượng QLPM nên không được xóa oan rule của phần mềm khác.
 const REMOVE_BLOCK_RULES_SCRIPT: &str = "$ErrorActionPreference='SilentlyContinue'; \
     $exe=$env:QLPM_FW_EXE; $tcp=$env:QLPM_FW_TCP_PORT; $udp=$env:QLPM_FW_UDP_PORT; \
     Get-NetFirewallRule -Direction Inbound -Action Block -Enabled True | ForEach-Object { \
       $r=$_; $app=$r|Get-NetFirewallApplicationFilter; $port=$r|Get-NetFirewallPortFilter; \
-      if (($app.Program -eq $exe) -or ($port.LocalPort -contains $tcp) -or ($port.LocalPort -contains $udp)) { \
+      $proto=[string]$port.Protocol; \
+      $tcpBlock=(($proto -eq 'TCP') -or ($proto -eq '6') -or ($proto -eq 'Any')) -and ($port.LocalPort -contains $tcp); \
+      $udpBlock=(($proto -eq 'UDP') -or ($proto -eq '17') -or ($proto -eq 'Any')) -and ($port.LocalPort -contains $udp); \
+      if (($app.Program -eq $exe) -or $tcpBlock -or $udpBlock) { \
         $r|Remove-NetFirewallRule } }";
 
 #[cfg(windows)]
@@ -763,16 +819,30 @@ mod tests {
         assert!(!REMOVE_BLOCK_RULES_SCRIPT.contains("{exe}"));
         assert!(!REMOVE_BLOCK_RULES_SCRIPT.contains("45450"));
         assert!(!REMOVE_BLOCK_RULES_SCRIPT.contains("45451"));
+        // Xóa rule chặn phải xét đúng giao thức: cổng TCP chỉ đi với
+        // TCP/Any, cổng UDP chỉ đi với UDP/Any.
+        assert!(REMOVE_BLOCK_RULES_SCRIPT.contains("$port.Protocol"));
+        assert!(REMOVE_BLOCK_RULES_SCRIPT.contains("-eq 'TCP'"));
+        assert!(REMOVE_BLOCK_RULES_SCRIPT.contains("-eq 'UDP'"));
+        assert!(REMOVE_BLOCK_RULES_SCRIPT.contains("$tcpBlock"));
+        assert!(REMOVE_BLOCK_RULES_SCRIPT.contains("$udpBlock"));
     }
 
     #[test]
-    fn firewall_status_cache_expires_and_invalidates() {
+    fn firewall_status_cache_expires_invalidates_and_rejects_stale_write_back() {
+        // Một test duy nhất cho cache tĩnh toàn cục: chạy song song với
+        // test cache khác sẽ tranh invalidate/generation.
         invalidate_firewall_status_cache();
         let status = FirewallStatus {
             state: "ok",
             message: "đã mở".to_string(),
         };
-        store_firewall_status(45450, 45451, status);
+        assert!(store_firewall_status_if_current(
+            firewall_status_generation(),
+            45450,
+            45451,
+            status
+        ));
         let now = std::time::Instant::now();
         assert_eq!(
             cached_firewall_status(45450, 45451, now).map(|s| s.state),
@@ -789,5 +859,38 @@ mod tests {
         .is_none());
         invalidate_firewall_status_cache();
         assert!(cached_firewall_status(45450, 45451, now).is_none());
+
+        // Race invalidate với /api/info: lần kiểm chứng bắt đầu trước
+        // lúc sửa tường lửa (generation cũ) xong sau invalidate thì
+        // không được ghi ngược kết quả cũ vào cache.
+        let stale_generation = firewall_status_generation();
+        invalidate_firewall_status_cache();
+        let stale = FirewallStatus {
+            state: "blocked",
+            message: "trạng thái trước khi sửa".to_string(),
+        };
+        assert!(!store_firewall_status_if_current(
+            stale_generation,
+            45450,
+            45451,
+            stale
+        ));
+        assert!(cached_firewall_status(45450, 45451, std::time::Instant::now()).is_none());
+        // Kết quả tính sau invalidate (generation hiện tại) lưu bình thường.
+        let fresh = FirewallStatus {
+            state: "ok",
+            message: "đã sửa".to_string(),
+        };
+        assert!(store_firewall_status_if_current(
+            firewall_status_generation(),
+            45450,
+            45451,
+            fresh
+        ));
+        assert_eq!(
+            cached_firewall_status(45450, 45451, std::time::Instant::now()).map(|s| s.state),
+            Some("ok")
+        );
+        invalidate_firewall_status_cache();
     }
 }

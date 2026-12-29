@@ -291,16 +291,26 @@ fn registry_policies_for_scope(
             });
         }
         let blocklist_key = format!(r"{root}\URLBlocklist");
-        for (idx, domain) in blocked_domains.iter().enumerate() {
+        // Giới hạn số dòng URLBlocklist, bỏ trùng và đánh số lại liên
+        // tục 1..N sau khi lọc (không để lỗ số, không ghi hàng nghìn
+        // giá trị registry từ danh sách domain phình bất thường).
+        let mut seen_domains: Vec<String> = Vec::new();
+        for domain in blocked_domains {
+            if seen_domains.len() >= MAX_URLBLOCKLIST_ENTRIES {
+                break;
+            }
             let domain = domain.trim();
-            if domain.is_empty()
-                || domain.chars().any(|c| c.is_control() || matches!(c, '"' | '|' | ';'))
-            {
+            if !is_valid_urlblocklist_value(domain) {
                 continue;
             }
+            let low = domain.to_ascii_lowercase();
+            if seen_domains.contains(&low) {
+                continue;
+            }
+            seen_domains.push(low);
             policies.push(RegistryPolicyEntry {
                 hive_key: blocklist_key.clone(),
-                value_name: (idx + 1).to_string(),
+                value_name: seen_domains.len().to_string(),
                 value_type: "REG_SZ",
                 value_data: domain.to_string(),
             });
@@ -579,14 +589,96 @@ pub fn is_allowed_browser_backup_entry(hive_key: &str, value_name: &str) -> bool
             return POLICY_VALUE_NAMES.contains(&value_name);
         }
         if hive_key == format!(r"{root}\URLBlocklist") {
-            // URLBlocklist đánh số 1, 2, 3... theo thứ tự domain chặn.
-            return !value_name.is_empty()
-                && value_name.len() <= 5
-                && value_name.bytes().all(|b| b.is_ascii_digit())
+            // URLBlocklist đánh số 1, 2, 3... theo thứ tự domain chặn,
+            // tối đa MAX_URLBLOCKLIST_ENTRIES dòng mỗi root.
+            return value_name
+                .parse::<usize>()
+                .map(|n| (1..=MAX_URLBLOCKLIST_ENTRIES).contains(&n))
+                .unwrap_or(false)
                 && !value_name.starts_with('0');
         }
     }
     false
+}
+
+/// Số dòng URLBlocklist tối đa mỗi root policy (kế hoạch ghi, tệp sao
+/// lưu và khôi phục đều bị chặn ở giới hạn này).
+pub const MAX_URLBLOCKLIST_ENTRIES: usize = 512;
+/// Tổng số mục sao lưu policy trình duyệt tối đa: 3 root x (7 policy
+/// cố định + URLBlocklist).
+pub const MAX_BROWSER_BACKUP_ENTRIES: usize =
+    CHROMIUM_POLICY_ROOTS.len() * (7 + MAX_URLBLOCKLIST_ENTRIES);
+
+/// Giá trị một dòng URLBlocklist hợp lệ: mẫu host/URL của Chromium,
+/// không khoảng trắng/ký tự điều khiển/ngoặc kép/gạch chéo ngược.
+pub fn is_valid_urlblocklist_value(data: &str) -> bool {
+    !data.is_empty()
+        && data.len() <= 1024
+        && data.chars().all(|c| {
+            c.is_ascii_alphanumeric()
+                || matches!(
+                    c,
+                    '.' | '*' | '_' | '~' | ':' | '/' | '?' | '#' | '[' | ']' | '@' | '!'
+                        | '$' | '&' | '\'' | '(' | ')' | '+' | ',' | ';' | '=' | '%' | '-'
+                )
+        })
+}
+
+fn parse_dword_data(data: &str) -> Option<u32> {
+    let data = data.trim();
+    if let Some(hex) = data.strip_prefix("0x").or_else(|| data.strip_prefix("0X")) {
+        u32::from_str_radix(hex, 16).ok()
+    } else {
+        data.parse::<u32>().ok()
+    }
+}
+
+/// Ràng buộc kiểu + dữ liệu sao lưu theo đúng khóa/tên policy: tệp sao
+/// lưu bị sửa không khôi phục được `QuicAllowed` dạng REG_EXPAND_SZ,
+/// `NewTabPageLocation` trỏ trang lạ ngoài http/https/about, hay dòng
+/// URLBlocklist chứa nội dung tùy ý. `(None, None)` = giá trị vốn
+/// không có, luôn hợp lệ; cặp lệch (có kiểu không dữ liệu) bị từ chối.
+pub fn is_valid_browser_backup_entry(
+    hive_key: &str,
+    value_name: &str,
+    value_type: Option<&str>,
+    value_data: Option<&str>,
+) -> bool {
+    if !is_allowed_browser_backup_entry(hive_key, value_name) {
+        return false;
+    }
+    let (ty, data) = match (value_type, value_data) {
+        (None, None) => return true,
+        (Some(ty), Some(data)) => (ty, data),
+        _ => return false,
+    };
+    if hive_key.ends_with(r"\URLBlocklist") {
+        return ty == "REG_SZ" && is_valid_urlblocklist_value(data);
+    }
+    match value_name {
+        "BackgroundModeEnabled" | "QuicAllowed" | "ForceGoogleSafeSearch" => {
+            ty == "REG_DWORD" && parse_dword_data(data).map_or(false, |v| v <= 1)
+        }
+        "ForceYouTubeRestrict" | "IncognitoModeAvailability" => {
+            ty == "REG_DWORD" && parse_dword_data(data).map_or(false, |v| v <= 2)
+        }
+        "DnsOverHttpsMode" => {
+            ty == "REG_SZ"
+                && ["off", "automatic", "secure"]
+                    .iter()
+                    .any(|v| data.eq_ignore_ascii_case(v))
+        }
+        "NewTabPageLocation" => {
+            ty == "REG_SZ"
+                && data.len() <= 2048
+                && !data.chars().any(|c| c.is_control() || c.is_whitespace() || c == '"')
+                && (data.is_empty()
+                    || data.starts_with("http://")
+                    || data.starts_with("https://")
+                    || data.starts_with("about:"))
+        }
+        _ => false,
+    }
 }
 
 const ALLOWED_REGISTRY_VALUE_TYPES: &[&str] = &[
@@ -598,12 +690,14 @@ const ALLOWED_REGISTRY_VALUE_TYPES: &[&str] = &[
     "REG_MULTI_SZ",
 ];
 
-/// Parse tệp sao lưu với allowlist (hive_key, value_name) cho trước.
-/// Mọi mục ngoài allowlist, trùng lặp, kiểu giá trị lạ hoặc dữ liệu quá
-/// dài đều làm parse thất bại toàn bộ (fail-closed).
+/// Parse tệp sao lưu với ràng buộc (hive_key, value_name, kiểu, dữ
+/// liệu) cho trước và giới hạn tổng số mục. Mọi mục ngoài ràng buộc,
+/// trùng lặp, kiểu giá trị lạ, dữ liệu quá dài hoặc vượt giới hạn số
+/// mục đều làm parse thất bại toàn bộ (fail-closed).
 pub fn parse_registry_backup_with(
     raw: &str,
-    allow: impl Fn(&str, &str) -> bool,
+    allow: impl Fn(&str, &str, Option<&str>, Option<&str>) -> bool,
+    max_entries: usize,
 ) -> Result<Vec<RegistryBackupEntry>, String> {
     let mut entries: Vec<RegistryBackupEntry> = Vec::new();
     for line in raw.lines() {
@@ -615,11 +709,20 @@ pub fn parse_registry_backup_with(
         if fields.len() != 4 {
             return Err(format!("Dòng sao lưu registry không hợp lệ: '{line}'"));
         }
+        if entries.len() >= max_entries {
+            return Err(format!(
+                "Tệp sao lưu registry vượt giới hạn {max_entries} mục — từ chối khôi phục"
+            ));
+        }
         let hive_key = unescape_field(fields[0]);
         let value_name = unescape_field(fields[1]);
-        if !allow(&hive_key, &value_name) {
+        let ty_raw = unescape_field(fields[2]);
+        let data_raw = unescape_field(fields[3]);
+        let value_type = if ty_raw == "-" { None } else { Some(ty_raw.as_str()) };
+        let value_data = if data_raw == "-" { None } else { Some(data_raw.as_str()) };
+        if !allow(&hive_key, &value_name, value_type, value_data) {
             return Err(format!(
-                "Mục sao lưu registry ngoài danh sách cho phép: '{hive_key}\\{value_name}' — từ chối khôi phục"
+                "Mục sao lưu registry ngoài danh sách cho phép hoặc sai kiểu/dữ liệu theo khóa: '{hive_key}\\{value_name}' — từ chối khôi phục"
             ));
         }
         if entries
@@ -630,21 +733,21 @@ pub fn parse_registry_backup_with(
                 "Mục sao lưu registry bị trùng: '{hive_key}\\{value_name}'"
             ));
         }
-        let ty = unescape_field(fields[2]);
-        let data = unescape_field(fields[3]);
-        if ty != "-" && !ALLOWED_REGISTRY_VALUE_TYPES.contains(&ty.as_str()) {
-            return Err(format!(
-                "Kiểu giá trị registry không cho phép trong bản sao lưu: '{ty}'"
-            ));
+        if let Some(ty) = value_type {
+            if !ALLOWED_REGISTRY_VALUE_TYPES.contains(&ty) {
+                return Err(format!(
+                    "Kiểu giá trị registry không cho phép trong bản sao lưu: '{ty}'"
+                ));
+            }
         }
-        if data.len() > 4096 {
+        if data_raw.len() > 4096 {
             return Err("Dữ liệu sao lưu registry quá dài".to_string());
         }
         entries.push(RegistryBackupEntry {
             hive_key,
             value_name,
-            value_type: if ty == "-" { None } else { Some(ty) },
-            value_data: if data == "-" { None } else { Some(data) },
+            value_type: value_type.map(|ty| ty.to_string()),
+            value_data: value_data.map(|data| data.to_string()),
         });
     }
     Ok(entries)
@@ -652,7 +755,11 @@ pub fn parse_registry_backup_with(
 
 /// Parse tệp sao lưu policy trình duyệt (allowlist Chromium của QLPM).
 pub fn parse_registry_backup(raw: &str) -> Result<Vec<RegistryBackupEntry>, String> {
-    parse_registry_backup_with(raw, is_allowed_browser_backup_entry)
+    parse_registry_backup_with(
+        raw,
+        is_valid_browser_backup_entry,
+        MAX_BROWSER_BACKUP_ENTRIES,
+    )
 }
 
 /// Ghi tệp nguyên tử: ghi tệp tạm cùng thư mục, fsync, rồi rename đè.
@@ -844,10 +951,14 @@ mod exec {
                 )
             })?;
             let entries = parse_registry_backup(&raw)?;
-            for entry in entries
-                .iter()
-                .filter(|e| is_allowed_browser_backup_entry(&e.hive_key, &e.value_name))
-            {
+            for entry in entries.iter().filter(|e| {
+                is_valid_browser_backup_entry(
+                    &e.hive_key,
+                    &e.value_name,
+                    e.value_type.as_deref(),
+                    e.value_data.as_deref(),
+                )
+            }) {
                 let res = match (&entry.value_type, &entry.value_data) {
                     (Some(ty), Some(data)) => {
                         reg_add(&entry.hive_key, &entry.value_name, ty, data)
@@ -931,11 +1042,28 @@ mod exec {
             });
             if !covered {
                 let current = reg_query(&pol.hive_key, &pol.value_name);
+                // Giá trị gốc sai kiểu/dữ liệu theo policy (trường tự
+                // đặt lạ) không ghi vào sao lưu được vì parse sẽ từ
+                // chối: ghi nhận như chưa có giá trị để mở khóa gỡ
+                // giá trị QLPM, thay vì kẹt khóa không khôi phục được.
+                let (value_type, value_data) = match current {
+                    Some((ty, data))
+                        if is_valid_browser_backup_entry(
+                            &pol.hive_key,
+                            &pol.value_name,
+                            Some(&ty),
+                            Some(&data),
+                        ) =>
+                    {
+                        (Some(ty), Some(data))
+                    }
+                    _ => (None, None),
+                };
                 entries.push(RegistryBackupEntry {
                     hive_key: pol.hive_key.clone(),
                     value_name: pol.value_name.clone(),
-                    value_type: current.as_ref().map(|(ty, _)| ty.clone()),
-                    value_data: current.map(|(_, data)| data),
+                    value_type,
+                    value_data,
                 });
                 backup_changed = true;
             }
@@ -1305,7 +1433,7 @@ mod tests {
                 hive_key: r"HKLM\SOFTWARE\Policies\Microsoft\Edge".into(),
                 value_name: "NewTabPageLocation".into(),
                 value_type: Some("REG_SZ".into()),
-                value_data: Some("https://school.example/a\tb".into()),
+                value_data: Some("https://school.example/a%09b".into()),
             },
         ];
         let raw = serialize_registry_backup(&entries);
@@ -1354,4 +1482,54 @@ mod tests {
         assert_eq!(derive_lan_subnet_from_ip("invalid"), "192.168.1.0/24");
         assert_eq!(derive_lan_subnet_from_ip("999.1.1.1"), "192.168.1.0/24");
     }
+
+    #[test]
+    fn registry_backup_binds_type_and_data_per_key() {
+        // Sai kiểu theo khóa.
+        let wrong_type = "HKLM\\SOFTWARE\\Policies\\Google\\Chrome\tQuicAllowed\tREG_SZ\t0\n";
+        assert!(parse_registry_backup(wrong_type).is_err());
+        let expand = "HKLM\\SOFTWARE\\Policies\\Google\\Chrome\tQuicAllowed\tREG_EXPAND_SZ\t%PATH%\n";
+        assert!(parse_registry_backup(expand).is_err());
+        // Dữ liệu ngoài khoảng policy.
+        let out_of_range = "HKLM\\SOFTWARE\\Policies\\Google\\Chrome\tQuicAllowed\tREG_DWORD\t0x9\n";
+        assert!(parse_registry_backup(out_of_range).is_err());
+        // NewTabPageLocation chỉ http/https/about.
+        let bad_tab = "HKLM\\SOFTWARE\\Policies\\Google\\Chrome\tNewTabPageLocation\tREG_SZ\tjavascript:alert(1)\n";
+        assert!(parse_registry_backup(bad_tab).is_err());
+        // DnsOverHttpsMode chỉ off/automatic/secure.
+        let bad_doh = "HKLM\\SOFTWARE\\Policies\\Google\\Chrome\tDnsOverHttpsMode\tREG_SZ\thttps://evil.example\n";
+        assert!(parse_registry_backup(bad_doh).is_err());
+        // Cặp kiểu/dữ liệu lệch.
+        let mismatched = "HKLM\\SOFTWARE\\Policies\\Google\\Chrome\tQuicAllowed\tREG_DWORD\t-\n";
+        assert!(parse_registry_backup(mismatched).is_err());
+        // URLBlocklist: tên vượt giới hạn dòng và dữ liệu có khoảng trắng.
+        let too_many = format!(
+            "HKLM\\SOFTWARE\\Policies\\Google\\Chrome\\URLBlocklist\t{}\tREG_SZ\ttiktok.com\n",
+            MAX_URLBLOCKLIST_ENTRIES + 1
+        );
+        assert!(parse_registry_backup(&too_many).is_err());
+        let spaced = "HKLM\\SOFTWARE\\Policies\\Google\\Chrome\\URLBlocklist\t1\tREG_SZ\ttik tok.com\n";
+        assert!(parse_registry_backup(spaced).is_err());
+    }
+
+    #[test]
+    fn urlblocklist_plan_caps_dedupes_and_renumbers() {
+        let mut domains: Vec<String> = (0..MAX_URLBLOCKLIST_ENTRIES + 50)
+            .map(|i| format!("site{i}.example"))
+            .collect();
+        domains.push("SITE0.example".to_string());
+        domains.push("bad domain".to_string());
+        let policies = registry_policies_for_scope(&domains, BrowserLockScope::CocCoc);
+        let blocklist: Vec<&RegistryPolicyEntry> = policies
+            .iter()
+            .filter(|p| p.hive_key.ends_with(r"\URLBlocklist"))
+            .collect();
+        assert_eq!(blocklist.len(), MAX_URLBLOCKLIST_ENTRIES);
+        assert_eq!(blocklist.first().unwrap().value_name, "1");
+        assert_eq!(
+            blocklist.last().unwrap().value_name,
+            MAX_URLBLOCKLIST_ENTRIES.to_string()
+        );
+    }
+
 }

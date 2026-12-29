@@ -256,6 +256,7 @@ mod win {
     extern "system" {
         fn GetModuleHandleW(name: *const u16) -> *mut c_void;
         fn GetConsoleWindow() -> Hwnd;
+        fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
     }
     #[link(name = "user32")]
     extern "system" {
@@ -292,7 +293,6 @@ mod win {
         fn SetTimer(hwnd: Hwnd, id: usize, elapse_ms: u32, proc: *mut c_void) -> usize;
         fn KillTimer(hwnd: Hwnd, id: usize) -> i32;
         fn SystemParametersInfoW(action: u32, param: u32, pv: *mut c_void, win_ini: u32) -> i32;
-        fn SetProcessDpiAwarenessContext(value: isize) -> i32;
     }
     #[link(name = "advapi32")]
     extern "system" {
@@ -313,6 +313,39 @@ mod win {
     }
 
     fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() }
+
+    /// Per-monitor DPI awareness V2, nạp ĐỘNG từ user32 thay vì import
+    /// tĩnh: `SetProcessDpiAwarenessContext` chỉ có từ Windows 10 1703,
+    /// import tĩnh làm chương trình không khởi động được trên Windows cũ
+    /// hơn (lỗi thiếu entry point ngay khi nạp .exe, trước mọi mã của
+    /// mình). Windows cũ dự phòng `SetProcessDPIAware` (Vista+, cũng nạp
+    /// động); không có cả hai thì bỏ qua, cửa sổ vẫn mở (chỉ kém nét
+    /// trên màn hình DPI cao).
+    unsafe fn set_process_dpi_awareness() {
+        let user32_name = wide("user32.dll");
+        let user32 = GetModuleHandleW(user32_name.as_ptr());
+        if user32.is_null() {
+            return;
+        }
+        type SetContextFn = unsafe extern "system" fn(isize) -> i32;
+        let set_context = GetProcAddress(
+            user32,
+            b"SetProcessDpiAwarenessContext\0".as_ptr(),
+        );
+        if !set_context.is_null() {
+            let set_context: SetContextFn = std::mem::transmute(set_context);
+            // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4.
+            if set_context(-4) != 0 {
+                return;
+            }
+        }
+        type SetAwareFn = unsafe extern "system" fn() -> i32;
+        let set_aware = GetProcAddress(user32, b"SetProcessDPIAware\0".as_ptr());
+        if !set_aware.is_null() {
+            let set_aware: SetAwareFn = std::mem::transmute(set_aware);
+            let _ = set_aware();
+        }
+    }
 
     /// QLPM-AI app icon embedded in this .exe as resource ID 1 (see
     /// assets/qlpm-ai.rc). Falls back to the default Windows application
@@ -995,8 +1028,8 @@ mod win {
             // Per-monitor DPI awareness so the window + WebView2 stay
             // sharp on scaled displays. Set before creating the app
             // window (the room-setup window, if any, already closed).
-            // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4.
-            SetProcessDpiAwarenessContext(-4);
+            // Nạp động để Windows cũ không lỗi khởi động (xem helper).
+            set_process_dpi_awareness();
             let hinst = GetModuleHandleW(null());
             let class_name = wide(APP_WINDOW_CLASS);
             let wc = WndClassExW {

@@ -65,6 +65,70 @@ impl RemoteInputPlan {
     }
 }
 
+/// Trạng thái phím/nút đang bị giữ bởi điều khiển từ xa. Key-down
+/// không tự nhả nên phải nhớ cả phím thường (không chỉ modifiers/nút
+/// chuột): khóa màn hình/mất phiên giữa chừng mà không thả thì phím
+/// thường kẹt lặp dưới overlay khóa.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct HeldInputs {
+    pub keys: std::collections::BTreeSet<u16>,
+    pub buttons: std::collections::BTreeSet<u8>,
+    pub modifiers: u8,
+}
+
+impl HeldInputs {
+    /// Ghi nhận một kế hoạch đã gửi. `fully_sent=false` (SendInput gửi
+    /// một phần): kế hoạch nhấn vẫn coi như đang giữ (thà thả thừa),
+    /// kế hoạch nhả thì giữ nguyên trạng thái cũ.
+    pub fn note_plan(&mut self, plan: &RemoteInputPlan, fully_sent: bool) {
+        match plan {
+            RemoteInputPlan::Button { button, down, .. } => {
+                if *down {
+                    self.buttons.insert(*button);
+                } else if fully_sent {
+                    self.buttons.remove(button);
+                }
+            }
+            RemoteInputPlan::Key {
+                key_code,
+                down,
+                modifiers,
+            } => {
+                if *down {
+                    self.keys.insert(*key_code);
+                    self.modifiers |= modifiers;
+                } else if fully_sent {
+                    self.keys.remove(key_code);
+                    self.modifiers &= !modifiers;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty() && self.buttons.is_empty() && self.modifiers == 0
+    }
+}
+
+static HELD_INPUTS: std::sync::Mutex<Option<HeldInputs>> = std::sync::Mutex::new(None);
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn note_plan_sent(plan: &RemoteInputPlan, fully_sent: bool) {
+    if let Ok(mut slot) = HELD_INPUTS.lock() {
+        slot.get_or_insert_with(HeldInputs::default)
+            .note_plan(plan, fully_sent);
+    }
+}
+
+fn take_held_inputs() -> HeldInputs {
+    HELD_INPUTS
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.take())
+        .unwrap_or_default()
+}
+
 /// Move không ack (tránh ngập); còn lại ack khi giáo viên cấp request_id.
 pub fn ack_needed(kind: u8, request_id: u64) -> bool {
     kind != REMOTE_INPUT_MOVE && request_id != 0
@@ -208,13 +272,19 @@ pub fn execute_remote_input(
     }
 }
 
-/// Nhả mọi nút chuột + phím bổ trợ có thể đang bị giữ bởi điều khiển từ xa.
-/// Gọi khi phiên kết thúc để học sinh không bị kẹt Ctrl/Alt/nút chuột nếu giáo
-/// viên mất kết nối giữa chừng một tổ hợp phím.
+/// Nhả mọi nút chuột + phím (thường và bổ trợ) đang bị giữ bởi điều
+/// khiển từ xa. Gọi khi khóa màn hình và khi phiên kết thúc để học
+/// sinh không bị kẹt phím/nút chuột nếu giáo viên mất kết nối hoặc
+/// khóa máy giữa chừng một tổ hợp phím.
 pub fn release_all_inputs() {
+    let held = take_held_inputs();
     #[cfg(windows)]
     {
-        win32::release_all();
+        win32::release_all(&held);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = held;
     }
 }
 
@@ -376,9 +446,10 @@ mod win32 {
         v
     }
 
-    pub fn release_all() {
+    pub fn release_all(held: &super::HeldInputs) {
         // Nhả nút tại vị trí hiện tại: không dùng MOUSEEVENTF_ABSOLUTE để
-        // con trỏ không nhảy về góc màn hình.
+        // con trỏ không nhảy về góc màn hình. Thả cả phím thường đang
+        // giữ (theo dõi ở HeldInputs), không chỉ modifiers/nút chuột.
         let button_up = |flag: u32| Input {
             input_type: INPUT_MOUSE,
             u: InputUnion {
@@ -392,15 +463,20 @@ mod win32 {
                 },
             },
         };
-        let inputs = vec![
+        let mut inputs = vec![
             button_up(MOUSEEVENTF_LEFTUP),
             button_up(MOUSEEVENTF_RIGHTUP),
             button_up(MOUSEEVENTF_MIDDLEUP),
+        ];
+        for vk in &held.keys {
+            inputs.push(key_vk(*vk, false));
+        }
+        inputs.extend([
             key_vk(VK_SHIFT, false),
             key_vk(VK_CONTROL, false),
             key_vk(VK_MENU, false),
             key_vk(VK_LWIN, false),
-        ];
+        ]);
         unsafe {
             SendInput(
                 inputs.len() as u32,
@@ -489,6 +565,7 @@ mod win32 {
                 size_of::<Input>() as i32,
             )
         };
+        super::note_plan_sent(plan, sent as usize == inputs.len());
         if sent as usize != inputs.len() {
             let err = unsafe { GetLastError() };
             return Err(format!(
@@ -570,4 +647,49 @@ mod tests {
         assert!(!is_extended_key(0x41)); // A
         assert!(!is_extended_key(0x0D)); // Enter
     }
+
+    #[test]
+    fn held_inputs_tracks_ordinary_keys_and_buttons() {
+        let mut held = HeldInputs::default();
+        held.note_plan(
+            &RemoteInputPlan::Key {
+                key_code: 0x41,
+                down: true,
+                modifiers: MOD_CTRL,
+            },
+            true,
+        );
+        held.note_plan(
+            &RemoteInputPlan::Button {
+                nx: 0,
+                ny: 0,
+                button: 0,
+                down: true,
+            },
+            true,
+        );
+        assert!(held.keys.contains(&0x41));
+        assert!(held.buttons.contains(&0));
+        assert_eq!(held.modifiers, MOD_CTRL);
+        // Nhả gửi một phần: vẫn coi như đang giữ để thả lại khi khóa.
+        held.note_plan(
+            &RemoteInputPlan::Key {
+                key_code: 0x41,
+                down: false,
+                modifiers: MOD_CTRL,
+            },
+            false,
+        );
+        assert!(held.keys.contains(&0x41));
+        held.note_plan(
+            &RemoteInputPlan::Key {
+                key_code: 0x41,
+                down: false,
+                modifiers: MOD_CTRL,
+            },
+            true,
+        );
+        assert!(held.keys.is_empty() && held.modifiers == 0);
+    }
+
 }

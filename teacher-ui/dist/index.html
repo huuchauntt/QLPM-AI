@@ -1231,7 +1231,7 @@
     const POPUP_PANEL_IDS = ["communication-panel", "rules-panel",
       "attendance-panel", "rooms-panel", "right-drawer", "left-sidebar",
       "layout-editor", "server-detail"];
-    function closeAllPopups(exceptId = "") {
+    function closeAllPopups(exceptId = "", options = {}) {
       closeAllMenus(exceptId);
       POPUP_PANEL_IDS.forEach(id => {
         if (id === exceptId) return;
@@ -1240,12 +1240,19 @@
       });
       if (exceptId !== "left-sidebar") setLeftSidebarVisible(false);
       if (exceptId !== "launch-fleet-modal") closeLaunchFleetModal();
-      // Leaving the layout editor by opening anything else (or clicking
-      // outside / pressing Escape) must also leave edit mode: otherwise
-      // cards stayed draggable with edit bars while the button label
-      // claimed editing was still on. Opening the editor itself passes
-      // exceptId="layout-editor" and keeps the mode.
-      if (exceptId !== "layout-editor" && editLayoutMode) {
+      // Opening another menu/panel/modal (or pressing Escape) leaves
+      // edit mode too: otherwise cards stayed draggable with edit bars
+      // while the layout editor was gone. But a plain outside click
+      // only closes popups — it must NOT end the editing session, or
+      // clicking a card's name field / row select / move / remove
+      // buttons (all inside the grid, not inside a popup) kicked the
+      // teacher out of "Chỉnh sơ đồ" on the first click. That path
+      // passes keepEditLayout and exceptId="layout-editor" so the
+      // editor panel stays open with the edit bars. Opening the
+      // editor itself also passes exceptId="layout-editor".
+      const keepEditLayout = !!(options && options.keepEditLayout)
+        || exceptId === "layout-editor";
+      if (!keepEditLayout && editLayoutMode) {
         editLayoutMode = false;
         setBtnLabel(document.getElementById("btn-edit-layout"),
           "layout", "Sắp xếp dãy & số máy");
@@ -1355,7 +1362,12 @@
             const extra = (liveMeta.order || []).filter(id => !parsed.order.includes(id));
             liveMeta.order = [...parsed.order, ...extra];
           }
-          localStorage.setItem(liveLayoutKey(roomId), JSON.stringify(liveMeta));
+          // Never (re)create the legacy key: with the room unknown the
+          // server layout stays in memory and is migrated to the
+          // room's own key once loadRooms() answers.
+          if (roomId) {
+            localStorage.setItem(liveLayoutKey(roomId), JSON.stringify(liveMeta));
+          }
         }
       } catch (e) {}
     }
@@ -1402,7 +1414,11 @@
             examSet: s.examSet || (idx % 2 === 0 ? "Đề Lẻ" : "Đề Chẵn")
           };
         });
-        localStorage.setItem(liveLayoutKey(), JSON.stringify(liveMeta));
+        // Room-scoped key only; writing the legacy key here (room not
+        // known yet) is what let one room's layout leak into another.
+        if (activeRoomId) {
+          localStorage.setItem(liveLayoutKey(), JSON.stringify(liveMeta));
+        }
         if (syncServer) saveServerLayout(false);
       } catch (e) {}
     }
@@ -1614,8 +1630,12 @@
       if (classLogLoaded || classLogLoading) return;
       if (!liveMode || forceDemoPreview) return;
       classLogLoading = true;
+      const epoch = roomSwitchEpoch;
       try {
         const data = await fetchJsonWithTimeout(`${API_BASE}/api/class-log`, 4000);
+        // Room switched while fetching: these lines belong to the
+        // previous room and must not merge into the new room's log.
+        if (epoch !== roomSwitchEpoch) return;
         const entries = (Array.isArray(data && data.entries) ? data.entries : [])
           .filter(e => e && typeof e.text === "string" && e.text.trim())
           .map(e => ({
@@ -1657,7 +1677,9 @@
         // Older server without /api/class-log: keep the in-page log and
         // retry on the next successful connection probe.
       } finally {
-        classLogLoading = false;
+        // Only the current room's load owns the flag: a stale load
+        // finishing after a switch must not clear the new load's flag.
+        if (epoch === roomSwitchEpoch) classLogLoading = false;
       }
     }
 
@@ -2597,10 +2619,18 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
         updateFilesPanel();
       }
       classroomRulesKnown = false;
+      // Class log is per room on the server: drop the previous room's
+      // lines and reload the new room's, otherwise the panel kept
+      // showing (and classLogLoaded blocked reloading) the old room.
+      classLogLoaded = false;
+      classLogLoading = false;
+      logs.length = 0;
+      renderLogs();
       lastGridHtml = null;
       syncRowControls();
       renderGrid();
       updateSelectionUI();
+      loadClassLog();
       // Server-side layout for the new room, then a fresh poll. The
       // epoch guards inside both drop stale results if the teacher
       // switches again before they land.
@@ -3010,6 +3040,12 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
         liveMode = true;
         forceDemoPreview = false;
         serverInfo = info;
+        // Learn the active room FIRST (app startup / reconnect):
+        // loadServerLayout and the poll below persist the layout
+        // locally, and with activeRoomId still null that wrote the
+        // legacy single key, which then leaked across rooms. Room
+        // adoption also migrates/removes any pre-existing legacy key.
+        await loadRooms();
         await loadServerLayout();
         rows = liveMeta.rows.length ? [...liveMeta.rows] : [...DEFAULT_ROWS];
         syncRowControls();
@@ -4478,12 +4514,14 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
     }
 
     function openRemoteModal(uidOrId, startControlling = false) {
-      closeAllPopups();
       const s = stations.find(x => x.uid === uidOrId || x.id === uidOrId);
       if (!s || s.status === "offline") {
+        // Failed open must not close popups / end layout editing.
         addLog("alert", "Chưa mở được điều khiển HD: hãy chọn một máy đang trực tuyến trên lưới trước.");
         return;
       }
+      // Modal actually opening: one-open rule, ends layout editing.
+      closeAllPopups();
       if (liveMode && !forceDemoPreview && remoteMachineId && remoteMachineId !== s.machineId) {
         const previous = remoteMachineId;
         postApi(`/api/action/stream-mode?mode=thumb&targets=${encodeURIComponent(previous)}`).catch(() => {});
@@ -5807,6 +5845,62 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
       return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
     }
 
+    // Identifiers of the room currently being monitored: profile id
+    // plus room name. Attendance rows carry the room NAME in `room`
+    // (room_id/room_name accepted too), while activeRoomId is the
+    // profile id, so match against both.
+    function currentRoomIdentifiers() {
+      const ids = new Set();
+      if (activeRoomId) ids.add(String(activeRoomId).trim());
+      const active = roomsState.find(r => r && r.active);
+      if (active) {
+        if (active.id) ids.add(String(active.id).trim());
+        if (active.name) ids.add(String(active.name).trim());
+      }
+      if (serverInfo && serverInfo.room_name) {
+        ids.add(String(serverInfo.room_name).trim());
+      }
+      ids.delete("");
+      return ids;
+    }
+
+    // Pick the row the quick "Lưu tên" in the inspector must update:
+    // same machine AND same (current) room, newest lesson first.
+    // /api/attendance returns every room sorted by room/class/period,
+    // so the old `.filter(machine).pop()` could land on another
+    // room's row or an earlier period (e.g. class "7A10" sorts before
+    // "7A9", Tiết 1 chiều before Tiết 5 sáng) and overwrite it.
+    // Recency is checked_at first (period labels restart in the
+    // afternoon: "Tiết 1 (chiều)" is after "Tiết 5 (sáng)"), then
+    // period rank, then updated_at — updated_at alone would promote
+    // an old period the teacher merely edited later.
+    function pickLatestAttendanceEntry(entries, machineId) {
+      const roomIds = currentRoomIdentifiers();
+      if (!roomIds.size) return null; // room unknown: never guess a row
+      const timeMs = (value) => {
+        const ms = Date.parse(String(value || "").trim().replace(" ", "T"));
+        return Number.isFinite(ms) ? ms : 0;
+      };
+      const periodRank = (value) => {
+        const text = String(value || "");
+        const match = text.match(/\d+/);
+        if (!match) return 0;
+        return Number(match[0]) + (/chiều/i.test(text) ? 5 : 0);
+      };
+      const candidates = (Array.isArray(entries) ? entries : [])
+        .map((entry, index) => ({ entry, index }))
+        .filter(({ entry }) => entry
+          && String(entry.machine_id) === String(machineId)
+          && [entry.room, entry.room_name, entry.room_id, entry.roomId]
+            .some(room => roomIds.has(String(room || "").trim())));
+      candidates.sort((a, b) =>
+        (timeMs(a.entry.checked_at) - timeMs(b.entry.checked_at))
+        || (periodRank(a.entry.period) - periodRank(b.entry.period))
+        || (timeMs(a.entry.updated_at) - timeMs(b.entry.updated_at))
+        || (a.index - b.index));
+      return candidates.length ? candidates[candidates.length - 1].entry : null;
+    }
+
     async function saveInspectorStudentName() {
       const st = stations.find(x => x.uid === inspectedUid);
       const input = document.getElementById("insp-student-name");
@@ -5816,11 +5910,17 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
       st.student = name;
       let savedToServer = false;
       if (liveMode && !forceDemoPreview && st.machineId) {
+        const epoch = roomSwitchEpoch;
         try {
+          // Room must be known before filtering attendance rows;
+          // startup normally loads it, this covers a very early click.
+          if (!activeRoomId) await loadRooms();
           const data = await fetchJsonWithTimeout(
             `${API_BASE}/api/attendance?date=${encodeURIComponent(todayLocalDate())}`, 8000);
-          const entries = Array.isArray(data.entries) ? data.entries : [];
-          const entry = entries.filter(e => String(e.machine_id) === String(st.machineId)).pop();
+          // Switched rooms while fetching: the row set / station no
+          // longer belongs to the room on screen, do not write.
+          if (epoch !== roomSwitchEpoch) return;
+          const entry = pickLatestAttendanceEntry(data.entries, st.machineId);
           if (entry && entry.id !== undefined) {
             await postApi(`/api/attendance/update?id=${encodeURIComponent(entry.id)}` +
               `&student_name=${encodeURIComponent(name)}&class_name=${encodeURIComponent(entry.class_name || "")}`);
@@ -6021,8 +6121,14 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
         if (item && !item.dataset.keepOpen) closeAllMenus();
       } else if (!ev.target.closest(".menu-wrap, .overlay-panel, #rooms-panel, #right-drawer, #left-sidebar, #layout-editor, #btn-rooms, #btn-filter-edge, #remote-modal, #launch-fleet-modal")) {
         // Click outside every menu/panel closes the open one (only one
-        // is ever open; see closeAllPopups).
-        closeAllPopups();
+        // is ever open; see closeAllPopups). This includes clicks in
+        // the machine grid / on a card: those close stray popups but
+        // keep the layout-editing session (and its editor panel)
+        // alive, so the card edit bar (name, row, ◀ ▶, remove) works.
+        // Edit mode ends via "Xong", Escape, or opening another
+        // menu/panel — not via an outside click.
+        closeAllPopups(editLayoutMode ? "layout-editor" : "",
+          { keepEditLayout: true });
       }
       const actionEl = ev.target.closest("[data-action]");
       if (actionEl) {
@@ -6115,6 +6221,8 @@ Thầy dạy nhiều phòng: bấm nút " Hồ sơ phòng" ở trên, tạo hồ
         return;
       }
       if (ev.key === "Escape" && !remoteModalIsOpen()) {
+        // Escape is an explicit exit: it closes the layout editor
+        // panel AND turns edit mode off (no keepEditLayout here).
         closeLaunchFleetModal();
         closeAllPopups();
       }

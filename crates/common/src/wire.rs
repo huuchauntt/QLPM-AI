@@ -23,6 +23,25 @@ pub const MAX_USB_LOCK_ERROR_CHARS: usize = 512;
 pub const MAX_DELETE_COLLECTED_FILES: usize = 10_000;
 pub const MAX_DELETE_RELATIVE_PATH_CHARS: usize = 1024;
 
+/// Cờ khả năng agent quảng bá ở cuối khung `Hello` (u32 big-endian nối
+/// sau trường `proof`, xem `encode_hello_with_capabilities`). Agent cũ
+/// không có 4 byte này nên teacher mới coi khả năng = 0; teacher cũ bỏ
+/// qua byte thừa sau `proof` (decode Hello không kiểm tra byte thừa)
+/// nên agent mới vẫn kết nối được với teacher cũ. Cờ không nằm trong
+/// proof để giữ tương thích hai chiều đó: kẻ sửa khung Hello trên LAN
+/// chỉ có thể làm phiên xóa bài xuống cấp/ngắt (agent mới từ chối xóa
+/// khi thiếu checks, agent cũ báo lỗi decode), không giả mạo được danh
+/// tính vì proof vẫn bắt buộc đúng bí mật phòng.
+/// Agent hiểu trường `checks` của `DeleteCollectedFiles` (tag 120).
+/// Teacher chỉ gửi `checks` cho agent quảng bá cờ này; agent cũ nhận
+/// gói dạng cũ (kết thúc ngay sau `relative_paths`, xóa theo đường dẫn
+/// như trước) thay vì byte thừa làm decode lỗi và ngắt phiên.
+pub const AGENT_CAP_DELETE_COLLECTED_CHECKS: u32 = 1 << 0;
+/// Mọi khả năng bản agent hiện tại quảng bá trong Hello.
+pub const AGENT_CAPABILITIES_CURRENT: u32 = AGENT_CAP_DELETE_COLLECTED_CHECKS;
+/// Độ dài thẻ xác thực AEAD nối sau ciphertext khi `SecureSession::seal`.
+pub const AEAD_TAG_BYTES: usize = 16;
+
 /// StudentEvent.kind
 pub const STUDENT_EVENT_RAISE_HAND: u8 = 1;
 pub const STUDENT_EVENT_DONE: u8 = 2;
@@ -594,6 +613,34 @@ impl AgentPacket {
     }
 }
 
+/// Mã hóa `Hello` kèm cờ khả năng nối cuối khung (xem
+/// `AGENT_CAP_DELETE_COLLECTED_CHECKS`). Trả `None` nếu gói không phải
+/// Hello. Agent mới gửi khung này thay cho `Hello::encode`/`write_to`;
+/// proof giữ nguyên công thức cũ để teacher cũ vẫn xác thực được.
+pub fn encode_hello_with_capabilities(packet: &AgentPacket, capabilities: u32) -> Option<Vec<u8>> {
+    if !matches!(packet, AgentPacket::Hello { .. }) {
+        return None;
+    }
+    let mut frame = packet.encode();
+    frame.extend_from_slice(&capabilities.to_be_bytes());
+    Some(frame)
+}
+
+/// Đọc cờ khả năng từ khung Hello thô. Khung cũ (không có 4 byte cuối),
+/// khung không phải Hello hoặc byte thừa không đúng 4 byte đều cho 0
+/// (coi như agent cũ) thay vì lỗi, để teacher mới vẫn phục vụ được
+/// agent cũ và chỉ xuống cấp gói xóa bài về dạng cũ.
+pub fn hello_capabilities(frame: &[u8]) -> u32 {
+    let Ok(packet @ AgentPacket::Hello { .. }) = AgentPacket::decode(frame) else {
+        return 0;
+    };
+    let base_len = packet.encode().len();
+    match frame.get(base_len..) {
+        Some([a, b, c, d]) => u32::from_be_bytes([*a, *b, *c, *d]),
+        _ => 0,
+    }
+}
+
 impl TeacherPacket {
     pub fn encode(&self) -> Vec<u8> {
         match self {
@@ -839,10 +886,18 @@ impl TeacherPacket {
                 e.u64(*request_id);
                 e.str(source_dir);
                 e.vec_str(relative_paths);
-                e.u32(checks.len() as u32);
-                for (size, sha256_hex) in checks {
-                    e.u64(*size);
-                    e.str(sha256_hex);
+                // checks rỗng = gói dạng cũ cho agent chưa quảng bá
+                // AGENT_CAP_DELETE_COLLECTED_CHECKS: kết thúc ngay sau
+                // relative_paths, KHÔNG ghi cả số lượng 0. Agent cũ
+                // kiểm tra byte thừa sẽ ngắt phiên nếu còn 4 byte đó;
+                // agent mới decode checks rỗng và từ chối xóa
+                // (fail-closed) thay vì xóa theo đường dẫn.
+                if !checks.is_empty() {
+                    e.u32(checks.len() as u32);
+                    for (size, sha256_hex) in checks {
+                        e.u64(*size);
+                        e.str(sha256_hex);
+                    }
                 }
                 e.finish()
             }
@@ -1616,6 +1671,64 @@ mod tests {
             TeacherPacket::DeleteCollectedFiles { checks, .. } => assert!(checks.is_empty()),
             other => panic!("expected DeleteCollectedFiles, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn delete_collected_without_checks_encodes_legacy_frame_for_old_agents() {
+        // Teacher mới gửi cho agent cũ: khung phải kết thúc ngay sau
+        // relative_paths (không cả số lượng checks = 0), đúng dạng
+        // agent cũ decode được và xóa theo đường dẫn như trước.
+        let legacy_packet = TeacherPacket::DeleteCollectedFiles {
+            request_id: 7,
+            source_dir: "NopBai".into(),
+            relative_paths: vec!["A.txt".into()],
+            checks: vec![],
+        };
+        let with_checks = TeacherPacket::DeleteCollectedFiles {
+            request_id: 7,
+            source_dir: "NopBai".into(),
+            relative_paths: vec!["A.txt".into()],
+            checks: vec![(1, "a".repeat(64))],
+        };
+        let mut expected_legacy = with_checks.encode();
+        expected_legacy.truncate(expected_legacy.len() - (4 + 8 + 4 + 64));
+        assert_eq!(legacy_packet.encode(), expected_legacy);
+        assert_eq!(
+            TeacherPacket::decode(&legacy_packet.encode()).unwrap(),
+            legacy_packet
+        );
+    }
+
+    #[test]
+    fn hello_capabilities_negotiation_is_backward_compatible() {
+        let hello = AgentPacket::Hello {
+            machine_id: "MAY01".into(),
+            hostname: "PC-MAY01".into(),
+            student_name: "HS".into(),
+            mac_address: "AA:BB:CC:DD:EE:01".into(),
+            agent_nonce: "0123456789abcdef".into(),
+            proof: "proof".into(),
+        };
+        // Agent cũ: không có cờ.
+        assert_eq!(hello_capabilities(&hello.encode()), 0);
+        // Agent mới: cờ đọc được, và decode Hello kiểu cũ vẫn nhận khung
+        // (teacher cũ bỏ qua 4 byte cuối, proof không đổi).
+        let frame =
+            encode_hello_with_capabilities(&hello, AGENT_CAPABILITIES_CURRENT).unwrap();
+        assert_eq!(hello_capabilities(&frame), AGENT_CAP_DELETE_COLLECTED_CHECKS);
+        assert_eq!(AgentPacket::decode(&frame).unwrap(), hello);
+        // Byte thừa lạ / gói khác: coi như agent cũ, không lỗi.
+        let mut garbage = hello.encode();
+        garbage.extend_from_slice(&[1, 2, 3]);
+        assert_eq!(hello_capabilities(&garbage), 0);
+        assert_eq!(hello_capabilities(&AgentPacket::StudentEvent {
+            kind: STUDENT_EVENT_CLEAR,
+            text: String::new(),
+        }.encode()), 0);
+        assert!(encode_hello_with_capabilities(
+            &AgentPacket::StudentEvent { kind: STUDENT_EVENT_CLEAR, text: String::new() },
+            AGENT_CAPABILITIES_CURRENT,
+        ).is_none());
     }
 
     #[test]

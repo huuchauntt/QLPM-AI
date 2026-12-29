@@ -468,13 +468,64 @@ fn main() {
     // (overlay khóa/điểm danh/bong bóng/tray): tọa độ/kích thước không
     // bị Windows co giãn mờ trên màn hình DPI cao.
     #[cfg(windows)]
-    unsafe {
-        #[link(name = "user32")]
+    enable_dpi_awareness();
+
+    /// Bật DPI awareness theo mức tốt nhất Windows hiện tại hỗ trợ, nạp
+    /// động qua GetProcAddress: import tĩnh
+    /// `SetProcessDpiAwarenessContext` (Windows 10 1703+) làm chương
+    /// trình không khởi động được trên Windows 7/8.1/10 cũ (lỗi thiếu
+    /// entry point ngay khi nạp exe). Dự phòng lần lượt:
+    /// `SetProcessDpiAwareness` (shcore.dll, Windows 8.1+) rồi
+    /// `SetProcessDPIAware` (user32, Windows Vista+).
+    #[cfg(windows)]
+    fn enable_dpi_awareness() {
+        use std::ffi::c_void;
+        #[link(name = "kernel32")]
         extern "system" {
-            fn SetProcessDpiAwarenessContext(value: isize) -> i32;
+            fn LoadLibraryW(name: *const u16) -> *mut c_void;
+            fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
         }
-        // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
-        let _ = SetProcessDpiAwarenessContext(-4);
+        fn wide(s: &str) -> Vec<u16> {
+            s.encode_utf16().chain(std::iter::once(0)).collect()
+        }
+        unsafe {
+            // 1) Per-monitor V2 (Windows 10 1703+).
+            let user32 = LoadLibraryW(wide("user32.dll").as_ptr());
+            if !user32.is_null() {
+                let proc = GetProcAddress(user32, b"SetProcessDpiAwarenessContext\0".as_ptr());
+                if !proc.is_null() {
+                    let set_context: unsafe extern "system" fn(isize) -> i32 =
+                        std::mem::transmute(proc);
+                    // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4.
+                    // Thất bại (đã đặt qua manifest) thì không dự phòng:
+                    // mức awareness hiện tại đã đủ.
+                    let _ = set_context(-4);
+                    return;
+                }
+            }
+            // 2) Per-monitor (Windows 8.1+, shcore.dll).
+            let shcore = LoadLibraryW(wide("shcore.dll").as_ptr());
+            if !shcore.is_null() {
+                let proc = GetProcAddress(shcore, b"SetProcessDpiAwareness\0".as_ptr());
+                if !proc.is_null() {
+                    let set_awareness: unsafe extern "system" fn(i32) -> i32 =
+                        std::mem::transmute(proc);
+                    // PROCESS_PER_MONITOR_DPI_AWARE = 2.
+                    if set_awareness(2) >= 0 {
+                        return;
+                    }
+                }
+            }
+            // 3) System DPI aware (Windows Vista+).
+            if !user32.is_null() {
+                let proc = GetProcAddress(user32, b"SetProcessDPIAware\0".as_ptr());
+                if !proc.is_null() {
+                    let set_aware: unsafe extern "system" fn() -> i32 =
+                        std::mem::transmute(proc);
+                    let _ = set_aware();
+                }
+            }
+        }
     }
     let args: Vec<String> = std::env::args().collect();
 
