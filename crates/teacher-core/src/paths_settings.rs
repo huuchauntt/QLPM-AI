@@ -70,8 +70,12 @@ pub fn load_paths_settings(data_dir: &Path) -> PathsSettings {
 }
 
 pub fn save_paths_settings(data_dir: &Path, settings: &PathsSettings) -> Result<(), String> {
-    fs::create_dir_all(data_dir)
-        .map_err(|e| format!("Không tạo được thư mục dữ liệu '{}': {e}", data_dir.display()))?;
+    fs::create_dir_all(data_dir).map_err(|e| {
+        format!(
+            "Không tạo được thư mục dữ liệu '{}': {e}",
+            data_dir.display()
+        )
+    })?;
     let body = format!(
         "# QLPM-AI teacher send/collect folders\nsend_dir={}\ncollect_dir={}\n",
         settings.send_dir, settings.collect_dir
@@ -80,8 +84,12 @@ pub fn save_paths_settings(data_dir: &Path, settings: &PathsSettings) -> Result<
     let tmp = data_dir.join("teacher_paths.conf.tmp");
     fs::write(&tmp, body.as_bytes())
         .map_err(|e| format!("Không ghi được tệp cài đặt thư mục tạm: {e}"))?;
-    fs::rename(&tmp, &dest)
-        .map_err(|e| format!("Không lưu được lựa chọn thư mục vào '{}': {e}", dest.display()))
+    fs::rename(&tmp, &dest).map_err(|e| {
+        format!(
+            "Không lưu được lựa chọn thư mục vào '{}': {e}",
+            dest.display()
+        )
+    })
 }
 
 /// Đường dẫn tuyệt đối Windows (`C:\...`, `C:/...`, UNC `\\server\share`)

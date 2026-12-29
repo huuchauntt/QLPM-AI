@@ -26,7 +26,10 @@ pub(super) fn log_activity(
         kind: kind.to_string(),
         detail,
     };
-    let _guard = shared.records_mutex.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = shared
+        .records_mutex
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     if let Err(err) = shared.records.append_activity(&entry) {
         eprintln!("[QLPM-AI] Không ghi được nhật ký hoạt động: {err}");
     }
@@ -34,7 +37,11 @@ pub(super) fn log_activity(
 
 /// `(machine_number, student_name)` snapshot for activity rows; falls back
 /// to the persisted machine number when the station just disconnected.
-pub(super) fn station_log_identity(shared: &ServerShared, room: &str, machine_id: &str) -> (String, String) {
+pub(super) fn station_log_identity(
+    shared: &ServerShared,
+    room: &str,
+    machine_id: &str,
+) -> (String, String) {
     // Không khóa machine_numbers trong lúc giữ khóa stations.
     let online = {
         let guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
@@ -188,7 +195,11 @@ pub(super) fn teacher_command_activity(packet: &TeacherPacket) -> Option<(&'stat
 }
 
 /// Record a successfully sent teacher command once per reached station.
-pub(super) fn log_teacher_command(shared: &ServerShared, machine_ids: &[String], packet: &TeacherPacket) {
+pub(super) fn log_teacher_command(
+    shared: &ServerShared,
+    machine_ids: &[String],
+    packet: &TeacherPacket,
+) {
     let Some((kind, detail)) = teacher_command_activity(packet) else {
         return;
     };
@@ -226,7 +237,6 @@ pub(super) fn attendance_edit_updates_display(
         && entry.room == active_room_name
         && entry.period == period_for_time(now.hour, now.minute)
 }
-
 
 pub(super) fn utc_timestamp_iso() -> String {
     let secs = SystemTime::now()
@@ -267,4 +277,3 @@ pub(super) fn local_date_time_strings() -> (String, String) {
     let now = LocalDateTime::now_local();
     (now.date, now.time.replace(':', ""))
 }
-

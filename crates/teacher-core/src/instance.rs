@@ -59,7 +59,9 @@ pub fn parse(text: &str) -> Option<InstanceInfo> {
 }
 
 pub fn read_registry() -> Option<InstanceInfo> {
-    std::fs::read_to_string(registry_path()).ok().and_then(|t| parse(&t))
+    std::fs::read_to_string(registry_path())
+        .ok()
+        .and_then(|t| parse(&t))
 }
 
 pub fn write_registry(http_port: u16, room_name: &str) {
@@ -86,8 +88,14 @@ pub fn clear_registry() {
 /// Pure decision logic (unit-tested): stale/dead pid or our own pid means
 /// start fresh; same exe path means open existing UI; different exe path
 /// means ask before replacing.
-pub fn decide(existing: Option<InstanceInfo>, current_exe: &str, pid_alive: bool) -> InstanceDecision {
-    let Some(info) = existing else { return InstanceDecision::StartFresh };
+pub fn decide(
+    existing: Option<InstanceInfo>,
+    current_exe: &str,
+    pid_alive: bool,
+) -> InstanceDecision {
+    let Some(info) = existing else {
+        return InstanceDecision::StartFresh;
+    };
     if !pid_alive || info.pid == std::process::id() {
         return InstanceDecision::StartFresh;
     }
@@ -110,7 +118,9 @@ pub fn pid_alive(pid: u32) -> bool {
     const STILL_ACTIVE: u32 = 259;
     unsafe {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if h.is_null() { return false; }
+        if h.is_null() {
+            return false;
+        }
         let mut code: u32 = 0;
         let ok = GetExitCodeProcess(h, &mut code) != 0;
         CloseHandle(h);
@@ -119,7 +129,9 @@ pub fn pid_alive(pid: u32) -> bool {
 }
 
 #[cfg(not(windows))]
-pub fn pid_alive(_pid: u32) -> bool { false }
+pub fn pid_alive(_pid: u32) -> bool {
+    false
+}
 
 /// Terminate the old instance and wait until it is gone so ports free up.
 #[cfg(windows)]
@@ -135,23 +147,35 @@ pub fn terminate(pid: u32) -> bool {
     const SYNCHRONIZE: u32 = 0x0010_0000;
     unsafe {
         let h = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, 0, pid);
-        if h.is_null() { return !pid_alive(pid); }
+        if h.is_null() {
+            return !pid_alive(pid);
+        }
         let ok = TerminateProcess(h, 0) != 0;
-        if ok { WaitForSingleObject(h, 10_000); }
+        if ok {
+            WaitForSingleObject(h, 10_000);
+        }
         CloseHandle(h);
         ok && !pid_alive(pid)
     }
 }
 
 #[cfg(not(windows))]
-pub fn terminate(_pid: u32) -> bool { true }
+pub fn terminate(_pid: u32) -> bool {
+    true
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn info(exe: &str) -> InstanceInfo {
-        InstanceInfo { pid: 424242, exe: exe.into(), http_port: 8787, version: "1.1.1".into(), room_name: "PHONG1".into() }
+        InstanceInfo {
+            pid: 424242,
+            exe: exe.into(),
+            http_port: 8787,
+            version: "1.1.1".into(),
+            room_name: "PHONG1".into(),
+        }
     }
 
     #[test]
@@ -166,16 +190,31 @@ mod tests {
         let now = r"C:\Users\Thay\Desktop\QLPM-AI-moi\QLPM_AI_Server.exe";
         // Same exe (case/separator differences) -> open existing UI.
         assert!(matches!(
-            decide(Some(info(r"c:/users/thay/desktop/qlpm-ai-moi/qlpm_ai_server.exe")), now, true),
+            decide(
+                Some(info(
+                    r"c:/users/thay/desktop/qlpm-ai-moi/qlpm_ai_server.exe"
+                )),
+                now,
+                true
+            ),
             InstanceDecision::OpenExisting(_)
         ));
         // Older extracted copy still in tray -> ask, never silently open old UI.
         assert!(matches!(
-            decide(Some(info(r"C:\Users\Thay\Downloads\QLPM-AI-cu\QLPM_AI_Server.exe")), now, true),
+            decide(
+                Some(info(
+                    r"C:\Users\Thay\Downloads\QLPM-AI-cu\QLPM_AI_Server.exe"
+                )),
+                now,
+                true
+            ),
             InstanceDecision::AskReplace(_)
         ));
         // Dead pid / no registry -> start fresh.
-        assert_eq!(decide(Some(info(now)), now, false), InstanceDecision::StartFresh);
+        assert_eq!(
+            decide(Some(info(now)), now, false),
+            InstanceDecision::StartFresh
+        );
         assert_eq!(decide(None, now, true), InstanceDecision::StartFresh);
     }
 }

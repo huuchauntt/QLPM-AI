@@ -35,9 +35,8 @@ pub fn run_tray(
 /// ngữ cảnh thuộc tính HTML/shell nếu URL bị chèn vào đâu đó). URL
 /// hợp lệ chứa các ký tự này luôn ở dạng percent-encode (`%22`...).
 fn url_has_forbidden_chars(url: &str) -> bool {
-    url.chars().any(|c| {
-        c.is_control() || matches!(c, ' ' | '\\' | '"' | '`' | '<' | '>')
-    })
+    url.chars()
+        .any(|c| c.is_control() || matches!(c, ' ' | '\\' | '"' | '`' | '<' | '>'))
 }
 
 /// True only for the exact local app origin `http://127.0.0.1:<port>`
@@ -112,9 +111,7 @@ pub fn is_safe_external_url(url: &str) -> bool {
         return false;
     };
     // Authority kết thúc ở /, ? hoặc # đầu tiên.
-    let authority_end = rest
-        .find(['/', '?', '#'])
-        .unwrap_or(rest.len());
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let authority = &rest[..authority_end];
     if authority.is_empty() || authority.contains('@') {
         return false;
@@ -139,7 +136,10 @@ pub fn is_safe_external_url(url: &str) -> bool {
     if let Some(port) = port {
         if port.is_empty()
             || !port.chars().all(|c| c.is_ascii_digit())
-            || port.parse::<u32>().map(|p| p == 0 || p > 65_535).unwrap_or(true)
+            || port
+                .parse::<u32>()
+                .map(|p| p == 0 || p > 65_535)
+                .unwrap_or(true)
         {
             return false;
         }
@@ -226,7 +226,9 @@ pub fn signal_show_app_window() -> bool {
 pub fn hide_console() {}
 
 #[cfg(not(windows))]
-pub fn confirm_replace_instance(_old_exe: &str, _new_exe: &str, _room: &str) -> bool { true }
+pub fn confirm_replace_instance(_old_exe: &str, _new_exe: &str, _room: &str) -> bool {
+    true
+}
 
 #[cfg(not(windows))]
 pub fn info_message(_text: &str, _error: bool) {}
@@ -298,32 +300,69 @@ mod win {
 
     #[repr(C)]
     struct WndClassExW {
-        cb_size: u32, style: u32,
+        cb_size: u32,
+        style: u32,
         lpfn_wnd_proc: Option<unsafe extern "system" fn(Hwnd, u32, usize, isize) -> isize>,
-        cb_cls_extra: i32, cb_wnd_extra: i32, h_instance: *mut c_void,
-        h_icon: *mut c_void, h_cursor: *mut c_void, h_br_background: *mut c_void,
-        lpsz_menu_name: *const u16, lpsz_class_name: *const u16, h_icon_sm: *mut c_void,
+        cb_cls_extra: i32,
+        cb_wnd_extra: i32,
+        h_instance: *mut c_void,
+        h_icon: *mut c_void,
+        h_cursor: *mut c_void,
+        h_br_background: *mut c_void,
+        lpsz_menu_name: *const u16,
+        lpsz_class_name: *const u16,
+        h_icon_sm: *mut c_void,
     }
     #[repr(C)]
     #[derive(Default)]
-    struct Msg { hwnd: Hwnd, message: u32, w_param: usize, l_param: isize, time: u32, pt_x: i32, pt_y: i32 }
+    struct Msg {
+        hwnd: Hwnd,
+        message: u32,
+        w_param: usize,
+        l_param: isize,
+        time: u32,
+        pt_x: i32,
+        pt_y: i32,
+    }
     #[repr(C)]
     #[derive(Default)]
-    struct Point { x: i32, y: i32 }
+    struct Point {
+        x: i32,
+        y: i32,
+    }
     #[repr(C)]
     #[derive(Default, Clone, Copy)]
-    struct Rect { left: i32, top: i32, right: i32, bottom: i32 }
+    struct Rect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
     #[repr(C)]
     struct MinMaxInfo {
-        reserved: Point, max_size: Point, max_position: Point,
-        min_track_size: Point, max_track_size: Point,
+        reserved: Point,
+        max_size: Point,
+        max_position: Point,
+        min_track_size: Point,
+        max_track_size: Point,
     }
     #[repr(C)]
     struct NotifyIconDataW {
-        cb_size: u32, hwnd: Hwnd, u_id: u32, u_flags: u32, u_callback_message: u32,
-        h_icon: *mut c_void, sz_tip: [u16; 128], dw_state: u32, dw_state_mask: u32,
-        sz_info: [u16; 256], u_timeout_or_version: u32, sz_info_title: [u16; 64],
-        dw_info_flags: u32, guid_item: [u8; 16], h_balloon_icon: *mut c_void,
+        cb_size: u32,
+        hwnd: Hwnd,
+        u_id: u32,
+        u_flags: u32,
+        u_callback_message: u32,
+        h_icon: *mut c_void,
+        sz_tip: [u16; 128],
+        dw_state: u32,
+        dw_state_mask: u32,
+        sz_info: [u16; 256],
+        u_timeout_or_version: u32,
+        sz_info_title: [u16; 64],
+        dw_info_flags: u32,
+        guid_item: [u8; 16],
+        h_balloon_icon: *mut c_void,
     }
 
     #[link(name = "kernel32")]
@@ -336,7 +375,20 @@ mod win {
     #[link(name = "user32")]
     extern "system" {
         fn RegisterClassExW(wc: *const WndClassExW) -> u16;
-        fn CreateWindowExW(ex: u32, class: *const u16, name: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32, parent: Hwnd, menu: *mut c_void, inst: *mut c_void, param: *mut c_void) -> Hwnd;
+        fn CreateWindowExW(
+            ex: u32,
+            class: *const u16,
+            name: *const u16,
+            style: u32,
+            x: i32,
+            y: i32,
+            w: i32,
+            h: i32,
+            parent: Hwnd,
+            menu: *mut c_void,
+            inst: *mut c_void,
+            param: *mut c_void,
+        ) -> Hwnd;
         fn DefWindowProcW(hwnd: Hwnd, msg: u32, wp: usize, lp: isize) -> isize;
         fn ShowWindow(hwnd: Hwnd, cmd: i32) -> i32;
         fn UpdateWindow(hwnd: Hwnd) -> i32;
@@ -354,10 +406,25 @@ mod win {
         fn GetSystemMetrics(index: i32) -> i32;
         fn LoadCursorW(inst: *mut c_void, name: *const u16) -> *mut c_void;
         fn LoadIconW(inst: *mut c_void, name: *const u16) -> *mut c_void;
-        fn LoadImageW(inst: *mut c_void, name: *const u16, ty: u32, cx: i32, cy: i32, load: u32) -> *mut c_void;
+        fn LoadImageW(
+            inst: *mut c_void,
+            name: *const u16,
+            ty: u32,
+            cx: i32,
+            cy: i32,
+            load: u32,
+        ) -> *mut c_void;
         fn CreatePopupMenu() -> *mut c_void;
         fn AppendMenuW(menu: *mut c_void, flags: u32, id: usize, text: *const u16) -> i32;
-        fn TrackPopupMenu(menu: *mut c_void, flags: u32, x: i32, y: i32, reserved: i32, hwnd: Hwnd, rect: *const c_void) -> i32;
+        fn TrackPopupMenu(
+            menu: *mut c_void,
+            flags: u32,
+            x: i32,
+            y: i32,
+            reserved: i32,
+            hwnd: Hwnd,
+            rect: *const c_void,
+        ) -> i32;
         fn DestroyMenu(menu: *mut c_void) -> i32;
         fn GetCursorPos(pt: *mut Point) -> i32;
         fn SetForegroundWindow(hwnd: Hwnd) -> i32;
@@ -372,22 +439,51 @@ mod win {
     #[link(name = "advapi32")]
     extern "system" {
         fn RegGetValueW(
-            key: *mut c_void, sub_key: *const u16, value: *const u16, flags: u32,
-            ty: *mut u32, data: *mut c_void, size: *mut u32,
+            key: *mut c_void,
+            sub_key: *const u16,
+            value: *const u16,
+            flags: u32,
+            ty: *mut u32,
+            data: *mut c_void,
+            size: *mut u32,
         ) -> i32;
     }
     #[link(name = "gdi32")]
     extern "system" {
-        fn CreateFontW(h: i32, w: i32, esc: i32, orient: i32, weight: i32, italic: u32, underline: u32, strike: u32, charset: u32, out_prec: u32, clip_prec: u32, quality: u32, pitch: u32, face: *const u16) -> *mut c_void;
+        fn CreateFontW(
+            h: i32,
+            w: i32,
+            esc: i32,
+            orient: i32,
+            weight: i32,
+            italic: u32,
+            underline: u32,
+            strike: u32,
+            charset: u32,
+            out_prec: u32,
+            clip_prec: u32,
+            quality: u32,
+            pitch: u32,
+            face: *const u16,
+        ) -> *mut c_void;
         fn GetStockObject(i: i32) -> *mut c_void;
     }
     #[link(name = "shell32")]
     extern "system" {
         fn Shell_NotifyIconW(message: u32, data: *mut NotifyIconDataW) -> i32;
-        fn ShellExecuteW(hwnd: Hwnd, op: *const u16, file: *const u16, params: *const u16, dir: *const u16, show: i32) -> isize;
+        fn ShellExecuteW(
+            hwnd: Hwnd,
+            op: *const u16,
+            file: *const u16,
+            params: *const u16,
+            dir: *const u16,
+            show: i32,
+        ) -> isize;
     }
 
-    fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() }
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
 
     /// Per-monitor DPI awareness theo mức tốt nhất Windows hiện tại
     /// hỗ trợ, nạp ĐỘNG thay vì import tĩnh:
@@ -421,10 +517,8 @@ mod win {
                         false
                     } else {
                         type SetContextFn = unsafe extern "system" fn(isize) -> i32;
-                        let proc = GetProcAddress(
-                            user32,
-                            b"SetProcessDpiAwarenessContext\0".as_ptr(),
-                        );
+                        let proc =
+                            GetProcAddress(user32, b"SetProcessDpiAwarenessContext\0".as_ptr());
                         if proc.is_null() {
                             false
                         } else {
@@ -445,13 +539,11 @@ mod win {
                         false
                     } else {
                         type SetAwarenessFn = unsafe extern "system" fn(i32) -> i32;
-                        let proc =
-                            GetProcAddress(shcore, b"SetProcessDpiAwareness\0".as_ptr());
+                        let proc = GetProcAddress(shcore, b"SetProcessDpiAwareness\0".as_ptr());
                         if proc.is_null() {
                             false
                         } else {
-                            let set_awareness: SetAwarenessFn =
-                                std::mem::transmute(proc);
+                            let set_awareness: SetAwarenessFn = std::mem::transmute(proc);
                             // PROCESS_PER_MONITOR_DPI_AWARE = 2,
                             // HRESULT >= 0 là đạt.
                             set_awareness(2) >= 0
@@ -463,8 +555,7 @@ mod win {
                         false
                     } else {
                         type SetAwareFn = unsafe extern "system" fn() -> i32;
-                        let proc =
-                            GetProcAddress(user32, b"SetProcessDPIAware\0".as_ptr());
+                        let proc = GetProcAddress(user32, b"SetProcessDPIAware\0".as_ptr());
                         if proc.is_null() {
                             false
                         } else {
@@ -505,23 +596,53 @@ mod win {
         }
     }
 
-
-    unsafe fn control(parent: Hwnd, class: &str, text: &str, style: u32, x: i32, y: i32, w: i32, h: i32, id: usize, font: *mut c_void) -> Hwnd {
-        let hwnd = CreateWindowExW(0, wide(class).as_ptr(), wide(text).as_ptr(),
-            WS_CHILD | WS_VISIBLE | style, x, y, w, h, parent, id as *mut c_void,
-            GetModuleHandleW(null()), null_mut());
-        if !hwnd.is_null() && !font.is_null() { SendMessageW(hwnd, WM_SETFONT, font as usize, 1); }
+    unsafe fn control(
+        parent: Hwnd,
+        class: &str,
+        text: &str,
+        style: u32,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        id: usize,
+        font: *mut c_void,
+    ) -> Hwnd {
+        let hwnd = CreateWindowExW(
+            0,
+            wide(class).as_ptr(),
+            wide(text).as_ptr(),
+            WS_CHILD | WS_VISIBLE | style,
+            x,
+            y,
+            w,
+            h,
+            parent,
+            id as *mut c_void,
+            GetModuleHandleW(null()),
+            null_mut(),
+        );
+        if !hwnd.is_null() && !font.is_null() {
+            SendMessageW(hwnd, WM_SETFONT, font as usize, 1);
+        }
         hwnd
     }
     unsafe fn get_text(parent: Hwnd, id: usize) -> String {
         let edit = GetDlgItem(parent, id as i32);
-        if edit.is_null() { return String::new(); }
+        if edit.is_null() {
+            return String::new();
+        }
         let mut buf = [0u16; 512];
         let len = GetWindowTextW(edit, buf.as_mut_ptr(), 511).max(0) as usize;
         String::from_utf16_lossy(&buf[..len])
     }
     unsafe fn message(parent: Hwnd, text: &str, icon: u32) {
-        MessageBoxW(parent, wide(text).as_ptr(), wide("QLPM-AI — Máy giáo viên").as_ptr(), icon);
+        MessageBoxW(
+            parent,
+            wide(text).as_ptr(),
+            wide("QLPM-AI — Máy giáo viên").as_ptr(),
+            icon,
+        );
     }
 
     static SETUP_RESULT: OnceLock<std::sync::Mutex<Option<(String, String)>>> = OnceLock::new();
@@ -532,10 +653,16 @@ mod win {
             WM_COMMAND => {
                 match wp & 0xFFFF {
                     ID_SHOW => {
-                        let checked = SendMessageW(GetDlgItem(hwnd, ID_SHOW as i32), 0x00F0, 0, 0) != 0;
+                        let checked =
+                            SendMessageW(GetDlgItem(hwnd, ID_SHOW as i32), 0x00F0, 0, 0) != 0;
                         for id in [ID_CODE, ID_CONFIRM] {
                             let edit = GetDlgItem(hwnd, id as i32);
-                            SendMessageW(edit, EM_SETPASSWORDCHAR, if checked { 0 } else { '*' as usize }, 0);
+                            SendMessageW(
+                                edit,
+                                EM_SETPASSWORDCHAR,
+                                if checked { 0 } else { '*' as usize },
+                                0,
+                            );
                             UpdateWindow(edit);
                         }
                     }
@@ -545,7 +672,11 @@ mod win {
                         let confirm = get_text(hwnd, ID_CONFIRM);
                         let legacy = *SETUP_LEGACY.get().unwrap_or(&false);
                         if name.is_empty() {
-                            message(hwnd, "Thầy nhập Tên phòng giúp em, ví dụ: Phòng Tin học 1.", MB_ICONERROR);
+                            message(
+                                hwnd,
+                                "Thầy nhập Tên phòng giúp em, ví dụ: Phòng Tin học 1.",
+                                MB_ICONERROR,
+                            );
                             return 0;
                         }
                         if name.contains('|') {
@@ -565,7 +696,11 @@ mod win {
                             return 0;
                         }
                         if code != confirm {
-                            message(hwnd, "Hai ô mã phòng chưa giống nhau. Thầy nhập lại cho khớp giúp em.", MB_ICONERROR);
+                            message(
+                                hwnd,
+                                "Hai ô mã phòng chưa giống nhau. Thầy nhập lại cho khớp giúp em.",
+                                MB_ICONERROR,
+                            );
                             return 0;
                         }
                         if let Some(slot) = SETUP_RESULT.get() {
@@ -577,8 +712,14 @@ mod win {
                 }
                 0
             }
-            WM_CLOSE => { DestroyWindow(hwnd); 0 }
-            WM_DESTROY => { PostQuitMessage(0); 0 }
+            WM_CLOSE => {
+                DestroyWindow(hwnd);
+                0
+            }
+            WM_DESTROY => {
+                PostQuitMessage(0);
+                0
+            }
             _ => DefWindowProcW(hwnd, msg, wp, lp),
         }
     }
@@ -594,48 +735,148 @@ mod win {
             let hinst = GetModuleHandleW(null());
             let class_name = wide("QLPM_RoomSetupClass");
             let wc = WndClassExW {
-                cb_size: std::mem::size_of::<WndClassExW>() as u32, style: 0,
-                lpfn_wnd_proc: Some(setup_proc), cb_cls_extra: 0, cb_wnd_extra: 0,
-                h_instance: hinst, h_icon: app_icon(hinst, false),
+                cb_size: std::mem::size_of::<WndClassExW>() as u32,
+                style: 0,
+                lpfn_wnd_proc: Some(setup_proc),
+                cb_cls_extra: 0,
+                cb_wnd_extra: 0,
+                h_instance: hinst,
+                h_icon: app_icon(hinst, false),
                 h_cursor: LoadCursorW(null_mut(), 32512usize as *const u16),
-                h_br_background: GetStockObject(0), lpsz_menu_name: null(),
-                lpsz_class_name: class_name.as_ptr(), h_icon_sm: app_icon(hinst, true),
+                h_br_background: GetStockObject(0),
+                lpsz_menu_name: null(),
+                lpsz_class_name: class_name.as_ptr(),
+                h_icon_sm: app_icon(hinst, true),
             };
-            if RegisterClassExW(&wc) == 0 { return None; }
+            if RegisterClassExW(&wc) == 0 {
+                return None;
+            }
             let (w, h) = (560, if legacy { 500 } else { 440 });
-            let hwnd = CreateWindowExW(0, class_name.as_ptr(),
+            let hwnd = CreateWindowExW(
+                0,
+                class_name.as_ptr(),
                 wide("QLPM-AI — Thiết lập phòng máy").as_ptr(),
-                WS_CAPTION | WS_SYSMENU, (GetSystemMetrics(0) - w) / 2, (GetSystemMetrics(1) - h) / 2,
-                w, h, null_mut(), null_mut(), hinst, null_mut());
-            if hwnd.is_null() { return None; }
-            let font = CreateFontW(-16, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 0, 0, wide("Segoe UI").as_ptr());
-            let label = |text: &str, y: i32, height: i32| control(hwnd, "STATIC", text, 0, 24, y, 496, height, 0, font);
+                WS_CAPTION | WS_SYSMENU,
+                (GetSystemMetrics(0) - w) / 2,
+                (GetSystemMetrics(1) - h) / 2,
+                w,
+                h,
+                null_mut(),
+                null_mut(),
+                hinst,
+                null_mut(),
+            );
+            if hwnd.is_null() {
+                return None;
+            }
+            let font = CreateFontW(
+                -16,
+                0,
+                0,
+                0,
+                400,
+                0,
+                0,
+                0,
+                1,
+                0,
+                0,
+                0,
+                0,
+                wide("Segoe UI").as_ptr(),
+            );
+            let label = |text: &str, y: i32, height: i32| {
+                control(hwnd, "STATIC", text, 0, 24, y, 496, height, 0, font)
+            };
             label("Thầy đặt tên phòng và mã phòng do thầy tự chọn:", 16, 24);
-            label("1. Tên phòng (hiện trên giao diện và khi cài máy học sinh):", 48, 24);
-            let name_edit = control(hwnd, "EDIT", "Phòng Tin học 1", WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL, 24, 74, 496, 30, ID_NAME, font);
+            label(
+                "1. Tên phòng (hiện trên giao diện và khi cài máy học sinh):",
+                48,
+                24,
+            );
+            let name_edit = control(
+                hwnd,
+                "EDIT",
+                "Phòng Tin học 1",
+                WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL,
+                24,
+                74,
+                496,
+                30,
+                ID_NAME,
+                font,
+            );
             label("2. Mã phòng do thầy tự chọn (ít nhất 8 ký tự, không khoảng trắng, ví dụ phongtin1-2026):", 114, 40);
-            control(hwnd, "EDIT", "", WS_BORDER | WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL, 24, 156, 496, 30, ID_CODE, font);
+            control(
+                hwnd,
+                "EDIT",
+                "",
+                WS_BORDER | WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL,
+                24,
+                156,
+                496,
+                30,
+                ID_CODE,
+                font,
+            );
             label("3. Nhập lại mã phòng để xác nhận:", 196, 24);
-            control(hwnd, "EDIT", "", WS_BORDER | WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL, 24, 222, 496, 30, ID_CONFIRM, font);
-            control(hwnd, "BUTTON", "Hiện mã phòng", WS_TABSTOP | BS_AUTOCHECKBOX, 24, 262, 180, 26, ID_SHOW, font);
+            control(
+                hwnd,
+                "EDIT",
+                "",
+                WS_BORDER | WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL,
+                24,
+                222,
+                496,
+                30,
+                ID_CONFIRM,
+                font,
+            );
+            control(
+                hwnd,
+                "BUTTON",
+                "Hiện mã phòng",
+                WS_TABSTOP | BS_AUTOCHECKBOX,
+                24,
+                262,
+                180,
+                26,
+                ID_SHOW,
+                font,
+            );
             if legacy {
                 label("Lưu ý: máy này đã có mã phòng cũ. Để trống ô mã phòng sẽ giữ mã cũ, máy học sinh đã cài vẫn kết nối. Đặt mã mới thì cần cài lại máy học sinh bằng mã mới.", 296, 60);
             }
-            control(hwnd, "BUTTON", "Lưu và mở giao diện giám sát", WS_TABSTOP | BS_DEFPUSHBUTTON, 24, h - 84, 300, 42, ID_SAVE, font);
+            control(
+                hwnd,
+                "BUTTON",
+                "Lưu và mở giao diện giám sát",
+                WS_TABSTOP | BS_DEFPUSHBUTTON,
+                24,
+                h - 84,
+                300,
+                42,
+                ID_SAVE,
+                font,
+            );
             ShowWindow(hwnd, SW_SHOWNORMAL);
             UpdateWindow(hwnd);
             SetFocus(name_edit);
             let mut msg = Msg::default();
             loop {
                 let rc = GetMessageW(&mut msg, null_mut(), 0, 0);
-                if rc <= 0 { break; }
+                if rc <= 0 {
+                    break;
+                }
                 // IsDialogMessage gives Tab/Shift+Tab navigation + Enter = default button.
                 if IsDialogMessageW(hwnd, &mut msg) == 0 {
                     TranslateMessage(&msg);
                     DispatchMessageW(&msg);
                 }
             }
-            SETUP_RESULT.get().and_then(|slot| slot.lock().unwrap().clone())
+            SETUP_RESULT
+                .get()
+                .and_then(|slot| slot.lock().unwrap().clone())
         }
     }
 
@@ -653,9 +894,16 @@ mod win {
 
     pub fn info_message(text: &str, error: bool) {
         unsafe {
-            MessageBoxW(null_mut(), wide(text).as_ptr(),
+            MessageBoxW(
+                null_mut(),
+                wide(text).as_ptr(),
                 wide("QLPM-AI — Máy giáo viên").as_ptr(),
-                if error { MB_ICONERROR } else { MB_ICONINFORMATION });
+                if error {
+                    MB_ICONERROR
+                } else {
+                    MB_ICONINFORMATION
+                },
+            );
         }
     }
 
@@ -669,16 +917,25 @@ mod win {
             "Một bản QLPM-AI khác đang chạy ở khay hệ thống (phòng {room}):\n{old_exe}\n\nThầy vừa mở bản ở:\n{new_exe}\n\nThầy có muốn dừng bản cũ và khởi động lại bằng bản mới này không?\nChọn Yes: dùng bản mới (khuyên dùng). Chọn No: giữ bản cũ và mở giao diện của bản cũ."
         );
         unsafe {
-            MessageBoxW(null_mut(), wide(&text).as_ptr(),
+            MessageBoxW(
+                null_mut(),
+                wide(&text).as_ptr(),
                 wide("QLPM-AI — Đã có bản đang chạy").as_ptr(),
-                MB_YESNO | MB_ICONQUESTION) == IDYES
+                MB_YESNO | MB_ICONQUESTION,
+            ) == IDYES
         }
     }
 
     unsafe fn open_browser_ui() {
         let port = *TRAY_PORT.get().unwrap_or(&8787);
-        ShellExecuteW(null_mut(), wide("open").as_ptr(),
-            wide(&format!("http://127.0.0.1:{port}")).as_ptr(), null(), null(), SW_SHOWNORMAL);
+        ShellExecuteW(
+            null_mut(),
+            wide("open").as_ptr(),
+            wide(&format!("http://127.0.0.1:{port}")).as_ptr(),
+            null(),
+            null(),
+            SW_SHOWNORMAL,
+        );
     }
 
     /// Open the monitoring UI: the application window when it exists,
@@ -700,8 +957,7 @@ mod win {
     const WEBVIEW2_MISSING_MESSAGE: &str = "Máy giáo viên chưa có Microsoft Edge WebView2 Runtime nên QLPM-AI chưa mở được cửa sổ chương trình riêng. Em tạm mở giao diện giám sát bằng trình duyệt, máy chủ vẫn chạy ở khay hệ thống như cũ.\n\nĐể dùng cửa sổ chương trình riêng, thầy cài \"Microsoft Edge WebView2 Runtime\" (bản Evergreen, miễn phí từ Microsoft; Windows 11 và hầu hết Windows 10 đã cập nhật đều có sẵn) rồi mở lại QLPM-AI giúp em.";
 
     static APP_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
-    static APP_QUIT: std::sync::atomic::AtomicBool =
-        std::sync::atomic::AtomicBool::new(false);
+    static APP_QUIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     static FALLBACK_NOTICE_PENDING: std::sync::atomic::AtomicBool =
         std::sync::atomic::AtomicBool::new(false);
 
@@ -709,7 +965,12 @@ mod win {
         let mut pt = Point::default();
         GetCursorPos(&mut pt);
         let menu = CreatePopupMenu();
-        AppendMenuW(menu, 0, ID_MENU_OPEN, wide("Mở giao diện giám sát").as_ptr());
+        AppendMenuW(
+            menu,
+            0,
+            ID_MENU_OPEN,
+            wide("Mở giao diện giám sát").as_ptr(),
+        );
         AppendMenuW(menu, 0, ID_MENU_ROOM, wide("Tên phòng / Mã phòng").as_ptr());
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
         // Autostart state for *this* executable, with a check mark.
@@ -722,13 +983,31 @@ mod win {
             ID_MENU_AUTOSTART,
             wide("Tự khởi động khi đăng nhập Windows").as_ptr(),
         );
-        AppendMenuW(menu, 0, ID_MENU_FIREWALL, wide("Sửa tường lửa / Kiểm tra cổng điều khiển").as_ptr());
+        AppendMenuW(
+            menu,
+            0,
+            ID_MENU_FIREWALL,
+            wide("Sửa tường lửa / Kiểm tra cổng điều khiển").as_ptr(),
+        );
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
-        AppendMenuW(menu, 0, ID_MENU_EXIT, wide("Thoát (dừng máy chủ phòng máy)").as_ptr());
+        AppendMenuW(
+            menu,
+            0,
+            ID_MENU_EXIT,
+            wide("Thoát (dừng máy chủ phòng máy)").as_ptr(),
+        );
         SetForegroundWindow(hwnd);
         // Track the button that opened the menu so a plain left click
         // can also select an item.
-        TrackPopupMenu(menu, if right_button { 0x0002 } else { 0x0000 }, pt.x, pt.y, 0, hwnd, null());
+        TrackPopupMenu(
+            menu,
+            if right_button { 0x0002 } else { 0x0000 },
+            pt.x,
+            pt.y,
+            0,
+            hwnd,
+            null(),
+        );
         DestroyMenu(menu);
     }
 
@@ -748,7 +1027,10 @@ mod win {
                 handle_menu_command(hwnd, wp & 0xFFFF);
                 0
             }
-            WM_DESTROY => { PostQuitMessage(0); 0 }
+            WM_DESTROY => {
+                PostQuitMessage(0);
+                0
+            }
             _ => DefWindowProcW(hwnd, msg, wp, lp),
         }
     }
@@ -757,54 +1039,54 @@ mod win {
     /// application window. Thoát is the only way to stop the server:
     /// closing the application window just hides it to the tray.
     unsafe fn handle_menu_command(hwnd: Hwnd, id: usize) {
-                match id {
-                    ID_MENU_OPEN => open_ui(),
-                    ID_MENU_ROOM => {
-                        let room = current_room_name();
-                        message(hwnd, &format!("Tên phòng đang dùng: {room}\nMã phòng: mã do thầy đã đặt cho phòng này (không hiện lại vì bảo mật). Khi cài máy học sinh, chọn đúng tên phòng này rồi nhập mã phòng đó.\n\nThầy dạy nhiều phòng: mở giao diện giám sát, mục Hồ sơ phòng, bấm tên phòng để chuyển phòng không cần khởi động lại."), MB_ICONINFORMATION);
+        match id {
+            ID_MENU_OPEN => open_ui(),
+            ID_MENU_ROOM => {
+                let room = current_room_name();
+                message(hwnd, &format!("Tên phòng đang dùng: {room}\nMã phòng: mã do thầy đã đặt cho phòng này (không hiện lại vì bảo mật). Khi cài máy học sinh, chọn đúng tên phòng này rồi nhập mã phòng đó.\n\nThầy dạy nhiều phòng: mở giao diện giám sát, mục Hồ sơ phòng, bấm tên phòng để chuyển phòng không cần khởi động lại."), MB_ICONINFORMATION);
+            }
+            ID_MENU_AUTOSTART => match std::env::current_exe() {
+                Ok(exe) => {
+                    let target = !crate::autostart::autostart_enabled(&exe);
+                    match crate::autostart::set_autostart(&exe, target) {
+                        Ok(()) => message(
+                            hwnd,
+                            if target {
+                                "Đã bật tự khởi động: QLPM-AI sẽ tự chạy ở khay hệ thống mỗi lần thầy đăng nhập Windows (không bật cửa sổ, không cần quyền quản trị). Thầy nhấp biểu tượng QLPM-AI ở khay hệ thống để mở cửa sổ giám sát."
+                            } else {
+                                "Đã tắt tự khởi động. QLPM-AI chỉ chạy khi thầy nhấp đúp lối tắt 'QLPM-AI Máy giáo viên' trên Desktop / Start Menu. Bật lại ngay trong menu này."
+                            },
+                            MB_ICONINFORMATION,
+                        ),
+                        Err(e) => message(hwnd, &e, MB_ICONERROR),
                     }
-                    ID_MENU_AUTOSTART => {
-                        match std::env::current_exe() {
-                            Ok(exe) => {
-                                let target = !crate::autostart::autostart_enabled(&exe);
-                                match crate::autostart::set_autostart(&exe, target) {
-                                    Ok(()) => message(
-                                        hwnd,
-                                        if target {
-                                            "Đã bật tự khởi động: QLPM-AI sẽ tự chạy ở khay hệ thống mỗi lần thầy đăng nhập Windows (không bật cửa sổ, không cần quyền quản trị). Thầy nhấp biểu tượng QLPM-AI ở khay hệ thống để mở cửa sổ giám sát."
-                                        } else {
-                                            "Đã tắt tự khởi động. QLPM-AI chỉ chạy khi thầy nhấp đúp lối tắt 'QLPM-AI Máy giáo viên' trên Desktop / Start Menu. Bật lại ngay trong menu này."
-                                        },
-                                        MB_ICONINFORMATION,
-                                    ),
-                                    Err(e) => message(hwnd, &e, MB_ICONERROR),
-                                }
-                            }
-                            Err(e) => message(
-                                hwnd,
-                                &format!("Em chưa xác định được đường dẫn chương trình để đổi tự khởi động: {e}"),
-                                MB_ICONERROR,
-                            ),
-                        }
-                    }
-                    ID_MENU_FIREWALL => {
-                        let tcp = *TRAY_TCP.get().unwrap_or(&45450);
-                        let udp = *TRAY_UDP.get().unwrap_or(&45451);
-                        // UAC + netsh can take a while: run off the tray
-                        // message loop, report with a message box.
-                        std::thread::spawn(move || {
-                            match crate::firewall::repair_teacher_firewall(tcp, udp) {
-                                Ok(msg) => info_message(&msg, false),
-                                Err(e) => info_message(&e, true),
-                            }
-                        });
-                    }
-                    ID_MENU_EXIT => {
-                        APP_QUIT.store(true, std::sync::atomic::Ordering::SeqCst);
-                        DestroyWindow(hwnd);
-                    }
-                    _ => {}
                 }
+                Err(e) => message(
+                    hwnd,
+                    &format!(
+                        "Em chưa xác định được đường dẫn chương trình để đổi tự khởi động: {e}"
+                    ),
+                    MB_ICONERROR,
+                ),
+            },
+            ID_MENU_FIREWALL => {
+                let tcp = *TRAY_TCP.get().unwrap_or(&45450);
+                let udp = *TRAY_UDP.get().unwrap_or(&45451);
+                // UAC + netsh can take a while: run off the tray
+                // message loop, report with a message box.
+                std::thread::spawn(move || {
+                    match crate::firewall::repair_teacher_firewall(tcp, udp) {
+                        Ok(msg) => info_message(&msg, false),
+                        Err(e) => info_message(&e, true),
+                    }
+                });
+            }
+            ID_MENU_EXIT => {
+                APP_QUIT.store(true, std::sync::atomic::Ordering::SeqCst);
+                DestroyWindow(hwnd);
+            }
+            _ => {}
+        }
     }
 
     /// Fallback tray-only loop (WebView2 Runtime missing): hide the
@@ -829,22 +1111,46 @@ mod win {
             let hinst = GetModuleHandleW(null());
             let class_name = wide("QLPM_TrayClass");
             let wc = WndClassExW {
-                cb_size: std::mem::size_of::<WndClassExW>() as u32, style: 0,
-                lpfn_wnd_proc: Some(tray_proc), cb_cls_extra: 0, cb_wnd_extra: 0,
-                h_instance: hinst, h_icon: app_icon(hinst, false),
+                cb_size: std::mem::size_of::<WndClassExW>() as u32,
+                style: 0,
+                lpfn_wnd_proc: Some(tray_proc),
+                cb_cls_extra: 0,
+                cb_wnd_extra: 0,
+                h_instance: hinst,
+                h_icon: app_icon(hinst, false),
                 h_cursor: LoadCursorW(null_mut(), 32512usize as *const u16),
-                h_br_background: GetStockObject(0), lpsz_menu_name: null(),
-                lpsz_class_name: class_name.as_ptr(), h_icon_sm: app_icon(hinst, true),
+                h_br_background: GetStockObject(0),
+                lpsz_menu_name: null(),
+                lpsz_class_name: class_name.as_ptr(),
+                h_icon_sm: app_icon(hinst, true),
             };
-            if RegisterClassExW(&wc) == 0 { return; }
-            let hwnd = CreateWindowExW(0, class_name.as_ptr(), wide("QLPM-AI").as_ptr(),
-                0, 0, 0, 0, 0, null_mut(), null_mut(), hinst, null_mut());
-            if hwnd.is_null() { return; }
+            if RegisterClassExW(&wc) == 0 {
+                return;
+            }
+            let hwnd = CreateWindowExW(
+                0,
+                class_name.as_ptr(),
+                wide("QLPM-AI").as_ptr(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                null_mut(),
+                null_mut(),
+                hinst,
+                null_mut(),
+            );
+            if hwnd.is_null() {
+                return;
+            }
             let mut nid = add_tray_icon(hwnd, &tip_room);
             let mut msg = Msg::default();
             loop {
                 let rc = GetMessageW(&mut msg, null_mut(), 0, 0);
-                if rc <= 0 { break; }
+                if rc <= 0 {
+                    break;
+                }
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
@@ -872,19 +1178,15 @@ mod win {
     impl wry::raw_window_handle::HasWindowHandle for AppWindowHandle {
         fn window_handle(
             &self,
-        ) -> Result<
-            wry::raw_window_handle::WindowHandle<'_>,
-            wry::raw_window_handle::HandleError,
-        > {
+        ) -> Result<wry::raw_window_handle::WindowHandle<'_>, wry::raw_window_handle::HandleError>
+        {
             let hwnd = std::num::NonZeroIsize::new(self.0)
                 .ok_or(wry::raw_window_handle::HandleError::Unavailable)?;
             let handle = wry::raw_window_handle::Win32WindowHandle::new(hwnd);
             // SAFETY: the HWND belongs to this thread and outlives the
             // WebView built from it (dropped before the window is
             // destroyed at the end of run_app_window).
-            Ok(unsafe {
-                wry::raw_window_handle::WindowHandle::borrow_raw(handle.into())
-            })
+            Ok(unsafe { wry::raw_window_handle::WindowHandle::borrow_raw(handle.into()) })
         }
     }
 
@@ -916,9 +1218,18 @@ mod win {
             "Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
         // HKEY_LOCAL_MACHINE / HKEY_CURRENT_USER predefined handles.
         let roots: [(isize, String); 3] = [
-            (0x8000_0002u32 as i32 as isize, format!("SOFTWARE\\WOW6432Node\\{CLIENT}")),
-            (0x8000_0002u32 as i32 as isize, format!("SOFTWARE\\{CLIENT}")),
-            (0x8000_0001u32 as i32 as isize, format!("Software\\{CLIENT}")),
+            (
+                0x8000_0002u32 as i32 as isize,
+                format!("SOFTWARE\\WOW6432Node\\{CLIENT}"),
+            ),
+            (
+                0x8000_0002u32 as i32 as isize,
+                format!("SOFTWARE\\{CLIENT}"),
+            ),
+            (
+                0x8000_0001u32 as i32 as isize,
+                format!("Software\\{CLIENT}"),
+            ),
         ];
         for (root, sub_key) in roots {
             let mut buf = [0u16; 64];
@@ -1146,9 +1457,7 @@ mod win {
             if show_initially {
                 // Teacher explicitly opened the app: explain now, then
                 // open the browser UI; tray menu stays available.
-                if FALLBACK_NOTICE_PENDING
-                    .swap(false, std::sync::atomic::Ordering::SeqCst)
-                {
+                if FALLBACK_NOTICE_PENDING.swap(false, std::sync::atomic::Ordering::SeqCst) {
                     info_message(WEBVIEW2_MISSING_MESSAGE, true);
                 }
                 unsafe { open_browser_ui() };
@@ -1187,14 +1496,10 @@ mod win {
             // Size to the work area (taskbar excluded), capped.
             let mut work = Rect::default();
             // SPI_GETWORKAREA = 0x0030
-            let have_work = SystemParametersInfoW(
-                0x0030,
-                0,
-                &mut work as *mut Rect as *mut c_void,
-                0,
-            ) != 0
-                && work.right > work.left
-                && work.bottom > work.top;
+            let have_work =
+                SystemParametersInfoW(0x0030, 0, &mut work as *mut Rect as *mut c_void, 0) != 0
+                    && work.right > work.left
+                    && work.bottom > work.top;
             let (work_w, work_h) = if have_work {
                 (work.right - work.left, work.bottom - work.top)
             } else {
@@ -1275,8 +1580,7 @@ mod win {
                         );
                         open_browser_ui();
                     } else {
-                        FALLBACK_NOTICE_PENDING
-                            .store(true, std::sync::atomic::Ordering::SeqCst);
+                        FALLBACK_NOTICE_PENDING.store(true, std::sync::atomic::Ordering::SeqCst);
                     }
                     run_tray(room_name, http_port, tcp_port, udp_port);
                     return;
@@ -1305,7 +1609,6 @@ mod win {
             drop(web_context);
         }
     }
-
 }
 
 #[cfg(test)]
@@ -1453,8 +1756,14 @@ mod tests {
 
     #[test]
     fn app_window_title_shows_room_name() {
-        assert_eq!(app_window_title("Phòng Tin học 1"), "QLPM-AI — Phòng Tin học 1");
-        assert_eq!(app_window_title("  Phòng Tin học 2  "), "QLPM-AI — Phòng Tin học 2");
+        assert_eq!(
+            app_window_title("Phòng Tin học 1"),
+            "QLPM-AI — Phòng Tin học 1"
+        );
+        assert_eq!(
+            app_window_title("  Phòng Tin học 2  "),
+            "QLPM-AI — Phòng Tin học 2"
+        );
         assert_eq!(app_window_title(""), "QLPM-AI — Máy giáo viên");
     }
 }

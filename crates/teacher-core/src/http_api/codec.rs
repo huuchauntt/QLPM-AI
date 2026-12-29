@@ -20,7 +20,6 @@ impl ActionError {
     }
 }
 
-
 pub(super) fn respond_action_result(
     stream: &mut TcpStream,
     req_id: u64,
@@ -61,7 +60,9 @@ pub(super) fn respond_bad_request(stream: &mut TcpStream, message: &str) {
     );
 }
 
-pub(super) fn parse_flat_json(body: &[u8]) -> Result<std::collections::BTreeMap<String, String>, String> {
+pub(super) fn parse_flat_json(
+    body: &[u8],
+) -> Result<std::collections::BTreeMap<String, String>, String> {
     let text = std::str::from_utf8(body)
         .map_err(|_| "Dữ liệu gửi lên không phải UTF-8 hợp lệ.".to_string())?;
     let chars: Vec<char> = text.chars().collect();
@@ -390,4 +391,3 @@ pub(super) fn hex_val(b: u8) -> Option<u8> {
         _ => None,
     }
 }
-

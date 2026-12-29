@@ -162,7 +162,11 @@ impl MobileLanManager {
     }
 
     /// Enable the Mobile Wi-Fi LAN listener (replacing any prior session).
-    pub fn enable<F>(&self, ttl_minutes: u64, spawn_listener: F) -> Result<MobileStatusSnapshot, String>
+    pub fn enable<F>(
+        &self,
+        ttl_minutes: u64,
+        spawn_listener: F,
+    ) -> Result<MobileStatusSnapshot, String>
     where
         F: FnOnce(TcpListener, u16, Arc<AtomicBool>) -> Result<(), String>,
     {
@@ -286,10 +290,13 @@ impl MobileLanManager {
                     }
                 }
             }
-            let entry = state.pin_attempts.entry(peer_ip).or_insert(PinAttemptState {
-                failures: 0,
-                locked_until: None,
-            });
+            let entry = state
+                .pin_attempts
+                .entry(peer_ip)
+                .or_insert(PinAttemptState {
+                    failures: 0,
+                    locked_until: None,
+                });
             entry.failures += 1;
             if entry.failures >= MOBILE_MAX_PIN_FAILURES {
                 entry.failures = 0;
@@ -308,7 +315,9 @@ impl MobileLanManager {
         if state.sessions.len() >= MOBILE_MAX_SESSIONS {
             state.sessions.remove(0);
         }
-        state.sessions.push(MobileSession { token: token.clone() });
+        state.sessions.push(MobileSession {
+            token: token.clone(),
+        });
         let remaining_secs = state.expires_at.saturating_duration_since(now).as_secs();
         PinLoginOutcome::Ok {
             token,
@@ -487,7 +496,11 @@ mod tests {
 
         let ip1: IpAddr = "192.168.1.50".parse().unwrap();
         let ip2: IpAddr = "192.168.1.51".parse().unwrap();
-        let wrong_pin = if snap.pin == "000000" { "111111" } else { "000000" };
+        let wrong_pin = if snap.pin == "000000" {
+            "111111"
+        } else {
+            "000000"
+        };
         for i in 1..MOBILE_MAX_PIN_FAILURES {
             assert_eq!(
                 mgr.verify_pin_and_login(ip1, wrong_pin),

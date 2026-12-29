@@ -59,23 +59,22 @@ use crate::firewall::{mobile_firewall_status, repair_mobile_firewall};
 use crate::lan_server::{
     validate_machine_number, BroadcastSource, ConnectedStationSnapshot, TeacherServerHandle,
 };
-use crate::screen_capture::enumerate_monitors;
 use crate::mobile_lan::{
     is_allowed_lan_peer, MobileLanManager, PinLoginOutcome, DEFAULT_MOBILE_HTTP_PORT,
     MOBILE_DEFAULT_TTL_MINS,
 };
 use crate::records::{ActivityEntry, AttendanceEntry, ClassLogEntry, LocalDateTime};
 use crate::rooms::{RoomStore, RoomSummary};
+use crate::screen_capture::enumerate_monitors;
 use qlpm_common::crypto::{ct_eq, hex_encode, random_bytes};
 use qlpm_common::protocol::{
     is_safe_path_component, validate_machine_id, SafetyViolationEvent, MAX_COLLECT_BYTES,
 };
 use qlpm_common::wire::{
     TeacherPacket, BROADCAST_MODE_LOCKED, BROADCAST_MODE_WINDOW, MAX_REMOTE_INPUT_TEXT_CHARS,
-    PUSH_OPEN_FILE, PUSH_OPEN_FOLDER, PUSH_OPEN_NONE, MAX_SHOW_MESSAGE_TEXT_CHARS,
-    MAX_SHOW_MESSAGE_TITLE_CHARS, REMOTE_INPUT_BUTTON_DOWN, REMOTE_INPUT_BUTTON_UP,
-    REMOTE_INPUT_KEY_DOWN, REMOTE_INPUT_KEY_UP, REMOTE_INPUT_MOVE, REMOTE_INPUT_TEXT,
-    REMOTE_INPUT_WHEEL,
+    MAX_SHOW_MESSAGE_TEXT_CHARS, MAX_SHOW_MESSAGE_TITLE_CHARS, PUSH_OPEN_FILE, PUSH_OPEN_FOLDER,
+    PUSH_OPEN_NONE, REMOTE_INPUT_BUTTON_DOWN, REMOTE_INPUT_BUTTON_UP, REMOTE_INPUT_KEY_DOWN,
+    REMOTE_INPUT_KEY_UP, REMOTE_INPUT_MOVE, REMOTE_INPUT_TEXT, REMOTE_INPUT_WHEEL,
 };
 use qlpm_common::wol;
 use std::fs;
@@ -119,7 +118,6 @@ use self::codec::*;
 use self::files::*;
 use self::rooms::*;
 use self::serialize::*;
-
 
 /// Embed the per-run API token into the UI HTML.
 ///
@@ -293,8 +291,7 @@ fn start_http_bridge_impl(
             while !shutdown_clone.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((stream, peer)) => {
-                        if active_connections.fetch_add(1, Ordering::SeqCst)
-                            >= MAX_HTTP_CONNECTIONS
+                        if active_connections.fetch_add(1, Ordering::SeqCst) >= MAX_HTTP_CONNECTIONS
                         {
                             active_connections.fetch_sub(1, Ordering::SeqCst);
                             let _ = stream.shutdown(std::net::Shutdown::Both);
@@ -496,7 +493,11 @@ fn handle_http_connection(
         },
     };
     let host_ok = header_value(&request_head, "host")
-        .map(|h| allowed_hosts.iter().any(|a| a.eq_ignore_ascii_case(h.trim())))
+        .map(|h| {
+            allowed_hosts
+                .iter()
+                .any(|a| a.eq_ignore_ascii_case(h.trim()))
+        })
         .unwrap_or(false);
     if !host_ok {
         let _ = write_http_response(
@@ -541,13 +542,13 @@ fn handle_http_connection(
                 &mut stream,
                 "403 Forbidden",
                 "application/json; charset=utf-8",
-                r#"{"ok":false,"error":"Chức năng này chỉ thao tác trên máy giáo viên."}"#.as_bytes(),
+                r#"{"ok":false,"error":"Chức năng này chỉ thao tác trên máy giáo viên."}"#
+                    .as_bytes(),
             );
             return;
         }
-        let is_mobile_login = kind == BridgeKind::MobileLan
-            && method == "POST"
-            && path == "/api/mobile/login";
+        let is_mobile_login =
+            kind == BridgeKind::MobileLan && method == "POST" && path == "/api/mobile/login";
         if !is_mobile_login {
             let token_hdr = header_value(&request_head, "x-qlpm-token").unwrap_or("");
             let token_ok = match kind {
@@ -600,15 +601,27 @@ fn handle_http_connection(
         },
         ("GET", "/api/room-info") => {
             let json = format!(r#"{{"room_name":"{}"}}"#, json_escape(&server.room_name()));
-            let _ = write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", json.as_bytes());
+            let _ = write_http_response(
+                &mut stream,
+                "200 OK",
+                "application/json; charset=utf-8",
+                json.as_bytes(),
+            );
         }
         ("GET", "/api/info") => {
             let online_count = server.connected_stations().len();
-            let (fw_state, fw_message) = firewall_hooks.as_ref()
+            let (fw_state, fw_message) = firewall_hooks
+                .as_ref()
                 .map(|h| (h.status)())
-                .unwrap_or_else(|| ("unknown".to_string(), "Chưa kiểm chứng được tường lửa.".to_string()));
+                .unwrap_or_else(|| {
+                    (
+                        "unknown".to_string(),
+                        "Chưa kiểm chứng được tường lửa.".to_string(),
+                    )
+                });
             let exe_path = std::env::current_exe()
-                .map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default();
             let client_mode = match kind {
                 BridgeKind::Desktop => "desktop",
                 BridgeKind::MobileLan => "mobile",
@@ -690,7 +703,12 @@ fn handle_http_connection(
         ("GET", "/api/connection-events") => {
             let events = server.connection_events();
             let json = serialize_connection_events_json(&events);
-            let _ = write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", json.as_bytes());
+            let _ = write_http_response(
+                &mut stream,
+                "200 OK",
+                "application/json; charset=utf-8",
+                json.as_bytes(),
+            );
         }
         ("GET", "/api/violations") => {
             let violations = server.recent_violations();
@@ -707,7 +725,12 @@ fn handle_http_connection(
             match server.attendance_entries(&date) {
                 Ok(entries) => {
                     let json = serialize_attendance_json(&date, &entries);
-                    let _ = write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", json.as_bytes());
+                    let _ = write_http_response(
+                        &mut stream,
+                        "200 OK",
+                        "application/json; charset=utf-8",
+                        json.as_bytes(),
+                    );
                 }
                 Err(err) => respond_bad_request(&mut stream, &err),
             }
@@ -722,7 +745,12 @@ fn handle_http_connection(
                         r#"{{"ok":true,"entry":{}}}"#,
                         serialize_attendance_entry_json(&entry)
                     );
-                    let _ = write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", json.as_bytes());
+                    let _ = write_http_response(
+                        &mut stream,
+                        "200 OK",
+                        "application/json; charset=utf-8",
+                        json.as_bytes(),
+                    );
                 }
                 Err(err) => {
                     let status = if err.starts_with("Không tìm thấy") {
@@ -731,7 +759,12 @@ fn handle_http_connection(
                         "400 Bad Request"
                     };
                     let body = format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&err));
-                    let _ = write_http_response(&mut stream, status, "application/json; charset=utf-8", body.as_bytes());
+                    let _ = write_http_response(
+                        &mut stream,
+                        status,
+                        "application/json; charset=utf-8",
+                        body.as_bytes(),
+                    );
                 }
             }
         }
@@ -757,7 +790,12 @@ fn handle_http_connection(
             match server.activity_entries(&date) {
                 Ok(entries) => {
                     let json = serialize_activity_json(&date, &entries);
-                    let _ = write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", json.as_bytes());
+                    let _ = write_http_response(
+                        &mut stream,
+                        "200 OK",
+                        "application/json; charset=utf-8",
+                        json.as_bytes(),
+                    );
                 }
                 Err(err) => respond_bad_request(&mut stream, &err),
             }
@@ -786,7 +824,12 @@ fn handle_http_connection(
             match server.class_log_entries() {
                 Ok(entries) => {
                     let json = serialize_class_log_json(&entries);
-                    let _ = write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", json.as_bytes());
+                    let _ = write_http_response(
+                        &mut stream,
+                        "200 OK",
+                        "application/json; charset=utf-8",
+                        json.as_bytes(),
+                    );
                 }
                 Err(err) => respond_bad_request(&mut stream, &err),
             }
@@ -867,7 +910,12 @@ fn handle_http_connection(
                 json_escape(&settings.send_dir),
                 json_escape(&settings.collect_dir)
             );
-            let _ = write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", json.as_bytes());
+            let _ = write_http_response(
+                &mut stream,
+                "200 OK",
+                "application/json; charset=utf-8",
+                json.as_bytes(),
+            );
         }
         ("POST", "/api/settings/paths") => {
             let send_dir = query.and_then(|q| query_param(q, "send_dir"));
@@ -886,7 +934,12 @@ fn handle_http_connection(
                         json_escape(&settings.send_dir),
                         json_escape(&settings.collect_dir)
                     );
-                    let _ = write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", json.as_bytes());
+                    let _ = write_http_response(
+                        &mut stream,
+                        "200 OK",
+                        "application/json; charset=utf-8",
+                        json.as_bytes(),
+                    );
                 }
                 Err(message) => respond_bad_request(&mut stream, &message),
             }
@@ -911,10 +964,7 @@ fn handle_http_connection(
                     current.send_dir.clone(),
                 )
             } else {
-                (
-                    "Chọn thư mục lưu bài đã thu",
-                    current.collect_dir.clone(),
-                )
+                ("Chọn thư mục lưu bài đã thu", current.collect_dir.clone())
             };
             let initial_path = if initial.trim().is_empty() {
                 None
@@ -939,7 +989,12 @@ fn handle_http_connection(
                                 json_escape(&settings.send_dir),
                                 json_escape(&settings.collect_dir)
                             );
-                            let _ = write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", json.as_bytes());
+                            let _ = write_http_response(
+                                &mut stream,
+                                "200 OK",
+                                "application/json; charset=utf-8",
+                                json.as_bytes(),
+                            );
                         }
                         Err(message) => {
                             let settings = server.paths_settings();
@@ -950,7 +1005,12 @@ fn handle_http_connection(
                                 json_escape(&settings.collect_dir),
                                 json_escape(&message)
                             );
-                            let _ = write_http_response(&mut stream, "400 Bad Request", "application/json; charset=utf-8", json.as_bytes());
+                            let _ = write_http_response(
+                                &mut stream,
+                                "400 Bad Request",
+                                "application/json; charset=utf-8",
+                                json.as_bytes(),
+                            );
                         }
                     }
                 }
@@ -961,7 +1021,12 @@ fn handle_http_connection(
                         json_escape(&current.collect_dir),
                         json_escape("Đã hủy chọn thư mục; lựa chọn cũ được giữ nguyên.")
                     );
-                    let _ = write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", json.as_bytes());
+                    let _ = write_http_response(
+                        &mut stream,
+                        "200 OK",
+                        "application/json; charset=utf-8",
+                        json.as_bytes(),
+                    );
                 }
                 Err(message) => {
                     let json = format!(
@@ -970,7 +1035,12 @@ fn handle_http_connection(
                         json_escape(&current.collect_dir),
                         json_escape(&message)
                     );
-                    let _ = write_http_response(&mut stream, "501 Not Implemented", "application/json; charset=utf-8", json.as_bytes());
+                    let _ = write_http_response(
+                        &mut stream,
+                        "501 Not Implemented",
+                        "application/json; charset=utf-8",
+                        json.as_bytes(),
+                    );
                 }
             }
         }
@@ -981,11 +1051,7 @@ fn handle_http_connection(
                     let rows: Vec<String> = files
                         .iter()
                         .map(|(name, size)| {
-                            format!(
-                                r#"{{"name":"{}","size":{}}}"#,
-                                json_escape(name),
-                                size
-                            )
+                            format!(r#"{{"name":"{}","size":{}}}"#, json_escape(name), size)
                         })
                         .collect();
                     let json = format!(
@@ -993,7 +1059,12 @@ fn handle_http_connection(
                         json_escape(&settings.send_dir),
                         rows.join(",")
                     );
-                    let _ = write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", json.as_bytes());
+                    let _ = write_http_response(
+                        &mut stream,
+                        "200 OK",
+                        "application/json; charset=utf-8",
+                        json.as_bytes(),
+                    );
                 }
                 Err(message) => {
                     let json = format!(
@@ -1001,7 +1072,12 @@ fn handle_http_connection(
                         json_escape(&settings.send_dir),
                         json_escape(&message)
                     );
-                    let _ = write_http_response(&mut stream, "400 Bad Request", "application/json; charset=utf-8", json.as_bytes());
+                    let _ = write_http_response(
+                        &mut stream,
+                        "400 Bad Request",
+                        "application/json; charset=utf-8",
+                        json.as_bytes(),
+                    );
                 }
             }
         }
@@ -1017,15 +1093,15 @@ fn handle_http_connection(
                     return;
                 }
             };
-            let dest_subdir = match validate_dest_subdir(
-                query.and_then(|q| query_param(q, "subdir")).as_deref(),
-            ) {
-                Ok(subdir) => subdir,
-                Err(message) => {
-                    respond_bad_request(&mut stream, &message);
-                    return;
-                }
-            };
+            let dest_subdir =
+                match validate_dest_subdir(query.and_then(|q| query_param(q, "subdir")).as_deref())
+                {
+                    Ok(subdir) => subdir,
+                    Err(message) => {
+                        respond_bad_request(&mut stream, &message);
+                        return;
+                    }
+                };
             let open_mode = match parse_open_param(query) {
                 Ok(mode) => mode,
                 Err(message) => {
@@ -1072,7 +1148,12 @@ fn handle_http_connection(
                         r#"{{"ok":false,"files":0,"bytes":0,"sent":0,"message":"{}"}}"#,
                         json_escape(&err.message)
                     );
-                    let _ = write_http_response(&mut stream, err.status, "application/json; charset=utf-8", body.as_bytes());
+                    let _ = write_http_response(
+                        &mut stream,
+                        err.status,
+                        "application/json; charset=utf-8",
+                        body.as_bytes(),
+                    );
                     return;
                 }
             };
@@ -1145,7 +1226,12 @@ fn handle_http_connection(
                                 ids.join(","),
                                 json_escape(&message)
                             );
-                            let _ = write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", json.as_bytes());
+                            let _ = write_http_response(
+                                &mut stream,
+                                "200 OK",
+                                "application/json; charset=utf-8",
+                                json.as_bytes(),
+                            );
                         }
                         Err(message) => {
                             let body = format!(
@@ -1154,7 +1240,12 @@ fn handle_http_connection(
                                 scan.total_bytes,
                                 json_escape(&message)
                             );
-                            let _ = write_http_response(&mut stream, "500 Internal Server Error", "application/json; charset=utf-8", body.as_bytes());
+                            let _ = write_http_response(
+                                &mut stream,
+                                "500 Internal Server Error",
+                                "application/json; charset=utf-8",
+                                body.as_bytes(),
+                            );
                         }
                     }
                 }
@@ -1163,44 +1254,46 @@ fn handle_http_connection(
                         r#"{{"ok":false,"files":0,"bytes":0,"sent":0,"message":"{}"}}"#,
                         json_escape(&message)
                     );
-                    let _ = write_http_response(&mut stream, "400 Bad Request", "application/json; charset=utf-8", body.as_bytes());
-                }
-            }
-        }
-        ("POST", "/api/action/usb-lock") => {
-            match parse_bool_param(query, "locked") {
-                Ok(Some(locked)) => {
-                    let req_id = next_req_id.fetch_add(1, Ordering::SeqCst);
-                    let packet = TeacherPacket::SetUsbLock {
-                        request_id: req_id,
-                        locked,
-                    };
-                    respond_action_result(
+                    let _ = write_http_response(
                         &mut stream,
-                        req_id,
-                        dispatch_packet(&server, query, &packet),
+                        "400 Bad Request",
+                        "application/json; charset=utf-8",
+                        body.as_bytes(),
                     );
                 }
-                Ok(None) => respond_bad_request(
-                    &mut stream,
-                    "Missing required query parameter: locked=true|false",
-                ),
-                Err(message) => respond_bad_request(&mut stream, &message),
             }
         }
+        ("POST", "/api/action/usb-lock") => match parse_bool_param(query, "locked") {
+            Ok(Some(locked)) => {
+                let req_id = next_req_id.fetch_add(1, Ordering::SeqCst);
+                let packet = TeacherPacket::SetUsbLock {
+                    request_id: req_id,
+                    locked,
+                };
+                respond_action_result(
+                    &mut stream,
+                    req_id,
+                    dispatch_packet(&server, query, &packet),
+                );
+            }
+            Ok(None) => respond_bad_request(
+                &mut stream,
+                "Missing required query parameter: locked=true|false",
+            ),
+            Err(message) => respond_bad_request(&mut stream, &message),
+        },
         ("GET", p) if p.starts_with("/api/thumb/") => {
             let raw_id = &p["/api/thumb/".len()..];
             let machine_id = url_decode(raw_id, false);
             match server.latest_thumb_shared(&machine_id) {
                 Some(entry) if !entry.1.is_empty() => {
                     let fmt = &entry.0;
-                    let content_type = if fmt.eq_ignore_ascii_case("jpeg")
-                        || fmt.eq_ignore_ascii_case("jpg")
-                    {
-                        "image/jpeg"
-                    } else {
-                        "image/bmp"
-                    };
+                    let content_type =
+                        if fmt.eq_ignore_ascii_case("jpeg") || fmt.eq_ignore_ascii_case("jpg") {
+                            "image/jpeg"
+                        } else {
+                            "image/bmp"
+                        };
                     let _ = write_http_response(&mut stream, "200 OK", content_type, &entry.1);
                 }
                 _ => {
@@ -1217,7 +1310,12 @@ fn handle_http_connection(
             respond_rooms(&mut stream, &server, &room_hooks, RoomsAction::List);
         }
         ("POST", "/api/rooms") => {
-            respond_rooms(&mut stream, &server, &room_hooks, RoomsAction::Create(&body));
+            respond_rooms(
+                &mut stream,
+                &server,
+                &room_hooks,
+                RoomsAction::Create(&body),
+            );
         }
         ("POST", p) if p.starts_with("/api/rooms/") => {
             let rest = &p["/api/rooms/".len()..];
@@ -1228,11 +1326,21 @@ fn handle_http_connection(
                 }
                 Some((id, "edit")) => {
                     let id = url_decode(id, false);
-                    respond_rooms(&mut stream, &server, &room_hooks, RoomsAction::Edit(&id, &body));
+                    respond_rooms(
+                        &mut stream,
+                        &server,
+                        &room_hooks,
+                        RoomsAction::Edit(&id, &body),
+                    );
                 }
                 Some((id, "delete")) => {
                     let id = url_decode(id, false);
-                    respond_rooms(&mut stream, &server, &room_hooks, RoomsAction::Delete(&id, &body));
+                    respond_rooms(
+                        &mut stream,
+                        &server,
+                        &room_hooks,
+                        RoomsAction::Delete(&id, &body),
+                    );
                 }
                 _ => {
                     let _ = write_http_response(
@@ -1251,16 +1359,28 @@ fn handle_http_connection(
                     Ok(m) => (true, m),
                     Err(e) => (false, e),
                 },
-                None => (false, "Bản chương trình này chưa hỗ trợ sửa tường lửa từ giao diện.".to_string()),
+                None => (
+                    false,
+                    "Bản chương trình này chưa hỗ trợ sửa tường lửa từ giao diện.".to_string(),
+                ),
             };
-            let (fw_state, fw_message) = firewall_hooks.as_ref()
+            let (fw_state, fw_message) = firewall_hooks
+                .as_ref()
                 .map(|h| (h.status)())
                 .unwrap_or_else(|| ("unknown".to_string(), String::new()));
             let json = format!(
                 r#"{{"ok":{},"message":"{}","firewall_state":"{}","firewall_message":"{}"}}"#,
-                ok, json_escape(&message), json_escape(&fw_state), json_escape(&fw_message)
+                ok,
+                json_escape(&message),
+                json_escape(&fw_state),
+                json_escape(&fw_message)
             );
-            let _ = write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", json.as_bytes());
+            let _ = write_http_response(
+                &mut stream,
+                "200 OK",
+                "application/json; charset=utf-8",
+                json.as_bytes(),
+            );
         }
         ("POST", "/api/action/close-all") => {
             let req_id = next_req_id.fetch_add(1, Ordering::SeqCst);
@@ -1269,7 +1389,11 @@ fn handle_http_connection(
                 extra_preserve: Vec::new(),
                 force: true,
             };
-            respond_action_result(&mut stream, req_id, dispatch_packet(&server, query, &packet));
+            respond_action_result(
+                &mut stream,
+                req_id,
+                dispatch_packet(&server, query, &packet),
+            );
         }
         ("POST", "/api/action/launch-all") => {
             let program = query
@@ -1297,7 +1421,11 @@ fn handle_http_connection(
                 args: Vec::new(),
                 maximize,
             };
-            respond_action_result(&mut stream, req_id, dispatch_packet(&server, query, &packet));
+            respond_action_result(
+                &mut stream,
+                req_id,
+                dispatch_packet(&server, query, &packet),
+            );
         }
         ("POST", "/api/action/clear-desktop") => {
             let req_id = next_req_id.fetch_add(1, Ordering::SeqCst);
@@ -1306,7 +1434,11 @@ fn handle_http_connection(
                 archive_first: true,
                 preserve_shortcuts: true,
             };
-            respond_action_result(&mut stream, req_id, dispatch_packet(&server, query, &packet));
+            respond_action_result(
+                &mut stream,
+                req_id,
+                dispatch_packet(&server, query, &packet),
+            );
         }
         ("POST", "/api/action/collect") => {
             let source_dir = query
@@ -1347,7 +1479,11 @@ fn handle_http_connection(
                 locked: true,
                 message,
             };
-            respond_action_result(&mut stream, req_id, dispatch_packet(&server, query, &packet));
+            respond_action_result(
+                &mut stream,
+                req_id,
+                dispatch_packet(&server, query, &packet),
+            );
         }
         ("POST", "/api/action/unlock") => {
             let req_id = next_req_id.fetch_add(1, Ordering::SeqCst);
@@ -1356,7 +1492,11 @@ fn handle_http_connection(
                 locked: false,
                 message: "Giáo viên đã mở khóa màn hình.".to_string(),
             };
-            respond_action_result(&mut stream, req_id, dispatch_packet(&server, query, &packet));
+            respond_action_result(
+                &mut stream,
+                req_id,
+                dispatch_packet(&server, query, &packet),
+            );
         }
         ("POST", "/api/action/power") => {
             let Some(mode_str) = query
@@ -1396,7 +1536,11 @@ fn handle_http_connection(
                 delay_secs,
                 reason: "Lệnh điều khiển nguồn từ máy giáo viên QLPM-AI".to_string(),
             };
-            respond_action_result(&mut stream, req_id, dispatch_packet(&server, query, &packet));
+            respond_action_result(
+                &mut stream,
+                req_id,
+                dispatch_packet(&server, query, &packet),
+            );
         }
         ("POST", "/api/action/internet-lock") => {
             let enabled = match query
@@ -1417,9 +1561,7 @@ fn handle_http_connection(
                 }
             };
             let subnet = match validate_lan_subnet(
-                query
-                    .and_then(|q| query_param(q, "subnet"))
-                    .as_deref(),
+                query.and_then(|q| query_param(q, "subnet")).as_deref(),
             ) {
                 Ok(subnet) => subnet,
                 Err(message) => {
@@ -1433,12 +1575,20 @@ fn handle_http_connection(
                 enabled,
                 teacher_lan_subnet: subnet,
             };
-            respond_action_result(&mut stream, req_id, dispatch_packet(&server, query, &packet));
+            respond_action_result(
+                &mut stream,
+                req_id,
+                dispatch_packet(&server, query, &packet),
+            );
         }
         ("POST", "/api/action/refresh-thumb") => {
             let req_id = next_req_id.fetch_add(1, Ordering::SeqCst);
             let packet = TeacherPacket::RequestThumb { request_id: req_id };
-            respond_action_result(&mut stream, req_id, dispatch_packet(&server, query, &packet));
+            respond_action_result(
+                &mut stream,
+                req_id,
+                dispatch_packet(&server, query, &packet),
+            );
         }
         ("POST", "/api/action/stream-mode") => {
             let mode = query
@@ -1474,7 +1624,11 @@ fn handle_http_connection(
                     quality: 60,
                 }
             };
-            respond_action_result(&mut stream, req_id, dispatch_packet(&server, query, &packet));
+            respond_action_result(
+                &mut stream,
+                req_id,
+                dispatch_packet(&server, query, &packet),
+            );
         }
         ("POST", "/api/action/checkin") => {
             let prompt = query
@@ -1486,13 +1640,21 @@ fn handle_http_connection(
                 request_id: req_id,
                 prompt,
             };
-            respond_action_result(&mut stream, req_id, dispatch_packet(&server, query, &packet));
+            respond_action_result(
+                &mut stream,
+                req_id,
+                dispatch_packet(&server, query, &packet),
+            );
         }
         ("POST", "/api/action/checkin-cancel") => {
             let req_id = next_req_id.fetch_add(1, Ordering::SeqCst);
             let packet = TeacherPacket::CancelCheckIn { request_id: req_id };
             // dispatch -> lan_server clears checkin_pending for stations reached.
-            respond_action_result(&mut stream, req_id, dispatch_packet(&server, query, &packet));
+            respond_action_result(
+                &mut stream,
+                req_id,
+                dispatch_packet(&server, query, &packet),
+            );
         }
         ("POST", "/api/action/remote-input") => {
             let req_id = next_req_id.fetch_add(1, Ordering::SeqCst);
@@ -1534,16 +1696,23 @@ fn handle_http_connection(
             match (number, parse_targets(query)) {
                 (Some(number), Ok(ParsedTargets::List(ids))) if ids.len() == 1 => {
                     let machine_id = ids[0].clone();
-                    match validate_machine_number(&number)
-                        .and_then(|n| server.assign_machine_number(&machine_id, &n).map(|sent| (n, sent)))
-                    {
+                    match validate_machine_number(&number).and_then(|n| {
+                        server
+                            .assign_machine_number(&machine_id, &n)
+                            .map(|sent| (n, sent))
+                    }) {
                         Ok((number, sent)) => {
                             let json = format!(
                                 r#"{{"ok":true,"request_id":{req_id},"sent":{sent},"machine_id":"{}","machine_number":"{}","saved":true}}"#,
                                 json_escape(&machine_id),
                                 json_escape(&number)
                             );
-                            let _ = write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", json.as_bytes());
+                            let _ = write_http_response(
+                                &mut stream,
+                                "200 OK",
+                                "application/json; charset=utf-8",
+                                json.as_bytes(),
+                            );
                         }
                         Err(message) => respond_bad_request(&mut stream, &message),
                     }
@@ -1552,10 +1721,9 @@ fn handle_http_connection(
                     &mut stream,
                     "machine-number requires exactly one machine in targets (not targets=all)",
                 ),
-                (None, _) => respond_bad_request(
-                    &mut stream,
-                    "Missing required query parameter: number",
-                ),
+                (None, _) => {
+                    respond_bad_request(&mut stream, "Missing required query parameter: number")
+                }
                 (_, Err(err)) => respond_action_result(&mut stream, req_id, Err(err)),
             }
         }
@@ -1595,7 +1763,11 @@ fn handle_http_connection(
             let req_id = next_req_id.fetch_add(1, Ordering::SeqCst);
             match build_message_packet(query, req_id) {
                 Ok(packet) => {
-                    respond_action_result(&mut stream, req_id, dispatch_packet(&server, query, &packet));
+                    respond_action_result(
+                        &mut stream,
+                        req_id,
+                        dispatch_packet(&server, query, &packet),
+                    );
                 }
                 Err(message) => respond_bad_request(&mut stream, &message),
             }
@@ -1639,9 +1811,7 @@ fn handle_http_connection(
                 .and_then(|q| query_param(q, "macs"))
                 .unwrap_or_default();
             let broadcast = match validate_wol_broadcast(
-                query
-                    .and_then(|q| query_param(q, "broadcast"))
-                    .as_deref(),
+                query.and_then(|q| query_param(q, "broadcast")).as_deref(),
             ) {
                 Ok(broadcast) => broadcast,
                 Err(message) => {
@@ -1714,15 +1884,15 @@ fn handle_http_connection(
                     return;
                 }
             };
-            let dest_subdir = match validate_dest_subdir(
-                query.and_then(|q| query_param(q, "subdir")).as_deref(),
-            ) {
-                Ok(subdir) => subdir,
-                Err(message) => {
-                    respond_bad_request(&mut stream, &message);
-                    return;
-                }
-            };
+            let dest_subdir =
+                match validate_dest_subdir(query.and_then(|q| query_param(q, "subdir")).as_deref())
+                {
+                    Ok(subdir) => subdir,
+                    Err(message) => {
+                        respond_bad_request(&mut stream, &message);
+                        return;
+                    }
+                };
             let open_mode = match parse_open_param(query) {
                 Ok(mode) => mode,
                 Err(message) => {
@@ -1739,7 +1909,11 @@ fn handle_http_connection(
                 open_mode,
                 open_subdir: String::new(),
             };
-            respond_action_result(&mut stream, req_id, dispatch_packet(&server, query, &packet));
+            respond_action_result(
+                &mut stream,
+                req_id,
+                dispatch_packet(&server, query, &packet),
+            );
         }
         ("GET", "/api/mobile/status") => {
             let json = mobile_lan.status().to_json();
@@ -1829,9 +2003,7 @@ fn handle_http_connection(
             }
         },
         ("POST", "/api/mobile/firewall-repair") => {
-            let port = mobile_lan
-                .active_port()
-                .unwrap_or(DEFAULT_MOBILE_HTTP_PORT);
+            let port = mobile_lan.active_port().unwrap_or(DEFAULT_MOBILE_HTTP_PORT);
             let (ok, message) = match repair_mobile_firewall(port) {
                 Ok(m) => (true, m),
                 Err(e) => (false, e),
@@ -1857,7 +2029,8 @@ fn handle_http_connection(
                     &mut stream,
                     "403 Forbidden",
                     "application/json; charset=utf-8",
-                    r#"{"ok":false,"error":"Chỉ dùng khi đăng nhập từ Điện thoại LAN."}"#.as_bytes(),
+                    r#"{"ok":false,"error":"Chỉ dùng khi đăng nhập từ Điện thoại LAN."}"#
+                        .as_bytes(),
                 );
                 return;
             }
@@ -1926,7 +2099,8 @@ fn handle_http_connection(
                         &mut stream,
                         "403 Forbidden",
                         "application/json; charset=utf-8",
-                        r#"{"ok":false,"error":"Kết nối Điện thoại LAN đã tắt hoặc hết hạn."}"#.as_bytes(),
+                        r#"{"ok":false,"error":"Kết nối Điện thoại LAN đã tắt hoặc hết hạn."}"#
+                            .as_bytes(),
                     );
                 }
             }
@@ -1991,7 +2165,11 @@ fn handle_http_connection(
                     .get(key)
                     .cloned()
                     .filter(|s| !s.trim().is_empty())
-                    .or_else(|| query.and_then(|q| query_param(q, key)).filter(|s| !s.trim().is_empty()))
+                    .or_else(|| {
+                        query
+                            .and_then(|q| query_param(q, key))
+                            .filter(|s| !s.trim().is_empty())
+                    })
             };
             let kind_str = param("kind").unwrap_or_else(|| "teacher".to_string());
             let source = match kind_str.trim().to_ascii_lowercase().as_str() {
@@ -2014,7 +2192,10 @@ fn handle_http_connection(
                     BroadcastSource::Student { machine_id }
                 }
                 _ => {
-                    respond_bad_request(&mut stream, "Tham số kind phải là 'teacher' hoặc 'student'.");
+                    respond_bad_request(
+                        &mut stream,
+                        "Tham số kind phải là 'teacher' hoặc 'student'.",
+                    );
                     return;
                 }
             };
@@ -2027,7 +2208,10 @@ fn handle_http_connection(
                 "locked" | "1" => BROADCAST_MODE_LOCKED,
                 "window" | "2" => BROADCAST_MODE_WINDOW,
                 _ => {
-                    respond_bad_request(&mut stream, "Tham số mode phải là 'locked' (1) hoặc 'window' (2).");
+                    respond_bad_request(
+                        &mut stream,
+                        "Tham số mode phải là 'locked' (1) hoặc 'window' (2).",
+                    );
                     return;
                 }
             };
@@ -2036,7 +2220,8 @@ fn handle_http_connection(
                 .unwrap_or(10)
                 .clamp(4, 15);
             let targets_raw = param("targets").unwrap_or_else(|| "all".to_string());
-            let targets_vec: Option<Vec<String>> = if targets_raw.trim().eq_ignore_ascii_case("all") {
+            let targets_vec: Option<Vec<String>> = if targets_raw.trim().eq_ignore_ascii_case("all")
+            {
                 None
             } else {
                 let mut list = Vec::new();
@@ -2046,7 +2231,10 @@ fn handle_http_connection(
                         continue;
                     }
                     if !validate_machine_id(id) {
-                        respond_bad_request(&mut stream, &format!("Mã máy đích không hợp lệ: '{id}'."));
+                        respond_bad_request(
+                            &mut stream,
+                            &format!("Mã máy đích không hợp lệ: '{id}'."),
+                        );
                         return;
                     }
                     list.push(id.to_string());

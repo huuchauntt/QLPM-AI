@@ -68,7 +68,9 @@ pub fn validate_room_name(raw: &str) -> Result<String, String> {
 fn validate_derived_key(key: &str) -> Result<String, String> {
     let key = key.trim();
     if key.eq_ignore_ascii_case("phongmay") || key.chars().count() < 24 {
-        return Err("Khóa phòng đã lưu không hợp lệ (quá ngắn hoặc là giá trị mặc định cũ).".to_string());
+        return Err(
+            "Khóa phòng đã lưu không hợp lệ (quá ngắn hoặc là giá trị mặc định cũ).".to_string(),
+        );
     }
     if key.chars().any(|c| c.is_control()) {
         return Err("Khóa phòng đã lưu chứa ký tự điều khiển không hợp lệ.".to_string());
@@ -179,13 +181,17 @@ impl RoomStore {
         Ok(())
     }
 
-    fn parse(path: PathBuf, legacy_config_path: Option<PathBuf>, text: &str) -> Result<Self, String> {
+    fn parse(
+        path: PathBuf,
+        legacy_config_path: Option<PathBuf>,
+        text: &str,
+    ) -> Result<Self, String> {
         let mut profiles: Vec<RoomProfile> = Vec::new();
         let mut active_id = String::new();
         let mut current: Option<(String, String, String)> = None; // id, name, key
 
         let flush = |current: &mut Option<(String, String, String)>,
-                         profiles: &mut Vec<RoomProfile>|
+                     profiles: &mut Vec<RoomProfile>|
          -> Result<(), String> {
             if let Some((id, name, key)) = current.take() {
                 if id.is_empty() || name.is_empty() || key.is_empty() {
@@ -284,17 +290,26 @@ impl RoomStore {
         if let Some(dir) = self.path.parent() {
             if !dir.as_os_str().is_empty() {
                 std::fs::create_dir_all(dir).map_err(|e| {
-                    format!("Không tạo được thư mục chứa hồ sơ phòng '{}': {e}", dir.display())
+                    format!(
+                        "Không tạo được thư mục chứa hồ sơ phòng '{}': {e}",
+                        dir.display()
+                    )
                 })?;
             }
         }
         let tmp = self.path.with_extension("conf.tmp");
         std::fs::write(&tmp, self.serialize()).map_err(|e| {
-            format!("Không ghi được tệp hồ sơ phòng '{}': {e}", self.path.display())
+            format!(
+                "Không ghi được tệp hồ sơ phòng '{}': {e}",
+                self.path.display()
+            )
         })?;
         std::fs::rename(&tmp, &self.path).map_err(|e| {
             let _ = std::fs::remove_file(&tmp);
-            format!("Không lưu được tệp hồ sơ phòng '{}': {e}", self.path.display())
+            format!(
+                "Không lưu được tệp hồ sơ phòng '{}': {e}",
+                self.path.display()
+            )
         })?;
         if let (Some(legacy_path), Some(active)) = (&self.legacy_config_path, self.active()) {
             // Best-effort downgrade compatibility; the rooms file above is
@@ -355,7 +370,9 @@ impl RoomStore {
         validate_room_code(code)?;
         self.check_name_available(&name, None)?;
         if self.profiles.len() >= MAX_ROOMS {
-            return Err(format!("Đã đủ {MAX_ROOMS} phòng; thầy xóa bớt phòng không dùng nữa."));
+            return Err(format!(
+                "Đã đủ {MAX_ROOMS} phòng; thầy xóa bớt phòng không dùng nữa."
+            ));
         }
         // PBKDF2 (600k rounds) — intentionally expensive, run it before
         // mutating so a failure leaves the store untouched.
@@ -365,12 +382,18 @@ impl RoomStore {
 
     /// Create with an already-derived key (first-run setup keeping a
     /// legacy key, terminal-mode generated key, tests).
-    pub fn create_with_key(&mut self, name: String, derived_key: String) -> Result<RoomSummary, String> {
+    pub fn create_with_key(
+        &mut self,
+        name: String,
+        derived_key: String,
+    ) -> Result<RoomSummary, String> {
         let name = validate_room_name(&name)?;
         let derived_key = validate_derived_key(&derived_key)?;
         self.check_name_available(&name, None)?;
         if self.profiles.len() >= MAX_ROOMS {
-            return Err(format!("Đã đủ {MAX_ROOMS} phòng; thầy xóa bớt phòng không dùng nữa."));
+            return Err(format!(
+                "Đã đủ {MAX_ROOMS} phòng; thầy xóa bớt phòng không dùng nữa."
+            ));
         }
         let backup = (self.profiles.clone(), self.active_id.clone());
         let profile = RoomProfile {
@@ -528,7 +551,11 @@ mod tests {
         let dir = temp_dir("migrate");
         let rooms = dir.join(ROOMS_FILE_NAME);
         let legacy = dir.join("teacher_config.conf");
-        std::fs::write(&legacy, format!("room_name=Phòng Tin học 1\nroom_secret={KEY1}\n")).unwrap();
+        std::fs::write(
+            &legacy,
+            format!("room_name=Phòng Tin học 1\nroom_secret={KEY1}\n"),
+        )
+        .unwrap();
 
         let store = RoomStore::load_or_migrate(
             rooms.clone(),
@@ -568,7 +595,10 @@ mod tests {
         let created = store.create("Phòng Tin học 2", "phongtin2-2026").unwrap();
         assert!(!created.active, "creating must not switch the live room");
         let on_disk = std::fs::read_to_string(&rooms).unwrap();
-        assert!(!on_disk.contains("phongtin2-2026"), "code must never be stored");
+        assert!(
+            !on_disk.contains("phongtin2-2026"),
+            "code must never be stored"
+        );
         assert!(on_disk.contains(&derive_room_key("Phòng Tin học 2", "phongtin2-2026")));
         // Duplicate name (any case) and weak code are refused.
         assert!(store.create("phòng tin học 2", "phongtin2-2026").is_err());
@@ -579,8 +609,12 @@ mod tests {
         let profile = store.select(&created.id).unwrap();
         assert_eq!(profile.name, "Phòng Tin học 2");
         let legacy_text = std::fs::read_to_string(&legacy).unwrap();
-        assert!(legacy_text.contains("room_name=Phòng Tin học 2"), "{legacy_text}");
-        let reloaded = RoomStore::load_or_migrate(rooms.clone(), Some(legacy.clone()), None).unwrap();
+        assert!(
+            legacy_text.contains("room_name=Phòng Tin học 2"),
+            "{legacy_text}"
+        );
+        let reloaded =
+            RoomStore::load_or_migrate(rooms.clone(), Some(legacy.clone()), None).unwrap();
         assert_eq!(reloaded.active().unwrap().name, "Phòng Tin học 2");
 
         // Rename without code is refused (key is bound to the name);
@@ -597,7 +631,9 @@ mod tests {
 
         // Editing a non-active room does not flag a server switch.
         let first_id = store.summaries()[0].id.clone();
-        let (_, changed) = store.edit(&first_id, "Phòng Tin học 1", Some("phongtin1-2026")).unwrap();
+        let (_, changed) = store
+            .edit(&first_id, "Phòng Tin học 1", Some("phongtin1-2026"))
+            .unwrap();
         assert!(!changed);
 
         // Deleting the active room falls back to the remaining one;

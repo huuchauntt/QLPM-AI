@@ -13,7 +13,9 @@ use crate::records::{
 };
 use crate::violation_log;
 use qlpm_common::crypto::{ct_eq, hex_decode, hex_encode, random_bytes, sha256};
-use qlpm_common::discovery::{broadcast_targets, encode_room_announcement, is_discovery_probe, TeacherBeacon};
+use qlpm_common::discovery::{
+    broadcast_targets, encode_room_announcement, is_discovery_probe, TeacherBeacon,
+};
 use qlpm_common::protocol::{
     clean_display_text, sanitize_limited_text, validate_machine_id, write_frame,
     SafetyViolationEvent, ViolationCategory, MAX_COLLECT_BYTES, MAX_FRAME_BYTES,
@@ -48,7 +50,6 @@ const MAX_COLLECT_FILES_PER_SESSION: usize = 10_000;
 /// FileCollected tới sau đó (hoặc không có lệnh thu nào) bị từ chối.
 const MAX_COLLECT_SESSION_AGE: Duration = Duration::from_secs(60 * 60);
 
-
 mod activity;
 mod broadcast;
 mod collect;
@@ -69,10 +70,10 @@ use self::activity::*;
 use self::broadcast::*;
 use self::collect::*;
 use self::discovery::*;
+use self::dispatch::*;
 use self::persistence::*;
 use self::session::*;
 use self::state::*;
-use self::dispatch::*;
 
 pub struct TeacherServer;
 
@@ -90,7 +91,14 @@ impl TeacherServer {
         room_secret: String,
         data_dir: PathBuf,
     ) -> Result<TeacherServerHandle, String> {
-        Self::start_with_room_name(bind_ip, tcp_port, udp_port, room_secret, "Phòng Tin học".to_string(), data_dir)
+        Self::start_with_room_name(
+            bind_ip,
+            tcp_port,
+            udp_port,
+            room_secret,
+            "Phòng Tin học".to_string(),
+            data_dir,
+        )
     }
 
     pub fn start_with_room_name(
@@ -122,7 +130,11 @@ impl TeacherServer {
         let shared = Arc::new(ServerShared {
             bound_tcp_port,
             active_room: RwLock::new(ActiveRoom {
-                name: if room_name.trim().is_empty() { "Phòng Tin học".to_string() } else { room_name.trim().to_string() },
+                name: if room_name.trim().is_empty() {
+                    "Phòng Tin học".to_string()
+                } else {
+                    room_name.trim().to_string()
+                },
                 derived_key: room_secret,
                 generation: 1,
             }),
@@ -201,7 +213,10 @@ impl TeacherServerHandle {
             return Err("Tên phòng không được để trống.".to_string());
         }
         if derived_key.chars().count() < 24 || derived_key.eq_ignore_ascii_case("phongmay") {
-            return Err("Khóa phòng không hợp lệ: cần ít nhất 24 ký tự và không dùng giá trị mặc định cũ.".to_string());
+            return Err(
+                "Khóa phòng không hợp lệ: cần ít nhất 24 ký tự và không dùng giá trị mặc định cũ."
+                    .to_string(),
+            );
         }
         let (old_name, generation) = {
             let mut room = self
@@ -224,7 +239,11 @@ impl TeacherServerHandle {
         // first, so a reconnect attempt racing this switch already has
         // to authenticate against the new room.
         let writers: Vec<Arc<Mutex<StationWriter>>> = {
-            let mut guard = self.shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = self
+                .shared
+                .stations
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             let old: Vec<_> = guard
                 .values()
                 .filter(|st| st.room_generation != generation)
@@ -286,7 +305,11 @@ impl TeacherServerHandle {
         // trong khoảng đua đó snapshot (kể cả collected_dir của máy)
         // của phòng cũ không được hiện sang phòng mới.
         let generation = active_room_snapshot(&self.shared).generation;
-        let guard = self.shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = self
+            .shared
+            .stations
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         guard
             .values()
             .filter(|st| st.ready && st.room_generation == generation)
@@ -296,7 +319,11 @@ impl TeacherServerHandle {
 
     pub fn station_snapshot(&self, machine_id: &str) -> Option<ConnectedStationSnapshot> {
         let generation = active_room_snapshot(&self.shared).generation;
-        let guard = self.shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = self
+            .shared
+            .stations
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         guard
             .get(machine_id)
             .filter(|st| st.ready && st.room_generation == generation)
@@ -305,7 +332,11 @@ impl TeacherServerHandle {
 
     pub fn latest_thumb_shared(&self, machine_id: &str) -> Option<Arc<(String, Vec<u8>)>> {
         let generation = active_room_snapshot(&self.shared).generation;
-        let guard = self.shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = self
+            .shared
+            .stations
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         guard
             .get(machine_id)
             .filter(|st| st.room_generation == generation)
@@ -343,7 +374,11 @@ impl TeacherServerHandle {
     }
 
     pub fn connection_events(&self) -> Vec<ConnectionEvent> {
-        let guard = self.shared.connection_events.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = self
+            .shared
+            .connection_events
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         guard.iter().cloned().collect()
     }
 
@@ -364,24 +399,40 @@ impl TeacherServerHandle {
     /// Attendance rows saved for one date (all rooms), from
     /// `data_dir/DiemDanh/<phòng>/<date>.tsv`.
     pub fn attendance_entries(&self, date: &str) -> Result<Vec<AttendanceEntry>, String> {
-        let _guard = self.shared.records_mutex.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = self
+            .shared
+            .records_mutex
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         self.shared.records.list_attendance(date)
     }
 
     pub fn attendance_csv(&self, date: &str) -> Result<Vec<u8>, String> {
-        let _guard = self.shared.records_mutex.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = self
+            .shared
+            .records_mutex
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         self.shared.records.attendance_csv(date)
     }
 
     /// Activity-log rows saved for one date (all rooms), from
     /// `data_dir/NhatKyHoatDong/<phòng>/<date>.tsv`.
     pub fn activity_entries(&self, date: &str) -> Result<Vec<ActivityEntry>, String> {
-        let _guard = self.shared.records_mutex.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = self
+            .shared
+            .records_mutex
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         self.shared.records.list_activity(date)
     }
 
     pub fn activity_csv(&self, date: &str) -> Result<Vec<u8>, String> {
-        let _guard = self.shared.records_mutex.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = self
+            .shared
+            .records_mutex
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         self.shared.records.activity_csv(date)
     }
 
@@ -391,7 +442,11 @@ impl TeacherServerHandle {
     /// `records::RecordsStore::class_log_entries`.
     pub fn class_log_entries(&self) -> Result<Vec<ClassLogEntry>, String> {
         let now = LocalDateTime::now_local();
-        let _guard = self.shared.records_mutex.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = self
+            .shared
+            .records_mutex
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         self.shared
             .records
             .class_log_entries(&self.room_name(), &now.date)
@@ -413,7 +468,11 @@ impl TeacherServerHandle {
             text.to_string()
         };
         let now = LocalDateTime::now_local();
-        let _guard = self.shared.records_mutex.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = self
+            .shared
+            .records_mutex
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         self.shared
             .records
             .append_class_log(&self.room_name(), kind, &text, &now)
@@ -433,7 +492,11 @@ impl TeacherServerHandle {
     ) -> Result<AttendanceEntry, String> {
         let now = LocalDateTime::now_local();
         let entry = {
-            let _guard = self.shared.records_mutex.lock().unwrap_or_else(|e| e.into_inner());
+            let _guard = self
+                .shared
+                .records_mutex
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             self.shared
                 .records
                 .update_attendance(id, student_name, class_name, &now)?
@@ -445,7 +508,11 @@ impl TeacherServerHandle {
             } else {
                 format!("{} ({})", entry.student_name, entry.class_name)
             };
-            let mut guard = self.shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = self
+                .shared
+                .stations
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             if let Some(st) = guard.get_mut(&entry.machine_id) {
                 if st.ready && st.room_generation == active_room.generation {
                     st.student_name = display_name;
@@ -519,7 +586,11 @@ impl TeacherServerHandle {
         let _ = stop_broadcast_internal(&self.shared, 0);
         self.shared.shutdown.store(true, Ordering::SeqCst);
         let writers: Vec<Arc<Mutex<StationWriter>>> = {
-            let guard = self.shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+            let guard = self
+                .shared
+                .stations
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             guard.values().map(|st| Arc::clone(&st.writer)).collect()
         };
         for writer in writers {
@@ -529,4 +600,3 @@ impl TeacherServerHandle {
         }
     }
 }
-

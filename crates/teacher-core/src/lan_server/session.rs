@@ -17,7 +17,6 @@ pub(super) fn handshake_failure_reason(err: &str) -> String {
     }
 }
 
-
 pub(super) fn run_accept_loop(listener: TcpListener, shared: Arc<ServerShared>) {
     while !shared.shutdown.load(Ordering::SeqCst) {
         match listener.accept() {
@@ -79,11 +78,7 @@ impl FrameReader {
     }
 
     /// Read one frame, giving up at `deadline` (or on server shutdown).
-    fn next_frame(
-        &mut self,
-        deadline: Instant,
-        shared: &ServerShared,
-    ) -> Result<Vec<u8>, String> {
+    fn next_frame(&mut self, deadline: Instant, shared: &ServerShared) -> Result<Vec<u8>, String> {
         loop {
             if self.buf.len() >= 4 {
                 let len = u32::from_be_bytes([self.buf[0], self.buf[1], self.buf[2], self.buf[3]])
@@ -144,8 +139,13 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
     };
     if challenge.write_to(&mut writer_stream).is_err() || writer_stream.flush().is_err() {
         eprintln!("[QLPM-AI] Từ chối kết nối từ {peer_addr}: không gửi được Challenge xác thực");
-        record_connection_event(&shared, &peer_addr, "", false,
-            "Không gửi được thử thách xác thực (Challenge) tới máy học sinh.");
+        record_connection_event(
+            &shared,
+            &peer_addr,
+            "",
+            false,
+            "Không gửi được thử thách xác thực (Challenge) tới máy học sinh.",
+        );
         return;
     }
 
@@ -221,9 +221,17 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
             "[QLPM-AI] Từ chối kết nối từ {peer_addr}: Hello không hợp lệ hoặc sai proof (machine_id hợp lệ: {})",
             validate_machine_id(&machine_id)
         );
-        record_connection_event(&shared, &peer_addr, &machine_id, false,
-            if proof_ok { "Thông tin máy học sinh không hợp lệ (machine_id/tên máy/MAC)." }
-            else { "Sai mã phòng: máy học sinh đang dùng mã phòng khác với máy giáo viên." });
+        record_connection_event(
+            &shared,
+            &peer_addr,
+            &machine_id,
+            false,
+            if proof_ok {
+                "Thông tin máy học sinh không hợp lệ (machine_id/tên máy/MAC)."
+            } else {
+                "Sai mã phòng: máy học sinh đang dùng mã phòng khác với máy giáo viên."
+            },
+        );
         let _ = writer_stream.shutdown(Shutdown::Both);
         return;
     }
@@ -343,8 +351,13 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
         eprintln!(
             "[QLPM-AI] Từ chối kết nối trùng machine_id '{machine_id}' từ {peer_addr}: máy đang online, giữ nguyên máy cũ"
         );
-        record_connection_event(&shared, &peer_addr, &machine_id, false,
-            "Trùng mã máy (machine_id) với một máy đang online.");
+        record_connection_event(
+            &shared,
+            &peer_addr,
+            &machine_id,
+            false,
+            "Trùng mã máy (machine_id) với một máy đang online.",
+        );
         let reject = TeacherPacket::Welcome {
             accepted: false,
             message: "Từ chối kết nối: machine_id đang online từ một kết nối khác.".to_string(),
@@ -382,12 +395,25 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
         eprintln!(
             "[QLPM-AI] Từ chối kết nối '{machine_id}' từ {peer_addr}: không gửi được Welcome xác thực"
         );
-        record_connection_event(&shared, &peer_addr, &machine_id, false,
-            "Xác thực đúng nhưng không gửi được Welcome tới máy học sinh (kết nối đã đứt).");
+        record_connection_event(
+            &shared,
+            &peer_addr,
+            &machine_id,
+            false,
+            "Xác thực đúng nhưng không gửi được Welcome tới máy học sinh (kết nối đã đứt).",
+        );
         return;
     }
-    println!("[QLPM-AI] Máy học sinh '{machine_id}' ({peer_addr}) đã kết nối và xác thực thành công.");
-    record_connection_event(&shared, &peer_addr, &machine_id, true, "Kết nối và xác thực thành công.");
+    println!(
+        "[QLPM-AI] Máy học sinh '{machine_id}' ({peer_addr}) đã kết nối và xác thực thành công."
+    );
+    record_connection_event(
+        &shared,
+        &peer_addr,
+        &machine_id,
+        true,
+        "Kết nối và xác thực thành công.",
+    );
     // Đọc lại số máy ngoài khóa stations và đồng bộ vào station cùng
     // lúc bật ready: bao phủ trường hợp giáo viên vừa gán số trong
     // lúc bắt tay (bản tra trước khi khóa stations ở trên có thể đã
@@ -563,7 +589,11 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                 image_bytes,
             } => {
                 let fmt = clean_display_text(&format, 16).to_ascii_lowercase();
-                let fmt = if fmt.is_empty() { "bmp".to_string() } else { fmt };
+                let fmt = if fmt.is_empty() {
+                    "bmp".to_string()
+                } else {
+                    fmt
+                };
                 let is_jpeg = fmt == "jpeg";
                 let entry = Arc::new((fmt, image_bytes));
                 let mut updated = false;
@@ -600,23 +630,36 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                     // Đánh dấu phiên thu có lỗi lưu: chế độ kiểm tra tuyệt
                     // đối không xóa bài trên máy học sinh trong trường hợp này.
                     {
-                        let mut guard =
-                            shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+                        let mut guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
                         if let Some(st) = guard.get_mut(&machine_id) {
                             if st.conn_id == conn_id {
-                                if let Some(session) =
-                                    st.collect_sessions.get_mut(&request_id)
-                                {
+                                if let Some(session) = st.collect_sessions.get_mut(&request_id) {
                                     session.save_error = true;
                                 }
                             }
                         }
                     }
-                    let detail =
-                        format!("Thu bài lỗi: tệp '{relative_path}' bị từ chối hoặc không lưu được: {err}");
-                    push_classroom_log(&shared, room.generation, &machine_id, request_id, false, detail.clone());
+                    let detail = format!(
+                        "Thu bài lỗi: tệp '{relative_path}' bị từ chối hoặc không lưu được: {err}"
+                    );
+                    push_classroom_log(
+                        &shared,
+                        room.generation,
+                        &machine_id,
+                        request_id,
+                        false,
+                        detail.clone(),
+                    );
                     let (number, name) = station_log_identity(&shared, &room.name, &machine_id);
-                    log_activity(&shared, &room.name, &machine_id, &number, &name, "collect-error", detail);
+                    log_activity(
+                        &shared,
+                        &room.name,
+                        &machine_id,
+                        &number,
+                        &name,
+                        "collect-error",
+                        detail,
+                    );
                 }
             }
             AgentPacket::ActionAck {
@@ -646,8 +689,7 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                 };
                 match collect_session {
                     Some(session) => {
-                        let (log_ok, mut enriched) =
-                            collect_ack_summary(ok, &summary, &session);
+                        let (log_ok, mut enriched) = collect_ack_summary(ok, &summary, &session);
                         if session.exam {
                             match exam_delete_decision(ok, &summary, &session) {
                                 Ok((relative_paths, checks)) => {
@@ -656,10 +698,7 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                                         relative_paths.len(),
                                         session.total_bytes
                                     ));
-                                    if agent_capabilities
-                                        & AGENT_CAP_DELETE_COLLECTED_CHECKS
-                                        == 0
-                                    {
+                                    if agent_capabilities & AGENT_CAP_DELETE_COLLECTED_CHECKS == 0 {
                                         enriched.push_str(
                                             " (máy học sinh dùng agent cũ chưa hỗ trợ kiểm chứng nội dung khi xóa: lệnh xóa gửi dạng cũ theo đường dẫn, nên cập nhật agent)",
                                         );
@@ -700,12 +739,9 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                             let mut guard =
                                 shared.stations.lock().unwrap_or_else(|e| e.into_inner());
                             if let Some(st) = guard.get_mut(&machine_id) {
-                                if st.conn_id == conn_id
-                                    && st.room_generation == room.generation
-                                {
+                                if st.conn_id == conn_id && st.room_generation == room.generation {
                                     if let Some(dir) = &session.dir {
-                                        st.collected_dir =
-                                            dir.to_string_lossy().into_owned();
+                                        st.collected_dir = dir.to_string_lossy().into_owned();
                                     }
                                     st.last_collect_summary = enriched.clone();
                                 }
@@ -729,10 +765,8 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                                 (ok, summary.clone())
                             };
                             {
-                                let mut guard = shared
-                                    .stations
-                                    .lock()
-                                    .unwrap_or_else(|e| e.into_inner());
+                                let mut guard =
+                                    shared.stations.lock().unwrap_or_else(|e| e.into_inner());
                                 if let Some(st) = guard.get_mut(&machine_id) {
                                     if st.conn_id == conn_id {
                                         st.last_collect_summary = enriched.clone();
@@ -754,8 +788,7 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                             log_ok,
                             enriched.clone(),
                         );
-                        let (number, name) =
-                            station_log_identity(&shared, &room.name, &machine_id);
+                        let (number, name) = station_log_identity(&shared, &room.name, &machine_id);
                         log_activity(
                             &shared,
                             &room.name,
@@ -829,7 +862,12 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                                 let (number, name) =
                                     station_log_identity(&shared, &room.name, &machine_id);
                                 log_activity(
-                                    &shared, &room.name, &machine_id, &number, &name, kind,
+                                    &shared,
+                                    &room.name,
+                                    &machine_id,
+                                    &number,
+                                    &name,
+                                    kind,
                                     detail,
                                 );
                             }
@@ -842,9 +880,9 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                         _ => 0,
                     };
                     let file_count = match &delete_packet {
-                        TeacherPacket::DeleteCollectedFiles {
-                            relative_paths, ..
-                        } => relative_paths.len(),
+                        TeacherPacket::DeleteCollectedFiles { relative_paths, .. } => {
+                            relative_paths.len()
+                        }
                         _ => 0,
                     };
                     match write_teacher_packet(&writer, &delete_packet) {
@@ -905,8 +943,7 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                     let mut guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
                     match guard.get_mut(&machine_id) {
                         Some(st) if st.conn_id == conn_id => {
-                            let changed = st.usb_locked != locked
-                                || st.usb_lock_error != error;
+                            let changed = st.usb_locked != locked || st.usb_lock_error != error;
                             st.usb_locked = locked;
                             st.usb_lock_error = error.clone();
                             changed
@@ -916,16 +953,23 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                 };
                 if changed && (!error.is_empty() || locked) {
                     let detail = if error.is_empty() {
-                        "USB lưu trữ đang khóa trên máy học sinh (agent đã kiểm chứng policy)".to_string()
+                        "USB lưu trữ đang khóa trên máy học sinh (agent đã kiểm chứng policy)"
+                            .to_string()
                     } else if locked {
                         format!("USB lưu trữ đang khóa nhưng có cảnh báo: {error}")
                     } else {
                         format!("Khóa USB chưa đạt trên máy học sinh: {error}")
                     };
-                    push_classroom_log(&shared, room.generation, &machine_id, 0, error.is_empty() || locked, detail.clone());
+                    push_classroom_log(
+                        &shared,
+                        room.generation,
+                        &machine_id,
+                        0,
+                        error.is_empty() || locked,
+                        detail.clone(),
+                    );
                     if !error.is_empty() {
-                        let (number, name) =
-                            station_log_identity(&shared, &room.name, &machine_id);
+                        let (number, name) = station_log_identity(&shared, &room.name, &machine_id);
                         log_activity(
                             &shared,
                             &room.name,
@@ -975,10 +1019,7 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                 // one meaningful log entry (count/lock state above still
                 // update). Learning-app detections arrive warn-only
                 // (auto_locked=false) from the agent and stay that way.
-                let dedupe_key = format!(
-                    "{}|{}|{}",
-                    machine_id, category_code, event.matched_rule
-                );
+                let dedupe_key = format!("{}|{}|{}", machine_id, category_code, event.matched_rule);
                 let is_duplicate = {
                     let mut seen = shared
                         .violation_dedupe
@@ -1015,8 +1056,7 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                         vlist.push((room.generation, event.clone()));
                     }
                     {
-                        let _log_guard =
-                            shared.log_mutex.lock().unwrap_or_else(|e| e.into_inner());
+                        let _log_guard = shared.log_mutex.lock().unwrap_or_else(|e| e.into_inner());
                         // Tách tệp theo ngày địa phương của máy giáo
                         // viên (violations_YYYY-MM-DD.csv), không gộp
                         // mọi ngày vào một tệp "live" lớn dần mãi.
@@ -1069,8 +1109,7 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                 if !student_name.is_empty() {
                     display_name = checkin_display.clone();
                     let online_identity = {
-                        let mut guard =
-                            shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+                        let mut guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
                         match guard.get_mut(&machine_id) {
                             Some(st) if st.conn_id == conn_id => {
                                 st.student_name = checkin_display.clone();
@@ -1150,14 +1189,19 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                 let log_line = {
                     let mut guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
                     match guard.get_mut(&machine_id) {
-                        Some(st) if st.conn_id == conn_id => {
-                            apply_student_event(st, kind, &text)
-                        }
+                        Some(st) if st.conn_id == conn_id => apply_student_event(st, kind, &text),
                         _ => None,
                     }
                 };
                 if let Some((log_ok, line, kind)) = log_line {
-                    push_classroom_log(&shared, room.generation, &machine_id, 0, log_ok, line.clone());
+                    push_classroom_log(
+                        &shared,
+                        room.generation,
+                        &machine_id,
+                        0,
+                        log_ok,
+                        line.clone(),
+                    );
                     let (number, name) = station_log_identity(&shared, &room.name, &machine_id);
                     log_activity(&shared, &room.name, &machine_id, &number, &name, kind, line);
                 }
@@ -1205,9 +1249,16 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
             "Đã dừng chiếu bài mẫu vì máy nguồn vừa ngắt kết nối.".to_string(),
         );
     }
-    eprintln!("[QLPM-AI] Máy học sinh '{machine_id}' ({peer_addr}) đã ngắt kết nối: {disconnect_reason}.");
-    record_connection_event_kind(&shared, &peer_addr, &machine_id, "disconnected",
-        &format!("Máy đã ngắt kết nối: {disconnect_reason}."));
+    eprintln!(
+        "[QLPM-AI] Máy học sinh '{machine_id}' ({peer_addr}) đã ngắt kết nối: {disconnect_reason}."
+    );
+    record_connection_event_kind(
+        &shared,
+        &peer_addr,
+        &machine_id,
+        "disconnected",
+        &format!("Máy đã ngắt kết nối: {disconnect_reason}."),
+    );
     log_activity(
         &shared,
         &room.name,
@@ -1222,7 +1273,6 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
     };
 }
 
-
 pub(super) fn violation_category_from_code(code: u8) -> ViolationCategory {
     match code {
         1 => ViolationCategory::SensitiveAdultOrViolence,
@@ -1233,4 +1283,3 @@ pub(super) fn violation_category_from_code(code: u8) -> ViolationCategory {
         _ => ViolationCategory::BlockedWebsite,
     }
 }
-

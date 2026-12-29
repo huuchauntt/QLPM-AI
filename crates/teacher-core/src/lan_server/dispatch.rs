@@ -18,10 +18,8 @@ pub(super) fn register_collect_sessions(
     for id in machine_ids {
         if let Some(st) = guard.get_mut(id) {
             if !st.collect_sessions.contains_key(request_id) {
-                st.collect_sessions.insert(
-                    *request_id,
-                    CollectSession::new(false, source_dir.clone()),
-                );
+                st.collect_sessions
+                    .insert(*request_id, CollectSession::new(false, source_dir.clone()));
                 newly.insert(id.clone());
             }
         }
@@ -50,7 +48,11 @@ pub(super) fn unregister_collect_sessions(
 /// given stations: check-in pending flag and homework-collection session
 /// registration. Applied only to stations the packet reached, so a failed
 /// send never leaves a station stuck in "waiting for check-in".
-pub(super) fn apply_sent_packet_side_effects(shared: &ServerShared, machine_ids: &[String], packet: &TeacherPacket) {
+pub(super) fn apply_sent_packet_side_effects(
+    shared: &ServerShared,
+    machine_ids: &[String],
+    packet: &TeacherPacket,
+) {
     match packet {
         TeacherPacket::RequestCheckIn { .. } => {
             set_checkin_pending(shared, machine_ids, true);
@@ -136,18 +138,13 @@ pub(super) fn apply_sent_packet_side_effects(shared: &ServerShared, machine_ids:
                         .unwrap_or_else(|e| e.into_inner());
                     for id in machine_ids {
                         let key = (room_name.clone(), id.clone());
-                        if numbers.get(&key).map(|v| v.as_str())
-                            != Some(machine_number.trim())
-                        {
+                        if numbers.get(&key).map(|v| v.as_str()) != Some(machine_number.trim()) {
                             numbers.insert(key, machine_number.trim().to_string());
                             numbers_changed = true;
                         }
                     }
                     numbers_changed.then(|| {
-                        let seq = shared
-                            .machine_numbers_seq
-                            .fetch_add(1, Ordering::SeqCst)
-                            + 1;
+                        let seq = shared.machine_numbers_seq.fetch_add(1, Ordering::SeqCst) + 1;
                         (numbers.clone(), seq)
                     })
                 };
@@ -208,9 +205,7 @@ pub(super) fn packet_for_agent_capabilities(
             source_dir,
             relative_paths,
             checks,
-        } if !checks.is_empty()
-            && agent_capabilities & AGENT_CAP_DELETE_COLLECTED_CHECKS == 0 =>
-        {
+        } if !checks.is_empty() && agent_capabilities & AGENT_CAP_DELETE_COLLECTED_CHECKS == 0 => {
             std::borrow::Cow::Owned(TeacherPacket::DeleteCollectedFiles {
                 request_id: *request_id,
                 source_dir: source_dir.clone(),
@@ -243,25 +238,18 @@ pub(super) fn write_teacher_packet(
         ));
     }
     let sealed = guard.session.seal(&plaintext);
-    #[cfg(test)]
-    eprintln!(
-        "[tp] {:.30} sealed={}",
-        format!("{packet:?}"),
-        sealed.len()
-    );
-    let wres = write_frame(&mut guard.stream, &sealed);
-    #[cfg(test)]
-    if let Err(e) = &wres {
-        eprintln!("[tp] write ERR {e}");
+    if let Err(e) = write_frame(&mut guard.stream, &sealed) {
+        // Đã seal nhưng ghi lỗi/dở: bộ đếm AEAD và luồng TCP lệch nhau, phiên không
+        // còn dùng được. Đóng hẳn để trạm tự kết nối lại thay vì gửi tiếp khung sai.
+        let _ = guard.stream.shutdown(std::net::Shutdown::Both);
+        return Err(e);
     }
-    wres?;
     guard
         .stream
         .flush()
         .map_err(|e| format!("Lỗi flush gói tin TCP: {e}"))?;
     Ok(())
 }
-
 
 const MAX_DISPATCH_WORKERS: usize = 16;
 
@@ -364,7 +352,11 @@ impl TeacherServerHandle {
     pub fn send_to_station(&self, machine_id: &str, packet: &TeacherPacket) -> Result<(), String> {
         let (writer, agent_capabilities) = {
             let generation = active_room_snapshot(&self.shared).generation;
-            let guard = self.shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+            let guard = self
+                .shared
+                .stations
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             guard
                 .get(machine_id)
                 .filter(|st| st.ready && st.room_generation == generation)
@@ -396,7 +388,11 @@ impl TeacherServerHandle {
         let mut seen = HashSet::new();
         let generation = active_room_snapshot(&self.shared).generation;
         let (targets, missing): (Vec<(String, Arc<Mutex<StationWriter>>, u32)>, Vec<String>) = {
-            let guard = self.shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+            let guard = self
+                .shared
+                .stations
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             let mut ready = Vec::new();
             let mut missing = Vec::new();
             for id in machine_ids {
@@ -445,7 +441,11 @@ impl TeacherServerHandle {
         };
         let room = active_room_snapshot(&self.shared);
         let (targets, missing): (Vec<(String, Arc<Mutex<StationWriter>>, u32)>, Vec<String>) = {
-            let mut guard = self.shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = self
+                .shared
+                .stations
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             let ids: Vec<String> = match machine_ids {
                 Some(ids) => {
                     let mut seen = HashSet::new();
@@ -507,7 +507,11 @@ impl TeacherServerHandle {
             }
         }
         if !failed_ids.is_empty() {
-            let mut guard = self.shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = self
+                .shared
+                .stations
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             for id in &failed_ids {
                 if let Some(st) = guard.get_mut(id) {
                     st.collect_sessions.remove(&request_id);
@@ -559,7 +563,11 @@ impl TeacherServerHandle {
         };
         let room = active_room_snapshot(&self.shared);
         let (raw_targets, missing): (Vec<(String, Arc<Mutex<StationWriter>>)>, Vec<String>) = {
-            let guard = self.shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+            let guard = self
+                .shared
+                .stations
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             let ids: Vec<String> = match machine_ids {
                 Some(ids) => {
                     let mut seen = HashSet::new();
@@ -614,10 +622,11 @@ impl TeacherServerHandle {
                 (id, writer, packet)
             })
             .collect();
-        let outcomes = parallel_map_bounded(targets, MAX_DISPATCH_WORKERS, |(id, writer, packet)| {
-            let res = write_teacher_packet(writer, packet);
-            (id.clone(), packet.clone(), res)
-        });
+        let outcomes =
+            parallel_map_bounded(targets, MAX_DISPATCH_WORKERS, |(id, writer, packet)| {
+                let res = write_teacher_packet(writer, packet);
+                (id.clone(), packet.clone(), res)
+            });
         let mut sent = 0usize;
         let mut errors = Vec::new();
         for (id, packet, res) in outcomes {
@@ -653,7 +662,11 @@ impl TeacherServerHandle {
         };
         let generation = active_room_snapshot(&self.shared).generation;
         let (targets, missing): (Vec<(String, Arc<Mutex<StationWriter>>, u32)>, Vec<String>) = {
-            let guard = self.shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+            let guard = self
+                .shared
+                .stations
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             match machine_ids {
                 Some(ids) => {
                     let mut seen = HashSet::new();
@@ -681,7 +694,13 @@ impl TeacherServerHandle {
                     guard
                         .values()
                         .filter(|st| st.ready && st.room_generation == generation)
-                        .map(|st| (st.machine_id.clone(), Arc::clone(&st.writer), st.agent_capabilities))
+                        .map(|st| {
+                            (
+                                st.machine_id.clone(),
+                                Arc::clone(&st.writer),
+                                st.agent_capabilities,
+                            )
+                        })
                         .collect(),
                     Vec::new(),
                 ),
@@ -712,7 +731,11 @@ impl TeacherServerHandle {
         }
         if !sent_ids.is_empty() {
             {
-                let mut guard = self.shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+                let mut guard = self
+                    .shared
+                    .stations
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
                 for id in &sent_ids {
                     if let Some(st) = guard.get_mut(id) {
                         st.hand = false;
@@ -746,8 +769,15 @@ impl TeacherServerHandle {
         coccoc_lock: Option<bool>,
     ) -> Result<usize, String> {
         let generation = active_room_snapshot(&self.shared).generation;
-        let (targets, missing): (Vec<(String, Arc<Mutex<StationWriter>>, TeacherPacket)>, Vec<String>) = {
-            let guard = self.shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+        let (targets, missing): (
+            Vec<(String, Arc<Mutex<StationWriter>>, TeacherPacket)>,
+            Vec<String>,
+        ) = {
+            let guard = self
+                .shared
+                .stations
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             let ids: Vec<String> = match machine_ids {
                 Some(ids) => {
                     let mut seen = HashSet::new();
@@ -774,8 +804,7 @@ impl TeacherServerHandle {
                             request_id,
                             internet_lock: internet_lock.unwrap_or(st.internet_lock),
                             app_lock: app_lock.unwrap_or(st.app_lock),
-                            sensitive_keywords: sensitive_keywords
-                                .unwrap_or(st.sensitive_keywords),
+                            sensitive_keywords: sensitive_keywords.unwrap_or(st.sensitive_keywords),
                             coccoc_lock: coccoc_lock.unwrap_or(st.coccoc_lock),
                         };
                         ready.push((id, Arc::clone(&st.writer), packet));
@@ -796,10 +825,11 @@ impl TeacherServerHandle {
                 Ok(0)
             };
         }
-        let outcomes = parallel_map_bounded(targets, MAX_DISPATCH_WORKERS, |(id, writer, packet)| {
-            let res = write_teacher_packet(writer, packet);
-            (id.clone(), packet.clone(), res)
-        });
+        let outcomes =
+            parallel_map_bounded(targets, MAX_DISPATCH_WORKERS, |(id, writer, packet)| {
+                let res = write_teacher_packet(writer, packet);
+                (id.clone(), packet.clone(), res)
+            });
         let mut sent = 0usize;
         let mut errors = Vec::new();
         for (id, packet, res) in outcomes {
@@ -823,7 +853,11 @@ impl TeacherServerHandle {
     pub fn send_to_all(&self, packet: &TeacherPacket) -> Result<usize, String> {
         let generation = active_room_snapshot(&self.shared).generation;
         let targets: Vec<(String, Arc<Mutex<StationWriter>>, u32)> = {
-            let guard = self.shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+            let guard = self
+                .shared
+                .stations
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             guard
                 .iter()
                 .filter(|(_, st)| st.ready && st.room_generation == generation)
@@ -876,7 +910,11 @@ impl TeacherServerHandle {
         }
         let generation = active_room_snapshot(&self.shared).generation;
         let targets: Vec<(String, Arc<Mutex<StationWriter>>)> = {
-            let guard = self.shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+            let guard = self
+                .shared
+                .stations
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             match machine_ids {
                 Some(ids) => {
                     let mut seen = HashSet::new();

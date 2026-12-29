@@ -7,9 +7,13 @@ pub(super) fn newest_collected_dir_on_disk(
     let mut best: Option<(SystemTime, PathBuf)> = None;
     let room_dir = root.join(room_dir_name(room_name));
     for room in [room_dir] {
-        let Ok(dates) = fs::read_dir(&room) else { continue };
+        let Ok(dates) = fs::read_dir(&room) else {
+            continue;
+        };
         for date in dates.flatten() {
-            let Ok(sessions) = fs::read_dir(date.path()) else { continue };
+            let Ok(sessions) = fs::read_dir(date.path()) else {
+                continue;
+            };
             for session in sessions.flatten() {
                 let path = session.path();
                 if !path.is_dir() {
@@ -107,7 +111,6 @@ pub(super) fn room_dir_name(room_name: &str) -> String {
     }
 }
 
-
 /// Sanitize an untrusted collected `relative_path` into safe path
 /// segments, preserving subdirectories (`Nhom1/BaiLam.docx`) while
 /// dropping `.`/`..`/empty segments and Windows-reserved names, so the
@@ -123,7 +126,12 @@ pub(super) fn sanitize_relative_segments(relative_path: &str) -> Vec<String> {
         .filter(|seg| !seg.is_empty())
         .take(16)
         .collect();
-    if segments.is_empty() || !segments.last().map(|s| s.chars().any(char::is_alphanumeric)).unwrap_or(false) {
+    if segments.is_empty()
+        || !segments
+            .last()
+            .map(|s| s.chars().any(char::is_alphanumeric))
+            .unwrap_or(false)
+    {
         segments.push("collected_file.bin".to_string());
     }
     segments
@@ -160,9 +168,8 @@ pub(super) fn save_collected_file_to(
         return Err("Đường dẫn tệp thu bài không hợp lệ".to_string());
     }
     if let Some(parent) = dest_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| {
-            format!("Không tạo được thư mục thu bài '{}': {e}", parent.display())
-        })?;
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Không tạo được thư mục thu bài '{}': {e}", parent.display()))?;
     }
     fs::write(&dest_path, data)
         .map_err(|e| format!("Không ghi được tệp thu bài '{}': {e}", dest_path.display()))?;
@@ -246,11 +253,7 @@ pub(super) fn handle_file_collected(
             let (date_ymd, time_hms) = local_date_time_strings();
             let root = collect_root(&collect_dir_setting, &shared.data_dir);
             session.dir = Some(collected_session_dir(
-                &root,
-                &room_name,
-                machine_id,
-                &date_ymd,
-                &time_hms,
+                &root, &room_name, machine_id, &date_ymd, &time_hms,
             ));
         }
         session.dir.clone().unwrap()
@@ -319,7 +322,11 @@ pub(super) fn handle_file_collected(
 /// Enriched CollectFiles ack summary from the server-side session stats.
 /// Returns `(log_ok, summary)`; 0 files is a clear warning (log_ok=false)
 /// even though the agent ack itself succeeded.
-pub(super) fn collect_ack_summary(ok: bool, agent_summary: &str, session: &CollectSession) -> (bool, String) {
+pub(super) fn collect_ack_summary(
+    ok: bool,
+    agent_summary: &str,
+    session: &CollectSession,
+) -> (bool, String) {
     let dir_text = session
         .dir
         .as_ref()
@@ -340,9 +347,7 @@ pub(super) fn collect_ack_summary(ok: bool, agent_summary: &str, session: &Colle
     if session.file_count == 0 {
         return (
             false,
-            format!(
-                "⚠ Thu được 0 tệp: thư mục nộp bài trống hoặc chưa có bài. ({agent_summary})"
-            ),
+            format!("⚠ Thu được 0 tệp: thư mục nộp bài trống hoặc chưa có bài. ({agent_summary})"),
         );
     }
     (
@@ -462,7 +467,6 @@ pub(super) fn exam_delete_decision(
     ))
 }
 
-
 impl TeacherServerHandle {
     /// Directory the "open collected folder" action should open: the most
     /// recent collection directory
@@ -480,10 +484,7 @@ impl TeacherServerHandle {
         // tục) rồi rơi về thư mục gốc của phòng hiện tại.
         for _ in 0..4 {
             let room = active_room_snapshot(&self.shared);
-            let root = collect_root(
-                &self.paths_settings().collect_dir,
-                &self.shared.data_dir,
-            );
+            let root = collect_root(&self.paths_settings().collect_dir, &self.shared.data_dir);
             let latest = {
                 self.shared
                     .latest_collected_dir
@@ -506,12 +507,8 @@ impl TeacherServerHandle {
                 }
             };
         }
-        let root = collect_root(
-            &self.paths_settings().collect_dir,
-            &self.shared.data_dir,
-        );
+        let root = collect_root(&self.paths_settings().collect_dir, &self.shared.data_dir);
         let _ = fs::create_dir_all(&root);
         root
     }
-
 }

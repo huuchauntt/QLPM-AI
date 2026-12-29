@@ -150,8 +150,18 @@ mod win_gdi {
             let list = &mut *(lparam as *mut Vec<MonitorInfo>);
             let mut info = MonitorInfoWin {
                 cb_size: std::mem::size_of::<MonitorInfoWin>() as u32,
-                rc_monitor: Rect { left: 0, top: 0, right: 0, bottom: 0 },
-                rc_work: Rect { left: 0, top: 0, right: 0, bottom: 0 },
+                rc_monitor: Rect {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                },
+                rc_work: Rect {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                },
                 dw_flags: 0,
             };
             if GetMonitorInfoW(hmon, &mut info) != 0 {

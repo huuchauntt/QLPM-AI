@@ -273,7 +273,7 @@ pub(super) struct ServerShared {
     pub(super) machine_numbers_persisted_seq: Mutex<u64>,
     /// Last logged violation per (machine, category, rule) for dedupe, so
     /// a repeated detection does not flood the violation log/CSV.
-/// Giá trị gắn room generation để khóa chống trùng của phòng cũ
+    /// Giá trị gắn room generation để khóa chống trùng của phòng cũ
     /// không chặn cảnh báo đầu tiên của phòng mới.
     pub(super) violation_dedupe: Mutex<BTreeMap<String, (u64, Instant)>>,
     /// Persistent attendance list + activity log under `data_dir`
@@ -299,11 +299,21 @@ pub(super) struct FolderAckInfo {
     pub(super) created: Instant,
 }
 
-
-pub(super) fn record_connection_event(shared: &ServerShared, peer_addr: &str, machine_id: &str, accepted: bool, reason: &str) {
+pub(super) fn record_connection_event(
+    shared: &ServerShared,
+    peer_addr: &str,
+    machine_id: &str,
+    accepted: bool,
+    reason: &str,
+) {
     let id = shared.next_conn_id.fetch_add(1, Ordering::SeqCst);
-    let mut guard = shared.connection_events.lock().unwrap_or_else(|e| e.into_inner());
-    if guard.len() >= 50 { guard.pop_front(); }
+    let mut guard = shared
+        .connection_events
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if guard.len() >= 50 {
+        guard.pop_front();
+    }
     guard.push_back(ConnectionEvent {
         id,
         peer_addr: peer_addr.to_string(),
@@ -311,15 +321,30 @@ pub(super) fn record_connection_event(shared: &ServerShared, peer_addr: &str, ma
         // and cap the length before it reaches the teacher UI log.
         machine_id: clean_display_text(machine_id, 64),
         accepted,
-        kind: if accepted { "accepted".into() } else { "rejected".into() },
+        kind: if accepted {
+            "accepted".into()
+        } else {
+            "rejected".into()
+        },
         reason: reason.to_string(),
     });
 }
 
-pub(super) fn record_connection_event_kind(shared: &ServerShared, peer_addr: &str, machine_id: &str, kind: &str, reason: &str) {
+pub(super) fn record_connection_event_kind(
+    shared: &ServerShared,
+    peer_addr: &str,
+    machine_id: &str,
+    kind: &str,
+    reason: &str,
+) {
     let id = shared.next_conn_id.fetch_add(1, Ordering::SeqCst);
-    let mut guard = shared.connection_events.lock().unwrap_or_else(|e| e.into_inner());
-    if guard.len() >= 50 { guard.pop_front(); }
+    let mut guard = shared
+        .connection_events
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if guard.len() >= 50 {
+        guard.pop_front();
+    }
     guard.push_back(ConnectionEvent {
         id,
         peer_addr: peer_addr.to_string(),
@@ -348,7 +373,13 @@ pub(super) fn push_classroom_log(
     if acks.len() >= MAX_GLOBAL_ACKS {
         acks.remove(0);
     }
-    acks.push((room_generation, machine_id.to_string(), request_id, ok, summary));
+    acks.push((
+        room_generation,
+        machine_id.to_string(),
+        request_id,
+        ok,
+        summary,
+    ));
 }
 
 /// Routine screenshot/stream/remote-input acknowledgments must not flood
@@ -406,7 +437,9 @@ pub(super) fn apply_student_event(
                 // light warning in the classroom log, change no state.
                 return Some((
                     false,
-                    format!("⚠ Tin nhắn học sinh{who} bị bỏ qua vì giao tiếp đang tắt cho máy này."),
+                    format!(
+                        "⚠ Tin nhắn học sinh{who} bị bỏ qua vì giao tiếp đang tắt cho máy này."
+                    ),
                     "message-blocked",
                 ));
             }
@@ -414,7 +447,11 @@ pub(super) fn apply_student_event(
             if text.is_empty() {
                 None
             } else {
-                Some((true, format!("💬 Tin nhắn học sinh{who}: {text}"), "message"))
+                Some((
+                    true,
+                    format!("💬 Tin nhắn học sinh{who}: {text}"),
+                    "message",
+                ))
             }
         }
         STUDENT_EVENT_CLEAR => {
@@ -448,4 +485,3 @@ pub(super) fn active_room_snapshot(shared: &ServerShared) -> ActiveRoom {
         .unwrap_or_else(|e| e.into_inner())
         .clone()
 }
-

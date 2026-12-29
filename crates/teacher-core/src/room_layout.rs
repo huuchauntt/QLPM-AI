@@ -37,12 +37,20 @@ impl RoomLayout {
     }
 
     /// Assign Odd/Even exam set deterministically by current seat order (1-based).
-    pub fn assign_even_odd_exams<'a>(&self, odd_file: &'a str, even_file: &'a str) -> Vec<(String, &'a str)> {
+    pub fn assign_even_odd_exams<'a>(
+        &self,
+        odd_file: &'a str,
+        even_file: &'a str,
+    ) -> Vec<(String, &'a str)> {
         self.stations
             .iter()
             .enumerate()
             .map(|(i, s)| {
-                let paper = if (i + 1) % 2 == 1 { odd_file } else { even_file };
+                let paper = if (i + 1) % 2 == 1 {
+                    odd_file
+                } else {
+                    even_file
+                };
                 (s.label.clone(), paper)
             })
             .collect()
@@ -137,8 +145,24 @@ mod tests {
 
         layout.renumber("MÁY ", 1);
         // u2 is in first row ("Dãy Cửa sổ") -> MÁY 01; u1 is in second row -> MÁY 02
-        assert_eq!(layout.stations.iter().find(|s| s.uid == "u2").unwrap().label, "MÁY 01");
-        assert_eq!(layout.stations.iter().find(|s| s.uid == "u1").unwrap().label, "MÁY 02");
+        assert_eq!(
+            layout
+                .stations
+                .iter()
+                .find(|s| s.uid == "u2")
+                .unwrap()
+                .label,
+            "MÁY 01"
+        );
+        assert_eq!(
+            layout
+                .stations
+                .iter()
+                .find(|s| s.uid == "u1")
+                .unwrap()
+                .label,
+            "MÁY 02"
+        );
 
         let exams = layout.assign_even_odd_exams("De_Le.docx", "De_Chan.docx");
         assert_eq!(exams.len(), 2);
@@ -156,6 +180,8 @@ mod tests {
             .dispatch_launch_app_all_stations("word", vec![], true)
             .unwrap();
         assert_eq!(launch_batch.len(), 2);
-        assert!(layout.dispatch_launch_app_all_stations("  ", vec![], false).is_err());
+        assert!(layout
+            .dispatch_launch_app_all_stations("  ", vec![], false)
+            .is_err());
     }
 }

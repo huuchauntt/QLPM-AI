@@ -15,7 +15,6 @@ pub fn serialize_class_log_json(entries: &[ClassLogEntry]) -> String {
     format!(r#"{{"entries":[{}]}}"#, rows.join(","))
 }
 
-
 pub fn json_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
@@ -69,7 +68,9 @@ pub fn serialize_acks_json(acks: &[(String, u64, bool, String)]) -> String {
 pub fn serialize_connection_events_json(events: &[crate::lan_server::ConnectionEvent]) -> String {
     let mut out = String::from("[");
     for (idx, ev) in events.iter().rev().take(50).enumerate() {
-        if idx > 0 { out.push(','); }
+        if idx > 0 {
+            out.push(',');
+        }
         out.push_str(&format!(
             r#"{{"id":{},"peer_addr":"{}","machine_id":"{}","accepted":{},"kind":"{}","reason":"{}"}}"#,
             ev.id, json_escape(&ev.peer_addr), json_escape(&ev.machine_id), ev.accepted, json_escape(&ev.kind), json_escape(&ev.reason),
@@ -128,7 +129,10 @@ pub(super) fn serialize_attendance_entry_json(e: &AttendanceEntry) -> String {
 }
 
 pub fn serialize_attendance_json(date: &str, entries: &[AttendanceEntry]) -> String {
-    let rows: Vec<String> = entries.iter().map(serialize_attendance_entry_json).collect();
+    let rows: Vec<String> = entries
+        .iter()
+        .map(serialize_attendance_entry_json)
+        .collect();
     format!(
         r#"{{"date":"{}","entries":[{}]}}"#,
         json_escape(date),
@@ -220,4 +224,3 @@ pub fn serialize_stations_json(stations: &[ConnectedStationSnapshot]) -> String 
     out.push(']');
     out
 }
-

@@ -35,7 +35,12 @@ pub(super) fn rooms_json(summaries: &[RoomSummary], active_id: &str) -> String {
 
 pub(super) fn respond_rooms_error(stream: &mut TcpStream, status: &str, message: &str) {
     let body = format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(message));
-    let _ = write_http_response(stream, status, "application/json; charset=utf-8", body.as_bytes());
+    let _ = write_http_response(
+        stream,
+        status,
+        "application/json; charset=utf-8",
+        body.as_bytes(),
+    );
 }
 
 pub(super) fn respond_rooms(
@@ -58,74 +63,75 @@ pub(super) fn respond_rooms(
     let mut disconnected: Option<usize> = None;
     let mut message = String::new();
 
-    let result: Result<(), String> = (|| {
-        match action {
-            RoomsAction::List => Ok(()),
-            RoomsAction::Create(body) => {
-                let fields = parse_flat_json(body)?;
-                let name = fields.get("name").cloned().unwrap_or_default();
-                let code = fields.get("code").cloned().unwrap_or_default();
-                if code.is_empty() {
-                    return Err("Thầy nhập mã phòng cho phòng mới giúp em (ít nhất 8 ký tự, không khoảng trắng).".to_string());
-                }
-                let created = store.create(&name, &code)?;
-                message = format!(
+    let result: Result<(), String> = (|| match action {
+        RoomsAction::List => Ok(()),
+        RoomsAction::Create(body) => {
+            let fields = parse_flat_json(body)?;
+            let name = fields.get("name").cloned().unwrap_or_default();
+            let code = fields.get("code").cloned().unwrap_or_default();
+            if code.is_empty() {
+                return Err("Thầy nhập mã phòng cho phòng mới giúp em (ít nhất 8 ký tự, không khoảng trắng).".to_string());
+            }
+            let created = store.create(&name, &code)?;
+            message = format!(
                     "Đã tạo phòng '{}'. Thầy bấm vào tên phòng trong danh sách để chuyển sang phòng đó.",
                     created.name
                 );
-                Ok(())
-            }
-            RoomsAction::Select(id) => {
-                let profile = store.select(id)?;
-                disconnected = Some(server.switch_room(&profile.name, &profile.derived_key)?);
-                (hooks.on_room_switched)(&profile.name);
-                message = format!(
+            Ok(())
+        }
+        RoomsAction::Select(id) => {
+            let profile = store.select(id)?;
+            disconnected = Some(server.switch_room(&profile.name, &profile.derived_key)?);
+            (hooks.on_room_switched)(&profile.name);
+            message = format!(
                     "Đã chuyển sang phòng '{}' (không cần khởi động lại). Máy học sinh của phòng này sẽ tự dò và kết nối; máy của phòng cũ đã ngắt.",
                     profile.name
                 );
-                Ok(())
-            }
-            RoomsAction::Edit(id, body) => {
-                let fields = parse_flat_json(body)?;
-                let name = fields.get("name").cloned().unwrap_or_default();
-                let code = fields.get("code").map(|c| c.as_str());
-                let (summary, active_changed) = store.edit(id, &name, code)?;
-                if active_changed {
-                    let profile = store.active().cloned().ok_or("Không còn phòng đang chọn.")?;
-                    disconnected = Some(server.switch_room(&profile.name, &profile.derived_key)?);
-                    (hooks.on_room_switched)(&profile.name);
-                    message = format!(
+            Ok(())
+        }
+        RoomsAction::Edit(id, body) => {
+            let fields = parse_flat_json(body)?;
+            let name = fields.get("name").cloned().unwrap_or_default();
+            let code = fields.get("code").map(|c| c.as_str());
+            let (summary, active_changed) = store.edit(id, &name, code)?;
+            if active_changed {
+                let profile = store
+                    .active()
+                    .cloned()
+                    .ok_or("Không còn phòng đang chọn.")?;
+                disconnected = Some(server.switch_room(&profile.name, &profile.derived_key)?);
+                (hooks.on_room_switched)(&profile.name);
+                message = format!(
                         "Đã sửa phòng đang dùng thành '{}' và áp dụng ngay (không cần khởi động lại). Máy học sinh cần chọn đúng tên phòng này và nhập mã phòng mới nếu thầy vừa đổi mã.",
                         summary.name
                     );
-                } else {
-                    message = format!("Đã sửa phòng '{}'.", summary.name);
-                }
-                Ok(())
+            } else {
+                message = format!("Đã sửa phòng '{}'.", summary.name);
             }
-            RoomsAction::Delete(id, body) => {
-                let fields = parse_flat_json(body)?;
-                if fields.get("confirm").map(|v| v.as_str()) != Some("true") {
-                    return Err("Chưa xác nhận xóa phòng.".to_string());
-                }
-                let deleted_name = store
-                    .summaries()
-                    .into_iter()
-                    .find(|r| r.id == id)
-                    .map(|r| r.name)
-                    .unwrap_or_default();
-                if let Some(new_active) = store.delete(id)? {
-                    disconnected = Some(server.switch_room(&new_active.name, &new_active.derived_key)?);
-                    (hooks.on_room_switched)(&new_active.name);
-                    message = format!(
-                        "Đã xóa phòng '{deleted_name}' và chuyển sang phòng '{}'.",
-                        new_active.name
-                    );
-                } else {
-                    message = format!("Đã xóa phòng '{deleted_name}'.");
-                }
-                Ok(())
+            Ok(())
+        }
+        RoomsAction::Delete(id, body) => {
+            let fields = parse_flat_json(body)?;
+            if fields.get("confirm").map(|v| v.as_str()) != Some("true") {
+                return Err("Chưa xác nhận xóa phòng.".to_string());
             }
+            let deleted_name = store
+                .summaries()
+                .into_iter()
+                .find(|r| r.id == id)
+                .map(|r| r.name)
+                .unwrap_or_default();
+            if let Some(new_active) = store.delete(id)? {
+                disconnected = Some(server.switch_room(&new_active.name, &new_active.derived_key)?);
+                (hooks.on_room_switched)(&new_active.name);
+                message = format!(
+                    "Đã xóa phòng '{deleted_name}' và chuyển sang phòng '{}'.",
+                    new_active.name
+                );
+            } else {
+                message = format!("Đã xóa phòng '{deleted_name}'.");
+            }
+            Ok(())
         }
     })();
 
@@ -141,7 +147,12 @@ pub(super) fn respond_rooms(
                 json.push_str(&format!(r#","disconnected":{n}"#));
             }
             json.push('}');
-            let _ = write_http_response(stream, "200 OK", "application/json; charset=utf-8", json.as_bytes());
+            let _ = write_http_response(
+                stream,
+                "200 OK",
+                "application/json; charset=utf-8",
+                json.as_bytes(),
+            );
         }
         Err(err) => respond_rooms_error(stream, "400 Bad Request", &err),
     }

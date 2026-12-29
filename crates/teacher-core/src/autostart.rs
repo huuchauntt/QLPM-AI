@@ -88,7 +88,9 @@ fn marker_path(exe: &Path, marker: &str) -> Option<PathBuf> {
 }
 
 pub fn autostart_opted_out(exe: &Path) -> bool {
-    marker_path(exe, OPT_OUT_MARKER).map(|p| p.exists()).unwrap_or(false)
+    marker_path(exe, OPT_OUT_MARKER)
+        .map(|p| p.exists())
+        .unwrap_or(false)
 }
 
 #[cfg(not(windows))]
@@ -156,7 +158,13 @@ mod win {
             result: *mut isize,
             disposition: *mut u32,
         ) -> i32;
-        fn RegOpenKeyExW(key: isize, sub_key: *const u16, options: u32, sam: u32, result: *mut isize) -> i32;
+        fn RegOpenKeyExW(
+            key: isize,
+            sub_key: *const u16,
+            options: u32,
+            sam: u32,
+            result: *mut isize,
+        ) -> i32;
         fn RegQueryValueExW(
             key: isize,
             value_name: *const u16,
@@ -204,11 +212,19 @@ mod win {
                     null_mut(),
                 )
             } else {
-                RegOpenKeyExW(HKEY_CURRENT_USER, wide(RUN_KEY).as_ptr(), 0, sam, &mut handle)
+                RegOpenKeyExW(
+                    HKEY_CURRENT_USER,
+                    wide(RUN_KEY).as_ptr(),
+                    0,
+                    sam,
+                    &mut handle,
+                )
             }
         };
         if rc != ERROR_SUCCESS {
-            return Err(format!("Không mở được khóa đăng ký tự khởi động (mã lỗi {rc})."));
+            return Err(format!(
+                "Không mở được khóa đăng ký tự khởi động (mã lỗi {rc})."
+            ));
         }
         Ok(RegKey(handle))
     }
@@ -266,7 +282,9 @@ mod win {
             )
         };
         if rc != ERROR_SUCCESS {
-            return Err(format!("Không ghi được đăng ký tự khởi động (mã lỗi {rc})."));
+            return Err(format!(
+                "Không ghi được đăng ký tự khởi động (mã lỗi {rc})."
+            ));
         }
         Ok(())
     }
@@ -278,14 +296,15 @@ mod win {
         };
         let rc = unsafe { RegDeleteValueW(key.0, wide(AUTOSTART_VALUE_NAME).as_ptr()) };
         if rc != ERROR_SUCCESS && rc != ERROR_FILE_NOT_FOUND {
-            return Err(format!("Không xóa được đăng ký tự khởi động (mã lỗi {rc})."));
+            return Err(format!(
+                "Không xóa được đăng ký tự khởi động (mã lỗi {rc})."
+            ));
         }
         Ok(())
     }
 
     pub fn autostart_enabled(exe: &Path) -> bool {
-        !autostart_opted_out(exe)
-            && autostart_points_at(read_run_command().as_deref(), exe)
+        !autostart_opted_out(exe) && autostart_points_at(read_run_command().as_deref(), exe)
     }
 
     /// Tray toggle. On: register for this exe + clear the opt-out
@@ -311,11 +330,7 @@ mod win {
     }
 
     pub fn ensure_autostart(exe: &Path) -> Result<Option<String>, String> {
-        match decide_ensure(
-            read_run_command().as_deref(),
-            exe,
-            autostart_opted_out(exe),
-        ) {
+        match decide_ensure(read_run_command().as_deref(), exe, autostart_opted_out(exe)) {
             EnsureAction::Register => {
                 write_run_command(&autostart_command(exe))?;
                 Ok(Some(
@@ -373,7 +388,8 @@ mod win {
     // Vtable layouts (IUnknown: QueryInterface/AddRef/Release first).
     #[repr(C)]
     struct IShellLinkWVtbl {
-        query_interface: unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> Hresult,
+        query_interface:
+            unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> Hresult,
         add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
         release: unsafe extern "system" fn(*mut c_void) -> u32,
         get_path: usize,
@@ -397,7 +413,8 @@ mod win {
     }
     #[repr(C)]
     struct IPersistFileVtbl {
-        query_interface: unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> Hresult,
+        query_interface:
+            unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> Hresult,
         add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
         release: unsafe extern "system" fn(*mut c_void) -> u32,
         get_class_id: usize,
@@ -462,7 +479,9 @@ mod win {
                     &mut link,
                 );
                 if hr < 0 || link.is_null() {
-                    return Err(format!("Không tạo được đối tượng lối tắt (HRESULT {hr:#x})."));
+                    return Err(format!(
+                        "Không tạo được đối tượng lối tắt (HRESULT {hr:#x})."
+                    ));
                 }
                 let vtbl = &**(link as *mut *const IShellLinkWVtbl);
                 let exe_w = wide(&exe.to_string_lossy());
@@ -477,21 +496,31 @@ mod win {
                     check((vtbl.set_path)(link, exe_w.as_ptr()), "Đặt đích lối tắt")?;
                     if let Some(dir) = exe.parent() {
                         check(
-                            (vtbl.set_working_directory)(link, wide(&dir.to_string_lossy()).as_ptr()),
+                            (vtbl.set_working_directory)(
+                                link,
+                                wide(&dir.to_string_lossy()).as_ptr(),
+                            ),
                             "Đặt thư mục làm việc lối tắt",
                         )?;
                     }
                     check(
                         (vtbl.set_description)(
                             link,
-                            wide("QLPM-AI — Máy giáo viên: mở giao diện giám sát phòng máy").as_ptr(),
+                            wide("QLPM-AI — Máy giáo viên: mở giao diện giám sát phòng máy")
+                                .as_ptr(),
                         ),
                         "Đặt mô tả lối tắt",
                     )?;
                     // No arguments: double-click behaviour (open UI /
                     // existing instance), unlike the --autostart logon run.
-                    check((vtbl.set_arguments)(link, wide("").as_ptr()), "Đặt tham số lối tắt")?;
-                    check((vtbl.set_icon_location)(link, exe_w.as_ptr(), 0), "Đặt biểu tượng lối tắt")?;
+                    check(
+                        (vtbl.set_arguments)(link, wide("").as_ptr()),
+                        "Đặt tham số lối tắt",
+                    )?;
+                    check(
+                        (vtbl.set_icon_location)(link, exe_w.as_ptr(), 0),
+                        "Đặt biểu tượng lối tắt",
+                    )?;
                     let mut persist: *mut c_void = null_mut();
                     check(
                         (vtbl.query_interface)(link, &IID_IPERSIST_FILE, &mut persist),
@@ -501,7 +530,8 @@ mod win {
                         return Err("Không mở được giao diện lưu lối tắt.".to_string());
                     }
                     let pvtbl = &**(persist as *mut *const IPersistFileVtbl);
-                    let save_hr = (pvtbl.save)(persist, wide(&link_path.to_string_lossy()).as_ptr(), 1);
+                    let save_hr =
+                        (pvtbl.save)(persist, wide(&link_path.to_string_lossy()).as_ptr(), 1);
                     (pvtbl.release)(persist);
                     check(save_hr, "Lưu tệp lối tắt")
                 })();
@@ -516,7 +546,10 @@ mod win {
     }
 
     pub fn ensure_shortcuts(exe: &Path) -> Result<Option<String>, String> {
-        if marker_path(exe, SHORTCUTS_MARKER).map(|p| p.exists()).unwrap_or(false) {
+        if marker_path(exe, SHORTCUTS_MARKER)
+            .map(|p| p.exists())
+            .unwrap_or(false)
+        {
             return Ok(None);
         }
         let mut created = Vec::new();

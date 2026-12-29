@@ -51,9 +51,13 @@ pub(super) fn signed_beacon_payload(shared: &ServerShared) -> String {
     TeacherBeacon {
         tcp_port: shared.bound_tcp_port,
         teacher_label: room.name,
-        timestamp: SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
+        timestamp: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0),
         nonce_hex: hex_encode(&random_bytes(16)),
-    }.encode_with_secret(&room.derived_key)
+    }
+    .encode_with_secret(&room.derived_key)
 }
 
 /// Answer active discovery probes with a signed beacon, unicast to the
@@ -76,9 +80,13 @@ pub(super) fn run_udp_probe_responder(shared: Arc<ServerShared>, udp_port: u16) 
                 if let Ok(text) = std::str::from_utf8(&buf[..n]) {
                     if is_discovery_probe(text) {
                         {
-                            let mut seen = shared.probe_seen.lock().unwrap_or_else(|e| e.into_inner());
+                            let mut seen =
+                                shared.probe_seen.lock().unwrap_or_else(|e| e.into_inner());
                             let ip = src.ip().to_string();
-                            let due = seen.get(&ip).map(|t| t.elapsed() >= Duration::from_secs(30)).unwrap_or(true);
+                            let due = seen
+                                .get(&ip)
+                                .map(|t| t.elapsed() >= Duration::from_secs(30))
+                                .unwrap_or(true);
                             if due {
                                 seen.insert(ip, Instant::now());
                                 drop(seen);
@@ -98,4 +106,3 @@ pub(super) fn run_udp_probe_responder(shared: Arc<ServerShared>, udp_port: u16) 
         }
     }
 }
-

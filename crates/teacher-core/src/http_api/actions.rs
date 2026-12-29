@@ -19,7 +19,8 @@ impl ParsedTargets {
 pub(super) fn parse_targets(query: Option<&str>) -> Result<ParsedTargets, ActionError> {
     // Targets are mandatory and explicit: only `targets=all` means the whole
     // room. Missing/empty targets are a client error, never "everyone".
-    let raw_targets = query.and_then(|q| query_param(q, "targets").or_else(|| query_param(q, "target")));
+    let raw_targets =
+        query.and_then(|q| query_param(q, "targets").or_else(|| query_param(q, "target")));
     let Some(raw_targets) = raw_targets else {
         return Err(ActionError::bad_request(
             "Missing required query parameter: targets (use targets=all for the whole room)",
@@ -58,14 +59,14 @@ pub(super) fn dispatch_packet(
     packet: &TeacherPacket,
 ) -> Result<usize, ActionError> {
     match parse_targets(query)? {
-        ParsedTargets::All => server.send_to_all(packet).map_err(ActionError::server_error),
+        ParsedTargets::All => server
+            .send_to_all(packet)
+            .map_err(ActionError::server_error),
         ParsedTargets::List(targets) => server
             .send_to_targets(&targets, packet)
             .map_err(ActionError::server_error),
     }
 }
-
-
 
 pub(super) fn packet_request_id(packet: &TeacherPacket) -> u64 {
     match packet {
@@ -114,7 +115,10 @@ pub(super) fn check_text_len(field: &str, text: &str, max_chars: usize) -> Resul
 /// kind: 1=move (request_id forced to 0), 2/3=button down/up, 4=wheel,
 /// 5/6=key down/up, 7=text. x/y are permille 0..=1000, button 0..=2,
 /// modifiers is a 4-bit mask (Shift/Ctrl/Alt/Win).
-pub(super) fn build_remote_input_packet(query: Option<&str>, request_id: u64) -> Result<TeacherPacket, String> {
+pub(super) fn build_remote_input_packet(
+    query: Option<&str>,
+    request_id: u64,
+) -> Result<TeacherPacket, String> {
     let kind = parse_u16_param(query, "kind")?
         .ok_or_else(|| "Missing required query parameter: kind (1..7)".to_string())?;
     if !(REMOTE_INPUT_MOVE as u16..=REMOTE_INPUT_TEXT as u16).contains(&kind) {
@@ -139,25 +143,32 @@ pub(super) fn build_remote_input_packet(query: Option<&str>, request_id: u64) ->
 
     let button = parse_u16_param(query, "button")?.unwrap_or(0);
     if button > 2 {
-        return Err("Invalid query parameter: button must be 0 (left), 1 (right) or 2 (middle)".to_string());
+        return Err(
+            "Invalid query parameter: button must be 0 (left), 1 (right) or 2 (middle)".to_string(),
+        );
     }
 
     let wheel = match query.and_then(|q| query_param(q, "wheel")) {
         None => 0i16,
-        Some(raw) => raw
-            .trim()
-            .parse::<i16>()
-            .map_err(|_| "Invalid query parameter: wheel must be an integer -32768..=32767".to_string())?,
+        Some(raw) => raw.trim().parse::<i16>().map_err(|_| {
+            "Invalid query parameter: wheel must be an integer -32768..=32767".to_string()
+        })?,
     };
     if kind == REMOTE_INPUT_WHEEL && wheel == 0 {
-        return Err("Missing or invalid query parameter: wheel must be non-zero for kind=4".to_string());
+        return Err(
+            "Missing or invalid query parameter: wheel must be non-zero for kind=4".to_string(),
+        );
     }
 
     let key_code = parse_u16_param(query, "key")?
         .or(parse_u16_param(query, "key_code")?)
         .unwrap_or(0);
-    if matches!(kind, REMOTE_INPUT_KEY_DOWN | REMOTE_INPUT_KEY_UP) && !(1..=255).contains(&key_code) {
-        return Err("Missing or invalid query parameter: key (Windows virtual-key code 1..=255)".to_string());
+    if matches!(kind, REMOTE_INPUT_KEY_DOWN | REMOTE_INPUT_KEY_UP) && !(1..=255).contains(&key_code)
+    {
+        return Err(
+            "Missing or invalid query parameter: key (Windows virtual-key code 1..=255)"
+                .to_string(),
+        );
     }
 
     let modifiers = parse_u16_param(query, "modifiers")?.unwrap_or(0);
@@ -175,7 +186,11 @@ pub(super) fn build_remote_input_packet(query: Option<&str>, request_id: u64) ->
 
     Ok(TeacherPacket::RemoteInput {
         // Move is fire-and-forget at pointer rate: request_id 0, no ack.
-        request_id: if kind == REMOTE_INPUT_MOVE { 0 } else { request_id },
+        request_id: if kind == REMOTE_INPUT_MOVE {
+            0
+        } else {
+            request_id
+        },
         kind,
         x,
         y,
@@ -243,7 +258,10 @@ pub(super) fn parse_rules_params(query: Option<&str>) -> Result<RulesParams, Str
 
 /// Build a validated ShowMessage packet (`text` is required, title has a
 /// teacher-friendly default).
-pub(super) fn build_message_packet(query: Option<&str>, request_id: u64) -> Result<TeacherPacket, String> {
+pub(super) fn build_message_packet(
+    query: Option<&str>,
+    request_id: u64,
+) -> Result<TeacherPacket, String> {
     let text = query
         .and_then(|q| query_param(q, "text"))
         .unwrap_or_default();

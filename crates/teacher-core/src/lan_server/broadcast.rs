@@ -12,9 +12,7 @@
 use super::*;
 use crate::http_api::json_escape;
 use crate::screen_capture::TeacherScreenCapturer;
-use qlpm_common::wire::{
-    AGENT_CAP_BROADCAST_VIEWER, BROADCAST_MODE_LOCKED, BROADCAST_MODE_WINDOW,
-};
+use qlpm_common::wire::{AGENT_CAP_BROADCAST_VIEWER, BROADCAST_MODE_LOCKED, BROADCAST_MODE_WINDOW};
 use std::sync::Condvar;
 
 const BROADCAST_MAX_W: u16 = 1280;
@@ -167,13 +165,14 @@ impl BroadcastController {
     ) {
         let matches = {
             let guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
-            guard
-                .as_ref()
-                .and_then(|a| a.source_machine_id.as_deref())
-                == Some(machine_id)
+            guard.as_ref().and_then(|a| a.source_machine_id.as_deref()) == Some(machine_id)
         };
         if matches && width > 0 && height > 0 && !thumb_entry.1.is_empty() {
-            self.submit_payload(width, height, BroadcastJpegPayload::SharedThumb(thumb_entry));
+            self.submit_payload(
+                width,
+                height,
+                BroadcastJpegPayload::SharedThumb(thumb_entry),
+            );
         }
     }
 
@@ -256,7 +255,11 @@ fn collect_broadcast_targets(
 
 pub(super) fn broadcast_status_snapshot(shared: &ServerShared) -> BroadcastStatusSnapshot {
     let active_meta = {
-        let guard = shared.broadcast.active.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = shared
+            .broadcast
+            .active
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         guard.as_ref().map(|a| {
             (
                 a.room_generation,
@@ -319,7 +322,10 @@ pub(super) fn start_broadcast_internal(
     custom_label: Option<&str>,
 ) -> Result<BroadcastStatusSnapshot, String> {
     if mode != BROADCAST_MODE_LOCKED && mode != BROADCAST_MODE_WINDOW {
-        return Err("Chế độ chiếu không hợp lệ (chọn Toàn màn hình khóa hoặc Cửa sổ thu phóng).".to_string());
+        return Err(
+            "Chế độ chiếu không hợp lệ (chọn Toàn màn hình khóa hoặc Cửa sổ thu phóng)."
+                .to_string(),
+        );
     }
     let fps = fps.clamp(4, 15);
     let room = active_room_snapshot(shared);
@@ -352,7 +358,11 @@ pub(super) fn start_broadcast_internal(
                     return Err(format!("Máy nguồn '{machine_id}' chưa sẵn sàng."));
                 }
                 let lbl = if !st.machine_number.trim().is_empty() {
-                    format!("Bài mẫu Máy {} ({})", st.machine_number.trim(), st.student_name)
+                    format!(
+                        "Bài mẫu Máy {} ({})",
+                        st.machine_number.trim(),
+                        st.student_name
+                    )
                 } else {
                     format!("Bài mẫu {machine_id} ({})", st.student_name)
                 };
@@ -368,7 +378,12 @@ pub(super) fn start_broadcast_internal(
                 quality: 62,
             };
             write_teacher_packet(&source_writer, &hd_pkt)?;
-            ("student".to_string(), 0, Some(machine_id.clone()), display_label)
+            (
+                "student".to_string(),
+                0,
+                Some(machine_id.clone()),
+                display_label,
+            )
         }
     };
 
@@ -410,11 +425,19 @@ pub(super) fn start_broadcast_internal(
     let next_seq = Arc::new(AtomicU64::new(1));
 
     {
-        let mut slot = shared.broadcast.frame_slot.lock().unwrap_or_else(|e| e.into_inner());
+        let mut slot = shared
+            .broadcast
+            .frame_slot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         *slot = None;
     }
     {
-        let mut active = shared.broadcast.active.lock().unwrap_or_else(|e| e.into_inner());
+        let mut active = shared
+            .broadcast
+            .active
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         *active = Some(ActiveBroadcast {
             room_generation: room.generation,
             kind: kind.clone(),
@@ -488,29 +511,23 @@ pub(super) fn start_broadcast_internal(
                     fanout_targets.as_ref(),
                     fanout_exclude.as_deref(),
                 );
-                let outcomes = parallel_map_bounded(
-                    targets,
-                    BROADCAST_FANOUT_WORKERS,
-                    |(_id, writer)| match writer.try_lock() {
-                        Ok(mut guard) => {
-                            let sealed = guard.session.seal(&plaintext);
-                            #[cfg(test)]
-                            eprintln!("[bc] frame sealed={}", sealed.len());
-                            let res = write_frame(&mut guard.stream, &sealed);
-                            if let Err(e) = &res {
-                                eprintln!("[broadcast-fanout] lỗi ghi {} byte: {e}", sealed.len());
+                let outcomes =
+                    parallel_map_bounded(targets, BROADCAST_FANOUT_WORKERS, |(_id, writer)| {
+                        match writer.try_lock() {
+                            Ok(mut guard) => {
+                                let sealed = guard.session.seal(&plaintext);
+                                let res = write_frame(&mut guard.stream, &sealed);
+                                let ok = res.is_ok() && guard.stream.flush().is_ok();
+                                if !ok {
+                                    // Ghi dở/lỗi sau seal: bộ đếm AEAD và luồng TCP đã lệch,
+                                    // đóng kết nối để trạm tự kết nối lại thay vì giữ phiên hỏng.
+                                    let _ = guard.stream.shutdown(std::net::Shutdown::Both);
+                                }
+                                ok
                             }
-                            let ok = res.is_ok() && guard.stream.flush().is_ok();
-                            if !ok {
-                                // Ghi dở/lỗi sau seal: bộ đếm AEAD và luồng TCP đã lệch,
-                                // đóng kết nối để trạm tự kết nối lại thay vì giữ phiên hỏng.
-                                let _ = guard.stream.shutdown(std::net::Shutdown::Both);
-                            }
-                            ok
+                            Err(_) => false,
                         }
-                        Err(_) => false,
-                    },
-                );
+                    });
                 let mut sent_any = false;
                 let mut dropped_this_frame = 0u64;
                 for ok in outcomes {
@@ -577,11 +594,19 @@ pub(super) fn stop_broadcast_internal(
     req_id: u64,
 ) -> BroadcastStatusSnapshot {
     let prev = {
-        let mut active = shared.broadcast.active.lock().unwrap_or_else(|e| e.into_inner());
+        let mut active = shared
+            .broadcast
+            .active
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         active.take()
     };
     {
-        let mut slot = shared.broadcast.frame_slot.lock().unwrap_or_else(|e| e.into_inner());
+        let mut slot = shared
+            .broadcast
+            .frame_slot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         *slot = None;
     }
     shared.broadcast.frame_cv.notify_all();

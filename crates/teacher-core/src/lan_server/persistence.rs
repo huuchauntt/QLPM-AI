@@ -46,7 +46,9 @@ pub(super) fn unescape_tsv_field(raw: &str) -> String {
 
 /// Load persisted (room, machine_id) -> machine_number assignments.
 /// Missing/corrupt lines are skipped; a missing file means none assigned.
-pub(super) fn load_machine_numbers(data_dir: &std::path::Path) -> BTreeMap<(String, String), String> {
+pub(super) fn load_machine_numbers(
+    data_dir: &std::path::Path,
+) -> BTreeMap<(String, String), String> {
     let mut map = BTreeMap::new();
     let Ok(text) = fs::read_to_string(machine_numbers_path(data_dir)) else {
         return map;
@@ -95,8 +97,7 @@ pub(super) fn write_machine_numbers_tmp(
     map: &BTreeMap<(String, String), String>,
     seq: u64,
 ) -> Result<PathBuf, String> {
-    fs::create_dir_all(data_dir)
-        .map_err(|e| format!("Không tạo được thư mục dữ liệu: {e}"))?;
+    fs::create_dir_all(data_dir).map_err(|e| format!("Không tạo được thư mục dữ liệu: {e}"))?;
     let mut text = String::new();
     for ((room, machine), number) in map {
         text.push_str(&format!(
@@ -141,7 +142,11 @@ pub(super) fn commit_machine_numbers_tmp(
     Ok(true)
 }
 
-pub(super) fn machine_number_for(shared: &ServerShared, room_name: &str, machine_id: &str) -> String {
+pub(super) fn machine_number_for(
+    shared: &ServerShared,
+    room_name: &str,
+    machine_id: &str,
+) -> String {
     shared
         .machine_numbers
         .lock()
@@ -187,13 +192,10 @@ pub(super) fn migrate_legacy_layout(data_dir: &std::path::Path, dest_path: &std:
             return;
         }
     }
-    if fs::rename(&legacy, dest_path).is_err()
-        && fs::copy(&legacy, dest_path).is_ok()
-    {
+    if fs::rename(&legacy, dest_path).is_err() && fs::copy(&legacy, dest_path).is_ok() {
         let _ = fs::remove_file(&legacy);
     }
 }
-
 
 impl TeacherServerHandle {
     pub fn load_layout_json(&self) -> Option<String> {
@@ -234,15 +236,10 @@ impl TeacherServerHandle {
         let tmp_path = dest_path.with_extension("json.tmp");
         fs::write(&tmp_path, trimmed.as_bytes())
             .map_err(|e| format!("Không ghi được tệp tạm sơ đồ: {e}"))?;
-        fs::rename(&tmp_path, &dest_path).map_err(|e| {
-            format!(
-                "Không lưu được sơ đồ phòng '{}': {e}",
-                dest_path.display()
-            )
-        })?;
+        fs::rename(&tmp_path, &dest_path)
+            .map_err(|e| format!("Không lưu được sơ đồ phòng '{}': {e}", dest_path.display()))?;
         Ok(())
     }
-
 
     /// Thư mục gửi/thu bài giáo viên đã chọn (mặc định send rỗng,
     /// collect là `server_data/BaiDaThu`).
@@ -279,13 +276,10 @@ impl TeacherServerHandle {
             if value.is_empty() {
                 next.collect_dir = PathsSettings::defaults(&self.shared.data_dir).collect_dir;
             } else {
-                fs::create_dir_all(&value).map_err(|e| {
-                    format!("Không tạo/mở được thư mục thu bài '{value}': {e}")
-                })?;
+                fs::create_dir_all(&value)
+                    .map_err(|e| format!("Không tạo/mở được thư mục thu bài '{value}': {e}"))?;
                 if !PathBuf::from(&value).is_dir() {
-                    return Err(format!(
-                        "Thư mục thu bài không phải thư mục: '{value}'"
-                    ));
+                    return Err(format!("Thư mục thu bài không phải thư mục: '{value}'"));
                 }
                 next.collect_dir = value;
             }
@@ -300,7 +294,6 @@ impl TeacherServerHandle {
         *guard = next.clone();
         Ok(next)
     }
-
 
     /// Assign/edit the machine number of one station in the active room.
     /// Persisted per room+machine (survives restarts/reconnects) and
@@ -332,7 +325,11 @@ impl TeacherServerHandle {
         };
         persist_machine_numbers(&self.shared, &snapshot, seq)?;
         let current = {
-            let mut guard = self.shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = self
+                .shared
+                .stations
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             // Chỉ đẩy xuống máy thuộc đúng generation đã gán: chuyển
             // phòng giữa chừng không ghi số máy phòng cũ lên máy trùng
             // mã của phòng mới (số đã lưu theo phòng cũ, áp khi quay lại).
@@ -341,7 +338,12 @@ impl TeacherServerHandle {
                 .filter(|st| st.room_generation == room.generation)
                 .map(|st| {
                     st.machine_number = number.clone();
-                    (st.ready, st.bubble_enabled, st.bubble_locked, st.chat_enabled)
+                    (
+                        st.ready,
+                        st.bubble_enabled,
+                        st.bubble_locked,
+                        st.chat_enabled,
+                    )
                 })
         };
         match current {
@@ -361,5 +363,4 @@ impl TeacherServerHandle {
             _ => Ok(0),
         }
     }
-
 }

@@ -99,9 +99,8 @@ pub(super) fn read_send_file(send_dir: &str, filename: &str) -> Result<(String, 
         ));
     }
     let path = PathBuf::from(dir).join(name);
-    let meta = fs::symlink_metadata(&path).map_err(|e| {
-        format!("Không tìm thấy tệp '{name}' trong thư mục gửi bài '{dir}': {e}")
-    })?;
+    let meta = fs::symlink_metadata(&path)
+        .map_err(|e| format!("Không tìm thấy tệp '{name}' trong thư mục gửi bài '{dir}': {e}"))?;
     if meta.file_type().is_symlink() || !meta.is_file() {
         return Err(format!(
             "Tệp '{name}' không phải tệp thường trong thư mục gửi bài (không gửi thư mục/liên kết)."
@@ -208,9 +207,8 @@ pub(super) fn scan_send_folder(send_dir: &str) -> Result<SendFolderScan, String>
     let mut skipped_empty_dirs = 0usize;
     let mut total_bytes = 0u64;
     while let Some((current, rel_parts)) = pending.pop() {
-        let entries = fs::read_dir(&current).map_err(|e| {
-            format!("Không đọc được thư mục '{}': {e}", current.display())
-        })?;
+        let entries = fs::read_dir(&current)
+            .map_err(|e| format!("Không đọc được thư mục '{}': {e}", current.display()))?;
         let mut child_dirs = Vec::new();
         let mut has_file = false;
         for entry in entries {
@@ -292,7 +290,11 @@ pub(super) fn scan_send_folder(send_dir: &str) -> Result<SendFolderScan, String>
             .cmp(&b.0.join("/").to_lowercase())
     });
     for pair in found.windows(2) {
-        if pair[0].0.join("/").eq_ignore_ascii_case(&pair[1].0.join("/")) {
+        if pair[0]
+            .0
+            .join("/")
+            .eq_ignore_ascii_case(&pair[1].0.join("/"))
+        {
             return Err(format!(
                 "Thư mục gửi có hai tệp trùng tên không phân biệt hoa/thường ('{}'), Windows trên máy học sinh sẽ ghi đè nhau. Thầy đổi tên một tệp rồi gửi lại nhé.",
                 pair[0].0.join("/")
@@ -303,8 +305,8 @@ pub(super) fn scan_send_folder(send_dir: &str) -> Result<SendFolderScan, String>
     let mut files = Vec::with_capacity(found.len());
     let mut read_total = 0u64;
     for (rel_parts, path, _size) in found {
-        let data = fs::read(&path)
-            .map_err(|e| format!("Không đọc được tệp '{}': {e}", path.display()))?;
+        let data =
+            fs::read(&path).map_err(|e| format!("Không đọc được tệp '{}': {e}", path.display()))?;
         if data.len() as u64 > MAX_SEND_FOLDER_FILE_BYTES {
             return Err(format!(
                 "Tệp '{}' vượt giới hạn {MAX_SEND_FOLDER_FILE_BYTES} bytes cho một tệp khi gửi cả thư mục.",
@@ -335,7 +337,6 @@ pub(super) fn scan_send_folder(send_dir: &str) -> Result<SendFolderScan, String>
     })
 }
 
-
 /// Open a server-derived folder in Windows Explorer. Returns whether a
 /// folder window was actually launched (false on non-Windows builds and
 /// in unit tests, where the path is still reported to the UI). Explorer
@@ -358,4 +359,3 @@ pub(super) fn open_folder_in_explorer(path: &std::path::Path) -> Result<bool, St
         Ok(false)
     }
 }
-
