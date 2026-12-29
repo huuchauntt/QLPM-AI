@@ -553,7 +553,9 @@ pub fn repair_teacher_firewall(tcp_port: u16, udp_port: u16) -> Result<String, S
         return Ok(format!("{} Cổng điều khiển đang sẵn sàng, thầy không cần làm gì thêm.", before.message));
     }
     if is_elevated() {
-        remove_conflicting_block_rules(tcp_port, udp_port);
+        // `setup_teacher_firewall` tự xóa rule chặn xung đột trước khi
+        // tạo rule mới; không gọi `remove_conflicting_block_rules`
+        // thêm ở đây để khỏi chạy PowerShell quét rule hai lần.
         setup_teacher_firewall(tcp_port, udp_port)?;
     } else {
         relaunch_elevated_setup(tcp_port, udp_port)?;

@@ -83,6 +83,47 @@ pub fn trim_trailing_separators_wide(wide: &[u16]) -> &[u16] {
     &wide[..end]
 }
 
+/// Dựng đường dẫn wide cho `FindFirstFileW`: bỏ gạch cuối, và khi
+/// đường dẫn tuyệt đối dài hơn 240 ký tự thì ghép tiền tố verbatim
+/// `\\?\` (UNC: `\\?\UNC\`) để vượt MAX_PATH. Đường dẫn verbatim
+/// không chấp nhận dấu `/` (Windows không chuẩn hóa nữa) nên mọi
+/// `/` phải đổi thành `\` khi ghép tiền tố — trước đây giữ nguyên
+/// `/` làm `FindFirstFileW` thất bại và tệp dài bị coi là liên kết
+/// nguy hiểm oan (fail-closed). Đường dẫn tương đối dài không ghép
+/// được tiền tố verbatim nên giữ nguyên.
+pub fn verbatim_wide_path(raw: &[u16]) -> Vec<u16> {
+    let raw = trim_trailing_separators_wide(raw);
+    let backslash = b'\\' as u16;
+    let slash = b'/' as u16;
+    let is_unc = raw.len() >= 2 && raw[0] == backslash && raw[1] == backslash;
+    let is_verbatim = raw.len() >= 3
+        && raw[0] == backslash
+        && raw[1] == backslash
+        && raw[2] == b'?' as u16;
+    let is_drive_absolute = raw.len() >= 3
+        && raw[0] < 128
+        && (raw[0] as u8).is_ascii_alphabetic()
+        && raw[1] == b':' as u16
+        && (raw[2] == backslash || raw[2] == slash);
+    let mut wide: Vec<u16> = Vec::with_capacity(raw.len() + 8);
+    if raw.len() > 240 && !is_verbatim && (is_unc || is_drive_absolute) {
+        if is_unc {
+            wide.extend(r"\\?\UNC\".encode_utf16());
+            wide.extend(raw[2..].iter().map(|c| if *c == slash { backslash } else { *c }));
+        } else {
+            wide.extend(r"\\?\".encode_utf16());
+            wide.extend(raw.iter().map(|c| if *c == slash { backslash } else { *c }));
+        }
+    } else if is_verbatim {
+        // Đã verbatim sẵn mà còn `/` thì cũng đổi, nếu không API
+        // từ chối đường dẫn.
+        wide.extend(raw.iter().map(|c| if *c == slash { backslash } else { *c }));
+    } else {
+        wide.extend_from_slice(raw);
+    }
+    wide
+}
+
 /// Đọc reparse tag của `path` qua `FindFirstFileW`
 /// (`WIN32_FIND_DATAW.dwReserved0` chứa tag khi có
 /// FILE_ATTRIBUTE_REPARSE_POINT). `None` khi không đọc được.
@@ -114,22 +155,10 @@ fn reparse_tag_of(path: &Path) -> Option<u32> {
         fn FindFirstFileW(name: *const u16, data: *mut FindDataW) -> *mut c_void;
         fn FindClose(handle: *mut c_void) -> i32;
     }
-    // Đường dẫn dài hơn MAX_PATH cần tiền tố \\?\ (chỉ với đường dẫn
-    // tuyệt đối dạng ổ đĩa; UNC dùng \\?\UNC\).
+    // Đường dẫn dài hơn MAX_PATH cần tiền tố \\?\ kèm đổi `/`
+    // thành `\` (xem verbatim_wide_path).
     let raw_owned: Vec<u16> = path.as_os_str().encode_wide().collect();
-    let raw: Vec<u16> = trim_trailing_separators_wide(&raw_owned).to_vec();
-    let mut wide: Vec<u16> = Vec::with_capacity(raw.len() + 8);
-    if raw.len() > 240 && !raw.starts_with(&[b'\\' as u16, b'\\' as u16, b'?' as u16]) {
-        if raw.starts_with(&[b'\\' as u16, b'\\' as u16]) {
-            wide.extend(r"\\?\UNC\".encode_utf16());
-            wide.extend_from_slice(&raw[2..]);
-        } else {
-            wide.extend(r"\\?\".encode_utf16());
-            wide.extend_from_slice(&raw);
-        }
-    } else {
-        wide.extend_from_slice(&raw);
-    }
+    let mut wide = verbatim_wide_path(&raw_owned);
     wide.push(0);
     unsafe {
         let mut data: FindDataW = std::mem::zeroed();
@@ -1188,24 +1217,37 @@ fn windows_file_identity(file: &fs::File) -> Option<(u64, u64)> {
     }
 }
 
+/// Chỉ chia sẻ đọc khi mở tệp đã thu để kiểm chứng/xóa:
+/// `FILE_SHARE_READ`, không `FILE_SHARE_WRITE`/`FILE_SHARE_DELETE`.
+/// Chia sẻ cả ghi/xóa (0x7 như trước) cho học sinh sửa/tráo tệp
+/// ngay trong lúc agent đang hash và sắp xóa theo handle.
+pub const COLLECTED_DELETE_SHARE_MODE: u32 = 0x0000_0001; // FILE_SHARE_READ
+
 /// Mở tệp đã thu để đọc kiểm chứng và xóa. Trên Windows xin thêm quyền
-/// DELETE để xóa theo handle được; không được (chia sẻ/khóa tệp) thì
-/// mở chỉ-đọc và xóa theo đường dẫn sau kiểm tra danh tính.
+/// DELETE để xóa theo handle được; không được (chia sẻ/khóa tệp, ví
+/// dụ học sinh đang mở tệp để ghi) thì mở chỉ-đọc — vẫn chỉ chia sẻ
+/// đọc, không nới về chia sẻ mặc định của `File::open` — và xóa
+/// theo đường dẫn sau kiểm tra danh tính. Cả hai đều không mở được
+/// thì báo lỗi (fail-closed, không xóa tệp đang bị giữ ghi).
 fn open_collected_for_delete(dest: &Path) -> std::io::Result<fs::File> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
         const GENERIC_READ: u32 = 0x8000_0000;
         const DELETE: u32 = 0x0001_0000;
-        // FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE.
         if let Ok(file) = fs::OpenOptions::new()
             .access_mode(GENERIC_READ | DELETE)
-            .share_mode(0x0000_0007)
+            .share_mode(COLLECTED_DELETE_SHARE_MODE)
             .open(dest)
         {
             return Ok(file);
         }
+        return fs::OpenOptions::new()
+            .access_mode(GENERIC_READ)
+            .share_mode(COLLECTED_DELETE_SHARE_MODE)
+            .open(dest);
     }
+    #[cfg(not(windows))]
     fs::File::open(dest)
 }
 
@@ -1482,12 +1524,18 @@ pub fn is_anchored_user_install_path(normalized_path: &str) -> bool {
 /// Alias MSIX trong hồ sơ thật:
 /// `X:\Users\<tên>\AppData\Local\Microsoft\WindowsApps\<exe>`.
 pub fn is_anchored_profile_windowsapps_path(normalized_path: &str) -> bool {
-    let seg = path_segments(normalized_path);
+    // Chuẩn hóa lại (dấu `/`, chữ hoa, tiền tố `\\?\`) rồi từ chối
+    // mọi đoạn `.`/`..` ở bất kỳ vị trí nào, không chỉ tên hồ sơ:
+    // `...\WindowsApps\..\..\evil\notepad.exe` đủ dài và đúng các
+    // đoạn neo đầu nhưng thật ra chạy ngoài WindowsApps.
+    let path = normalize_windows_path(normalized_path);
+    let seg = path_segments(&path);
     seg.len() >= 8
+        && !seg.iter().any(|s| matches!(*s, "." | ".."))
         && seg[0].len() == 2
         && seg[0].ends_with(':')
         && seg[1] == "users"
-        && !matches!(seg[2], "." | ".." | "public" | "default" | "default user" | "all users")
+        && !matches!(seg[2], "public" | "default" | "default user" | "all users")
         && seg[3] == "appdata"
         && seg[4] == "local"
         && seg[5] == "microsoft"
@@ -2974,6 +3022,25 @@ mod tests {
     }
 
     #[test]
+    fn anchored_profile_windowsapps_rejects_dot_segments() {
+        assert!(is_anchored_profile_windowsapps_path(
+            r"c:\users\hocsinh\appdata\local\microsoft\windowsapps\notepad.exe"
+        ));
+        // Chuẩn hóa dấu `/`/chữ hoa trước khi xét.
+        assert!(is_anchored_profile_windowsapps_path(
+            "C:/Users/hocsinh/AppData/Local/Microsoft/WindowsApps/notepad.exe"
+        ));
+        for fake in [
+            r"c:\users\hocsinh\appdata\local\microsoft\windowsapps\..\..\evil\notepad.exe",
+            r"c:\users\hocsinh\appdata\local\microsoft\windowsapps\.\notepad.exe",
+            r"c:\users\..\appdata\local\microsoft\windowsapps\notepad.exe",
+            "c:/users/hocsinh/appdata/local/microsoft/windowsapps/../../evil/notepad.exe",
+        ] {
+            assert!(!is_anchored_profile_windowsapps_path(fake), "{fake}");
+        }
+    }
+
+    #[test]
     fn reparse_tag_path_trailing_separator_trimmed() {
         let wide = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
         let trimmed = |s: &str| {
@@ -2985,6 +3052,40 @@ mod tests {
         assert_eq!(trimmed(r"\\?\C:\"), r"\\?\C:\");
         assert_eq!(trimmed(r"\\server\share\"), r"\\server\share");
         assert_eq!(trimmed(r"C:\NopBai\bai.txt"), r"C:\NopBai\bai.txt");
+    }
+
+    #[test]
+    fn verbatim_wide_path_converts_slashes_for_long_paths() {
+        let wide = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+        let text = |s: &str| String::from_utf16(&verbatim_wide_path(&wide(s))).unwrap();
+        let long_dir = "a".repeat(230);
+        // Ổ đĩa tuyệt đối >240: ghép \\?\ và đổi mọi / thành \.
+        assert_eq!(
+            text(&format!("C:/Users/hocsinh/{long_dir}/bai.txt")),
+            format!(r"\\?\C:\Users\hocsinh\{long_dir}\bai.txt")
+        );
+        // UNC >240: \\?\UNC\ + đổi dấu.
+        assert_eq!(
+            text(&format!("\\\\server/share/{long_dir}/bai.txt")),
+            format!(r"\\?\UNC\server\share\{long_dir}\bai.txt")
+        );
+        // Đã verbatim sẵn: chỉ đổi dấu, không ghép thêm tiền tố.
+        assert_eq!(
+            text(&format!(r"\\?\C:/Users/{long_dir}/bai.txt")),
+            format!(r"\\?\C:\Users\{long_dir}\bai.txt")
+        );
+        // Ngắn: giữ nguyên (kể cả dấu /), chỉ bỏ gạch cuối.
+        assert_eq!(text("C:/Users/hocsinh/bai.txt"), "C:/Users/hocsinh/bai.txt");
+        assert_eq!(text(r"C:\Users\hocsinh\NopBai\"), r"C:\Users\hocsinh\NopBai");
+        // Tương đối dài: không ghép verbatim (không hợp lệ).
+        let relative = format!("{long_dir}/bai.txt");
+        assert_eq!(text(&relative), relative);
+    }
+
+    #[test]
+    fn collected_delete_share_mode_is_read_only() {
+        // FILE_SHARE_READ, không chia sẻ ghi/xóa trong lúc hash/xóa.
+        assert_eq!(COLLECTED_DELETE_SHARE_MODE, 0x1);
     }
 
     #[test]

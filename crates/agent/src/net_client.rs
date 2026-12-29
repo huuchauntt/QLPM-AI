@@ -2112,11 +2112,18 @@ pub fn run_agent_session_with_options(
                     ) {
                         Err(err) => (false, err),
                         Ok(plan) => {
-                            if screen_lock.is_locked() || options.execute_os_actions {
-                                match remote_input::execute_remote_input(
-                                    &plan,
-                                    screen_lock.is_locked(),
-                                ) {
+                            // Xét desired HOẶC actual, chụp một lần:
+                            // SafeGuard/giáo viên vừa khóa (desired
+                            // bật đồng bộ) mà overlay chưa kịp hiện
+                            // (is_locked còn false) thì gói này vẫn
+                            // phải bị từ chối, không chui qua
+                            // SendInput xuống ứng dụng bên dưới.
+                            let screen_locked = remote_input::screen_locked_for_remote(
+                                screen_lock.desired_locked(),
+                                screen_lock.is_locked(),
+                            );
+                            if screen_locked || options.execute_os_actions {
+                                match remote_input::execute_remote_input(&plan, screen_locked) {
                                     Ok(summary) => (true, summary),
                                     Err(err) => (false, err),
                                 }

@@ -8,10 +8,14 @@
     Language="1033">
 
     <!-- Schedule=afterInstallInitialize: RemoveExistingProducts chạy
-         ngay sau InstallInitialize, TRƯỚC StopAgentBeforeInstallFiles và
-         InstallFiles trong script cài đặt. Lịch mặc định
-         (afterInstallFinalize) gỡ bản cũ sau khi file mới đã cài, có thể
-         xóa/ghi đè file của bản mới và để hai thế hệ file trộn lẫn. -->
+         ngay sau InstallInitialize, trước InstallFiles trong script
+         cài đặt. Lịch mặc định (afterInstallFinalize) gỡ bản cũ sau
+         khi file mới đã cài, có thể xóa/ghi đè file của bản mới và
+         để hai thế hệ file trộn lẫn. StopAgentBeforeInstallFiles xếp
+         TRƯỚC RemoveExistingProducts (xem InstallExecuteSequence):
+         agent đang chạy phải dừng trước khi bản cũ bị gỡ/thay file,
+         nếu không file .exe đang chạy bị khóa và hai watchdog cùng
+         sống trong lúc nâng cấp. -->
     <MajorUpgrade Schedule="afterInstallInitialize"
                   DowngradeErrorMessage="A newer version of QLPM-AI Student Agent is already installed." />
     <MediaTemplate EmbedCab="yes" />
@@ -91,16 +95,26 @@
       <ComponentRef Id="CaiDatComponent" />
     </Feature>
 
-    <!-- Dừng agent đang chạy trước khi thay file (nâng cấp/repair, kể cả
-         bản cài bằng .exe trước đó) để tránh file bị khóa và hai watchdog.
-         Execute=deferred + Impersonate=no: chạy trong script cài đặt với
-         quyền SYSTEM (không impersonate người dùng), đúng thứ tự ngay
-         trước InstallFiles; taskkill lấy theo [SystemFolder] tuyệt đối.
-         Return=ignore vì "không có tiến trình" là trạng thái bình thường. -->
+    <!-- Dừng agent đang chạy trước khi gỡ bản cũ/thay file
+         (nâng cấp/repair, kể cả bản cài bằng .exe trước đó) để tránh
+         file bị khóa và hai watchdog. Execute=deferred +
+         Impersonate=no: chạy trong script cài đặt với quyền SYSTEM
+         (không impersonate người dùng). Gói này là 64-bit (wix build
+         -arch x64, .exe x64) nên taskkill lấy theo [System64Folder]
+         tuyệt đối (System32 thật), không phải [SystemFolder]
+         (SysWOW64 trong gói 64-bit). Return=ignore vì "không có
+         tiến trình" là trạng thái bình thường.
+         BẮT BUỘC thử nâng cấp trên Windows thật (1 máy HS cô lập:
+         cài bản cũ -> agent đang chạy -> nâng cấp MSI bản mới ->
+         kiểm tra agent mới lên, không còn tiến trình cũ, cấu hình
+         giữ nguyên) trước khi triển khai cả phòng: thứ tự
+         StopAgent -> RemoveExistingProducts -> InstallFiles chỉ
+         kiểm chứng thật được trên Windows/MSI, không suy ra từ mã
+         nguồn. -->
     <CustomAction
       Id="StopAgentBeforeInstallFiles"
-      Directory="SystemFolder"
-      ExeCommand='"[SystemFolder]taskkill.exe" /F /T /IM MayTram.exe'
+      Directory="System64Folder"
+      ExeCommand='"[System64Folder]taskkill.exe" /F /T /IM MayTram.exe'
       Execute="deferred"
       Impersonate="no"
       HideTarget="yes"
@@ -169,7 +183,14 @@
       Return="check" />
 
     <InstallExecuteSequence>
-      <Custom Action="StopAgentBeforeInstallFiles" Before="InstallFiles"
+      <!-- Dừng agent TRƯỚC RemoveExistingProducts: với
+           Schedule=afterInstallInitialize, RemoveExistingProducts nằm
+           ngay sau InstallInitialize nên action deferred xếp ngay
+           trước nó vẫn nằm trong cửa sổ deferred hợp lệ
+           (InstallInitialize..InstallFinalize), đồng thời agent đã
+           dừng trước khi file bản cũ bị gỡ và file mới được cài.
+           Cần thử nâng cấp Windows thật như ghi ở CustomAction. -->
+      <Custom Action="StopAgentBeforeInstallFiles" Before="RemoveExistingProducts"
               Condition="NOT (REMOVE=&quot;ALL&quot;)" />
       <Custom Action="ProvisionWithParamsFile" After="InstallFiles"
               Condition="NOT (REMOVE=&quot;ALL&quot;) AND PARAMSFILE" />

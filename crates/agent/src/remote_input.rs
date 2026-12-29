@@ -157,6 +157,31 @@ fn take_held_inputs() -> HeldInputs {
         .unwrap_or_default()
 }
 
+/// Lấy trạng thái đang giữ chỉ khi thật có phím/nút/modifier của
+/// điều khiển từ xa đang giữ; rỗng thì `None` và giữ nguyên slot
+/// (logic thuần trên slot để test không đụng trạng thái toàn cục).
+fn take_held_if_any(slot: &mut Option<HeldInputs>) -> Option<HeldInputs> {
+    match slot.as_ref() {
+        Some(held) if !held.is_empty() => slot.take(),
+        _ => None,
+    }
+}
+
+fn take_held_inputs_if_any() -> Option<HeldInputs> {
+    let mut slot = HELD_INPUTS.lock().ok()?;
+    take_held_if_any(&mut slot)
+}
+
+/// Màn hình có coi là đang khóa cho điều khiển từ xa không: trạng
+/// thái mong muốn (`desired`, đặt đồng bộ ngay khi giáo viên/
+/// SafeGuard ra lệnh khóa) HOẶC overlay thật đang hiện (`actual`,
+/// báo cáo bất đồng bộ từ luồng UI). Chỉ xét `actual` thì gói
+/// RemoteInput tới trong khoảng desired đã khóa mà overlay chưa
+/// kịp hiện vẫn chui qua `SendInput` xuống ứng dụng bên dưới.
+pub fn screen_locked_for_remote(desired_locked: bool, actual_locked: bool) -> bool {
+    desired_locked || actual_locked
+}
+
 /// Move không ack (tránh ngập); còn lại ack khi giáo viên cấp request_id.
 pub fn ack_needed(kind: u8, request_id: u64) -> bool {
     kind != REMOTE_INPUT_MOVE && request_id != 0
@@ -282,10 +307,13 @@ pub fn execute_remote_input(
     screen_locked: bool,
 ) -> Result<String, String> {
     if screen_locked {
-        // Thả mọi phím/nút đang giữ (kể cả phím phải) trước khi từ
-        // chối: lệnh tới lúc đang khóa không được để phím kẹt dưới
-        // overlay rồi rò xuống ứng dụng khi mở khóa.
-        release_all_inputs();
+        // Thả phím/nút từ xa đang giữ (kể cả phím phải) trước khi
+        // từ chối — nhưng CHỈ khi thật có phím/nút đang giữ. Thả vô
+        // điều kiện ở mỗi gói (move tới liên tục) là spam 14
+        // SendInput nhả phím, và nhả luôn Ctrl/Alt/Shift học sinh/
+        // giáo viên đang giữ tay thật để bấm Ctrl+Alt+Shift+U mở
+        // khóa khẩn cấp, làm tổ hợp mở khóa đứt giữa chừng.
+        release_all_inputs_if_held();
         return Err(
             "Từ chối điều khiển từ xa: màn hình máy học sinh đang bị khóa. \
              Giáo viên mở khóa màn hình trước rồi điều khiển lại."
@@ -318,6 +346,26 @@ pub fn release_all_inputs() {
     {
         let _ = held;
     }
+}
+
+/// Như [`release_all_inputs`] nhưng chỉ gửi `SendInput` nhả phím
+/// khi điều khiển từ xa thật đang giữ phím/nút/modifier. Trả
+/// `true` khi đã thả. Dùng trên đường từ chối lúc đang khóa (gói
+/// move tới liên tục): không có gì đang giữ thì không spam nhả
+/// phím và không phá tổ hợp Ctrl+Alt+Shift+U đang giữ tay thật.
+pub fn release_all_inputs_if_held() -> bool {
+    let Some(held) = take_held_inputs_if_any() else {
+        return false;
+    };
+    #[cfg(windows)]
+    {
+        win32::release_all(&held);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = held;
+    }
+    true
 }
 
 #[cfg(windows)]
@@ -668,6 +716,55 @@ mod tests {
         let plan = plan_remote_input(2, 500, 500, 0, 0, 0, 0, "").unwrap();
         let err = execute_remote_input(&plan, true).unwrap_err();
         assert!(err.contains("đang bị khóa"), "{err}");
+    }
+
+    #[test]
+    fn locked_release_only_when_something_held() {
+        // Không giữ gì: không thả (không spam SendInput nhả phím ở
+        // mỗi gói move, không đứt Ctrl+Alt+Shift+U giữ tay thật).
+        let mut slot: Option<HeldInputs> = None;
+        assert_eq!(take_held_if_any(&mut slot), None);
+        let mut slot = Some(HeldInputs::default());
+        assert_eq!(take_held_if_any(&mut slot), None);
+        assert!(slot.is_some(), "rỗng thì giữ nguyên slot");
+
+        // Đang giữ phím/modifier/nút: thả đúng một lần rồi thôi.
+        for plan in [
+            RemoteInputPlan::Key {
+                key_code: 0x41,
+                down: true,
+                modifiers: MOD_CTRL,
+            },
+            RemoteInputPlan::Button {
+                nx: 0,
+                ny: 0,
+                button: 0,
+                down: true,
+            },
+        ] {
+            let mut held = HeldInputs::default();
+            held.note_plan(&plan, true);
+            assert!(!held.is_empty());
+            let mut slot = Some(held);
+            assert!(take_held_if_any(&mut slot).is_some());
+            assert_eq!(take_held_if_any(&mut slot), None, "gói move sau không thả lại");
+        }
+        // Chỉ modifier đang giữ cũng phải thả.
+        let mut slot = Some(HeldInputs {
+            modifiers: MOD_ALT,
+            ..Default::default()
+        });
+        assert!(take_held_if_any(&mut slot).is_some());
+    }
+
+    #[test]
+    fn remote_lock_check_uses_desired_or_actual() {
+        // SafeGuard/giáo viên vừa ra lệnh khóa (desired) nhưng
+        // overlay chưa kịp hiện (actual=false): vẫn từ chối.
+        assert!(screen_locked_for_remote(true, false));
+        assert!(screen_locked_for_remote(false, true));
+        assert!(screen_locked_for_remote(true, true));
+        assert!(!screen_locked_for_remote(false, false));
     }
 
     #[test]

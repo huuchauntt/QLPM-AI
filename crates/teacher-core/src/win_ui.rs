@@ -179,6 +179,29 @@ pub fn app_window_title(room_name: &str) -> String {
     }
 }
 
+/// Chuỗi dự phòng DPI awareness phía máy giáo viên, cùng thứ tự với
+/// agent máy học sinh: context -4 (PER_MONITOR_AWARE_V2, Windows 10
+/// 1703+) thất bại thì -3 (PER_MONITOR_AWARE, Windows 10 1607), rồi
+/// shcore `SetProcessDpiAwareness(2)` (Windows 8.1+), cuối cùng
+/// user32 `SetProcessDPIAware` (Vista+). Logic thuần để kiểm thử
+/// được trên mọi hệ điều hành; phần nạp DLL thật nằm trong
+/// `win::set_process_dpi_awareness`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DpiAwarenessStep {
+    Context(isize),
+    ShcorePerMonitor,
+    SystemAware,
+}
+
+pub fn dpi_awareness_fallback_chain() -> [DpiAwarenessStep; 4] {
+    [
+        DpiAwarenessStep::Context(-4),
+        DpiAwarenessStep::Context(-3),
+        DpiAwarenessStep::ShcorePerMonitor,
+        DpiAwarenessStep::SystemAware,
+    ]
+}
+
 #[cfg(not(windows))]
 pub fn run_app_window(
     _room_name: std::sync::Arc<std::sync::Mutex<String>>,
@@ -216,6 +239,7 @@ pub use win::{
 
 #[cfg(windows)]
 mod win {
+    use super::{dpi_awareness_fallback_chain, DpiAwarenessStep};
     use std::ffi::c_void;
     use std::ptr::{null, null_mut};
     use std::sync::OnceLock;
@@ -307,6 +331,7 @@ mod win {
         fn GetModuleHandleW(name: *const u16) -> *mut c_void;
         fn GetConsoleWindow() -> Hwnd;
         fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
+        fn LoadLibraryExW(name: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
     }
     #[link(name = "user32")]
     extern "system" {
@@ -364,36 +389,94 @@ mod win {
 
     fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() }
 
-    /// Per-monitor DPI awareness V2, nạp ĐỘNG từ user32 thay vì import
-    /// tĩnh: `SetProcessDpiAwarenessContext` chỉ có từ Windows 10 1703,
-    /// import tĩnh làm chương trình không khởi động được trên Windows cũ
-    /// hơn (lỗi thiếu entry point ngay khi nạp .exe, trước mọi mã của
-    /// mình). Windows cũ dự phòng `SetProcessDPIAware` (Vista+, cũng nạp
-    /// động); không có cả hai thì bỏ qua, cửa sổ vẫn mở (chỉ kém nét
-    /// trên màn hình DPI cao).
+    /// Per-monitor DPI awareness theo mức tốt nhất Windows hiện tại
+    /// hỗ trợ, nạp ĐỘNG thay vì import tĩnh:
+    /// `SetProcessDpiAwarenessContext` chỉ có từ Windows 10 1703,
+    /// import tĩnh làm chương trình không khởi động được trên Windows
+    /// cũ hơn (lỗi thiếu entry point ngay khi nạp .exe, trước mọi mã
+    /// của mình). Dự phòng lần lượt theo
+    /// [`dpi_awareness_fallback_chain`] giống agent máy học sinh:
+    /// context -4 (V2) -> context -3 (per-monitor, Windows 10 1607)
+    /// -> `SetProcessDpiAwareness` (shcore.dll, Windows 8.1+) ->
+    /// `SetProcessDPIAware` (user32, Vista+). Mỗi bước chỉ dừng khi
+    /// thật sự thành công; không bước nào đạt thì bỏ qua, cửa sổ vẫn
+    /// mở (chỉ kém nét trên màn hình DPI cao).
+    ///
+    /// Chống DLL sideloading: user32 lấy bằng `GetModuleHandleW`
+    /// (đã được hệ điều hành nạp sẵn, không nạp từ đĩa), còn
+    /// shcore.dll CHỈ nạp khi thật sự cần tới bước dự phòng đó và
+    /// chỉ từ thư mục System32 qua `LOAD_LIBRARY_SEARCH_SYSTEM32` —
+    /// không bao giờ nạp `shcore.dll` đặt cạnh .exe hay trong thư
+    /// mục làm việc/thư mục giáo viên giải nén gói.
     unsafe fn set_process_dpi_awareness() {
+        // LOAD_LIBRARY_SEARCH_SYSTEM32: chỉ tìm DLL (và các DLL phụ
+        // thuộc của nó) trong %SystemRoot%\System32.
+        const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
         let user32_name = wide("user32.dll");
         let user32 = GetModuleHandleW(user32_name.as_ptr());
-        if user32.is_null() {
-            return;
-        }
-        type SetContextFn = unsafe extern "system" fn(isize) -> i32;
-        let set_context = GetProcAddress(
-            user32,
-            b"SetProcessDpiAwarenessContext\0".as_ptr(),
-        );
-        if !set_context.is_null() {
-            let set_context: SetContextFn = std::mem::transmute(set_context);
-            // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4.
-            if set_context(-4) != 0 {
+        for step in dpi_awareness_fallback_chain() {
+            let done = match step {
+                DpiAwarenessStep::Context(context) => {
+                    if user32.is_null() {
+                        false
+                    } else {
+                        type SetContextFn = unsafe extern "system" fn(isize) -> i32;
+                        let proc = GetProcAddress(
+                            user32,
+                            b"SetProcessDpiAwarenessContext\0".as_ptr(),
+                        );
+                        if proc.is_null() {
+                            false
+                        } else {
+                            let set_context: SetContextFn = std::mem::transmute(proc);
+                            set_context(context) != 0
+                        }
+                    }
+                }
+                DpiAwarenessStep::ShcorePerMonitor => {
+                    // Chỉ nạp shcore tại bước này, chỉ từ System32.
+                    let shcore_name = wide("shcore.dll");
+                    let shcore = LoadLibraryExW(
+                        shcore_name.as_ptr(),
+                        null_mut(),
+                        LOAD_LIBRARY_SEARCH_SYSTEM32,
+                    );
+                    if shcore.is_null() {
+                        false
+                    } else {
+                        type SetAwarenessFn = unsafe extern "system" fn(i32) -> i32;
+                        let proc =
+                            GetProcAddress(shcore, b"SetProcessDpiAwareness\0".as_ptr());
+                        if proc.is_null() {
+                            false
+                        } else {
+                            let set_awareness: SetAwarenessFn =
+                                std::mem::transmute(proc);
+                            // PROCESS_PER_MONITOR_DPI_AWARE = 2,
+                            // HRESULT >= 0 là đạt.
+                            set_awareness(2) >= 0
+                        }
+                    }
+                }
+                DpiAwarenessStep::SystemAware => {
+                    if user32.is_null() {
+                        false
+                    } else {
+                        type SetAwareFn = unsafe extern "system" fn() -> i32;
+                        let proc =
+                            GetProcAddress(user32, b"SetProcessDPIAware\0".as_ptr());
+                        if proc.is_null() {
+                            false
+                        } else {
+                            let set_aware: SetAwareFn = std::mem::transmute(proc);
+                            set_aware() != 0
+                        }
+                    }
+                }
+            };
+            if done {
                 return;
             }
-        }
-        type SetAwareFn = unsafe extern "system" fn() -> i32;
-        let set_aware = GetProcAddress(user32, b"SetProcessDPIAware\0".as_ptr());
-        if !set_aware.is_null() {
-            let set_aware: SetAwareFn = std::mem::transmute(set_aware);
-            let _ = set_aware();
         }
     }
 
@@ -1227,7 +1310,26 @@ mod win {
 
 #[cfg(test)]
 mod tests {
-    use super::{app_window_title, is_local_app_url, is_safe_external_url};
+    use super::{
+        app_window_title, dpi_awareness_fallback_chain, is_local_app_url, is_safe_external_url,
+        DpiAwarenessStep,
+    };
+
+    #[test]
+    fn dpi_fallback_chain_is_v2_then_per_monitor_then_shcore_then_system() {
+        // Cùng chuỗi dự phòng với agent máy học sinh: -4 thất bại
+        // (Windows 10 1607) vẫn còn -3, rồi shcore, cuối cùng
+        // SetProcessDPIAware — không dừng hẳn ở bước đầu.
+        assert_eq!(
+            dpi_awareness_fallback_chain(),
+            [
+                DpiAwarenessStep::Context(-4),
+                DpiAwarenessStep::Context(-3),
+                DpiAwarenessStep::ShcorePerMonitor,
+                DpiAwarenessStep::SystemAware,
+            ]
+        );
+    }
 
     #[test]
     fn local_app_url_requires_exact_origin() {

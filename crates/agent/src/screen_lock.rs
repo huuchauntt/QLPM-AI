@@ -21,6 +21,35 @@ use std::time::{Duration, Instant};
 
 type UnlockCallback = Arc<dyn Fn() + Send + Sync + 'static>;
 
+/// Số giây chờ hiển thị/đặt timer: làm tròn LÊN. `as_secs()` làm
+/// tròn xuống nên timer mở lại ô nhập sớm tới gần 1 giây trước khi
+/// throttle hết hạn — bấm thử ngay lúc đó lại bị throttled và
+/// tưởng chừng chờ thêm một vòng nữa.
+pub fn wait_secs_ceil(wait: Duration) -> u64 {
+    wait.as_secs() + u64::from(wait.subsec_nanos() > 0)
+}
+
+/// Scale một kích thước thiết kế ở 96 DPI sang DPI thật của màn
+/// hình (hộp thoại mở khóa trên màn hình DPI cao). DPI ngoài
+/// khoảng hợp lý bị kẹp để không vỡ bố cục.
+pub fn scale_for_dpi(value: i32, dpi: u32) -> i32 {
+    let dpi = dpi.clamp(72, 480) as i32;
+    // Làm tròn tới số nguyên gần nhất, giữ dấu.
+    if value >= 0 {
+        (value * dpi + 48) / 96
+    } else {
+        -((-value * dpi + 48) / 96)
+    }
+}
+
+/// Chiều cao font (âm = cỡ chữ point) cho hộp thoại mở khóa:
+/// Segoe UI 11pt theo DPI thật, thay font hệ thống mặc định nhỏ
+/// và không scale khi tiến trình đã per-monitor DPI aware.
+pub fn prompt_font_height_for_dpi(dpi: u32) -> i32 {
+    let dpi = dpi.clamp(72, 480) as i32;
+    -((11 * dpi + 36) / 72)
+}
+
 /// Failures allowed inside [`UNLOCK_FAILURE_WINDOW`] before the prompt locks out.
 pub const MAX_UNLOCK_FAILURES: usize = 5;
 /// Sliding window for counting emergency-unlock failures.
@@ -263,7 +292,7 @@ impl LockInner {
             if let Err(wait) = throttle.check_and_reserve(now) {
                 log_unlock_event(&format!(
                     "Mở khóa khẩn cấp bị chặn tạm thời, còn phải chờ {} giây.",
-                    wait.as_secs().max(1)
+                    wait_secs_ceil(wait).max(1)
                 ));
                 return UnlockOutcome::Throttled { wait };
             }
@@ -311,7 +340,7 @@ impl LockInner {
                 .record_failure(Instant::now());
             log_unlock_event(&format!(
                 "Mở khóa khẩn cấp sai mật khẩu; lần thử tiếp theo sau {} giây.",
-                wait.as_secs()
+                wait_secs_ceil(wait)
             ));
             UnlockOutcome::WrongPassword { wait }
         }
@@ -499,7 +528,7 @@ pub fn shared_controller(password_hash: &str, enable_os_ui: bool) -> Arc<ScreenL
 
 #[cfg(windows)]
 mod win32 {
-    use super::{LockInner, PromptVerifyTracker, UnlockOutcome};
+    use super::{wait_secs_ceil, LockInner, PromptVerifyTracker, UnlockOutcome};
     use std::ffi::c_void;
     use std::ptr::{null, null_mut};
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -520,6 +549,8 @@ mod win32 {
     type HookProc = unsafe extern "system" fn(i32, usize, isize) -> isize;
 
     const WM_DESTROY: u32 = 0x0002;
+    const WM_NCDESTROY: u32 = 0x0082;
+    const WM_SETFONT: u32 = 0x0030;
     const WM_PAINT: u32 = 0x000F;
     const WM_CLOSE: u32 = 0x0010;
     const WM_COMMAND: u32 = 0x0111;
@@ -712,6 +743,9 @@ mod win32 {
         fn SetTimer(hwnd: HWND, n_id_event: usize, u_elapse: u32, lp_timer_func: *mut c_void) -> usize;
         fn KillTimer(hwnd: HWND, n_id_event: usize) -> i32;
         fn SetWindowTextW(hwnd: HWND, lp_string: *const u16) -> i32;
+        fn SendMessageW(hwnd: HWND, msg: u32, w_param: usize, l_param: isize) -> isize;
+        fn GetDC(hwnd: HWND) -> HDC;
+        fn ReleaseDC(hwnd: HWND, hdc: HDC) -> i32;
     }
 
     #[link(name = "gdi32")]
@@ -737,12 +771,16 @@ mod win32 {
             psz_face_name: *const u16,
         ) -> HFONT;
         fn SelectObject(hdc: HDC, h: HGDIOBJ) -> HGDIOBJ;
+        fn GetDeviceCaps(hdc: HDC, index: i32) -> i32;
     }
 
     struct GlobalUiState {
         inner: Arc<LockInner>,
         overlay_hwnd: isize,
         prompt_hwnd: isize,
+        /// Font của hộp thoại mở khóa (WM_SETFONT không chuyển quyền
+        /// sở hữu): giữ tới WM_NCDESTROY của prompt rồi DeleteObject.
+        prompt_font: isize,
         hook_handle: isize,
         /// Đang kiểm chứng mật khẩu + thế hệ prompt: reset độc lập với
         /// HWND khi prompt bị hủy ở bất kỳ đường nào (xem
@@ -946,6 +984,25 @@ mod win32 {
         }
     }
 
+    /// DPI của màn hình chứa cửa sổ cha (overlay khóa) qua
+    /// `GetDeviceCaps(LOGPIXELSX)` — có trên mọi Windows, không cần
+    /// import tĩnh `GetDpiForWindow` (Windows 10 1607+). Tiến trình
+    /// đã per-monitor DPI aware nên DC trả DPI thật của màn hình.
+    unsafe fn prompt_dpi(parent: HWND) -> u32 {
+        const LOGPIXELSX: i32 = 88;
+        let hdc = GetDC(parent);
+        if hdc.is_null() {
+            return 96;
+        }
+        let dpi = GetDeviceCaps(hdc, LOGPIXELSX);
+        ReleaseDC(parent, hdc);
+        if dpi > 0 {
+            dpi as u32
+        } else {
+            96
+        }
+    }
+
     unsafe fn show_password_prompt(parent: HWND) {
         let Some(cell) = GLOBAL_UI.get() else {
             return;
@@ -958,9 +1015,15 @@ mod win32 {
         let hinst = GetModuleHandleW(null());
         let cls = to_wide("QLPM_UnlockPromptClass");
         let title = to_wide("Mở khóa khẩn cấp — Mật khẩu GV");
+        // Bố cục thiết kế ở 96 DPI, scale theo DPI thật: tiến trình
+        // per-monitor DPI aware mà hộp thoại giữ nguyên 460x240 thì
+        // trên màn hình 150-200% chữ/nút nhỏ và chật.
+        let dpi = prompt_dpi(parent);
+        let scale = |value: i32| super::scale_for_dpi(value, dpi);
+        let (dlg_w, dlg_h) = (scale(460), scale(240));
         let (vx, vy, vw, vh) = virtual_screen_bounds();
-        let px = vx + (vw - 460) / 2;
-        let py = vy + (vh - 240) / 2;
+        let px = vx + (vw - dlg_w) / 2;
+        let py = vy + (vh - dlg_h) / 2;
 
         let dlg = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
@@ -969,8 +1032,8 @@ mod win32 {
             WS_OVERLAPPED | WS_CAPTION | WS_VISIBLE,
             px,
             py,
-            460,
-            240,
+            dlg_w,
+            dlg_h,
             parent,
             null_mut(),
             hinst,
@@ -984,27 +1047,55 @@ mod win32 {
             }
             return;
         }
+        // Font Segoe UI theo DPI gắn bằng WM_SETFONT cho từng
+        // control (không gắn thì control dùng font hệ thống mặc
+        // định nhỏ, không scale). Font sống trong GLOBAL_UI tới
+        // WM_NCDESTROY của prompt.
+        let font_name = to_wide("Segoe UI");
+        let font = CreateFontW(
+            super::prompt_font_height_for_dpi(dpi),
+            0,
+            0,
+            0,
+            400,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            0,
+            font_name.as_ptr(),
+        );
         if let Ok(mut state) = cell.lock() {
             state.prompt_hwnd = dlg as isize;
+            state.prompt_font = font as isize;
             state.prompt_verify.begin_prompt();
         }
+        let apply_font = |hwnd: HWND| {
+            if !font.is_null() && !hwnd.is_null() {
+                SendMessageW(hwnd, WM_SETFONT, font as usize, 1);
+            }
+        };
 
         let static_cls = to_wide("STATIC");
         let label = to_wide("Nhập mật khẩu giáo viên để mở khóa tại chỗ:");
-        CreateWindowExW(
+        let label_hwnd = CreateWindowExW(
             0,
             static_cls.as_ptr(),
             label.as_ptr(),
             WS_CHILD | WS_VISIBLE,
-            18,
-            14,
-            412,
-            54,
+            scale(18),
+            scale(14),
+            scale(412),
+            scale(54),
             dlg,
             ID_LBL_STATUS as HMENU,
             hinst,
             null_mut(),
         );
+        apply_font(label_hwnd);
 
         let edit_cls = to_wide("EDIT");
         let empty = to_wide("");
@@ -1013,47 +1104,50 @@ mod win32 {
             edit_cls.as_ptr(),
             empty.as_ptr(),
             WS_CHILD | WS_VISIBLE | WS_BORDER | WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL,
-            18,
-            76,
-            412,
-            30,
+            scale(18),
+            scale(76),
+            scale(412),
+            scale(30),
             dlg,
             ID_PWD_EDIT as HMENU,
             hinst,
             null_mut(),
         );
+        apply_font(edit);
 
         let btn_cls = to_wide("BUTTON");
         let ok_txt = to_wide("Mở khóa");
-        CreateWindowExW(
+        let ok_btn = CreateWindowExW(
             0,
             btn_cls.as_ptr(),
             ok_txt.as_ptr(),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
-            222,
-            122,
-            100,
-            34,
+            scale(222),
+            scale(122),
+            scale(100),
+            scale(34),
             dlg,
             ID_BTN_OK as HMENU,
             hinst,
             null_mut(),
         );
+        apply_font(ok_btn);
         let cancel_txt = to_wide("Hủy");
-        CreateWindowExW(
+        let cancel_btn = CreateWindowExW(
             0,
             btn_cls.as_ptr(),
             cancel_txt.as_ptr(),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP,
-            332,
-            122,
-            98,
-            34,
+            scale(332),
+            scale(122),
+            scale(98),
+            scale(34),
             dlg,
             ID_BTN_CANCEL as HMENU,
             hinst,
             null_mut(),
         );
+        apply_font(cancel_btn);
         SetForegroundWindow(dlg);
         SetFocus(edit);
     }
@@ -1142,10 +1236,10 @@ mod win32 {
                                     (0usize, 0isize)
                                 }
                                 UnlockOutcome::WrongPassword { wait } => {
-                                    (1usize, wait.as_secs().max(1) as isize)
+                                    (1usize, wait_secs_ceil(wait).max(1) as isize)
                                 }
                                 UnlockOutcome::Throttled { wait } => {
-                                    (3usize, wait.as_secs().max(1) as isize)
+                                    (3usize, wait_secs_ceil(wait).max(1) as isize)
                                 }
                                 UnlockOutcome::NoPasswordConfigured => (2usize, 0isize),
                             };
@@ -1271,6 +1365,28 @@ mod win32 {
                 }
                 return 0;
             }
+            WM_NCDESTROY => {
+                // Thông điệp cuối của prompt, control con đã hủy:
+                // giải phóng font WM_SETFONT đã gắn. Chỉ xóa font
+                // của chính prompt này (prompt_hwnd đã về 0 ở
+                // WM_DESTROY hoặc vẫn trùng HWND này).
+                let font = GLOBAL_UI
+                    .get()
+                    .and_then(|cell| {
+                        cell.lock().ok().and_then(|mut state| {
+                            if state.prompt_hwnd == 0 || state.prompt_hwnd == hwnd as isize {
+                                Some(std::mem::take(&mut state.prompt_font))
+                            } else {
+                                None
+                            }
+                        })
+                    })
+                    .unwrap_or(0);
+                if font != 0 {
+                    DeleteObject(font as HGDIOBJ);
+                }
+                return DefWindowProcW(hwnd, msg, w_param, l_param);
+            }
             _ => {}
         }
         DefWindowProcW(hwnd, msg, w_param, l_param)
@@ -1377,6 +1493,7 @@ mod win32 {
                 inner: Arc::clone(&inner),
                 overlay_hwnd: 0,
                 prompt_hwnd: 0,
+                prompt_font: 0,
                 hook_handle: 0,
                 prompt_verify: PromptVerifyTracker::new(),
             })
@@ -1491,6 +1608,7 @@ mod win32 {
                     if let Ok(mut state) = c.lock() {
                         state.overlay_hwnd = 0;
                         state.prompt_hwnd = 0;
+                        state.prompt_font = 0;
                         state.hook_handle = 0;
                         state.prompt_verify.destroy_prompt();
                     }
@@ -1664,6 +1782,35 @@ mod tests {
         assert!(tracker.verify_in_flight(), "cờ của prompt mới giữ nguyên");
         assert!(tracker.finish_verify(gen2));
         assert!(!tracker.verify_in_flight());
+    }
+
+    #[test]
+    fn wait_secs_rounds_up_not_down() {
+        assert_eq!(wait_secs_ceil(Duration::ZERO), 0);
+        assert_eq!(wait_secs_ceil(Duration::from_millis(1)), 1);
+        assert_eq!(wait_secs_ceil(Duration::from_secs(1)), 1);
+        // 1,2 giây phải báo/đặt timer 2 giây, không mở ô nhập sớm.
+        assert_eq!(wait_secs_ceil(Duration::from_millis(1_200)), 2);
+        assert_eq!(wait_secs_ceil(Duration::from_millis(59_999)), 60);
+        assert_eq!(wait_secs_ceil(UNLOCK_LOCKOUT), 300);
+    }
+
+    #[test]
+    fn prompt_layout_and_font_scale_with_dpi() {
+        // 96 DPI: giữ nguyên bố cục thiết kế.
+        assert_eq!(scale_for_dpi(460, 96), 460);
+        assert_eq!(scale_for_dpi(240, 96), 240);
+        // 144 DPI (150%) và 192 DPI (200%): scale tương ứng.
+        assert_eq!(scale_for_dpi(460, 144), 690);
+        assert_eq!(scale_for_dpi(460, 192), 920);
+        assert_eq!(scale_for_dpi(18, 144), 27);
+        // DPI bất thường bị kẹp, không vỡ bố cục.
+        assert_eq!(scale_for_dpi(460, 0), scale_for_dpi(460, 72));
+        assert_eq!(scale_for_dpi(460, 10_000), scale_for_dpi(460, 480));
+        // Font 11pt: chiều cao âm, lớn dần theo DPI.
+        assert_eq!(prompt_font_height_for_dpi(96), -15);
+        assert_eq!(prompt_font_height_for_dpi(144), -22);
+        assert_eq!(prompt_font_height_for_dpi(192), -29);
     }
 
 }

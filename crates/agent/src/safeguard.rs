@@ -106,11 +106,18 @@ pub fn is_learning_app_at(exe_name: &str, exe_path: &str) -> bool {
 /// `%SystemRoot%`: `D:\Program Files\WindowsApps\Microsoft...` giả
 /// mạo trên máy hệ thống ở C: không khớp.
 fn is_anchored_windowsapps_path(normalized_path: &str) -> bool {
+    // Chuẩn hóa lại (dấu `/`, chữ hoa, tiền tố `\\?\`) rồi từ chối
+    // mọi đoạn `.`/`..`: chỉ xét tiền tố thì
+    // `...\WindowsApps\Microsoft.X\..\..\evil\notepad.exe` khớp
+    // tiền tố nhưng thật ra chạy ngoài WindowsApps.
+    let path = crate::actions::normalize_windows_path(normalized_path);
+    if path.split('\\').any(|seg| matches!(seg, "." | "..")) {
+        return false;
+    }
     let root = crate::actions::system_root_normalized();
     let drive = &root[..2];
-    normalized_path.starts_with(&format!(r"{drive}\program files\windowsapps\microsoft."))
-        || normalized_path
-            .starts_with(&format!(r"{drive}\program files (x86)\windowsapps\microsoft."))
+    path.starts_with(&format!(r"{drive}\program files\windowsapps\microsoft."))
+        || path.starts_with(&format!(r"{drive}\program files (x86)\windowsapps\microsoft."))
 }
 
 /// Quyết định thực thi một finding theo cooldown: cooldown chỉ giới hạn
@@ -808,6 +815,33 @@ mod tests {
         }
         assert!(is_learning_app_at("explorer.exe", r"C:\Windows\explorer.exe"));
         assert!(!is_learning_app_at("explorer.exe", r"C:\Users\hocsinh\Downloads\explorer.exe"));
+        // WindowsApps thật (MSIX Microsoft + alias trong hồ sơ):
+        // warn-only; đoạn `..` thoát ra ngoài WindowsApps thì không,
+        // dù tiền tố/các đoạn neo đầu vẫn khớp.
+        assert!(is_learning_app_at(
+            "notepad.exe",
+            r"C:\Program Files\WindowsApps\Microsoft.WindowsNotepad_1.0_x64__8wekyb3d8bbwe\Notepad\notepad.exe"
+        ));
+        assert!(!is_learning_app_at(
+            "notepad.exe",
+            r"C:\Program Files\WindowsApps\Microsoft.WindowsNotepad_1.0\..\..\evil\notepad.exe"
+        ));
+        assert!(!is_learning_app_at(
+            "notepad.exe",
+            "C:/Program Files/WindowsApps/Microsoft.WindowsNotepad_1.0/../../evil/notepad.exe"
+        ));
+        assert!(is_learning_app_at(
+            "notepad.exe",
+            r"C:\Users\hocsinh\AppData\Local\Microsoft\WindowsApps\notepad.exe"
+        ));
+        assert!(!is_learning_app_at(
+            "notepad.exe",
+            r"C:\Users\hocsinh\AppData\Local\Microsoft\WindowsApps\..\..\evil\notepad.exe"
+        ));
+        assert!(!is_learning_app_at(
+            "notepad.exe",
+            r"C:\Users\hocsinh\AppData\Local\Microsoft\WindowsApps\.\notepad.exe"
+        ));
         // Word đổi tên ở Desktop cũng không còn warn-only; bản cài thật thì có.
         assert!(!is_learning_app_at("WINWORD.EXE", r"C:\Users\hocsinh\Desktop\WINWORD.EXE"));
         assert!(is_learning_app_at(

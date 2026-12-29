@@ -344,6 +344,56 @@ impl ScreenLockTracker {
     }
 }
 
+/// Cổng khôi phục sau mở khóa dùng CHUNG cho mọi nơi quan sát
+/// (apply_sync, timer điểm danh, timer bong bóng/panel). Trước đây
+/// mỗi nơi có một [`ScreenLockTracker`] riêng nên cả ba cùng thấy
+/// `JustUnlocked` và cùng `SetForegroundWindow`/`SetFocus` sau mở
+/// khóa — focus giật hai lần. Nay một tracker duy nhất ghi nhận
+/// chuyển trạng thái, và quyền khôi phục foreground/focus của từng
+/// cửa sổ (điểm danh, panel) là một cờ pending riêng: nơi nào xử
+/// lý cửa sổ đó trước thì lấy cờ đi, nơi còn lại không đặt focus
+/// trùng nữa. Pending của cửa sổ đang đóng bị hủy khi có nơi kiểm
+/// tra, tránh focus bất ngờ rất lâu sau mở khóa khi cửa sổ mới mở
+/// (mở mới đã có đường focus riêng).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct UnlockRestoreGate {
+    tracker: ScreenLockTracker,
+    pending_checkin: bool,
+    pending_panel: bool,
+}
+
+impl UnlockRestoreGate {
+    pub fn observe(&mut self, locked: bool) -> ScreenLockTransition {
+        let transition = self.tracker.observe(locked);
+        match transition {
+            ScreenLockTransition::JustUnlocked => {
+                self.pending_checkin = true;
+                self.pending_panel = true;
+            }
+            ScreenLockTransition::JustLocked => {
+                self.pending_checkin = false;
+                self.pending_panel = false;
+            }
+            ScreenLockTransition::None => {}
+        }
+        transition
+    }
+
+    /// Lấy quyền khôi phục focus điểm danh cho lần mở khóa này.
+    /// `checkin_open=false` thì hủy pending thay vì để dành.
+    pub fn take_checkin_restore(&mut self, checkin_open: bool) -> bool {
+        let pending = std::mem::take(&mut self.pending_checkin);
+        pending && checkin_open
+    }
+
+    /// Lấy quyền khôi phục foreground/focus panel cho lần mở khóa
+    /// này. `panel_open=false` thì hủy pending thay vì để dành.
+    pub fn take_panel_restore(&mut self, panel_open: bool) -> bool {
+        let pending = std::mem::take(&mut self.pending_panel);
+        pending && panel_open
+    }
+}
+
 /// Kế hoạch topmost/foreground/focus cho cửa sổ lớp học theo trạng
 /// thái khóa màn hình (logic thuần).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -431,15 +481,12 @@ pub fn bubble_hit(x: i32, chat_enabled: bool, collapsed: bool) -> BubbleHit {
 
 struct Inner {
     state: ClassroomState,
-    // Mỗi nơi quan sát (apply_sync, timer điểm danh, timer bong
-    // bóng/panel) có tracker riêng để chuyển JustUnlocked không bị
-    // nơi chạy trước tiêu thụ mất của nơi còn lại.
+    // Một cổng khôi phục dùng chung cho apply_sync/timer điểm
+    // danh/timer bong bóng: JustUnlocked chỉ sinh một lần và mỗi
+    // cửa sổ chỉ được khôi phục focus một lần (xem
+    // UnlockRestoreGate), không giật focus trùng.
     #[cfg_attr(not(windows), allow(dead_code))]
-    lock_tracker_sync: ScreenLockTracker,
-    #[cfg_attr(not(windows), allow(dead_code))]
-    lock_tracker_checkin: ScreenLockTracker,
-    #[cfg_attr(not(windows), allow(dead_code))]
-    lock_tracker_bubble: ScreenLockTracker,
+    unlock_gate: UnlockRestoreGate,
     submit: Option<SubmitCheckIn>,
     event_sender: Option<EventSender>,
     #[cfg(windows)]
@@ -455,9 +502,7 @@ fn global() -> &'static Mutex<Inner> {
     GLOBAL.get_or_init(|| {
         Mutex::new(Inner {
             state: ClassroomState::default(),
-            lock_tracker_sync: ScreenLockTracker::default(),
-            lock_tracker_checkin: ScreenLockTracker::default(),
-            lock_tracker_bubble: ScreenLockTracker::default(),
+            unlock_gate: UnlockRestoreGate::default(),
             submit: None,
             event_sender: None,
             #[cfg(windows)]
@@ -1191,8 +1236,25 @@ mod win32 {
         // topmost giành chỗ với overlay khóa (vẫn giữ trạng thái, mở
         // khóa xong timer/đồng bộ sau sẽ đưa lên lại).
         let screen_locked = crate::screen_lock::shared_desired_locked();
-        let transition = with_inner(|inner| inner.lock_tracker_sync.observe(screen_locked));
-        let plan = classroom_zorder_plan(
+        // apply_sync xử lý cả điểm danh lẫn panel nên lấy cả hai
+        // quyền khôi phục; timer chạy sau không đặt focus trùng.
+        let (restore_checkin, restore_panel) = with_inner(|inner| {
+            inner.unlock_gate.observe(screen_locked);
+            if screen_locked {
+                (false, false)
+            } else {
+                (
+                    inner.unlock_gate.take_checkin_restore(state.checkin_open),
+                    inner.unlock_gate.take_panel_restore(state.panel_open),
+                )
+            }
+        });
+        let transition = if restore_checkin || restore_panel {
+            ScreenLockTransition::JustUnlocked
+        } else {
+            ScreenLockTransition::None
+        };
+        let mut plan = classroom_zorder_plan(
             transition,
             screen_locked,
             state.checkin_open,
@@ -1200,6 +1262,11 @@ mod win32 {
             state.panel_open,
             state.chat_enabled,
         );
+        // Chỉ cửa sổ còn pending mới được foreground/focus: pending
+        // kia có thể đã bị timer của nó lấy trước.
+        plan.checkin_focus &= restore_checkin;
+        plan.panel_foreground &= restore_panel;
+        plan.panel_focus &= restore_panel;
         let insert_after = if screen_locked {
             HWND_NOTOPMOST
         } else {
@@ -1407,10 +1474,23 @@ mod win32 {
             WM_SYSCOMMAND if w_param & 0xFFF0 == SC_CLOSE => return 0,
             WM_TIMER => {
                 let screen_locked = crate::screen_lock::shared_desired_locked();
+                // Timer điểm danh chỉ lấy quyền khôi phục điểm danh;
+                // pending panel để dành cho apply_sync/timer bong
+                // bóng, và focus điểm danh không bị đặt trùng nếu
+                // apply_sync đã khôi phục trước.
                 let (transition, open, bubble_enabled, panel_open, chat_enabled) =
                     with_inner(|inner| {
+                        inner.unlock_gate.observe(screen_locked);
+                        let restore = !screen_locked
+                            && inner
+                                .unlock_gate
+                                .take_checkin_restore(inner.state.checkin_open);
                         (
-                            inner.lock_tracker_checkin.observe(screen_locked),
+                            if restore {
+                                ScreenLockTransition::JustUnlocked
+                            } else {
+                                ScreenLockTransition::None
+                            },
                             inner.state.checkin_open,
                             inner.state.bubble_enabled,
                             inner.state.panel_open,
@@ -1595,10 +1675,23 @@ mod win32 {
             WM_SYSCOMMAND if w_param & 0xFFF0 == SC_CLOSE => return 0,
             WM_TIMER => {
                 let screen_locked = crate::screen_lock::shared_desired_locked();
+                // Timer bong bóng chỉ lấy quyền khôi phục panel;
+                // pending điểm danh để dành cho apply_sync/timer
+                // điểm danh, panel không bị foreground/focus trùng
+                // nếu apply_sync đã khôi phục trước.
                 let (transition, enabled, checkin_open, panel_open, chat_enabled) =
                     with_inner(|inner| {
+                        inner.unlock_gate.observe(screen_locked);
+                        let restore = !screen_locked
+                            && inner
+                                .unlock_gate
+                                .take_panel_restore(inner.state.panel_open);
                         (
-                            inner.lock_tracker_bubble.observe(screen_locked),
+                            if restore {
+                                ScreenLockTransition::JustUnlocked
+                            } else {
+                                ScreenLockTransition::None
+                            },
                             inner.state.bubble_enabled,
                             inner.state.checkin_open,
                             inner.state.panel_open,
@@ -1721,6 +1814,17 @@ mod win32 {
                 return 0;
             }
             WM_LBUTTONUP => {
+                if crate::screen_lock::shared_desired_locked() {
+                    // Khóa bật giữa lúc nhấn-thả (WM_LBUTTONDOWN đã
+                    // qua trước khi khóa): hủy kéo/bấm, không giơ
+                    // tay/mở panel/thu gọn dưới overlay khóa.
+                    with_inner(|inner| {
+                        inner.drag.dragging = false;
+                        inner.drag.moved = false;
+                    });
+                    ReleaseCapture();
+                    return 0;
+                }
                 let (was_dragging, moved) = with_inner(|inner| {
                     let r = (inner.drag.dragging, inner.drag.moved);
                     inner.drag.dragging = false;
@@ -2074,6 +2178,37 @@ mod tests {
         );
         assert!(plan.panel_topmost && !plan.panel_foreground && !plan.panel_focus);
         assert_eq!(tracker.observe(false), ScreenLockTransition::None);
+    }
+
+    #[test]
+    fn unlock_restore_gate_grants_each_window_once() {
+        let mut gate = UnlockRestoreGate::default();
+        assert_eq!(gate.observe(false), ScreenLockTransition::None);
+        assert!(!gate.take_checkin_restore(true));
+        assert!(!gate.take_panel_restore(true));
+
+        assert_eq!(gate.observe(true), ScreenLockTransition::JustLocked);
+        assert_eq!(gate.observe(false), ScreenLockTransition::JustUnlocked);
+        // Ba nơi quan sát cùng hỏi: điểm danh chỉ được khôi phục
+        // một lần, panel một lần, không giật focus trùng.
+        assert!(gate.take_checkin_restore(true));
+        assert!(!gate.take_checkin_restore(true));
+        assert!(gate.take_panel_restore(true));
+        assert!(!gate.take_panel_restore(true));
+        assert_eq!(gate.observe(false), ScreenLockTransition::None);
+        assert!(!gate.take_checkin_restore(true));
+
+        // Cửa sổ đang đóng lúc mở khóa: pending bị hủy, mở cửa sổ
+        // sau đó không bị focus bất ngờ từ lần mở khóa cũ.
+        assert_eq!(gate.observe(true), ScreenLockTransition::JustLocked);
+        assert_eq!(gate.observe(false), ScreenLockTransition::JustUnlocked);
+        assert!(!gate.take_checkin_restore(false));
+        assert!(!gate.take_checkin_restore(true));
+        // Khóa lại trước khi ai lấy pending panel: pending bị xóa.
+        assert_eq!(gate.observe(true), ScreenLockTransition::JustLocked);
+        assert!(!gate.take_panel_restore(true));
+        assert_eq!(gate.observe(false), ScreenLockTransition::JustUnlocked);
+        assert!(gate.take_panel_restore(true), "mở khóa mới cấp lại pending");
     }
 
 }

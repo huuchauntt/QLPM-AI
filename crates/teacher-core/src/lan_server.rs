@@ -288,8 +288,14 @@ struct ServerShared {
     shutdown: AtomicBool,
     next_conn_id: AtomicU64,
     stations: Mutex<BTreeMap<String, StationState>>,
-    global_acks: Mutex<Vec<(String, u64, bool, String)>>,
-/// Vi phạm gần đây gắn room generation của kết nối đã gửi: gói đang
+    /// Nhật ký lớp học (`/api/acks`) gắn room generation của kết nối
+    /// đã gửi gói: gói của phòng cũ ghi xong sau khi đã chuyển phòng
+    /// (xử lý dở lúc chuyển) không được hiện trong phòng mới —
+    /// `recent_acks` lọc theo generation đang phục vụ, giống
+    /// `recent_violations`. `switch_room` vẫn xóa sạch như lớp chắn
+    /// thứ hai.
+    global_acks: Mutex<Vec<(u64, String, u64, bool, String)>>,
+    /// Vi phạm gần đây gắn room generation của kết nối đã gửi: gói đang
     /// ghi dở lúc chuyển phòng không được hiện trong phòng mới.
     recent_violations: Mutex<Vec<(u64, SafetyViolationEvent)>>,
     connection_events: Mutex<VecDeque<ConnectionEvent>>,
@@ -575,12 +581,23 @@ impl TeacherServerHandle {
     }
 
     pub fn recent_acks(&self) -> Vec<(String, u64, bool, String)> {
+        // Chỉ ack của generation phòng đang phục vụ: gói phòng cũ ghi
+        // dở xong sau lúc chuyển phòng không lọt vào `/api/acks` của
+        // phòng mới (dù `switch_room` đã xóa danh sách, gói ghi sau
+        // thời điểm xóa vẫn phải bị lọc ở đường đọc này).
+        let generation = active_room_snapshot(&self.shared).generation;
         let guard = self
             .shared
             .global_acks
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        guard.clone()
+        guard
+            .iter()
+            .filter(|(gen, ..)| *gen == generation)
+            .map(|(_, machine_id, request_id, ok, summary)| {
+                (machine_id.clone(), *request_id, *ok, summary.clone())
+            })
+            .collect()
     }
 
     pub fn connection_events(&self) -> Vec<ConnectionEvent> {
@@ -1690,8 +1707,11 @@ fn write_machine_numbers_tmp(
         ));
     }
     let tmp = data_dir.join(format!("machine_numbers.tsv.tmp.{seq}"));
-    fs::write(&tmp, text.as_bytes())
-        .map_err(|e| format!("Không ghi được tệp số máy tạm: {e}"))?;
+    if let Err(e) = fs::write(&tmp, text.as_bytes()) {
+        // Ghi dở dang cũng không để lại tệp tạm rác.
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("Không ghi được tệp số máy tạm: {e}"));
+    }
     Ok(tmp)
 }
 
@@ -1709,8 +1729,14 @@ fn commit_machine_numbers_tmp(
         let _ = fs::remove_file(tmp);
         return Ok(false);
     }
-    fs::rename(tmp, machine_numbers_path(data_dir))
-        .map_err(|e| format!("Không lưu được số máy: {e}"))?;
+    if let Err(e) = fs::rename(tmp, machine_numbers_path(data_dir)) {
+        // Rename lỗi (đĩa đầy, tệp đích bị khóa...): dọn tệp tạm
+        // `.tmp.{seq}` để không rác dần trong thư mục dữ liệu, và
+        // KHÔNG tăng `persisted` để lần lưu sau vẫn thử lại được.
+        drop(persisted);
+        let _ = fs::remove_file(tmp);
+        return Err(format!("Không lưu được số máy: {e}"));
+    }
     *persisted = seq;
     Ok(true)
 }
@@ -1726,13 +1752,24 @@ fn machine_number_for(shared: &ServerShared, room_name: &str, machine_id: &str) 
 }
 
 /// Append one entry to the classroom event log served at `/api/acks`
-/// (the teacher UI renders these as log lines).
-fn push_classroom_log(shared: &ServerShared, machine_id: &str, request_id: u64, ok: bool, summary: String) {
+/// (the teacher UI renders these as log lines). `room_generation` là
+/// generation của kết nối gửi gói (bản chụp phòng lúc bắt tay), không
+/// phải generation đang phục vụ lúc ghi: gói phòng cũ xử lý dở qua
+/// lúc chuyển phòng mang generation cũ và bị `recent_acks` lọc khỏi
+/// phòng mới.
+fn push_classroom_log(
+    shared: &ServerShared,
+    room_generation: u64,
+    machine_id: &str,
+    request_id: u64,
+    ok: bool,
+    summary: String,
+) {
     let mut acks = shared.global_acks.lock().unwrap_or_else(|e| e.into_inner());
     if acks.len() >= MAX_GLOBAL_ACKS {
         acks.remove(0);
     }
-    acks.push((machine_id.to_string(), request_id, ok, summary));
+    acks.push((room_generation, machine_id.to_string(), request_id, ok, summary));
 }
 
 /// Routine screenshot/stream/remote-input acknowledgments must not flood
@@ -2514,6 +2551,12 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
     }));
     let conn_id = shared.next_conn_id.fetch_add(1, Ordering::SeqCst);
 
+    // Tra số máy đã lưu TRƯỚC khi khóa stations: không lồng khóa
+    // machine_numbers trong khóa stations. An toàn vì số máy được
+    // đọc lại và đồng bộ vào station ngay trước khi bật `ready`
+    // (xem dưới, cùng giá trị đẩy xuống bong bóng): giáo viên gán số
+    // trong lúc máy đang bắt tay vẫn được áp, không kẹt số cũ.
+    let machine_number = machine_number_for(&shared, &room.name, &machine_id);
     // Reserve the machine_id atomically. A duplicate that is already online is
     // REJECTED (the existing station is never kicked off).
     let duplicate = {
@@ -2552,7 +2595,7 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                     checkin_pending: false,
                     collected_dir: String::new(),
                     last_collect_summary: String::new(),
-                    machine_number: machine_number_for(&shared, &room.name, &machine_id),
+                    machine_number,
                     bubble_enabled: false,
                     bubble_locked: false,
                     chat_enabled: false,
@@ -2626,11 +2669,17 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
     }
     println!("[QLPM-AI] Máy học sinh '{machine_id}' ({peer_addr}) đã kết nối và xác thực thành công.");
     record_connection_event(&shared, &peer_addr, &machine_id, true, "Kết nối và xác thực thành công.");
+    // Đọc lại số máy ngoài khóa stations và đồng bộ vào station cùng
+    // lúc bật ready: bao phủ trường hợp giáo viên vừa gán số trong
+    // lúc bắt tay (bản tra trước khi khóa stations ở trên có thể đã
+    // cũ). Cùng một giá trị dùng cho nhật ký và bong bóng dưới đây.
+    let machine_number = machine_number_for(&shared, &room.name, &machine_id);
     // Only now may commands be dispatched to this station (Welcome is first).
     {
         let mut guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(st) = guard.get_mut(&machine_id) {
             if st.conn_id == conn_id {
+                st.machine_number = machine_number.clone();
                 st.ready = true;
             }
         }
@@ -2639,7 +2688,7 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
         &shared,
         &room.name,
         &machine_id,
-        &machine_number_for(&shared, &room.name, &machine_id),
+        &machine_number,
         &display_name,
         "connected",
         "Kết nối và xác thực thành công.".to_string(),
@@ -2653,7 +2702,7 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
             request_id: 0,
             enabled: true,
             locked: false,
-            machine_number: machine_number_for(&shared, &room.name, &machine_id),
+            machine_number,
             chat_enabled: false,
         };
         if write_teacher_packet(&writer, &packet).is_ok() {
@@ -2828,7 +2877,7 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                     }
                     let detail =
                         format!("Thu bài lỗi: tệp '{relative_path}' bị từ chối hoặc không lưu được: {err}");
-                    push_classroom_log(&shared, &machine_id, request_id, false, detail.clone());
+                    push_classroom_log(&shared, room.generation, &machine_id, request_id, false, detail.clone());
                     let (number, name) = station_log_identity(&shared, &room.name, &machine_id);
                     log_activity(&shared, &room.name, &machine_id, &number, &name, "collect-error", detail);
                 }
@@ -2962,6 +3011,7 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                     Some((log_ok, enriched)) => {
                         push_classroom_log(
                             &shared,
+                            room.generation,
                             &machine_id,
                             request_id,
                             log_ok,
@@ -3005,6 +3055,7 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                                 );
                                 push_classroom_log(
                                     &shared,
+                                    room.generation,
                                     &machine_id,
                                     request_id,
                                     ok,
@@ -3030,6 +3081,7 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                             if !ack_is_routine_noise(ok, &summary) {
                                 push_classroom_log(
                                     &shared,
+                                    room.generation,
                                     &machine_id,
                                     request_id,
                                     ok,
@@ -3065,6 +3117,7 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                             );
                             push_classroom_log(
                                 &shared,
+                                room.generation,
                                 &machine_id,
                                 delete_request_id,
                                 true,
@@ -3088,6 +3141,7 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                             );
                             push_classroom_log(
                                 &shared,
+                                room.generation,
                                 &machine_id,
                                 delete_request_id,
                                 false,
@@ -3131,7 +3185,7 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                     } else {
                         format!("Khóa USB chưa đạt trên máy học sinh: {error}")
                     };
-                    push_classroom_log(&shared, &machine_id, 0, error.is_empty() || locked, detail.clone());
+                    push_classroom_log(&shared, room.generation, &machine_id, 0, error.is_empty() || locked, detail.clone());
                     if !error.is_empty() {
                         let (number, name) =
                             station_log_identity(&shared, &room.name, &machine_id);
@@ -3316,6 +3370,7 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                         Ok(entry) => {
                             push_classroom_log(
                                 &shared,
+                                room.generation,
                                 &machine_id,
                                 0,
                                 true,
@@ -3341,6 +3396,7 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                         Err(err) => {
                             push_classroom_log(
                                 &shared,
+                                room.generation,
                                 &machine_id,
                                 0,
                                 false,
@@ -3364,7 +3420,7 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                     }
                 };
                 if let Some((log_ok, line, kind)) = log_line {
-                    push_classroom_log(&shared, &machine_id, 0, log_ok, line.clone());
+                    push_classroom_log(&shared, room.generation, &machine_id, 0, log_ok, line.clone());
                     let (number, name) = station_log_identity(&shared, &room.name, &machine_id);
                     log_activity(&shared, &room.name, &machine_id, &number, &name, kind, line);
                 }
@@ -5312,8 +5368,9 @@ mod tests {
         server.save_layout_json("{\"rows\":[\"phong1\"]}").unwrap();
 
         // Trạng thái tạm của phòng 1.
-        push_classroom_log(&server.shared, "MAY01", 1, true, "ack phòng 1".into());
         let room1_generation = active_room_snapshot(&server.shared).generation;
+        push_classroom_log(&server.shared, room1_generation, "MAY01", 1, true, "ack phòng 1".into());
+        assert_eq!(server.recent_acks().len(), 1);
         *server.shared.latest_collected_dir.lock().unwrap() =
             Some((room1_generation, dir.join("BaiDaThu").join("Phòng Tin 1")));
         server
@@ -5364,6 +5421,16 @@ mod tests {
                 process_terminated: false,
             }));
         assert!(server.recent_violations().is_empty());
+        // Ack của phòng 1 ghi xong SAU khi đã chuyển phòng (gói xử lý
+        // dở, gắn generation cũ) không lọt vào /api/acks phòng 2;
+        // ack đúng generation phòng 2 thì hiện bình thường.
+        push_classroom_log(&server.shared, room1_generation, "MAY01", 2, true, "ack ghi dở của phòng cũ".into());
+        assert!(server.recent_acks().is_empty(), "ack phòng cũ không hiện trong phòng mới");
+        let room2_generation = active_room_snapshot(&server.shared).generation;
+        push_classroom_log(&server.shared, room2_generation, "MAY02", 3, true, "ack phòng 2".into());
+        let acks = server.recent_acks();
+        assert_eq!(acks.len(), 1);
+        assert_eq!(acks[0].3, "ack phòng 2");
         let stale_dir = dir.join("BaiDaThu").join("Phòng Tin 1").join("cu");
         fs::create_dir_all(&stale_dir).unwrap();
         *server.shared.latest_collected_dir.lock().unwrap() =
@@ -5504,6 +5571,15 @@ mod tests {
                 .map(|v| v.as_str()),
             Some("02")
         );
+        // Rename lỗi (đích nằm dưới một tệp thường, không phải thư
+        // mục): tệp tạm `.tmp.{seq}` phải được dọn và seq đã lưu
+        // không tăng, để lần lưu sau thử lại được.
+        let not_a_dir = dir.join("khong-phai-thu-muc");
+        fs::write(&not_a_dir, b"x").unwrap();
+        let tmp_fail = write_machine_numbers_tmp(&dir, &map("03"), 3).unwrap();
+        assert!(commit_machine_numbers_tmp(&not_a_dir, &tmp_fail, 3, &persisted).is_err());
+        assert!(!tmp_fail.exists(), "tệp tạm được dọn khi rename lỗi");
+        assert_eq!(*persisted.lock().unwrap(), 2, "seq đã lưu không tăng khi rename lỗi");
         let _ = fs::remove_dir_all(&dir);
     }
 

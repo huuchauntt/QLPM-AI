@@ -486,6 +486,18 @@ pub fn dpi_awareness_fallback_chain() -> [DpiAwarenessStep; 4] {
     ]
 }
 
+/// `LOAD_LIBRARY_SEARCH_SYSTEM32`: DLL hệ thống chỉ được nạp từ
+/// System32, không tìm trong thư mục exe/thư mục hiện tại/PATH. Nạp
+/// `shcore.dll`/`user32.dll` bằng tên trần với thứ tự tìm kiếm mặc
+/// định là đường DLL planting nếu thư mục cài đặt ghi được.
+pub const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
+
+/// Bước nào mới cần nạp `shcore.dll`: chỉ bước dự phòng shcore.
+/// Máy đã đạt context -4/-3 không nạp shcore chút nào.
+pub fn dpi_step_needs_shcore(step: DpiAwarenessStep) -> bool {
+    matches!(step, DpiAwarenessStep::ShcorePerMonitor)
+}
+
 fn main() {
     // Per-monitor DPI awareness V2 ngay đầu tiến trình, trước mọi cửa sổ
     // (overlay khóa/điểm danh/bong bóng/tray): tọa độ/kích thước không
@@ -508,15 +520,47 @@ fn main() {
         use std::ffi::c_void;
         #[link(name = "kernel32")]
         extern "system" {
+            fn LoadLibraryExW(name: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
             fn LoadLibraryW(name: *const u16) -> *mut c_void;
+            fn GetSystemDirectoryW(buffer: *mut u16, size: u32) -> u32;
             fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
         }
         fn wide(s: &str) -> Vec<u16> {
             s.encode_utf16().chain(std::iter::once(0)).collect()
         }
+        /// Nạp DLL hệ thống chỉ từ System32: trước hết
+        /// `LoadLibraryExW` + `LOAD_LIBRARY_SEARCH_SYSTEM32`
+        /// (Windows 8+/7 đã vá KB2533623). Windows cũ hơn không hỗ
+        /// trợ cờ này thì nạp bằng đường dẫn tuyệt đối
+        /// `<System32>\<name>` — vẫn không bao giờ tìm theo tên
+        /// trần trong thư mục exe/hiện tại/PATH.
+        unsafe fn load_system_dll(name: &str) -> *mut c_void {
+            let module = LoadLibraryExW(
+                wide(name).as_ptr(),
+                std::ptr::null_mut(),
+                LOAD_LIBRARY_SEARCH_SYSTEM32,
+            );
+            if !module.is_null() {
+                return module;
+            }
+            let mut buffer = vec![0u16; 512];
+            let len = GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) as usize;
+            if len == 0 || len >= buffer.len() {
+                return std::ptr::null_mut();
+            }
+            buffer.truncate(len);
+            let mut path = String::from_utf16_lossy(&buffer);
+            if !path.ends_with('\\') {
+                path.push('\\');
+            }
+            path.push_str(name);
+            LoadLibraryW(wide(&path).as_ptr())
+        }
         unsafe {
-            let user32 = LoadLibraryW(wide("user32.dll").as_ptr());
-            let shcore = LoadLibraryW(wide("shcore.dll").as_ptr());
+            // user32 cần ngay cho bước context đầu tiên; shcore chỉ
+            // nạp lười khi chuỗi dự phòng thật sự tới bước shcore.
+            let user32 = load_system_dll("user32.dll");
+            let mut shcore: *mut c_void = std::ptr::null_mut();
             for step in dpi_awareness_fallback_chain() {
                 let done = match step {
                     DpiAwarenessStep::Context(context) => {
@@ -537,6 +581,9 @@ fn main() {
                         }
                     }
                     DpiAwarenessStep::ShcorePerMonitor => {
+                        if dpi_step_needs_shcore(step) && shcore.is_null() {
+                            shcore = load_system_dll("shcore.dll");
+                        }
                         if shcore.is_null() {
                             false
                         } else {
@@ -751,7 +798,10 @@ fn main() {
 
 #[cfg(test)]
 mod fallback_tests {
-    use super::{dpi_awareness_fallback_chain, fallback_teacher_addr, DpiAwarenessStep};
+    use super::{
+        dpi_awareness_fallback_chain, dpi_step_needs_shcore, fallback_teacher_addr,
+        DpiAwarenessStep, LOAD_LIBRARY_SEARCH_SYSTEM32,
+    };
 
     #[test]
     fn fallback_addr_requires_saved_teacher_ip() {
@@ -771,5 +821,18 @@ mod fallback_tests {
                 DpiAwarenessStep::SystemAware,
             ]
         );
+    }
+
+    #[test]
+    fn shcore_loaded_lazily_from_system32_only() {
+        // Chỉ bước dự phòng shcore mới cần nạp shcore.dll; đạt
+        // context -4/-3 là dừng trước, không nạp vô điều kiện.
+        let needs: Vec<bool> = dpi_awareness_fallback_chain()
+            .iter()
+            .map(|step| dpi_step_needs_shcore(*step))
+            .collect();
+        assert_eq!(needs, [false, false, true, false]);
+        // Cờ nạp chỉ từ System32 đúng giá trị Win32.
+        assert_eq!(LOAD_LIBRARY_SEARCH_SYSTEM32, 0x800);
     }
 }
