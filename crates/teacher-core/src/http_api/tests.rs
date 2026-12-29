@@ -2288,6 +2288,7 @@ fn broadcast_and_monitors_http_endpoints() {
     assert!(started.starts_with("HTTP/1.1 200 OK"), "{started}");
     assert!(started.contains(r#""active":true"#), "{started}");
     assert!(started.contains(r#""mode":2"#), "{started}");
+    assert!(started.contains(r#""profile":"slide""#), "{started}");
 
     let info_active = authed_request(port, &token, "GET", "/api/info", b"");
     assert!(
@@ -2298,6 +2299,14 @@ fn broadcast_and_monitors_http_endpoints() {
     let status = authed_request(port, &token, "GET", "/api/broadcast/status", b"");
     assert!(status.starts_with("HTTP/1.1 200 OK"), "{status}");
     assert!(status.contains(r#""active":true"#), "{status}");
+
+    let bad_profile = authed_request(port, &token, "POST", "/api/broadcast/start", br#"{"kind":"teacher","profile":"4k"}"#);
+    assert!(bad_profile.starts_with("HTTP/1.1 400"), "{bad_profile}");
+    let video = authed_request(port, &token, "POST", "/api/broadcast/start", br#"{"kind":"teacher","monitor":"0","mode":"window","profile":"video","fps":"10","targets":"all"}"#);
+    assert!(video.starts_with("HTTP/1.1 200 OK"), "{video}");
+    assert!(video.contains(r#""profile":"video""#), "{video}");
+    assert!(video.contains(r#""fps":15"#), "{video}");
+    assert!(video.contains(r#""machines":["#), "{video}");
 
     let stopped = authed_request(port, &token, "POST", "/api/broadcast/stop", b"");
     assert!(stopped.starts_with("HTTP/1.1 200 OK"), "{stopped}");

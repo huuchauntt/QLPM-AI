@@ -22,6 +22,55 @@ const BROADCAST_MAX_H: u16 = 720;
 const BROADCAST_JPEG_QUALITY: u8 = 64;
 const BROADCAST_FANOUT_WORKERS: usize = 16;
 
+/// Hồ sơ chiếu giáo viên chọn: Slide tiết kiệm băng thông (mặc định)
+/// hoặc Video mượt 15-20 fps tự điều tiết khi quá tải.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BroadcastProfile { Slide, Video }
+impl BroadcastProfile {
+    pub fn as_str(self)->&'static str{match self{Self::Slide=>"slide",Self::Video=>"video"}}
+    pub fn parse(raw:&str)->Option<Self>{match raw.trim().to_ascii_lowercase().as_str(){"slide"|"tiet-kiem"|"tiết kiệm"=>Some(Self::Slide),"video"|"muot"|"mượt"=>Some(Self::Video),_=>None}}
+    pub fn clamp_fps(self,fps:u8)->u8{match self{Self::Slide=>fps.clamp(4,15),Self::Video=>fps.clamp(15,20)}}
+    pub fn default_fps(self)->u8{match self{Self::Slide=>10,Self::Video=>18}}
+}
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub struct BroadcastQuality{pub fps:u8,pub max_w:u16,pub max_h:u16,pub jpeg_quality:u8}
+/// Thang điều tiết Video: hạ dần nhịp -> chất lượng -> độ phân giải.
+fn video_quality_level(level:usize,requested_fps:u8)->BroadcastQuality{
+    match level{
+        0=>BroadcastQuality{fps:requested_fps.clamp(15,20),max_w:1280,max_h:720,jpeg_quality:62},
+        1=>BroadcastQuality{fps:15,max_w:1280,max_h:720,jpeg_quality:56},
+        2=>BroadcastQuality{fps:15,max_w:1024,max_h:576,jpeg_quality:52},
+        3=>BroadcastQuality{fps:12,max_w:960,max_h:540,jpeg_quality:48},
+        _=>BroadcastQuality{fps:10,max_w:854,max_h:480,jpeg_quality:44},
+    }
+}
+const VIDEO_MAX_LEVEL:usize=4;
+#[derive(Debug,Clone)]
+struct AdaptiveState{profile:BroadcastProfile,requested_fps:u8,level:usize,good_windows:u8,window_started:Instant,window_sent:u64,window_dropped:u64,window_slow:u64,window_targets:u64}
+impl AdaptiveState{
+    fn new(profile:BroadcastProfile,fps:u8)->Self{Self{profile,requested_fps:fps,level:0,good_windows:0,window_started:Instant::now(),window_sent:0,window_dropped:0,window_slow:0,window_targets:0}}
+    fn quality(&self)->BroadcastQuality{match self.profile{BroadcastProfile::Slide=>BroadcastQuality{fps:self.requested_fps,max_w:BROADCAST_MAX_W,max_h:BROADCAST_MAX_H,jpeg_quality:BROADCAST_JPEG_QUALITY},BroadcastProfile::Video=>video_quality_level(self.level,self.requested_fps)}}
+    /// Ghi kết quả một khung; mỗi ~2 giây đánh giá: rớt >15% hoặc nhiều
+    /// máy ghi chậm -> hạ một bậc; 3 cửa sổ tốt liên tiếp -> tăng một bậc.
+    fn observe(&mut self,sent:u64,dropped:u64,slow:u64,targets:u64){
+        self.window_sent+=sent;self.window_dropped+=dropped;self.window_slow+=slow;self.window_targets=self.window_targets.max(targets);
+        if self.profile!=BroadcastProfile::Video||self.window_started.elapsed()<Duration::from_secs(2){return;}
+        let total=self.window_sent+self.window_dropped;
+        let drop_ratio=if total==0{0.0}else{self.window_dropped as f64/total as f64};
+        let slow_threshold=(self.window_targets/5).max(2);
+        if total>0&&(drop_ratio>0.15||self.window_slow>=slow_threshold){
+            if self.level<VIDEO_MAX_LEVEL{self.level+=1;}
+            self.good_windows=0;
+        }else if total>0&&drop_ratio<0.03&&self.window_slow==0{
+            self.good_windows=self.good_windows.saturating_add(1);
+            if self.good_windows>=3&&self.level>0{self.level-=1;self.good_windows=0;}
+        }else{self.good_windows=0;}
+        self.window_started=Instant::now();self.window_sent=0;self.window_dropped=0;self.window_slow=0;self.window_targets=0;
+    }
+}
+#[derive(Debug,Clone,Default,PartialEq,Eq)]
+pub struct BroadcastMachineStat{pub machine_id:String,pub sent:u64,pub dropped:u64}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BroadcastSource {
     Teacher { monitor_index: usize },
@@ -42,6 +91,13 @@ pub struct BroadcastStatusSnapshot {
     pub unsupported_count: usize,
     pub frames_sent: u64,
     pub frames_dropped: u64,
+    pub profile: String,
+    pub current_fps: u8,
+    pub jpeg_quality: u8,
+    pub max_width: u16,
+    pub max_height: u16,
+    pub adaptive_level: usize,
+    pub machines: Vec<BroadcastMachineStat>,
 }
 
 impl BroadcastStatusSnapshot {
@@ -59,24 +115,26 @@ impl BroadcastStatusSnapshot {
             unsupported_count: 0,
             frames_sent: 0,
             frames_dropped: 0,
+            profile: "slide".to_string(),
+            current_fps: 10,
+            jpeg_quality: BROADCAST_JPEG_QUALITY,
+            max_width: BROADCAST_MAX_W,
+            max_height: BROADCAST_MAX_H,
+            adaptive_level: 0,
+            machines: Vec::new(),
         }
     }
 
     pub fn to_json(&self) -> String {
+        let machines = self.machines.iter().map(|m| format!(r#"{{"machine_id":"{}","sent":{},"dropped":{}}}"#, json_escape(&m.machine_id), m.sent, m.dropped)).collect::<Vec<_>>().join(",");
         format!(
-            r#"{{"active":{},"kind":"{}","mode":{},"monitor_index":{},"source_machine_id":"{}","label":"{}","fps":{},"target_count":{},"compatible_count":{},"unsupported_count":{},"frames_sent":{},"frames_dropped":{}}}"#,
-            self.active,
-            json_escape(&self.kind),
-            self.mode,
-            self.monitor_index,
-            json_escape(&self.source_machine_id),
-            json_escape(&self.label),
-            self.fps,
-            self.target_count,
-            self.compatible_count,
-            self.unsupported_count,
-            self.frames_sent,
-            self.frames_dropped
+            r#"{{"active":{},"kind":"{}","mode":{},"monitor_index":{},"source_machine_id":"{}","label":"{}","fps":{},"target_count":{},"compatible_count":{},"unsupported_count":{},"frames_sent":{},"frames_dropped":{},"profile":"{}","current_fps":{},"jpeg_quality":{},"max_width":{},"max_height":{},"adaptive_level":{},"machines":[{}]}}"#,
+            self.active, json_escape(&self.kind), self.mode, self.monitor_index,
+            json_escape(&self.source_machine_id), json_escape(&self.label), self.fps,
+            self.target_count, self.compatible_count, self.unsupported_count,
+            self.frames_sent, self.frames_dropped, json_escape(&self.profile),
+            self.current_fps, self.jpeg_quality, self.max_width, self.max_height,
+            self.adaptive_level, machines
         )
     }
 }
@@ -113,6 +171,9 @@ struct ActiveBroadcast {
     stop_flag: Arc<AtomicBool>,
     frames_sent: Arc<AtomicU64>,
     frames_dropped: Arc<AtomicU64>,
+    adaptive: Arc<Mutex<AdaptiveState>>,
+    started_ids: Arc<Mutex<HashSet<String>>>,
+    machine_stats: Arc<Mutex<std::collections::HashMap<String, BroadcastMachineStat>>>,
 }
 
 pub(super) struct BroadcastController {
@@ -236,6 +297,12 @@ impl BroadcastController {
                     return;
                 }
             }
+            // Tránh gửi BroadcastStart trùng cho máy đã nhận lúc bắt đầu
+            // chiếu nhưng chỉ vừa chuyển sang ready (gói trùng làm viewer
+            // đặt lại seq và có thể đứng hình).
+            if !a.started_ids.lock().unwrap_or_else(|e| e.into_inner()).insert(machine_id.to_string()) {
+                return;
+            }
             TeacherPacket::BroadcastStart {
                 request_id: 0,
                 mode: a.mode,
@@ -305,6 +372,8 @@ pub(super) fn broadcast_status_snapshot(shared: &ServerShared) -> BroadcastStatu
                 a.target_ids.clone(),
                 a.frames_sent.load(Ordering::Relaxed),
                 a.frames_dropped.load(Ordering::Relaxed),
+                Arc::clone(&a.adaptive),
+                Arc::clone(&a.machine_stats),
             )
         })
     };
@@ -319,6 +388,8 @@ pub(super) fn broadcast_status_snapshot(shared: &ServerShared) -> BroadcastStatu
         target_ids,
         frames_sent,
         frames_dropped,
+        adaptive,
+        machine_stats,
     )) = active_meta
     else {
         return BroadcastStatusSnapshot::inactive();
@@ -329,6 +400,12 @@ pub(super) fn broadcast_status_snapshot(shared: &ServerShared) -> BroadcastStatu
         target_ids.as_ref(),
         source_machine_id.as_deref(),
     );
+    let (profile, quality, adaptive_level) = {
+        let g = adaptive.lock().unwrap_or_else(|e| e.into_inner());
+        (g.profile, g.quality(), g.level)
+    };
+    let mut machines: Vec<BroadcastMachineStat> = machine_stats.lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect();
+    machines.sort_by(|a,b| b.dropped.cmp(&a.dropped).then_with(|| a.machine_id.cmp(&b.machine_id)));
     BroadcastStatusSnapshot {
         active: true,
         kind,
@@ -342,6 +419,13 @@ pub(super) fn broadcast_status_snapshot(shared: &ServerShared) -> BroadcastStatu
         unsupported_count: unsupported,
         frames_sent,
         frames_dropped,
+        profile: profile.as_str().to_string(),
+        current_fps: quality.fps,
+        jpeg_quality: quality.jpeg_quality,
+        max_width: quality.max_w,
+        max_height: quality.max_h,
+        adaptive_level,
+        machines,
     }
 }
 
@@ -351,6 +435,7 @@ pub(super) fn start_broadcast_internal(
     source: BroadcastSource,
     mode: u8,
     fps: u8,
+    profile: BroadcastProfile,
     targets: Option<&[String]>,
     custom_label: Option<&str>,
 ) -> Result<BroadcastStatusSnapshot, String> {
@@ -360,7 +445,7 @@ pub(super) fn start_broadcast_internal(
                 .to_string(),
         );
     }
-    let fps = fps.clamp(4, 15);
+    let fps = profile.clamp_fps(fps);
     let room = active_room_snapshot(shared);
 
     // Stop any previous broadcast cleanly before starting a new one.
@@ -401,7 +486,7 @@ pub(super) fn start_broadcast_internal(
                 };
                 (Arc::clone(&st.writer), lbl)
             };
-            let interval_ms = (1000u32 / u32::from(fps)).clamp(80, 250);
+            let interval_ms = (1000u32 / u32::from(fps)).clamp(50, 250);
             let hd_pkt = TeacherPacket::SetStreamMode {
                 request_id: req_id,
                 hd: true,
@@ -442,6 +527,7 @@ pub(super) fn start_broadcast_internal(
         source_machine_id.as_deref(),
     );
 
+    let started_ids: Arc<Mutex<HashSet<String>>> = Arc::new(Mutex::new(compatible.iter().map(|(id, _)| id.clone()).collect()));
     let start_pkt = TeacherPacket::BroadcastStart {
         request_id: req_id,
         mode,
@@ -456,6 +542,8 @@ pub(super) fn start_broadcast_internal(
     let frames_sent = Arc::new(AtomicU64::new(0));
     let frames_dropped = Arc::new(AtomicU64::new(0));
     let next_seq = Arc::new(AtomicU64::new(1));
+    let adaptive = Arc::new(Mutex::new(AdaptiveState::new(profile, fps)));
+    let machine_stats: Arc<Mutex<std::collections::HashMap<String, BroadcastMachineStat>>> = Arc::new(Mutex::new(std::collections::HashMap::new()));
 
     {
         let mut slot = shared
@@ -491,6 +579,9 @@ pub(super) fn start_broadcast_internal(
             stop_flag: Arc::clone(&stop_flag),
             frames_sent: Arc::clone(&frames_sent),
             frames_dropped: Arc::clone(&frames_dropped),
+            adaptive: Arc::clone(&adaptive),
+            started_ids: Arc::clone(&started_ids),
+            machine_stats: Arc::clone(&machine_stats),
         });
     }
 
@@ -505,6 +596,8 @@ pub(super) fn start_broadcast_internal(
     let fanout_exclude = source_machine_id.clone();
     let fanout_gen = room.generation;
     let fanout_fps = fps;
+    let fanout_adaptive = Arc::clone(&adaptive);
+    let fanout_stats = Arc::clone(&machine_stats);
     thread::Builder::new()
         .name("qlpm-broadcast-fanout".to_string())
         .spawn(move || {
@@ -513,7 +606,7 @@ pub(super) fn start_broadcast_internal(
             // 500 ms sẽ kéo cả lớp xuống 2 fps nếu cứ gửi đủ mọi khung.
             let mut slow_until: std::collections::HashMap<String, Instant> =
                 std::collections::HashMap::new();
-            let frame_budget = Duration::from_millis((1000u64 / u64::from(fanout_fps.max(1))) * 2);
+            let _ = fanout_fps;
             while !fanout_stop.load(Ordering::SeqCst)
                 && !fanout_shared.shutdown.load(Ordering::SeqCst)
             {
@@ -561,9 +654,13 @@ pub(super) fn start_broadcast_internal(
                 );
                 let now = Instant::now();
                 slow_until.retain(|_, until| *until > now);
+                let total_targets = all_targets.len() as u64;
+                let mut skipped_ids: Vec<String> = Vec::new();
                 let targets: Vec<_> = all_targets
                     .into_iter()
-                    .filter(|(id, _)| !slow_until.contains_key(id))
+                    .filter(|(id, _)| {
+                        if slow_until.contains_key(id) { skipped_ids.push(id.clone()); false } else { true }
+                    })
                     .collect();
                 let fanout_stop_worker = Arc::clone(&fanout_stop);
                 let outcomes =
@@ -594,15 +691,32 @@ pub(super) fn start_broadcast_internal(
                             Err(_) => (id, false, Duration::ZERO),
                         }
                     });
+                let current_fps = fanout_adaptive.lock().unwrap_or_else(|e| e.into_inner()).quality().fps;
+                let frame_budget = Duration::from_millis((1000u64 / u64::from(current_fps.max(1))) * 2);
                 let mut sent_any = false;
-                let mut dropped_this_frame = 0u64;
+                let mut sent_count = 0u64;
+                let mut slow_count = 0u64;
+                let mut dropped_this_frame = skipped_ids.len() as u64;
+                {
+                    let mut stats = fanout_stats.lock().unwrap_or_else(|e| e.into_inner());
+                    for id in &skipped_ids {
+                        stats.entry(id.clone()).or_insert_with(|| BroadcastMachineStat{machine_id:id.clone(),sent:0,dropped:0}).dropped += 1;
+                    }
+                }
                 for (id, ok, elapsed) in outcomes {
+                    {
+                        let mut stats = fanout_stats.lock().unwrap_or_else(|e| e.into_inner());
+                        let e = stats.entry(id.clone()).or_insert_with(|| BroadcastMachineStat{machine_id:id.clone(),sent:0,dropped:0});
+                        if ok { e.sent += 1; } else { e.dropped += 1; }
+                    }
                     if ok {
                         sent_any = true;
+                        sent_count += 1;
                     } else {
                         dropped_this_frame += 1;
                     }
                     if elapsed > frame_budget {
+                        slow_count += 1;
                         // Ghi chậm hơn 2 nhịp khung: bỏ qua máy này
                         // 1 giây (nó tự nhận khung mới nhất sau đó nhờ
                         // mailbox 1-slot) thay vì kéo cả lớp chậm theo.
@@ -615,6 +729,7 @@ pub(super) fn start_broadcast_internal(
                 if dropped_this_frame > 0 {
                     fanout_dropped.fetch_add(dropped_this_frame, Ordering::Relaxed);
                 }
+                fanout_adaptive.lock().unwrap_or_else(|e| e.into_inner()).observe(sent_count, dropped_this_frame, slow_count, total_targets);
             }
         })
         .map_err(|e| format!("Không khởi chạy được luồng phát chiếu: {e}"))?;
@@ -623,7 +738,7 @@ pub(super) fn start_broadcast_internal(
     if matches!(source, BroadcastSource::Teacher { .. }) {
         let cap_shared = Arc::clone(shared);
         let cap_stop = Arc::clone(&stop_flag);
-        let frame_interval = Duration::from_millis((1000u64 / u64::from(fps)).max(66));
+        let cap_adaptive = Arc::clone(&adaptive);
         thread::Builder::new()
             .name("qlpm-broadcast-capture".to_string())
             .spawn(move || {
@@ -632,11 +747,13 @@ pub(super) fn start_broadcast_internal(
                     && !cap_shared.shutdown.load(Ordering::SeqCst)
                 {
                     let started = Instant::now();
+                    let quality = cap_adaptive.lock().unwrap_or_else(|e| e.into_inner()).quality();
+                    let frame_interval = Duration::from_millis((1000u64 / u64::from(quality.fps.max(1))).max(50));
                     if let Ok((w, h, jpeg)) = capturer.capture_monitor_jpeg(
                         monitor_index,
-                        BROADCAST_MAX_W,
-                        BROADCAST_MAX_H,
-                        BROADCAST_JPEG_QUALITY,
+                        quality.max_w,
+                        quality.max_h,
+                        quality.jpeg_quality,
                     ) {
                         cap_shared.broadcast.submit_frame(w, h, Arc::new(jpeg));
                     }
@@ -728,4 +845,44 @@ pub(super) fn stop_broadcast_internal(
     }
 
     BroadcastStatusSnapshot::inactive()
+}
+
+#[cfg(test)]
+mod adaptive_tests {
+    use super::*;
+    #[test]
+    fn profile_fps_ranges() {
+        assert_eq!(BroadcastProfile::Slide.clamp_fps(99), 15);
+        assert_eq!(BroadcastProfile::Video.clamp_fps(10), 15);
+        assert_eq!(BroadcastProfile::Video.clamp_fps(99), 20);
+        assert_eq!(BroadcastProfile::parse("video"), Some(BroadcastProfile::Video));
+        assert_eq!(BroadcastProfile::parse(""), None);
+    }
+    #[test]
+    fn video_quality_ladder_lowers_fps_resolution_quality() {
+        let hi = video_quality_level(0, 20);
+        let lo = video_quality_level(4, 20);
+        assert_eq!((hi.fps, hi.max_w), (20, 1280));
+        assert!(lo.fps < hi.fps && lo.max_w < hi.max_w && lo.jpeg_quality < hi.jpeg_quality);
+    }
+    #[test]
+    fn adaptive_downgrades_on_drops_and_recovers_slowly() {
+        let mut a = AdaptiveState::new(BroadcastProfile::Video, 20);
+        a.window_started = Instant::now() - Duration::from_secs(3);
+        a.observe(10, 10, 0, 40);
+        assert_eq!(a.level, 1);
+        for _ in 0..3 {
+            a.window_started = Instant::now() - Duration::from_secs(3);
+            a.observe(100, 0, 0, 40);
+        }
+        assert_eq!(a.level, 0);
+    }
+    #[test]
+    fn slide_profile_never_adapts() {
+        let mut a = AdaptiveState::new(BroadcastProfile::Slide, 10);
+        a.window_started = Instant::now() - Duration::from_secs(3);
+        a.observe(0, 100, 40, 40);
+        assert_eq!(a.level, 0);
+        assert_eq!(a.quality().fps, 10);
+    }
 }

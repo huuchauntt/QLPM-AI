@@ -767,6 +767,24 @@
           </label>
         </fieldset>
 
+        <fieldset class="space-y-2">
+          <legend class="text-xs font-bold text-[#136c82] mb-1">Hồ sơ chiếu:</legend>
+          <label class="bc-mode-card">
+            <input type="radio" name="bc-profile" value="slide" checked onchange="syncBroadcastProfile()" />
+            <div>
+              <strong>Slide / tiết kiệm băng thông (mặc định)</strong>
+              <span>8–12 fps, hình đứng yên chỉ gửi nhịp giữ. Phù hợp slide, văn bản, thao tác phần mềm.</span>
+            </div>
+          </label>
+          <label class="bc-mode-card">
+            <input type="radio" name="bc-profile" value="video" onchange="syncBroadcastProfile()" />
+            <div>
+              <strong>Video mượt</strong>
+              <span>15–20 fps cho video chuyển động; tự hạ nhịp, chất lượng và độ phân giải khi quá tải rồi tăng lại thận trọng. Cần mạng dây Gigabit, chưa có tiếng ở máy học sinh.</span>
+            </div>
+          </label>
+        </fieldset>
+
         <div class="flex flex-wrap items-center justify-between gap-2">
           <label for="bc-fps-select" class="text-xs font-bold text-[#136c82]">Tốc độ khung hình (tối ưu mạng LAN):</label>
           <select id="bc-fps-select" class="rounded-lg border border-[#cde3e9] bg-[#f8fbfc] px-2.5 py-1.5 text-xs font-bold text-[#1e293b]">
@@ -777,6 +795,7 @@
         </div>
 
         <div id="bc-scope-text" class="text-xs font-semibold text-[#0f4c5c] bg-[#f0f8fa] border border-[#cde3e9] rounded-lg px-2.5 py-2">Phạm vi nhận: cả phòng.</div>
+        <div id="bc-stats-note" class="hidden text-xs font-semibold text-[#0f4c5c] bg-[#f0f8fa] border border-[#cde3e9] rounded-lg px-2.5 py-2"></div>
         <div id="bc-unsupported-note" class="hidden text-xs font-semibold text-[#92400e] bg-[#fffbeb] border border-[#fcd34d] rounded-lg px-2.5 py-2"></div>
         <div id="bc-status-text" class="text-xs font-semibold min-h-[16px] text-[#136c82]" role="status"></div>
 

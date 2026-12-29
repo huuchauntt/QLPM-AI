@@ -61,7 +61,8 @@
 
 use crate::firewall::{mobile_firewall_status, repair_mobile_firewall};
 use crate::lan_server::{
-    validate_machine_number, BroadcastSource, ConnectedStationSnapshot, TeacherServerHandle,
+    validate_machine_number, BroadcastProfile, BroadcastSource, ConnectedStationSnapshot,
+    TeacherServerHandle,
 };
 use crate::mobile_lan::{
     is_allowed_lan_peer, MobileLanManager, PinLoginOutcome, DEFAULT_MOBILE_HTTP_PORT,
@@ -2252,10 +2253,19 @@ fn handle_http_connection(
                     return;
                 }
             };
-            let fps = param("fps")
-                .and_then(|s| s.parse::<u8>().ok())
-                .unwrap_or(10)
-                .clamp(4, 15);
+            let profile = match param("profile") {
+                None => BroadcastProfile::Slide,
+                Some(raw) => match BroadcastProfile::parse(&raw) {
+                    Some(p) => p,
+                    None => {
+                        respond_bad_request(&mut stream, "Tham số profile phải là 'slide' hoặc 'video'.");
+                        return;
+                    }
+                },
+            };
+            let fps = profile.clamp_fps(
+                param("fps").and_then(|s| s.parse::<u8>().ok()).unwrap_or_else(|| profile.default_fps()),
+            );
             let targets_raw = param("targets").unwrap_or_else(|| "all".to_string());
             let targets_vec: Option<Vec<String>> = if targets_raw.trim().eq_ignore_ascii_case("all")
             {
@@ -2289,6 +2299,7 @@ fn handle_http_connection(
                 source,
                 mode,
                 fps,
+                profile,
                 targets_vec.as_deref(),
                 custom_label.as_deref(),
             ) {
@@ -2301,8 +2312,8 @@ fn handle_http_connection(
                     let _ = server.append_class_log(
                         "info",
                         &format!(
-                            "Bắt đầu chiếu: {} ({mode_txt}, {fps} fps, {}/{} máy tương thích)",
-                            snap.label, snap.compatible_count, snap.target_count
+                            "Bắt đầu chiếu: {} ({mode_txt}, hồ sơ {}, {fps} fps, {}/{} máy tương thích)",
+                            snap.label, profile.as_str(), snap.compatible_count, snap.target_count
                         ),
                     );
                     let json = snap.to_json();

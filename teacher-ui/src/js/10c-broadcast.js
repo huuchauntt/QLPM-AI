@@ -13,6 +13,13 @@
       unsupported_count: 0,
       frames_sent: 0,
       frames_dropped: 0,
+      profile: "slide",
+      current_fps: 10,
+      jpeg_quality: 64,
+      max_width: 1280,
+      max_height: 720,
+      adaptive_level: 0,
+      machines: [],
     };
     let broadcastBusy = false;
 
@@ -36,6 +43,20 @@
         return { targets: "all", label: "cả phòng" };
       }
       return { targets: list.join(","), label: `${list.length} máy đã chọn` };
+    }
+
+    function syncBroadcastProfile() {
+      const input = document.querySelector('input[name="bc-profile"]:checked');
+      const profile = input ? input.value : "slide";
+      const sel = document.getElementById("bc-fps-select");
+      if (!sel) return profile;
+      const prev = Number(sel.value || 0);
+      const options = profile === "video"
+        ? [[15, "15 fps (Video, nhẹ mạng hơn)"], [18, "18 fps (Video, khuyến nghị)"], [20, "20 fps (Video, mượt nhất)"]]
+        : [[8, "8 fps (Tiết kiệm băng thông)"], [10, "10 fps (Khuyến nghị)"], [12, "12 fps (Mượt hơn)"]];
+      sel.innerHTML = options.map(([v, label]) => `<option value="${v}">${label}</option>`).join("");
+      sel.value = String(options.some(([v]) => v === prev) ? prev : (profile === "video" ? 18 : 10));
+      return profile;
     }
 
     function syncBroadcastScopeText() {
@@ -127,6 +148,7 @@
       if (!modal) return;
       modal.classList.remove("hidden");
       switchBroadcastTab(kind);
+      syncBroadcastProfile();
       applyBroadcastStatus(broadcastStatus);
       if (liveMode && !forceDemoPreview) {
         refreshBroadcastStatus();
@@ -153,6 +175,13 @@
         unsupported_count: Number(snap.unsupported_count || 0),
         frames_sent: Number(snap.frames_sent || 0),
         frames_dropped: Number(snap.frames_dropped || 0),
+        profile: String(snap.profile || "slide"),
+        current_fps: Number(snap.current_fps || snap.fps || 10),
+        jpeg_quality: Number(snap.jpeg_quality || 64),
+        max_width: Number(snap.max_width || 1280),
+        max_height: Number(snap.max_height || 720),
+        adaptive_level: Number(snap.adaptive_level || 0),
+        machines: Array.isArray(snap.machines) ? snap.machines : [],
       };
 
       const isActive = broadcastStatus.active;
@@ -162,7 +191,8 @@
       if (barText && isActive) {
         const modeTxt = broadcastStatus.mode === 2 ? "Cửa sổ thu phóng" : "Toàn màn hình (Khóa phím/chuột)";
         const counts = `${broadcastStatus.compatible_count}/${broadcastStatus.target_count} máy tương thích`;
-        barText.textContent = `Đang chiếu: ${broadcastStatus.label || "Màn hình GV"} · ${modeTxt} · ${counts} · ${broadcastStatus.fps} fps`;
+        const profileTxt = broadcastStatus.profile === "video" ? "Video mượt" : "Slide";
+        barText.textContent = `Đang chiếu: ${broadcastStatus.label || "Màn hình GV"} · ${modeTxt} · ${profileTxt} · ${counts} · ${broadcastStatus.current_fps} fps · rớt ${broadcastStatus.frames_dropped}`;
       }
 
       const btnT = document.getElementById("btn-broadcast-teacher");
@@ -175,6 +205,20 @@
 
       const mStop = document.getElementById("mobile-bc-stop-btn");
       if (mStop) mStop.classList.toggle("hidden", !isActive);
+
+      const stats = document.getElementById("bc-stats-note");
+      if (stats) {
+        if (isActive) {
+          const worst = broadcastStatus.machines.filter(m => Number(m.dropped || 0) > 0).slice(0, 3)
+            .map(m => `${m.machine_id}: rớt ${m.dropped}`).join(" · ");
+          const adapt = broadcastStatus.profile === "video" && broadcastStatus.adaptive_level > 0
+            ? ` Đang tự hạ chất lượng bậc ${broadcastStatus.adaptive_level} (${broadcastStatus.current_fps} fps, ${broadcastStatus.max_width}×${broadcastStatus.max_height}).` : "";
+          stats.textContent = `Khung đã gửi ${broadcastStatus.frames_sent}, rớt ${broadcastStatus.frames_dropped}.${adapt}${worst ? " Máy rớt nhiều: " + worst + "." : ""}`;
+          stats.classList.remove("hidden");
+        } else {
+          stats.classList.add("hidden");
+        }
+      }
 
       const unsup = document.getElementById("bc-unsupported-note");
       if (unsup) {
@@ -203,13 +247,15 @@
       }
       const modeInput = document.querySelector('input[name="bc-mode"]:checked');
       const mode = modeInput ? modeInput.value : "locked";
+      const profile = syncBroadcastProfile();
       const fpsSel = document.getElementById("bc-fps-select");
-      const fps = Number((fpsSel && fpsSel.value) || 10);
+      const fps = Number((fpsSel && fpsSel.value) || (profile === "video" ? 18 : 10));
       const scope = broadcastScopePayload();
 
       const payload = {
         kind: broadcastTab,
         mode,
+        profile,
         fps: String(fps),
         targets: scope.targets,
       };
@@ -243,7 +289,7 @@
           return;
         }
         applyBroadcastStatus(data);
-        addLog("info", `Bắt đầu chiếu: ${data.label || "Màn hình GV"} (${data.compatible_count}/${data.target_count} máy tương thích, ${data.fps} fps)`);
+        addLog("info", `Bắt đầu chiếu: ${data.label || "Màn hình GV"} (${data.profile === "video" ? "Video mượt" : "Slide"}, ${data.compatible_count}/${data.target_count} máy tương thích, ${data.fps} fps)`);
         setBroadcastStatusText(`Đang chiếu tới ${data.compatible_count}/${data.target_count} máy tương thích.`);
         closeBroadcastModal();
       } catch (err) {

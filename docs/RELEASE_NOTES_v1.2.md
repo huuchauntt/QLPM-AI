@@ -11,7 +11,8 @@
 - Lưu bền vững tại `server_data\LichPhong\lich_phong.tsv` (ghi nguyên tử). Điện thoại chỉ xem lịch; xếp/xóa lịch trên máy giáo viên.
 
 ### Chiếu màn hình giáo viên / chiếu bài bạn
-- Khung tối đa 1280×720, 8/10/12 fps, mã hóa một lần rồi phát cho các máy tương thích; máy cũ không hỗ trợ chiếu vẫn kết nối bình thường.
+- Khung tối đa 1280×720, mã hóa một lần rồi phát cho các máy tương thích; máy cũ không hỗ trợ chiếu vẫn kết nối bình thường.
+- **Hai hồ sơ chiếu:** Slide / tiết kiệm băng thông (mặc định, 8/10/12 fps) và **Video mượt** (15/18/20 fps) cho video chuyển động. Video tự hạ nhịp, chất lượng JPEG và độ phân giải theo bậc khi rớt khung/máy ghi chậm, tăng lại thận trọng sau các cửa sổ ổn định; thống kê khung gửi/rớt theo từng máy. Chưa có tiếng ở máy học sinh.
 - **Bỏ khung tĩnh:** màn hình không đổi chỉ gửi nhịp giữ khoảng 1 lần/giây thay vì gửi lại JPEG đầy đủ mỗi nhịp, tiết kiệm phần lớn băng thông giờ dạy slide.
 - **Máy chậm không kéo cả lớp:** máy ghi chậm hơn hai nhịp khung bị bỏ qua tạm thời 1 giây rồi tự nhận khung mới nhất; đổi nguồn chiếu giữa chừng không còn làm máy đứng hình vì khung cũ lọt sau gói bắt đầu mới.
 

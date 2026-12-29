@@ -61,7 +61,7 @@ mod state;
 #[cfg(test)]
 mod tests;
 
-pub use self::broadcast::{BroadcastSource, BroadcastStatusSnapshot};
+pub use self::broadcast::{BroadcastProfile, BroadcastSource, BroadcastStatusSnapshot};
 pub use self::collect::{sanitize_basename, sanitize_machine_dir};
 pub use self::persistence::validate_machine_number;
 pub use self::state::{ConnectedStationSnapshot, ConnectionEvent};
@@ -620,10 +620,11 @@ impl TeacherServerHandle {
         source: BroadcastSource,
         mode: u8,
         fps: u8,
+        profile: BroadcastProfile,
         targets: Option<&[String]>,
         label: Option<&str>,
     ) -> Result<BroadcastStatusSnapshot, String> {
-        start_broadcast_internal(&self.shared, req_id, source, mode, fps, targets, label)
+        start_broadcast_internal(&self.shared, req_id, source, mode, fps, profile, targets, label)
     }
 
     pub fn stop_broadcast(&self, req_id: u64) -> BroadcastStatusSnapshot {

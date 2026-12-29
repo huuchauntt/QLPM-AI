@@ -32,7 +32,7 @@ Giao diện giáo viên thiết kế theo phong cách **NetSupport School (Monit
 | **`🌐 Khóa/Mở Internet`** | Khóa cứng 4 lớp Cốc Cốc / trình duyệt (nằm trong menu **Khóa**) | Live |
 | **`🖥️ Che màn`** | Che màn hình kèm thông báo *"Chú ý nghe giảng"* | Chưa có lõi agent (v1.2) |
 | **`🪪 Điểm danh HS`** | Bảng điểm danh bắt buộc nhập Họ tên + Lớp, lưu theo `(room, date, period, machine_id)` | Live |
-| **`📡 Chiếu GV`** / **`⭐ Chiếu bài bạn`** | Chiếu màn hình GV hoặc bài mẫu 1 học sinh, 1280×720, 8/10/12 fps, khung tĩnh chỉ gửi nhịp giữ ~1 fps, máy chậm tự bỏ khung | Live |
+| **`📡 Chiếu GV`** / **`⭐ Chiếu bài bạn`** | Chiếu màn hình GV hoặc bài mẫu 1 học sinh, 1280×720, hồ sơ Slide 8/10/12 fps hoặc Video mượt 15/18/20 fps tự điều tiết khi quá tải, khung tĩnh chỉ gửi nhịp giữ ~1 fps, máy chậm tự bỏ khung, thống kê rớt khung từng máy | Live |
 | **Lịch phòng** | Bảng thứ 2–thứ 7, sáng/chiều 5 tiết, lọc theo phòng, lặp theo học kỳ, chặn trùng lịch, xóa một buổi trong chuỗi | Live |
 | **Kết nối Điện thoại** | Điều khiển từ điện thoại cùng LAN qua QR + PIN 6 số hiện trên máy GV, mặc định tắt, điện thoại chỉ xem lịch | Live |
 | **`⏱️ Chế độ Thi`** | Đếm ngược thi thực hành, tự khóa Internet; thu bài kiểm tra 2 pha có kiểm SHA-256 | Live |

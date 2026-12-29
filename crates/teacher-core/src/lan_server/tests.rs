@@ -2249,6 +2249,7 @@ fn teacher_broadcast_sends_start_frames_stop_and_skips_legacy_agent() {
             BroadcastSource::Teacher { monitor_index: 0 },
             BROADCAST_MODE_LOCKED,
             10,
+            BroadcastProfile::Slide,
             None,
             Some("Bài giảng Tin"),
         )
@@ -2367,6 +2368,7 @@ fn exhibit_student_relays_raw_jpeg_without_reencoding_and_excludes_source() {
             },
             BROADCAST_MODE_WINDOW,
             10,
+            BroadcastProfile::Slide,
             None,
             None,
         )
