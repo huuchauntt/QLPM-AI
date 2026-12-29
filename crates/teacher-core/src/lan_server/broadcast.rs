@@ -494,8 +494,11 @@ pub(super) fn start_broadcast_internal(
                     |(_id, writer)| match writer.try_lock() {
                         Ok(mut guard) => {
                             let sealed = guard.session.seal(&plaintext);
-                            let ok = write_frame(&mut guard.stream, &sealed).is_ok()
-                                && guard.stream.flush().is_ok();
+                            let res = write_frame(&mut guard.stream, &sealed);
+                            if let Err(e) = &res {
+                                eprintln!("[broadcast-fanout] lỗi ghi {} byte: {e}", sealed.len());
+                            }
+                            let ok = res.is_ok() && guard.stream.flush().is_ok();
                             if !ok {
                                 // Ghi dở/lỗi sau seal: bộ đếm AEAD và luồng TCP đã lệch,
                                 // đóng kết nối để trạm tự kết nối lại thay vì giữ phiên hỏng.
