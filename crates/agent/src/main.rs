@@ -6,6 +6,7 @@
 //!   --connect <ip:port> [--room <key>] [--id <id>] [--student <name>] [--mac <mac>] [--workdir <dir>] [--dry-run-os] [--live-loop] [--tamper-alert <N>]
 //!   --discover [--room <key>] [--udp-port <port>] [--timeout-ms <ms>] ...
 
+#![allow(clashing_extern_declarations)]
 pub mod actions;
 pub mod broadcast_viewer;
 pub mod capture;

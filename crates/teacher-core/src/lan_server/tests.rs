@@ -1820,12 +1820,27 @@
         assert!(!stopped.active);
 
         let mut got_stop = false;
+        let mut seen: Vec<String> = Vec::new();
         // Đọc tuần tự mọi khung (bỏ qua BroadcastFrame) để không lệch bộ đếm AEAD.
         for _ in 0..400 {
             let Ok(raw) = read_frame(&mut c_new) else {
                 break;
             };
-            let pt = s_new.open(&raw).unwrap();
+            let pt = match s_new.open(&raw) {
+                Ok(pt) => pt,
+                Err(e) => panic!(
+                    "open lỗi sau {} gói ({}); len={}; đã thấy: {:?}",
+                    seen.len(),
+                    e,
+                    raw.len(),
+                    seen
+                ),
+            };
+            seen.push(
+                TeacherPacket::decode(&pt)
+                    .map(|p| format!("{p:?}").chars().take(24).collect::<String>())
+                    .unwrap_or_else(|e| format!("decode-err:{e}")),
+            );
             if let Ok(TeacherPacket::BroadcastStop { request_id: 11 }) =
                 TeacherPacket::decode(&pt)
             {
