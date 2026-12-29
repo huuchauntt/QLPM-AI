@@ -46,8 +46,8 @@
             let hello_raw = read_frame(&mut conn).unwrap();
             assert_eq!(
                 qlpm_common::wire::hello_capabilities(&hello_raw),
-                AGENT_CAPABILITIES_CURRENT,
-                "agent must advertise current capabilities in Hello"
+                advertised_capabilities(),
+                "agent must advertise current capabilities in Hello (H.264 only with a real decoder)"
             );
             let (machine_id, agent_nonce) = match AgentPacket::decode(&hello_raw).unwrap() {
                 AgentPacket::Hello {

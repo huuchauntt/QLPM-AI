@@ -1764,8 +1764,15 @@
           <label class="bc-mode-card">
             <input type="radio" name="bc-profile" value="video" onchange="syncBroadcastProfile()" />
             <div>
-              <strong>Video mượt</strong>
+              <strong>Video mượt (JPEG)</strong>
               <span>15–20 fps, tự hạ khi quá tải. Cần mạng dây Gigabit; có tiếng thì tích "Âm thanh".</span>
+            </div>
+          </label>
+          <label class="bc-mode-card">
+            <input type="radio" name="bc-profile" value="h264" onchange="syncBroadcastProfile()" />
+            <div>
+              <strong>H.264 mượt 24–30 fps</strong>
+              <span>Nhẹ mạng hơn Video JPEG, tự hạ khi quá tải. Chỉ chiếu màn hình GV; máy không hỗ trợ tự nhận JPEG dự phòng.</span>
             </div>
           </label>
         </fieldset>
@@ -1780,6 +1787,7 @@
         </div>
 
         <div id="bc-scope-text" class="text-xs font-semibold text-[#0f4c5c] bg-[#f0f8fa] border border-[#cde3e9] rounded-lg px-2.5 py-2">Phạm vi nhận: cả phòng.</div>
+        <div id="bc-codec-note" class="hidden text-xs font-semibold text-[#0f4c5c] bg-[#f0f8fa] border border-[#cde3e9] rounded-lg px-2.5 py-2" role="status"></div>
         <div id="bc-stats-note" class="hidden text-xs font-semibold text-[#0f4c5c] bg-[#f0f8fa] border border-[#cde3e9] rounded-lg px-2.5 py-2"></div>
         <div id="bc-audio-note" class="hidden text-xs font-semibold text-[#0f4c5c] bg-[#f0f8fa] border border-[#cde3e9] rounded-lg px-2.5 py-2" role="status"></div>
         <div id="bc-unsupported-note" class="hidden text-xs font-semibold text-[#92400e] bg-[#fffbeb] border border-[#fcd34d] rounded-lg px-2.5 py-2"></div>
@@ -8211,11 +8219,29 @@
       audio_error: "",
       audio_packets_sent: 0,
       audio_packets_dropped: 0,
+      codec: "jpeg",
+      codec_error: "",
+      bitrate_kbps: 0,
+      h264_count: 0,
+      jpeg_fallback_count: 0,
+      bytes_sent: 0,
+      h264_bytes_sent: 0,
+      jpeg_bytes_sent: 0,
+      keyframes_sent: 0,
     };
+    // Mẫu bytes_sent lần poll trước để ước lượng Mbps hình thực tế.
+    let broadcastBytesSample = null;
     let broadcastBusy = false;
     let broadcastPollTimer = null;
 
     // Chuỗi trạng thái tiếng ngắn cho thanh đang chiếu / hộp thoại.
+    function broadcastProfileText() {
+      if (broadcastStatus.profile === "h264") {
+        return broadcastStatus.codec === "h264" ? "H.264" : "H.264 → JPEG dự phòng";
+      }
+      return broadcastStatus.profile === "video" ? "Video mượt (JPEG)" : "Slide";
+    }
+
     function broadcastAudioStatusText() {
       if (!broadcastStatus.active) return "";
       if (broadcastStatus.audio_error) return `tiếng lỗi: ${broadcastStatus.audio_error}`;
@@ -8252,11 +8278,13 @@
       const sel = document.getElementById("bc-fps-select");
       if (!sel) return profile;
       const prev = Number(sel.value || 0);
-      const options = profile === "video"
-        ? [[15, "15 fps (Video, nhẹ mạng hơn)"], [18, "18 fps (Video, khuyến nghị)"], [20, "20 fps (Video, mượt nhất)"]]
-        : [[8, "8 fps (Tiết kiệm băng thông)"], [10, "10 fps (Khuyến nghị)"], [12, "12 fps (Mượt hơn)"]];
+      const options = profile === "h264"
+        ? [[24, "24 fps (H.264, khuyến nghị)"], [30, "30 fps (H.264, mượt nhất)"]]
+        : profile === "video"
+          ? [[15, "15 fps (Video JPEG, nhẹ mạng hơn)"], [18, "18 fps (Video JPEG, khuyến nghị)"], [20, "20 fps (Video JPEG, mượt nhất)"]]
+          : [[8, "8 fps (Tiết kiệm băng thông)"], [10, "10 fps (Khuyến nghị)"], [12, "12 fps (Mượt hơn)"]];
       sel.innerHTML = options.map(([v, label]) => `<option value="${v}">${label}</option>`).join("");
-      sel.value = String(options.some(([v]) => v === prev) ? prev : (profile === "video" ? 18 : 10));
+      sel.value = String(options.some(([v]) => v === prev) ? prev : (profile === "h264" ? 24 : profile === "video" ? 18 : 10));
       return profile;
     }
 
@@ -8388,6 +8416,15 @@
         audio_error: String(snap.audio_error || ""),
         audio_packets_sent: Number(snap.audio_packets_sent || 0),
         audio_packets_dropped: Number(snap.audio_packets_dropped || 0),
+        codec: String(snap.codec || "jpeg"),
+        codec_error: String(snap.codec_error || ""),
+        bitrate_kbps: Number(snap.bitrate_kbps || 0),
+        h264_count: Number(snap.h264_count || 0),
+        jpeg_fallback_count: Number(snap.jpeg_fallback_count || 0),
+        bytes_sent: Number(snap.bytes_sent || 0),
+        h264_bytes_sent: Number(snap.h264_bytes_sent || 0),
+        jpeg_bytes_sent: Number(snap.jpeg_bytes_sent || 0),
+        keyframes_sent: Number(snap.keyframes_sent || 0),
       };
 
       // Đang chiếu thì tự làm mới trạng thái (fps, rớt khung, tiếng/lỗi
@@ -8406,8 +8443,9 @@
       if (barText && isActive) {
         const modeTxt = broadcastStatus.mode === 2 ? "Cửa sổ thu phóng" : "Toàn màn hình (Khóa phím/chuột)";
         const counts = `${broadcastStatus.compatible_count}/${broadcastStatus.target_count} máy tương thích`;
-        const profileTxt = broadcastStatus.profile === "video" ? "Video mượt" : "Slide";
-        barText.textContent = `Đang chiếu: ${broadcastStatus.label || "Màn hình GV"} · ${modeTxt} · ${profileTxt} · ${counts} · ${broadcastStatus.current_fps} fps · rớt ${broadcastStatus.frames_dropped} · ${broadcastAudioStatusText()}`;
+        const codecCounts = broadcastStatus.profile === "h264"
+          ? ` · H.264 ${broadcastStatus.h264_count} máy, JPEG dự phòng ${broadcastStatus.jpeg_fallback_count} máy${broadcastStatus.bitrate_kbps ? ` · ${(broadcastStatus.bitrate_kbps / 1000).toFixed(1).replace(".", ",")} Mbps/máy` : ""}` : "";
+        barText.textContent = `Đang chiếu: ${broadcastStatus.label || "Màn hình GV"} · ${modeTxt} · ${broadcastProfileText()} · ${counts}${codecCounts} · ${broadcastStatus.current_fps} fps · rớt ${broadcastStatus.frames_dropped} · ${broadcastAudioStatusText()}`;
       }
 
       const btnT = document.getElementById("btn-broadcast-teacher");
@@ -8444,13 +8482,36 @@
       if (stats) {
         if (isActive) {
           const worst = broadcastStatus.machines.filter(m => Number(m.dropped || 0) > 0).slice(0, 3)
-            .map(m => `${m.machine_id}: rớt ${m.dropped}`).join(" · ");
-          const adapt = broadcastStatus.profile === "video" && broadcastStatus.adaptive_level > 0
-            ? ` Đang tự hạ chất lượng bậc ${broadcastStatus.adaptive_level} (${broadcastStatus.current_fps} fps, ${broadcastStatus.max_width}×${broadcastStatus.max_height}).` : "";
-          stats.textContent = `Khung đã gửi ${broadcastStatus.frames_sent}, rớt ${broadcastStatus.frames_dropped}.${adapt}${worst ? " Máy rớt nhiều: " + worst + "." : ""}`;
+            .map(m => `${m.machine_id} (${String(m.codec || "jpeg").toUpperCase()}): rớt ${m.dropped}`).join(" · ");
+          const adapt = (broadcastStatus.profile === "video" || broadcastStatus.profile === "h264") && broadcastStatus.adaptive_level > 0
+            ? ` Đang tự hạ chất lượng bậc ${broadcastStatus.adaptive_level} (${broadcastStatus.current_fps} fps, ${broadcastStatus.max_width}×${broadcastStatus.max_height}${broadcastStatus.bitrate_kbps ? `, ${broadcastStatus.bitrate_kbps} kbps/máy` : ""}).` : "";
+          let mbpsTxt = "";
+          const nowMs = Date.now();
+          if (broadcastBytesSample && broadcastBytesSample.bytes <= broadcastStatus.bytes_sent && nowMs > broadcastBytesSample.at) {
+            const mbps = ((broadcastStatus.bytes_sent - broadcastBytesSample.bytes) * 8) / ((nowMs - broadcastBytesSample.at) / 1000) / 1000000;
+            if (Number.isFinite(mbps) && mbps >= 0) mbpsTxt = ` Băng thông hình thực tế khoảng ${mbps.toFixed(1).replace(".", ",")} Mbps (toàn phòng).`;
+          }
+          broadcastBytesSample = { bytes: broadcastStatus.bytes_sent, at: nowMs };
+          stats.textContent = `Khung đã gửi ${broadcastStatus.frames_sent}, rớt ${broadcastStatus.frames_dropped}.${adapt}${mbpsTxt}${worst ? " Máy rớt nhiều: " + worst + "." : ""}`;
           stats.classList.remove("hidden");
         } else {
           stats.classList.add("hidden");
+          broadcastBytesSample = null;
+        }
+      }
+
+      const codecNote = document.getElementById("bc-codec-note");
+      if (codecNote) {
+        if (isActive && broadcastStatus.profile === "h264") {
+          codecNote.textContent = broadcastStatus.codec === "h264"
+            ? `H.264: ${broadcastStatus.h264_count} máy nhận H.264, ${broadcastStatus.jpeg_fallback_count} máy nhận JPEG dự phòng (máy cũ/thiếu bộ giải mã hoặc đang chờ khung khóa) · ${broadcastStatus.current_fps} fps${broadcastStatus.bitrate_kbps ? ` · ${(broadcastStatus.bitrate_kbps / 1000).toFixed(1).replace(".", ",")} Mbps/máy` : ""}.`
+            : `H.264 không dùng được trong phiên này, đang chiếu JPEG dự phòng cho ${broadcastStatus.jpeg_fallback_count} máy.${broadcastStatus.codec_error ? " " + broadcastStatus.codec_error : ""}`;
+          codecNote.className = "text-xs font-semibold rounded-lg px-2.5 py-2 border " + (broadcastStatus.codec === "h264"
+            ? "text-[#0f4c5c] bg-[#f0f8fa] border-[#cde3e9]"
+            : "text-[#92400e] bg-[#fffbeb] border-[#fcd34d]");
+          codecNote.classList.remove("hidden");
+        } else {
+          codecNote.classList.add("hidden");
         }
       }
 
@@ -8502,7 +8563,7 @@
       const mode = modeInput ? modeInput.value : "locked";
       const profile = syncBroadcastProfile();
       const fpsSel = document.getElementById("bc-fps-select");
-      const fps = Number((fpsSel && fpsSel.value) || (profile === "video" ? 18 : 10));
+      const fps = Number((fpsSel && fpsSel.value) || (profile === "h264" ? 24 : profile === "video" ? 18 : 10));
       const scope = broadcastScopePayload();
 
       const audioCheckbox = document.getElementById("bc-audio-checkbox");
@@ -8545,7 +8606,7 @@
           return;
         }
         applyBroadcastStatus(data);
-        addLog("info", `Bắt đầu chiếu: ${data.label || "Màn hình GV"} (${data.profile === "video" ? "Video mượt" : "Slide"}, ${data.compatible_count}/${data.target_count} máy tương thích, ${data.fps} fps, ${broadcastAudioStatusText()})`);
+        addLog("info", `Bắt đầu chiếu: ${data.label || "Màn hình GV"} (${broadcastProfileText()}, ${data.compatible_count}/${data.target_count} máy tương thích, ${data.fps} fps, ${broadcastAudioStatusText()})`);
         setBroadcastStatusText(`Đang chiếu tới ${data.compatible_count}/${data.target_count} máy tương thích · ${broadcastAudioStatusText()}.`, !!data.audio_error);
         closeBroadcastModal();
       } catch (err) {

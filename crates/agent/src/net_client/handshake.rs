@@ -96,10 +96,11 @@ pub fn run_agent_session_with_options(
         proof: agent_proof(room_secret, &agent_nonce, &server_nonce, machine_id),
         agent_nonce: agent_nonce.clone(),
     };
-    // Quảng bá khả năng (hiểu checks của DeleteCollectedFiles) để
-    // teacher mới gửi gói xóa kèm kiểm chứng size/SHA-256; teacher cũ
-    // bỏ qua 4 byte cuối, proof giữ nguyên công thức cũ.
-    let hello_frame = encode_hello_with_capabilities(&hello, AGENT_CAPABILITIES_CURRENT)
+    // Quảng bá khả năng (hiểu checks của DeleteCollectedFiles, chiếu
+    // H.264 khi có bộ giải mã Media Foundation thật) để teacher mới
+    // gửi đúng dạng gói; teacher cũ bỏ qua 4 byte cuối, proof giữ
+    // nguyên công thức cũ.
+    let hello_frame = encode_hello_with_capabilities(&hello, advertised_capabilities())
         .ok_or_else(|| "Không mã hóa được gói Hello kèm cờ khả năng".to_string())?;
     write_frame(&mut read_stream, &hello_frame)?;
     read_stream

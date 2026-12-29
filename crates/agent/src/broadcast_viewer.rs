@@ -10,7 +10,12 @@
 //!
 //! Pure-Rust JPEG decoding reuses `qlpm_common::jpeg::decode_jpeg_to_bgra_into`
 //! with a 1-slot pending mailbox so slow machines drop stale frames instead of
-//! accumulating latency.
+//! accumulating latency. Hồ sơ H.264 24–30 fps giải mã bằng Media
+//! Foundation của Windows (`qlpm_common::h264`): khung thường lỡ mất
+//! làm đứt chuỗi tham chiếu nên cổng khung khóa bỏ khung thường tiếp
+//! theo cho tới khung khóa kế tiếp, giữ khung tốt cuối trên màn hình
+//! thay vì hiện hình vỡ; giải mã lỗi thì báo máy giáo viên chuyển
+//! máy này sang JPEG dự phòng.
 //!
 //! Chống nhấp nháy (flicker): khung tĩnh nhịp giữ ~1 fps của máy giáo viên
 //! (JPEG trùng hệt) bị bỏ qua theo hash trước khi giải mã, khung giải mã ra
@@ -23,12 +28,16 @@
 //! khung tĩnh (và mỗi khung 10 fps khi slide có con trỏ nhấp nháy) học sinh
 //! thấy chớp xanh/trắng liên tục dù chế độ Slide.
 
+use qlpm_common::h264::{H264Config, H264Decoder, H264Gate};
 use qlpm_common::jpeg::decode_jpeg_to_bgra_into;
 use qlpm_common::wire::{BROADCAST_MODE_LOCKED, BROADCAST_MODE_WINDOW};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 pub type EmergencyStopCallback = Arc<dyn Fn() + Send + Sync + 'static>;
+/// Báo máy giáo viên khi giải mã H.264 lỗi để chuyển máy này sang
+/// JPEG dự phòng (gọi tối đa một lần cho mỗi đợt lỗi).
+pub type H264ErrorCallback = Arc<dyn Fn(String) + Send + Sync + 'static>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BroadcastSnapshot {
@@ -42,6 +51,13 @@ pub struct BroadcastSnapshot {
     pub frames_unchanged: u64,
     pub last_width: u16,
     pub last_height: u16,
+    /// Codec của khung gần nhất đã giải mã: "jpeg" hoặc "h264".
+    pub codec: String,
+    pub h264_frames_decoded: u64,
+    /// Khung H.264 bị bỏ vì chờ khung khóa / mailbox đầy / chưa cấu hình.
+    pub h264_frames_dropped: u64,
+    pub h264_errors: u64,
+    pub h264_last_error: String,
 }
 
 struct PendingJpeg {
@@ -50,6 +66,23 @@ struct PendingJpeg {
     height: u16,
     jpeg_hash: u64,
     jpeg_bytes: Vec<u8>,
+}
+
+struct PendingH264 {
+    seq: u64,
+    timestamp_ms: u64,
+    width: u16,
+    height: u16,
+    keyframe: bool,
+    /// Chuỗi tham chiếu vừa đứt trước khung khóa này: đặt lại bộ giải
+    /// mã trước khi nạp khung.
+    reset_before: bool,
+    data: Vec<u8>,
+}
+
+enum PendingFrame {
+    Jpeg(PendingJpeg),
+    H264(PendingH264),
 }
 
 /// FNV-1a 64-bit trên toàn bộ JPEG (cùng cách máy giáo viên nhận diện
@@ -83,13 +116,23 @@ struct ViewerState {
     last_width: u16,
     last_height: u16,
     on_emergency_stop: Option<EmergencyStopCallback>,
+    codec: String,
+    h264_config: Option<(H264Config, Vec<u8>, u64)>,
+    h264_config_version: u64,
+    h264_gate: H264Gate,
+    h264_frames_decoded: u64,
+    h264_frames_dropped: u64,
+    h264_errors: u64,
+    h264_last_error: String,
+    on_h264_error: Option<H264ErrorCallback>,
+    h264_error_notified: bool,
 }
 
 struct ViewerInner {
     execute_os_actions: AtomicBool,
     decode_started: AtomicBool,
     state: Mutex<ViewerState>,
-    pending: Mutex<Option<PendingJpeg>>,
+    pending: Mutex<Option<PendingFrame>>,
     pending_cv: Condvar,
     decoded: Mutex<DecodedFrame>,
 }
@@ -117,6 +160,16 @@ impl BroadcastViewer {
                     last_width: 0,
                     last_height: 0,
                     on_emergency_stop: None,
+                    codec: "jpeg".to_string(),
+                    h264_config: None,
+                    h264_config_version: 0,
+                    h264_gate: H264Gate::new(),
+                    h264_frames_decoded: 0,
+                    h264_frames_dropped: 0,
+                    h264_errors: 0,
+                    h264_last_error: String::new(),
+                    on_h264_error: None,
+                    h264_error_notified: false,
                 }),
                 pending: Mutex::new(None),
                 pending_cv: Condvar::new(),
@@ -175,6 +228,15 @@ impl BroadcastViewer {
                 st.last_jpeg_hash = None;
                 st.last_width = 0;
                 st.last_height = 0;
+                st.codec = "jpeg".to_string();
+                st.h264_config = None;
+                st.h264_gate.reset();
+                st.h264_frames_decoded = 0;
+                st.h264_frames_dropped = 0;
+                st.h264_errors = 0;
+                st.h264_last_error.clear();
+                st.on_h264_error = None;
+                st.h264_error_notified = false;
             }
             st.on_emergency_stop = on_emergency_stop;
             was_active
@@ -222,26 +284,153 @@ impl BroadcastViewer {
 
         if self.inner.execute_os_actions.load(Ordering::SeqCst) {
             self.ensure_decode_thread();
-            let mut pend = self.inner.pending.lock().unwrap_or_else(|e| e.into_inner());
-            let replaced = pend
-                .replace(PendingJpeg {
+            let replaced = {
+                let mut pend = self.inner.pending.lock().unwrap_or_else(|e| e.into_inner());
+                pend.replace(PendingFrame::Jpeg(PendingJpeg {
                     seq,
                     width,
                     height,
                     jpeg_hash: hash,
                     jpeg_bytes,
-                })
-                .is_some();
-            drop(pend);
-            if replaced {
+                }))
+            };
+            if let Some(replaced) = replaced {
                 let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
                 st.frames_dropped = st.frames_dropped.saturating_add(1);
+                if matches!(replaced, PendingFrame::H264(_)) {
+                    // Khung H.264 chờ giải mã bị thay: chuỗi tham chiếu
+                    // đứt, chờ khung khóa kế tiếp.
+                    st.h264_gate.break_chain();
+                    st.h264_frames_dropped = st.h264_frames_dropped.saturating_add(1);
+                }
             }
             self.inner.pending_cv.notify_one();
         } else {
             // Headless unit test mode: decode deterministically inline.
             let mut scratch = Vec::new();
             Self::decode_and_store(&self.inner, &jpeg_bytes, hash, &mut scratch);
+        }
+    }
+
+    /// Nhận cấu hình luồng H.264 (`BroadcastH264Start`). Thử tạo bộ
+    /// giải mã thật ngay tại đây để ack trung thực: lỗi thì trả `Err`
+    /// và viewer giữ nguyên đường JPEG, máy giáo viên chuyển máy này
+    /// sang JPEG dự phòng. Thành công thì luồng giải mã tạo bộ giải
+    /// mã riêng của nó theo cùng cấu hình.
+    pub fn start_h264(
+        &self,
+        config: H264Config,
+        sequence_header: Vec<u8>,
+        on_error: Option<H264ErrorCallback>,
+    ) -> Result<String, String> {
+        {
+            let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            if !st.active {
+                return Err(
+                    "Chưa có phiên chiếu đang mở để nhận cấu hình H.264; máy này sẽ nhận JPEG dự phòng"
+                        .to_string(),
+                );
+            }
+        }
+        // Dò/tạo thử: máy thiếu Media Foundation lỗi ngay tại đây.
+        let probe = H264Decoder::new(config, &sequence_header).map_err(|err| {
+            format!("Không mở được bộ giải mã H.264, máy này nhận JPEG dự phòng: {err}")
+        })?;
+        drop(probe);
+        {
+            let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.h264_config_version = st.h264_config_version.wrapping_add(1);
+            let version = st.h264_config_version;
+            st.h264_config = Some((config, sequence_header, version));
+            st.h264_gate.reset();
+            st.h264_last_error.clear();
+            st.h264_error_notified = false;
+            if on_error.is_some() {
+                st.on_h264_error = on_error;
+            }
+        }
+        if self.inner.execute_os_actions.load(Ordering::SeqCst) {
+            self.ensure_decode_thread();
+        }
+        Ok(format!(
+            "Đã sẵn sàng giải mã H.264 {}x{} {} fps {} kbps (Media Foundation)",
+            config.width, config.height, config.fps, config.bitrate_kbps
+        ))
+    }
+
+    pub fn push_h264_frame(
+        &self,
+        seq: u64,
+        timestamp_ms: u64,
+        width: u16,
+        height: u16,
+        keyframe: bool,
+        data: Vec<u8>,
+    ) {
+        if data.is_empty() || width == 0 || height == 0 {
+            return;
+        }
+        let reset_before = {
+            let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            if !st.active || st.h264_config.is_none() {
+                st.h264_frames_dropped = st.h264_frames_dropped.saturating_add(1);
+                return;
+            }
+            let was_waiting = st.h264_gate.waiting_keyframe();
+            if !st.h264_gate.accept(seq, keyframe) {
+                st.h264_frames_dropped = st.h264_frames_dropped.saturating_add(1);
+                return;
+            }
+            if seq > st.last_seq {
+                st.last_seq = seq;
+            }
+            keyframe && was_waiting
+        };
+        let pending = PendingFrame::H264(PendingH264 {
+            seq,
+            timestamp_ms,
+            width,
+            height,
+            keyframe,
+            reset_before,
+            data,
+        });
+        if self.inner.execute_os_actions.load(Ordering::SeqCst) {
+            self.ensure_decode_thread();
+            let mut drop_current = false;
+            let replaced = {
+                let mut pend = self.inner.pending.lock().unwrap_or_else(|e| e.into_inner());
+                if matches!(&*pend, Some(PendingFrame::H264(_))) && !keyframe {
+                    // Khung H.264 trước còn chờ giải mã: nạp khung
+                    // thường này thay thế sẽ làm đứt chuỗi tham chiếu.
+                    // Bỏ khung này, giữ khung đang chờ, chờ khung khóa.
+                    drop_current = true;
+                    None
+                } else {
+                    pend.replace(pending)
+                }
+            };
+            if drop_current {
+                let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                st.h264_gate.break_chain();
+                st.h264_frames_dropped = st.h264_frames_dropped.saturating_add(1);
+                return;
+            }
+            if let Some(replaced) = replaced {
+                let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                st.frames_dropped = st.frames_dropped.saturating_add(1);
+                if matches!(replaced, PendingFrame::H264(_)) {
+                    st.h264_frames_dropped = st.h264_frames_dropped.saturating_add(1);
+                }
+            }
+            self.inner.pending_cv.notify_one();
+        } else {
+            // Headless: giải mã inline bằng bộ giải mã dùng một lần để
+            // kiểm thử đường lỗi/dự phòng xác định.
+            let mut decoder: Option<(u64, H264Decoder)> = None;
+            if let PendingFrame::H264(frame) = pending {
+                Self::decode_h264_and_store(&self.inner, &frame, &mut decoder);
+            }
         }
     }
 
@@ -255,6 +444,11 @@ impl BroadcastViewer {
             let prev = st.active;
             st.active = false;
             st.on_emergency_stop = None;
+            st.codec = "jpeg".to_string();
+            st.h264_config = None;
+            st.h264_gate.reset();
+            st.on_h264_error = None;
+            st.h264_error_notified = false;
             prev
         };
         {
@@ -279,6 +473,11 @@ impl BroadcastViewer {
             frames_unchanged: st.frames_unchanged,
             last_width: st.last_width,
             last_height: st.last_height,
+            codec: st.codec.clone(),
+            h264_frames_decoded: st.h264_frames_decoded,
+            h264_frames_dropped: st.h264_frames_dropped,
+            h264_errors: st.h264_errors,
+            h264_last_error: st.h264_last_error.clone(),
         }
     }
 
@@ -296,6 +495,7 @@ impl BroadcastViewer {
             .name("qlpm-broadcast-decode".to_string())
             .spawn(move || {
                 let mut scratch = Vec::new();
+                let mut decoder: Option<(u64, H264Decoder)> = None;
                 loop {
                     let frame = {
                         let mut guard = inner.pending.lock().unwrap_or_else(|e| e.into_inner());
@@ -314,15 +514,23 @@ impl BroadcastViewer {
                             .map(|s| s.active)
                             .unwrap_or(false);
                         if !still_active {
+                            decoder = None;
                             continue;
                         }
-                        let _ = (pending.seq, pending.width, pending.height);
-                        Self::decode_and_store(
-                            &inner,
-                            &pending.jpeg_bytes,
-                            pending.jpeg_hash,
-                            &mut scratch,
-                        );
+                        match pending {
+                            PendingFrame::Jpeg(pending) => {
+                                let _ = (pending.seq, pending.width, pending.height);
+                                Self::decode_and_store(
+                                    &inner,
+                                    &pending.jpeg_bytes,
+                                    pending.jpeg_hash,
+                                    &mut scratch,
+                                );
+                            }
+                            PendingFrame::H264(pending) => {
+                                Self::decode_h264_and_store(&inner, &pending, &mut decoder);
+                            }
+                        }
                     }
                 }
             });
@@ -342,6 +550,95 @@ impl BroadcastViewer {
         let Ok((w, h)) = decode_jpeg_to_bgra_into(jpeg_bytes, scratch) else {
             return;
         };
+        Self::store_bgra(inner, w, h, scratch, "jpeg", Some(hash));
+    }
+
+    fn decode_h264_and_store(
+        inner: &Arc<ViewerInner>,
+        frame: &PendingH264,
+        decoder_slot: &mut Option<(u64, H264Decoder)>,
+    ) {
+        let config = {
+            let st = inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            if !st.active {
+                return;
+            }
+            st.h264_config.clone()
+        };
+        let Some((config, sequence_header, version)) = config else {
+            return;
+        };
+        if decoder_slot.as_ref().map(|(v, _)| *v) != Some(version) {
+            match H264Decoder::new(config, &sequence_header) {
+                Ok(decoder) => *decoder_slot = Some((version, decoder)),
+                Err(err) => {
+                    Self::note_h264_error(
+                        inner,
+                        format!("Không mở được bộ giải mã H.264, chuyển sang JPEG dự phòng: {err}"),
+                    );
+                    return;
+                }
+            }
+        }
+        let Some((_, decoder)) = decoder_slot.as_mut() else {
+            return;
+        };
+        if frame.reset_before {
+            decoder.reset();
+        }
+        match decoder.decode(&frame.data, frame.timestamp_ms) {
+            Ok(frames) => {
+                let decoded_count = frames.len() as u64;
+                for (w, h, mut bgra) in frames {
+                    Self::store_bgra(inner, w, h, &mut bgra, "h264", None);
+                }
+                if decoded_count > 0 {
+                    let mut st = inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                    st.h264_frames_decoded =
+                        st.h264_frames_decoded.saturating_add(decoded_count);
+                    st.h264_error_notified = false;
+                }
+            }
+            Err(err) => {
+                // Bỏ bộ giải mã hỏng; khung khóa kế tiếp tạo lại. Báo
+                // máy giáo viên một lần để máy này nhận JPEG dự phòng
+                // thay vì đứng hình chờ khung khóa mãi.
+                *decoder_slot = None;
+                Self::note_h264_error(
+                    inner,
+                    format!("Giải mã H.264 lỗi, chuyển sang JPEG dự phòng: {err}"),
+                );
+            }
+        }
+        let _ = (frame.seq, frame.width, frame.height, frame.keyframe);
+    }
+
+    fn note_h264_error(inner: &Arc<ViewerInner>, message: String) {
+        let callback = {
+            let mut st = inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.h264_errors = st.h264_errors.saturating_add(1);
+            st.h264_last_error = message.clone();
+            st.h264_gate.break_chain();
+            if st.h264_error_notified {
+                None
+            } else {
+                st.h264_error_notified = true;
+                st.on_h264_error.clone()
+            }
+        };
+        if let Some(callback) = callback {
+            callback(message);
+        }
+    }
+
+    fn store_bgra(
+        inner: &Arc<ViewerInner>,
+        w: u16,
+        h: u16,
+        scratch: &mut Vec<u8>,
+        codec: &str,
+        jpeg_hash: Option<u64>,
+    ) {
         {
             let mut dec = inner.decoded.lock().unwrap_or_else(|e| e.into_inner());
             let mut st = inner.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -349,10 +646,13 @@ impl BroadcastViewer {
                 return;
             }
             st.frames_decoded = st.frames_decoded.saturating_add(1);
-            st.last_jpeg_hash = Some(hash);
-            // JPEG khác byte nhưng pixel trùng hệt (vd nén lại cùng một
-            // slide): khung đang hiện đã đúng, bỏ qua vẽ lại. So sánh
-            // memcmp vài MB rẻ hơn nhiều so với vẽ lại toàn màn hình.
+            st.codec = codec.to_string();
+            if let Some(hash) = jpeg_hash {
+                st.last_jpeg_hash = Some(hash);
+            }
+            // Khung pixel trùng hệt khung đang hiện: bỏ qua vẽ lại.
+            // So sánh memcmp vài MB rẻ hơn nhiều so với vẽ lại toàn
+            // màn hình (chống chớp hình ở chế độ Slide).
             if dec.width == w && dec.height == h && dec.bgra.as_slice() == scratch.as_slice() {
                 st.frames_unchanged = st.frames_unchanged.saturating_add(1);
                 return;
@@ -1655,5 +1955,35 @@ mod tests {
 
         viewer.stop();
         assert!(!viewer.snapshot().active);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn h264_without_decoder_fails_clearly_and_jpeg_fallback_still_works() {
+        let viewer = BroadcastViewer::new(false);
+        viewer
+            .start(BROADCAST_MODE_LOCKED, "Bài giảng Tin 8", 24, None)
+            .unwrap();
+        let config = H264Config {
+            width: 1280,
+            height: 720,
+            fps: 24,
+            bitrate_kbps: 2400,
+        };
+        let err = viewer
+            .start_h264(config, Vec::new(), None)
+            .expect_err("ngoài Windows không có bộ giải mã Media Foundation");
+        assert!(err.contains("JPEG dự phòng"), "{err}");
+        // Khung H.264 lạc vào khi chưa cấu hình bị bỏ, không vỡ viewer.
+        viewer.push_h264_frame(1, 0, 1280, 720, true, vec![0, 0, 0, 1, 0x65, 0x88]);
+        assert_eq!(viewer.snapshot().h264_frames_dropped, 1);
+        // JPEG dự phòng vẫn giải mã và hiện bình thường.
+        let mut jpeg = Vec::new();
+        encode_bgra_to_jpeg_into(64, 48, &vec![128u8; 64 * 48 * 4], 70, &mut jpeg);
+        viewer.push_frame(2, 64, 48, jpeg);
+        let snap = viewer.snapshot();
+        assert_eq!(snap.codec, "jpeg");
+        assert_eq!(snap.last_width, 64);
+        viewer.stop();
     }
 }

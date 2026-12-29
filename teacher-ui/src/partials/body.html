@@ -876,8 +876,15 @@
           <label class="bc-mode-card">
             <input type="radio" name="bc-profile" value="video" onchange="syncBroadcastProfile()" />
             <div>
-              <strong>Video mượt</strong>
+              <strong>Video mượt (JPEG)</strong>
               <span>15–20 fps, tự hạ khi quá tải. Cần mạng dây Gigabit; có tiếng thì tích "Âm thanh".</span>
+            </div>
+          </label>
+          <label class="bc-mode-card">
+            <input type="radio" name="bc-profile" value="h264" onchange="syncBroadcastProfile()" />
+            <div>
+              <strong>H.264 mượt 24–30 fps</strong>
+              <span>Nhẹ mạng hơn Video JPEG, tự hạ khi quá tải. Chỉ chiếu màn hình GV; máy không hỗ trợ tự nhận JPEG dự phòng.</span>
             </div>
           </label>
         </fieldset>
@@ -892,6 +899,7 @@
         </div>
 
         <div id="bc-scope-text" class="text-xs font-semibold text-[#0f4c5c] bg-[#f0f8fa] border border-[#cde3e9] rounded-lg px-2.5 py-2">Phạm vi nhận: cả phòng.</div>
+        <div id="bc-codec-note" class="hidden text-xs font-semibold text-[#0f4c5c] bg-[#f0f8fa] border border-[#cde3e9] rounded-lg px-2.5 py-2" role="status"></div>
         <div id="bc-stats-note" class="hidden text-xs font-semibold text-[#0f4c5c] bg-[#f0f8fa] border border-[#cde3e9] rounded-lg px-2.5 py-2"></div>
         <div id="bc-audio-note" class="hidden text-xs font-semibold text-[#0f4c5c] bg-[#f0f8fa] border border-[#cde3e9] rounded-lg px-2.5 py-2" role="status"></div>
         <div id="bc-unsupported-note" class="hidden text-xs font-semibold text-[#92400e] bg-[#fffbeb] border border-[#fcd34d] rounded-lg px-2.5 py-2"></div>

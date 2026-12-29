@@ -1582,6 +1582,74 @@ pub(super) fn run_command_loop(
                 );
                 commands_handled += 1;
             }
+
+            TeacherPacket::BroadcastH264Start {
+                request_id,
+                width,
+                height,
+                fps,
+                bitrate_kbps,
+                sequence_header,
+            } => {
+                // Ack trung thực theo kết quả mở bộ giải mã thật:
+                // ok=false thì máy giáo viên chuyển máy này sang JPEG
+                // dự phòng và hiện rõ trong trạng thái chiếu.
+                let viewer = crate::broadcast_viewer::shared_viewer();
+                viewer.configure(options.execute_os_actions);
+                let cb_writer = Arc::clone(&writer);
+                let on_error: crate::broadcast_viewer::H264ErrorCallback =
+                    Arc::new(move |message: String| {
+                        let _ = write_packet(
+                            &cb_writer,
+                            &AgentPacket::ActionAck {
+                                request_id,
+                                ok: false,
+                                summary: message,
+                            },
+                        );
+                    });
+                let config = qlpm_common::h264::H264Config {
+                    width,
+                    height,
+                    fps,
+                    bitrate_kbps,
+                };
+                let (ok, summary) = match viewer.start_h264(config, sequence_header, Some(on_error))
+                {
+                    Ok(summary) => (true, summary),
+                    Err(err) => (false, err),
+                };
+                write_packet(
+                    &writer,
+                    &AgentPacket::ActionAck {
+                        request_id,
+                        ok,
+                        summary: summary.clone(),
+                    },
+                )?;
+                push_log(
+                    log_lines,
+                    format!(
+                        "[#{request_id}] BroadcastH264Start{} -> {summary}",
+                        if ok { "" } else { " FAILED" }
+                    ),
+                );
+                commands_handled += 1;
+            }
+
+            TeacherPacket::BroadcastH264Frame {
+                seq,
+                timestamp_ms,
+                width,
+                height,
+                keyframe,
+                data,
+            } => {
+                // Khung H.264 tần suất cao: không ack. Cổng khung khóa
+                // trong viewer tự bỏ khung thường sau khi lỡ khung.
+                crate::broadcast_viewer::shared_viewer()
+                    .push_h264_frame(seq, timestamp_ms, width, height, keyframe, data);
+            }
         }
     }
 

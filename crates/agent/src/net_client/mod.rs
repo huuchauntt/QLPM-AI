@@ -65,7 +65,8 @@ use qlpm_common::protocol::{
 };
 use qlpm_common::wire::{
     agent_proof, encode_hello_with_capabilities, teacher_proof, AgentPacket, SecureSession,
-    TeacherPacket, AGENT_CAPABILITIES_CURRENT, PUSH_OPEN_FILE, PUSH_OPEN_FOLDER, PUSH_OPEN_NONE,
+    TeacherPacket, AGENT_CAPABILITIES_CURRENT, AGENT_CAP_BROADCAST_H264, PUSH_OPEN_FILE,
+    PUSH_OPEN_FOLDER, PUSH_OPEN_NONE,
 };
 use std::collections::HashSet;
 use std::fs;
@@ -105,7 +106,19 @@ pub struct AgentSessionResult {
     pub log_lines: Vec<String>,
 }
 
+/// Khả năng quảng bá trong Hello: cờ H.264 chỉ bật khi dò thấy bộ
+/// giải mã Media Foundation thật trên máy này; máy thiếu (Windows bản
+/// N, ngoài Windows) nhận JPEG dự phòng trong phiên chiếu H.264.
+pub(crate) fn advertised_capabilities() -> u32 {
+    if qlpm_common::h264::h264_decoder_available() {
+        AGENT_CAPABILITIES_CURRENT
+    } else {
+        AGENT_CAPABILITIES_CURRENT & !AGENT_CAP_BROADCAST_H264
+    }
+}
+
 #[derive(Clone)]
+
 pub struct AgentSessionOptions {
     /// Execute real OS side effects (`taskkill`, `shutdown`, `LaunchApp`, `ScreenLock` UI, SafeGuard kills).
     /// Must remain `false` during automated unit tests.

@@ -1,4 +1,6 @@
-//! Teacher multi-monitor screen capture & JPEG encoder for QLPM-AI v1.2 Broadcast.
+//! Teacher multi-monitor screen capture for QLPM-AI v1.2 Broadcast:
+//! JPEG (Slide/Video + dự phòng) và BGRA thô cho bộ mã hóa H.264
+//! (`qlpm_common::h264`, Media Foundation trên Windows).
 //! Zero external dependencies (pure Rust `std` + Win32 GDI FFI on Windows).
 
 use qlpm_common::jpeg::encode_bgra_to_jpeg_into;
@@ -335,6 +337,22 @@ mod win_gdi {
             max_h: u16,
             quality: u8,
         ) -> Result<(u16, u16, Vec<u8>), String> {
+            let (dst_w, dst_h) = self.capture_bgra(mon, max_w, max_h)?;
+            encode_bgra_to_jpeg_into(dst_w, dst_h, &self.bgra_copy, quality, &mut self.jpeg_buf);
+            if self.jpeg_buf.is_empty() {
+                return Err("Nén JPEG màn hình giáo viên thất bại.".to_string());
+            }
+            Ok((dst_w, dst_h, self.jpeg_buf.clone()))
+        }
+
+        /// Chụp BGRA top-down vào `self.bgra_copy` (dùng cho H.264 và
+        /// JPEG dự phòng từ cùng một lần chụp, không chụp hai lần).
+        pub fn capture_bgra(
+            &mut self,
+            mon: &MonitorInfo,
+            max_w: u16,
+            max_h: u16,
+        ) -> Result<(u16, u16), String> {
             let (dst_w, dst_h) = compute_scaled_even_dims(mon.width, mon.height, max_w, max_h);
             unsafe {
                 let screen_dc = GetDC(null_mut());
@@ -406,11 +424,11 @@ mod win_gdi {
                     }
                 }
             }
-            encode_bgra_to_jpeg_into(dst_w, dst_h, &self.bgra_copy, quality, &mut self.jpeg_buf);
-            if self.jpeg_buf.is_empty() {
-                return Err("Nén JPEG màn hình giáo viên thất bại.".to_string());
-            }
-            Ok((dst_w, dst_h, self.jpeg_buf.clone()))
+            Ok((dst_w, dst_h))
+        }
+
+        pub fn bgra(&self) -> &[u8] {
+            &self.bgra_copy
         }
     }
 
@@ -463,6 +481,61 @@ impl TeacherScreenCapturer {
         }
     }
 
+    /// Chụp một khung BGRA top-down (kích thước chẵn, tối đa
+    /// `max_w`x`max_h`) cho bộ mã hóa H.264; cùng khung này nén JPEG
+    /// dự phòng bằng `qlpm_common::jpeg::encode_bgra_to_jpeg_into`.
+    pub fn capture_monitor_bgra(
+        &mut self,
+        monitor_index: usize,
+        max_w: u16,
+        max_h: u16,
+    ) -> Result<(u16, u16, Vec<u8>), String> {
+        let monitors = enumerate_monitors();
+        let mon = monitors
+            .get(monitor_index)
+            .or_else(|| monitors.first())
+            .ok_or_else(|| "Không tìm thấy màn hình nào.".to_string())?;
+        #[cfg(windows)]
+        {
+            let (w, h) = self.inner.capture_bgra(mon, max_w, max_h)?;
+            return Ok((w, h, self.inner.bgra().to_vec()));
+        }
+        #[cfg(not(windows))]
+        {
+            let (dst_w, dst_h) = compute_scaled_even_dims(mon.width, mon.height, max_w, max_h);
+            Ok((dst_w, dst_h, self.synthetic_bgra(dst_w, dst_h)))
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn synthetic_bgra(&mut self, dst_w: u16, dst_h: u16) -> Vec<u8> {
+        let w = dst_w as usize;
+        let h = dst_h as usize;
+        let mut bgra = vec![0u8; w * h * 4];
+        let bar_x = ((self.frame_idx * 12) as usize) % w.max(1);
+        self.frame_idx = self.frame_idx.wrapping_add(1);
+        for y in 0..h {
+            for x in 0..w {
+                let off = (y * w + x) * 4;
+                if y < (h / 12).max(16) {
+                    bgra[off] = 0x94;
+                    bgra[off + 1] = 0x7A;
+                    bgra[off + 2] = 0x15;
+                } else if x >= bar_x && x < bar_x + 24 {
+                    bgra[off] = 0x67;
+                    bgra[off + 1] = 0xD4;
+                    bgra[off + 2] = 0xFF;
+                } else {
+                    bgra[off] = 0xF9;
+                    bgra[off + 1] = 0xF7;
+                    bgra[off + 2] = 0xF3;
+                }
+                bgra[off + 3] = 255;
+            }
+        }
+        bgra
+    }
+
     pub fn capture_monitor_jpeg(
         &mut self,
         monitor_index: usize,
@@ -482,32 +555,7 @@ impl TeacherScreenCapturer {
         #[cfg(not(windows))]
         {
             let (dst_w, dst_h) = compute_scaled_even_dims(mon.width, mon.height, max_w, max_h);
-            let w = dst_w as usize;
-            let h = dst_h as usize;
-            let mut bgra = vec![0u8; w * h * 4];
-            let bar_x = ((self.frame_idx * 12) as usize) % w;
-            self.frame_idx = self.frame_idx.wrapping_add(1);
-            for y in 0..h {
-                for x in 0..w {
-                    let off = (y * w + x) * 4;
-                    if y < (h / 12).max(16) {
-                        // #157a94 header bar
-                        bgra[off] = 0x94;
-                        bgra[off + 1] = 0x7A;
-                        bgra[off + 2] = 0x15;
-                    } else if x >= bar_x && x < bar_x + 24 {
-                        // #ffd467 animated marker
-                        bgra[off] = 0x67;
-                        bgra[off + 1] = 0xD4;
-                        bgra[off + 2] = 0xFF;
-                    } else {
-                        bgra[off] = 0xF9;
-                        bgra[off + 1] = 0xF7;
-                        bgra[off + 2] = 0xF3;
-                    }
-                    bgra[off + 3] = 255;
-                }
-            }
+            let bgra = self.synthetic_bgra(dst_w, dst_h);
             let mut jpeg = Vec::new();
             encode_bgra_to_jpeg_into(dst_w, dst_h, &bgra, quality, &mut jpeg);
             Ok((dst_w, dst_h, jpeg))
@@ -533,5 +581,14 @@ mod tests {
         let decoded = decode_jpeg_to_bgra(&jpeg).unwrap();
         assert_eq!(decoded.width, w);
         assert_eq!(decoded.height, h);
+    }
+
+    #[test]
+    fn capture_bgra_has_even_dims_and_full_buffer() {
+        let mut cap = TeacherScreenCapturer::new();
+        let (w, h, bgra) = cap.capture_monitor_bgra(0, 1280, 720).unwrap();
+        assert_eq!(w % 2, 0);
+        assert_eq!(h % 2, 0);
+        assert_eq!(bgra.len(), usize::from(w) * usize::from(h) * 4);
     }
 }

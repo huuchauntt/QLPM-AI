@@ -47,17 +47,29 @@ pub const AGENT_CAP_BROADCAST_AUDIO: u32 = 1 << 2;
 /// lại mật khẩu, teacher đẩy hash mới cho máy đang kết nối quảng bá cờ
 /// này; agent cũ nhận tag lạ sẽ ngắt phiên nên tuyệt đối không gửi thử.
 pub const AGENT_CAP_TEACHER_PASSWORD_HASH: u32 = 1 << 3;
-/// Mọi khả năng bản agent hiện tại quảng bá trong Hello.
+/// Agent giải mã được H.264 chiếu màn hình (tags 129/130) bằng Media
+/// Foundation của Windows. Agent chỉ quảng bá cờ này khi dò thấy bộ
+/// giải mã thật lúc kết nối; máy không có cờ nhận khung JPEG dự phòng
+/// trong cùng phiên chiếu H.264, không bao giờ nhận tag lạ.
+pub const AGENT_CAP_BROADCAST_H264: u32 = 1 << 4;
+/// Mọi khả năng bản agent hiện tại có thể quảng bá trong Hello. Cờ
+/// H.264 chỉ được bật khi `qlpm_common::h264::h264_decoder_available`
+/// đúng trên máy đó (xem phía agent), nên hằng này là trần khả năng.
 pub const AGENT_CAPABILITIES_CURRENT: u32 = AGENT_CAP_DELETE_COLLECTED_CHECKS
     | AGENT_CAP_BROADCAST_VIEWER
     | AGENT_CAP_BROADCAST_AUDIO
-    | AGENT_CAP_TEACHER_PASSWORD_HASH;
+    | AGENT_CAP_TEACHER_PASSWORD_HASH
+    | AGENT_CAP_BROADCAST_H264;
 
 /// BroadcastStart.mode: 1 = toàn màn hình & khóa chuột/phím, 2 = cửa sổ thu phóng không tự đóng.
 pub const BROADCAST_MODE_LOCKED: u8 = 1;
 pub const BROADCAST_MODE_WINDOW: u8 = 2;
 pub const MAX_BROADCAST_LABEL_CHARS: usize = 120;
 pub const MAX_BROADCAST_JPEG_BYTES: usize = 2 * 1024 * 1024;
+/// Trần khung H.264 Annex-B và blob SPS/PPS trên dây (xem `crate::h264`).
+pub const MAX_BROADCAST_H264_BYTES: usize = crate::h264::MAX_BROADCAST_H264_BYTES;
+pub const MAX_BROADCAST_H264_SEQUENCE_HEADER_BYTES: usize =
+    crate::h264::MAX_BROADCAST_H264_SEQUENCE_HEADER_BYTES;
 /// Tần số lấy mẫu chuẩn của âm thanh chiếu: PCM16 little-endian, mono,
 /// chunk khoảng 100 ms (4 410 bytes). Decode vẫn nhận dải rộng hơn
 /// (8 000..=48 000 Hz, 1..=2 kênh) để hai phía nâng cấp lệch nhịp được.
@@ -406,6 +418,35 @@ pub enum TeacherPacket {
     SetTeacherPasswordHash {
         request_id: u64,
         password_hash: String,
+    },
+    /// Cấu hình luồng H.264 của phiên chiếu (tag 129, chỉ gửi cho agent
+    /// quảng bá `AGENT_CAP_BROADCAST_H264`, sau `BroadcastStart` và mỗi
+    /// khi độ phân giải/fps/bitrate đổi). Agent ack bằng `request_id`
+    /// này: `ok=false` nghĩa là không mở được bộ giải mã, máy giáo
+    /// viên chuyển máy đó sang JPEG dự phòng và hiện rõ trong trạng
+    /// thái. `sequence_header` là SPS/PPS Annex-B (có thể rỗng nếu bộ
+    /// mã hóa chưa trả; khung khóa vẫn kèm SPS/PPS).
+    BroadcastH264Start {
+        request_id: u64,
+        width: u16,
+        height: u16,
+        fps: u8,
+        bitrate_kbps: u32,
+        sequence_header: Vec<u8>,
+    },
+    /// Một khung H.264 Annex-B (tag 130, không ack). `seq` dùng chung
+    /// dãy với khung JPEG của phiên để máy nhận phát hiện lỡ khung:
+    /// lỡ khung thường thì bỏ các khung thường tiếp theo cho tới
+    /// `keyframe=true` kế tiếp (chống vỡ hình), giữ khung tốt cuối.
+    /// `timestamp_ms` tính từ đầu phiên chiếu, cùng gốc với mốc âm
+    /// thanh kèm hình để đo độ lệch tiếng/hình.
+    BroadcastH264Frame {
+        seq: u64,
+        timestamp_ms: u64,
+        width: u16,
+        height: u16,
+        keyframe: bool,
+        data: Vec<u8>,
     },
 }
 
@@ -1110,6 +1151,40 @@ impl TeacherPacket {
                 e.str(password_hash);
                 e.finish()
             }
+            Self::BroadcastH264Start {
+                request_id,
+                width,
+                height,
+                fps,
+                bitrate_kbps,
+                sequence_header,
+            } => {
+                let mut e = Enc::new(129);
+                e.u64(*request_id);
+                e.u16(*width);
+                e.u16(*height);
+                e.u8(*fps);
+                e.u32(*bitrate_kbps);
+                e.bytes(sequence_header);
+                e.finish()
+            }
+            Self::BroadcastH264Frame {
+                seq,
+                timestamp_ms,
+                width,
+                height,
+                keyframe,
+                data,
+            } => {
+                let mut e = Enc::new(130);
+                e.u64(*seq);
+                e.u64(*timestamp_ms);
+                e.u16(*width);
+                e.u16(*height);
+                e.bool(*keyframe);
+                e.bytes(data);
+                e.finish()
+            }
         }
     }
 
@@ -1502,6 +1577,70 @@ impl TeacherPacket {
                 Ok(Self::SetTeacherPasswordHash {
                     request_id,
                     password_hash,
+                })
+            }
+            129 => {
+                let request_id = d.u64()?;
+                let width = d.u16()?;
+                let height = d.u16()?;
+                let fps = d.u8()?;
+                let bitrate_kbps = d.u32()?;
+                let sequence_header = d.bytes()?;
+                if width < 64 || height < 64 || width % 2 != 0 || height % 2 != 0 {
+                    return Err(format!(
+                        "BroadcastH264Start.width/height phải chẵn và >= 64, nhận {width}x{height}"
+                    ));
+                }
+                if !(1..=30).contains(&fps) {
+                    return Err(format!("BroadcastH264Start.fps phải trong 1..=30, nhận {fps}"));
+                }
+                if !(100..=20_000).contains(&bitrate_kbps) {
+                    return Err(format!(
+                        "BroadcastH264Start.bitrate_kbps phải trong 100..=20000, nhận {bitrate_kbps}"
+                    ));
+                }
+                if sequence_header.len() > MAX_BROADCAST_H264_SEQUENCE_HEADER_BYTES {
+                    return Err(format!(
+                        "BroadcastH264Start.sequence_header phải có tối đa {MAX_BROADCAST_H264_SEQUENCE_HEADER_BYTES} bytes, nhận {}",
+                        sequence_header.len()
+                    ));
+                }
+                d.finish("BroadcastH264Start")?;
+                Ok(Self::BroadcastH264Start {
+                    request_id,
+                    width,
+                    height,
+                    fps,
+                    bitrate_kbps,
+                    sequence_header,
+                })
+            }
+            130 => {
+                let seq = d.u64()?;
+                let timestamp_ms = d.u64()?;
+                let width = d.u16()?;
+                let height = d.u16()?;
+                let keyframe = d.bool_strict("BroadcastH264Frame.keyframe")?;
+                let data = d.bytes()?;
+                if width < 64 || height < 64 || width % 2 != 0 || height % 2 != 0 {
+                    return Err(format!(
+                        "BroadcastH264Frame.width/height phải chẵn và >= 64, nhận {width}x{height}"
+                    ));
+                }
+                if data.is_empty() || data.len() > MAX_BROADCAST_H264_BYTES {
+                    return Err(format!(
+                        "BroadcastH264Frame.data phải có 1..={MAX_BROADCAST_H264_BYTES} bytes, nhận {}",
+                        data.len()
+                    ));
+                }
+                d.finish("BroadcastH264Frame")?;
+                Ok(Self::BroadcastH264Frame {
+                    seq,
+                    timestamp_ms,
+                    width,
+                    height,
+                    keyframe,
+                    data,
                 })
             }
             tag => Err(format!("Mã gói TeacherPacket không hợp lệ: {tag}")),
@@ -2238,6 +2377,68 @@ mod tests {
 
         // Byte thừa sau gói âm thanh bị từ chối như các gói chiếu khác.
         let mut trailing = stop.encode();
+        trailing.push(0);
+        assert!(TeacherPacket::decode(&trailing).is_err());
+    }
+
+    #[test]
+    fn broadcast_h264_packets_roundtrip_and_validate() {
+        assert_eq!(AGENT_CAP_BROADCAST_H264, 1 << 4);
+        assert_ne!(AGENT_CAPABILITIES_CURRENT & AGENT_CAP_BROADCAST_H264, 0);
+
+        let start = TeacherPacket::BroadcastH264Start {
+            request_id: 60,
+            width: 1280,
+            height: 720,
+            fps: 30,
+            bitrate_kbps: 3000,
+            sequence_header: vec![0, 0, 0, 1, 0x67, 0x42, 0, 0, 0, 1, 0x68, 0xce],
+        };
+        assert_eq!(start.encode()[0], 129);
+        assert_eq!(TeacherPacket::decode(&start.encode()).unwrap(), start);
+
+        let frame = TeacherPacket::BroadcastH264Frame {
+            seq: 12,
+            timestamp_ms: 400,
+            width: 1280,
+            height: 720,
+            keyframe: true,
+            data: vec![0, 0, 0, 1, 0x65, 0x88],
+        };
+        assert_eq!(frame.encode()[0], 130);
+        assert_eq!(TeacherPacket::decode(&frame.encode()).unwrap(), frame);
+
+        for bad in [
+            TeacherPacket::BroadcastH264Start {
+                request_id: 1, width: 1279, height: 720, fps: 30,
+                bitrate_kbps: 3000, sequence_header: Vec::new(),
+            },
+            TeacherPacket::BroadcastH264Start {
+                request_id: 1, width: 1280, height: 720, fps: 31,
+                bitrate_kbps: 3000, sequence_header: Vec::new(),
+            },
+            TeacherPacket::BroadcastH264Start {
+                request_id: 1, width: 1280, height: 720, fps: 30,
+                bitrate_kbps: 99, sequence_header: Vec::new(),
+            },
+            TeacherPacket::BroadcastH264Start {
+                request_id: 1, width: 1280, height: 720, fps: 30,
+                bitrate_kbps: 3000,
+                sequence_header: vec![0; MAX_BROADCAST_H264_SEQUENCE_HEADER_BYTES + 1],
+            },
+            TeacherPacket::BroadcastH264Frame {
+                seq: 1, timestamp_ms: 0, width: 1280, height: 720,
+                keyframe: false, data: Vec::new(),
+            },
+            TeacherPacket::BroadcastH264Frame {
+                seq: 1, timestamp_ms: 0, width: 0, height: 720,
+                keyframe: false, data: vec![1, 2, 3],
+            },
+        ] {
+            assert!(TeacherPacket::decode(&bad.encode()).is_err(), "{bad:?}");
+        }
+
+        let mut trailing = frame.encode();
         trailing.push(0);
         assert!(TeacherPacket::decode(&trailing).is_err());
     }

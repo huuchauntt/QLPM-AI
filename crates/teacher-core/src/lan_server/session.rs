@@ -724,6 +724,11 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                 summary,
             } => {
                 let summary = clean_display_text(&summary, 512);
+                // Ack BroadcastH264Start (id riêng): máy báo lỗi giải mã
+                // H.264 được chuyển sang JPEG dự phòng ngay khung sau.
+                shared
+                    .broadcast
+                    .note_h264_ack(&machine_id, request_id, ok, &summary);
                 // A CollectFiles ack gets an enriched summary (file count,
                 // bytes, destination folder; a clear warning on 0 files).
                 let mut log_entry: Option<(bool, String)> = None;

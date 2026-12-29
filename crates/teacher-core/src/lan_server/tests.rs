@@ -2638,3 +2638,174 @@ fn pairing_code_claims_password_hash_once_and_reset_cancels_code() {
     server.shutdown();
     let _ = fs::remove_dir_all(&dir);
 }
+
+
+#[test]
+fn h264_profile_falls_back_to_jpeg_for_unsupported_and_reports_codec() {
+    use qlpm_common::wire::{AGENT_CAP_BROADCAST_H264, AGENT_CAP_BROADCAST_VIEWER, BROADCAST_MODE_LOCKED};
+
+    let dir = temp_data_dir("bc_h264");
+    fs::create_dir_all(&dir).unwrap();
+    let server = TeacherServer::start("127.0.0.1", 0, 0, TEST_SECRET.into(), dir.clone()).unwrap();
+    let port = server.bound_tcp_port();
+
+    // Máy chỉ có viewer (agent cũ hơn/không có bộ giải mã): không bao
+    // giờ nhận gói H.264, luôn nhận JPEG dự phòng.
+    let (mut c_jpeg, mut s_jpeg) = connect_agent_with_capabilities(
+        port, TEST_SECRET, "MAY01", "Jpeg", AGENT_CAP_BROADCAST_VIEWER,
+    );
+    let (mut c_h264, mut s_h264) = connect_agent_with_capabilities(
+        port, TEST_SECRET, "MAY02", "H264",
+        AGENT_CAP_BROADCAST_VIEWER | AGENT_CAP_BROADCAST_H264,
+    );
+    assert!(wait_until(2000, || server.connected_stations().len() == 2));
+
+    let status = server
+        .start_broadcast(
+            30,
+            BroadcastSource::Teacher { monitor_index: 0 },
+            BROADCAST_MODE_LOCKED,
+            24,
+            BroadcastProfile::H264,
+            None,
+            false,
+            None,
+        )
+        .expect("start h264 broadcast");
+    assert!(status.active);
+    assert_eq!(status.profile, "h264");
+    assert_eq!(status.fps, 24);
+    let json = status.to_json();
+    for field in ["\"codec\"", "\"codec_error\"", "\"bitrate_kbps\"", "\"h264_count\"",
+                  "\"jpeg_fallback_count\"", "\"bytes_sent\"", "\"keyframes_sent\""] {
+        assert!(json.contains(field), "status JSON thiếu {field}: {json}");
+    }
+
+    // Máy JPEG-only: Start rồi khung JPEG, không gói H.264 nào.
+    c_jpeg.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut saw_start = false;
+    let mut saw_jpeg = false;
+    for _ in 0..200 {
+        match recv_teacher(&mut c_jpeg, &mut s_jpeg) {
+            TeacherPacket::BroadcastStart { fps, .. } => {
+                assert_eq!(fps, 24);
+                saw_start = true;
+            }
+            TeacherPacket::BroadcastFrame { jpeg_bytes, .. } => {
+                assert!(jpeg_bytes.starts_with(&[0xFF, 0xD8]));
+                saw_jpeg = true;
+                break;
+            }
+            other => panic!("máy không hỗ trợ H.264 nhận gói lạ: {other:?}"),
+        }
+    }
+    assert!(saw_start && saw_jpeg);
+
+    // Máy quảng bá H.264: trên Windows có Media Foundation nhận
+    // H264Start+khung khóa; nơi không có bộ mã hóa (Linux CI) cả
+    // phiên rơi về JPEG và trạng thái báo rõ jpeg-fallback.
+    c_h264.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut saw_h264_frame = false;
+    let mut saw_jpeg_fallback = false;
+    for _ in 0..400 {
+        match recv_teacher(&mut c_h264, &mut s_h264) {
+            TeacherPacket::BroadcastStart { .. } | TeacherPacket::BroadcastH264Start { .. } => {}
+            TeacherPacket::BroadcastH264Frame { keyframe, data, .. } => {
+                assert!(!data.is_empty());
+                if keyframe { saw_h264_frame = true; break; }
+            }
+            TeacherPacket::BroadcastFrame { jpeg_bytes, .. } => {
+                assert!(jpeg_bytes.starts_with(&[0xFF, 0xD8]));
+                saw_jpeg_fallback = true;
+                break;
+            }
+            other => panic!("gói lạ trong phiên H.264: {other:?}"),
+        }
+    }
+    assert!(saw_h264_frame || saw_jpeg_fallback);
+    if saw_jpeg_fallback && !qlpm_common::h264::h264_encoder_available() {
+        assert!(wait_until(3000, || {
+            let st = server.broadcast_status();
+            st.codec == "jpeg-fallback" && !st.codec_error.is_empty()
+                && st.h264_count == 0 && st.jpeg_fallback_count == 2
+        }), "trạng thái phải báo JPEG dự phòng rõ ràng: {:?}", server.broadcast_status());
+    }
+
+    // Ack lỗi H.264 (id riêng) không làm ngắt phiên.
+    send_agent(&mut c_h264, &mut s_h264, &AgentPacket::ActionAck {
+        request_id: 30 | (1u64 << 62),
+        ok: false,
+        summary: "Không tạo được bộ giải mã H.264; máy này nhận JPEG dự phòng.".to_string(),
+    });
+    assert!(wait_until(3000, || server.broadcast_status().active));
+
+    let mut got_stop = false;
+    std::thread::scope(|scope| {
+        let stopper = scope.spawn(|| server.stop_broadcast(31));
+        for _ in 0..600 {
+            let Ok(raw) = read_frame(&mut c_jpeg) else { break };
+            let pt = s_jpeg.open(&raw).unwrap();
+            if matches!(TeacherPacket::decode(&pt), Ok(TeacherPacket::BroadcastStop { request_id: 31 })) {
+                got_stop = true;
+                break;
+            }
+        }
+        assert!(!stopper.join().unwrap().active);
+    });
+    assert!(got_stop, "expected BroadcastStop after H.264 session");
+
+    server.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn h264_profile_student_source_reports_jpeg_fallback_and_relays() {
+    use qlpm_common::wire::BROADCAST_MODE_WINDOW;
+
+    let dir = temp_data_dir("bc_h264_student");
+    fs::create_dir_all(&dir).unwrap();
+    let server = TeacherServer::start("127.0.0.1", 0, 0, TEST_SECRET.into(), dir.clone()).unwrap();
+    let port = server.bound_tcp_port();
+    let (mut c_src, mut s_src) = connect_agent(port, TEST_SECRET, "MAY01", "Nguồn");
+    let (mut c_dst, mut s_dst) = connect_agent(port, TEST_SECRET, "MAY02", "Đích");
+    assert!(wait_until(2000, || server.connected_stations().len() == 2));
+
+    let status = server
+        .start_broadcast(
+            40,
+            BroadcastSource::Student { machine_id: "MAY01".to_string() },
+            BROADCAST_MODE_WINDOW,
+            24,
+            BroadcastProfile::H264,
+            None,
+            false,
+            None,
+        )
+        .expect("start student h264-profile broadcast");
+    assert!(status.active);
+    assert_eq!(status.profile, "h264");
+    assert_eq!(status.codec, "jpeg-fallback");
+    assert!(status.codec_error.contains("bài mẫu"), "{}", status.codec_error);
+
+    c_src.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    match recv_teacher(&mut c_src, &mut s_src) {
+        TeacherPacket::SetStreamMode { hd: true, .. } => {}
+        other => panic!("expected SetStreamMode(hd=true) on source, got {other:?}"),
+    }
+    c_dst.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    match recv_teacher(&mut c_dst, &mut s_dst) {
+        TeacherPacket::BroadcastStart { .. } => {}
+        other => panic!("expected BroadcastStart on peer, got {other:?}"),
+    }
+    let raw_jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0, 9, 8, 7, 0xFF, 0xD9];
+    send_agent(&mut c_src, &mut s_src, &AgentPacket::ScreenThumb {
+        width: 640, height: 360, format: "jpeg".to_string(), image_bytes: raw_jpeg.clone(),
+    });
+    match recv_teacher(&mut c_dst, &mut s_dst) {
+        TeacherPacket::BroadcastFrame { jpeg_bytes, .. } => assert_eq!(jpeg_bytes, raw_jpeg),
+        other => panic!("expected relayed JPEG frame, got {other:?}"),
+    }
+    server.stop_broadcast(41);
+    server.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+}

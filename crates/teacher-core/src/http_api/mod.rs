@@ -2388,7 +2388,7 @@ fn handle_http_connection(
                 Some(raw) => match BroadcastProfile::parse(&raw) {
                     Some(p) => p,
                     None => {
-                        respond_bad_request(&mut stream, "Tham số profile phải là 'slide' hoặc 'video'.");
+                        respond_bad_request(&mut stream, "Tham số profile phải là 'slide', 'video' hoặc 'h264'.");
                         return;
                     }
                 },

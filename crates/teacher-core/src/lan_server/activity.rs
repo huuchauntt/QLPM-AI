@@ -200,7 +200,9 @@ pub(super) fn teacher_command_activity(packet: &TeacherPacket) -> Option<(&'stat
         | TeacherPacket::BroadcastStop { .. }
         | TeacherPacket::BroadcastAudioStart { .. }
         | TeacherPacket::BroadcastAudio { .. }
-        | TeacherPacket::BroadcastAudioStop { .. } => None,
+        | TeacherPacket::BroadcastAudioStop { .. }
+        | TeacherPacket::BroadcastH264Start { .. }
+        | TeacherPacket::BroadcastH264Frame { .. } => None,
     }
 }
 
