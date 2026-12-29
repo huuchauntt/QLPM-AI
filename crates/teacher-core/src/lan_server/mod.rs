@@ -55,6 +55,7 @@ mod broadcast;
 mod collect;
 mod discovery;
 mod dispatch;
+mod pairing;
 mod persistence;
 mod session;
 mod state;
@@ -62,6 +63,7 @@ mod state;
 mod tests;
 
 pub use self::broadcast::{BroadcastProfile, BroadcastSource, BroadcastStatusSnapshot};
+pub use self::pairing::{PairingCodeInfo, SetTeacherPasswordOutcome, TeacherPasswordStatus};
 pub use self::collect::{sanitize_basename, sanitize_machine_dir};
 pub use self::persistence::validate_machine_number;
 pub use self::state::{ConnectedStationSnapshot, ConnectionEvent};
@@ -71,6 +73,7 @@ use self::broadcast::*;
 use self::collect::*;
 use self::discovery::*;
 use self::dispatch::*;
+use self::pairing::{handle_pairing_claim, TeacherPasswordState};
 use self::persistence::*;
 use self::session::*;
 use self::state::*;
@@ -161,6 +164,7 @@ impl TeacherServer {
             broadcast: Arc::new(BroadcastController::new()),
             room_schedule: crate::room_schedule::RoomScheduleStore::new(&data_dir),
             room_schedule_mutex: Mutex::new(()),
+            teacher_password: Mutex::new(TeacherPasswordState::load(&data_dir)),
         });
 
         // Optional UDP discovery: periodic signed beacon broadcast plus a
@@ -235,6 +239,13 @@ impl TeacherServerHandle {
             room.generation = room.generation.wrapping_add(1);
             (old_name, room.generation)
         };
+        // Mã ghép nối thuộc phòng cũ bị hủy ngay khi chuyển phòng: mã
+        // chỉ có giá trị cho đúng phòng lúc thầy tạo mã.
+        self.shared
+            .teacher_password
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pairing_clear();
         // Stop any active broadcast while old-room stations are still listed so they get BroadcastStop.
         let _ = stop_broadcast_internal(&self.shared, 0);
         // Disconnect old-room stations. The active room was swapped

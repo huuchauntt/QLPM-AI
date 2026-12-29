@@ -316,7 +316,7 @@
           ${result.exam ? `<div><strong>Chế độ kiểm tra:</strong> bài đã lưu và kiểm chứng trên máy giáo viên thì tự xóa trên máy học sinh.</div>` : ""}
           ${result.note ? `<div>${escapeHtml(result.note)}</div>` : ""}
         </div>
-        <span style="display:inline-flex;gap:.4rem"><button class="panel-btn panel-btn-primary" onclick="openCollectedFolder()" title="Mở thư mục bài đã thu trên máy giáo viên">${icon("folder")}Mở thư mục bài đã thu</button><button class="panel-btn" onclick="document.getElementById('collect-result').className='collect-result'" title="Đóng thông báo kết quả thu bài">${icon("x", "ic-sm")}Đóng</button></span>`;
+        <span style="display:inline-flex;gap:.4rem"><button class="panel-btn panel-btn-primary" onclick="openCollectedFolder()" title="Mở thư mục bài đã thu trên máy giáo viên">${icon("folder")}Mở thư mục thu</button><button class="panel-btn" onclick="document.getElementById('collect-result').className='collect-result'" title="Đóng thông báo kết quả thu bài">${icon("x", "ic-sm")}Đóng</button></span>`;
     }
 
     async function openCollectedFolder() {

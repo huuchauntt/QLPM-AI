@@ -43,10 +43,15 @@ pub const AGENT_CAP_BROADCAST_VIEWER: u32 = 1 << 1;
 /// Teacher chỉ gửi gói âm thanh cho agent quảng bá cờ này; agent cũ nhận
 /// tag lạ sẽ ngắt phiên nên không được gửi thử.
 pub const AGENT_CAP_BROADCAST_AUDIO: u32 = 1 << 2;
+/// Agent hiểu gói `SetTeacherPasswordHash` (tag 128): khi giáo viên đặt
+/// lại mật khẩu, teacher đẩy hash mới cho máy đang kết nối quảng bá cờ
+/// này; agent cũ nhận tag lạ sẽ ngắt phiên nên tuyệt đối không gửi thử.
+pub const AGENT_CAP_TEACHER_PASSWORD_HASH: u32 = 1 << 3;
 /// Mọi khả năng bản agent hiện tại quảng bá trong Hello.
 pub const AGENT_CAPABILITIES_CURRENT: u32 = AGENT_CAP_DELETE_COLLECTED_CHECKS
     | AGENT_CAP_BROADCAST_VIEWER
-    | AGENT_CAP_BROADCAST_AUDIO;
+    | AGENT_CAP_BROADCAST_AUDIO
+    | AGENT_CAP_TEACHER_PASSWORD_HASH;
 
 /// BroadcastStart.mode: 1 = toàn màn hình & khóa chuột/phím, 2 = cửa sổ thu phóng không tự đóng.
 pub const BROADCAST_MODE_LOCKED: u8 = 1;
@@ -162,6 +167,17 @@ pub enum AgentPacket {
     UsbLockStatus {
         locked: bool,
         error: String,
+    },
+    /// Bộ cài máy học sinh xin hash mật khẩu giáo viên bằng mã ghép nối
+    /// 6 số một lần (tag 10). Chỉ gửi thay cho `Hello` trong bắt tay đầu
+    /// tiên, sau khi nhận `Challenge`. Mã ghép nối KHÔNG nằm trong gói:
+    /// `proof` là HMAC của khóa chủ PBKDF2(mã ghép nối, muối gắn khóa
+    /// phòng + hai nonce) — xem `crate::pairing`. `claim_id` dạng
+    /// `PAIR-<hex>` chỉ để ghi nhật ký, không đăng ký máy trạm.
+    PairingClaim {
+        claim_id: String,
+        client_nonce: String,
+        proof: String,
     },
 }
 
@@ -364,6 +380,32 @@ pub enum TeacherPacket {
     /// cho tới `BroadcastStop`.
     BroadcastAudioStop {
         request_id: u64,
+    },
+    /// Trả lời `PairingClaim` (tag 127, gói bắt tay không mã hóa phiên):
+    /// khi `accepted`, `sealed_password_hash` là hash mật khẩu giáo viên
+    /// niêm phong AEAD bằng khóa dẫn xuất từ mã phòng + mã ghép nối + hai
+    /// nonce (xem `crate::pairing`); mật khẩu gốc không bao giờ lên dây.
+    /// Khi bị từ chối, `sealed_password_hash` rỗng và `reason_code` là một
+    /// hằng `PAIRING_*` trong `crate::pairing`, `attempts_left` là số lần
+    /// thử còn lại của mã đang hoạt động (0 khi không còn mã).
+    PairingResult {
+        accepted: bool,
+        reason_code: u8,
+        attempts_left: u8,
+        message: String,
+        server_nonce: String,
+        sealed_password_hash: Vec<u8>,
+    },
+    /// Đẩy hash mật khẩu giáo viên mới cho máy đang kết nối (tag 128,
+    /// trong phiên AEAD, chỉ gửi cho agent quảng bá
+    /// `AGENT_CAP_TEACHER_PASSWORD_HASH`). Agent áp dụng ngay cho mở khóa
+    /// khẩn cấp trong bộ nhớ và ack; agent không ghi đè được
+    /// `agent_secret.conf` (chỉ đọc với tài khoản học sinh) nên sau khi
+    /// khởi động lại/gỡ cài đặt vẫn là hash cũ cho tới khi ghép nối/cài
+    /// lại — giới hạn này được ghi rõ trong giao diện giáo viên.
+    SetTeacherPasswordHash {
+        request_id: u64,
+        password_hash: String,
     },
 }
 
@@ -596,6 +638,17 @@ impl AgentPacket {
                 e.str(error);
                 e.finish()
             }
+            Self::PairingClaim {
+                claim_id,
+                client_nonce,
+                proof,
+            } => {
+                let mut e = Enc::new(10);
+                e.str(claim_id);
+                e.str(client_nonce);
+                e.str(proof);
+                e.finish()
+            }
         }
     }
 
@@ -660,6 +713,15 @@ impl AgentPacket {
                     error: d.str_limit("UsbLockStatus.error", MAX_USB_LOCK_ERROR_CHARS)?,
                 };
                 d.finish("UsbLockStatus")?;
+                Ok(packet)
+            }
+            10 => {
+                let packet = Self::PairingClaim {
+                    claim_id: d.str_limit("PairingClaim.claim_id", 64)?,
+                    client_nonce: d.str_limit("PairingClaim.client_nonce", 128)?,
+                    proof: d.str_limit("PairingClaim.proof", 128)?,
+                };
+                d.finish("PairingClaim")?;
                 Ok(packet)
             }
             tag => Err(format!("Mã gói AgentPacket không hợp lệ: {tag}")),
@@ -1022,6 +1084,32 @@ impl TeacherPacket {
                 e.u64(*request_id);
                 e.finish()
             }
+            Self::PairingResult {
+                accepted,
+                reason_code,
+                attempts_left,
+                message,
+                server_nonce,
+                sealed_password_hash,
+            } => {
+                let mut e = Enc::new(127);
+                e.bool(*accepted);
+                e.u8(*reason_code);
+                e.u8(*attempts_left);
+                e.str(message);
+                e.str(server_nonce);
+                e.bytes(sealed_password_hash);
+                e.finish()
+            }
+            Self::SetTeacherPasswordHash {
+                request_id,
+                password_hash,
+            } => {
+                let mut e = Enc::new(128);
+                e.u64(*request_id);
+                e.str(password_hash);
+                e.finish()
+            }
         }
     }
 
@@ -1352,6 +1440,69 @@ impl TeacherPacket {
                 let request_id = d.u64()?;
                 d.finish("BroadcastAudioStop")?;
                 Ok(Self::BroadcastAudioStop { request_id })
+            }
+            127 => {
+                let accepted = d.bool_strict("PairingResult.accepted")?;
+                let reason_code = d.u8()?;
+                if reason_code > crate::pairing::PAIRING_PASSWORD_NOT_SET {
+                    return Err(format!(
+                        "PairingResult.reason_code không hợp lệ: {reason_code}"
+                    ));
+                }
+                if accepted != (reason_code == crate::pairing::PAIRING_OK) {
+                    return Err(
+                        "PairingResult.accepted không khớp reason_code".to_string()
+                    );
+                }
+                let attempts_left = d.u8()?;
+                if attempts_left > crate::pairing::PAIRING_MAX_ATTEMPTS {
+                    return Err(format!(
+                        "PairingResult.attempts_left vượt giới hạn: {attempts_left}"
+                    ));
+                }
+                let message = d.str_limit("PairingResult.message", 512)?;
+                let server_nonce = d.str_limit("PairingResult.server_nonce", 128)?;
+                let sealed_password_hash = d.bytes()?;
+                // Hash qlpm3 dài ~140 ký tự + thẻ AEAD 16 byte; trần 512
+                // chặn gói rác, và gói từ chối tuyệt đối không mang dữ liệu.
+                if sealed_password_hash.len() > 512 {
+                    return Err("PairingResult.sealed_password_hash quá dài".to_string());
+                }
+                if accepted && sealed_password_hash.len() <= AEAD_TAG_BYTES {
+                    return Err(
+                        "PairingResult được chấp nhận nhưng thiếu hash niêm phong".to_string()
+                    );
+                }
+                if !accepted && !sealed_password_hash.is_empty() {
+                    return Err(
+                        "PairingResult bị từ chối nhưng vẫn mang dữ liệu niêm phong".to_string()
+                    );
+                }
+                d.finish("PairingResult")?;
+                Ok(Self::PairingResult {
+                    accepted,
+                    reason_code,
+                    attempts_left,
+                    message,
+                    server_nonce,
+                    sealed_password_hash,
+                })
+            }
+            128 => {
+                let request_id = d.u64()?;
+                let password_hash =
+                    d.str_limit("SetTeacherPasswordHash.password_hash", 256)?;
+                if !crate::password::is_current_password_hash(&password_hash) {
+                    return Err(
+                        "SetTeacherPasswordHash.password_hash không phải hash qlpm3 hợp lệ"
+                            .to_string(),
+                    );
+                }
+                d.finish("SetTeacherPasswordHash")?;
+                Ok(Self::SetTeacherPasswordHash {
+                    request_id,
+                    password_hash,
+                })
             }
             tag => Err(format!("Mã gói TeacherPacket không hợp lệ: {tag}")),
         }
@@ -2089,6 +2240,106 @@ mod tests {
         let mut trailing = stop.encode();
         trailing.push(0);
         assert!(TeacherPacket::decode(&trailing).is_err());
+    }
+
+    #[test]
+    fn pairing_and_password_hash_packets_roundtrip_and_validate() {
+        let claim = AgentPacket::PairingClaim {
+            claim_id: "PAIR-0123abcd".into(),
+            client_nonce: "aa".repeat(16),
+            proof: "bb".repeat(32),
+        };
+        assert_eq!(claim.encode()[0], 10);
+        assert_eq!(AgentPacket::decode(&claim.encode()).unwrap(), claim);
+        let mut trailing = claim.encode();
+        trailing.push(0);
+        assert!(AgentPacket::decode(&trailing).is_err());
+
+        let ok = TeacherPacket::PairingResult {
+            accepted: true,
+            reason_code: crate::pairing::PAIRING_OK,
+            attempts_left: 0,
+            message: "Ghép nối đạt.".into(),
+            server_nonce: "cc".repeat(16),
+            sealed_password_hash: vec![7u8; 160],
+        };
+        assert_eq!(ok.encode()[0], 127);
+        assert_eq!(TeacherPacket::decode(&ok.encode()).unwrap(), ok);
+
+        let denied = TeacherPacket::PairingResult {
+            accepted: false,
+            reason_code: crate::pairing::PAIRING_WRONG_CODE,
+            attempts_left: 4,
+            message: "Mã ghép nối hoặc mã phòng chưa đúng.".into(),
+            server_nonce: "cc".repeat(16),
+            sealed_password_hash: Vec::new(),
+        };
+        assert_eq!(TeacherPacket::decode(&denied.encode()).unwrap(), denied);
+
+        // Gói từ chối mang dữ liệu niêm phong, gói chấp nhận thiếu hash,
+        // reason_code lạ và attempts_left quá trần đều bị từ chối.
+        for bad in [
+            TeacherPacket::PairingResult {
+                accepted: false,
+                reason_code: crate::pairing::PAIRING_WRONG_CODE,
+                attempts_left: 4,
+                message: String::new(),
+                server_nonce: "cc".repeat(16),
+                sealed_password_hash: vec![1u8; 32],
+            },
+            TeacherPacket::PairingResult {
+                accepted: true,
+                reason_code: crate::pairing::PAIRING_OK,
+                attempts_left: 0,
+                message: String::new(),
+                server_nonce: "cc".repeat(16),
+                sealed_password_hash: Vec::new(),
+            },
+            TeacherPacket::PairingResult {
+                accepted: false,
+                reason_code: 99,
+                attempts_left: 0,
+                message: String::new(),
+                server_nonce: "cc".repeat(16),
+                sealed_password_hash: Vec::new(),
+            },
+            TeacherPacket::PairingResult {
+                accepted: false,
+                reason_code: crate::pairing::PAIRING_NO_ACTIVE_CODE,
+                attempts_left: 99,
+                message: String::new(),
+                server_nonce: "cc".repeat(16),
+                sealed_password_hash: Vec::new(),
+            },
+        ] {
+            assert!(TeacherPacket::decode(&bad.encode()).is_err(), "{bad:?}");
+        }
+
+        let hash = format!(
+            "qlpm3$pbkdf2-hmac-sha256$600000${}${}",
+            "00".repeat(16),
+            "11".repeat(32)
+        );
+        let push = TeacherPacket::SetTeacherPasswordHash {
+            request_id: 77,
+            password_hash: hash,
+        };
+        assert_eq!(push.encode()[0], 128);
+        assert_eq!(TeacherPacket::decode(&push.encode()).unwrap(), push);
+        // Hash yếu/cũ/rác không bao giờ được đẩy xuống máy học sinh.
+        for bad_hash in [
+            "qlpm2$12000$salt$00".to_string(),
+            "khong-phai-hash".to_string(),
+            format!("qlpm3$pbkdf2-hmac-sha256$1000${}${}", "00".repeat(16), "11".repeat(32)),
+            String::new(),
+        ] {
+            let bad = TeacherPacket::SetTeacherPasswordHash {
+                request_id: 78,
+                password_hash: bad_hash,
+            };
+            assert!(TeacherPacket::decode(&bad.encode()).is_err());
+        }
+        assert_ne!(AGENT_CAPABILITIES_CURRENT & AGENT_CAP_TEACHER_PASSWORD_HASH, 0);
     }
 
     #[test]

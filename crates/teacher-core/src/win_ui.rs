@@ -292,6 +292,19 @@ mod win {
     const ID_CONFIRM: usize = 203;
     const ID_SHOW: usize = 204;
     const ID_SAVE: usize = 205;
+    const ID_SETUP_HEADER_BG: usize = 210;
+    const ID_SETUP_HEADER_TITLE: usize = 211;
+    const ID_SETUP_HEADER_SUB: usize = 212;
+    const ID_SETUP_HEADER_STRIPE: usize = 213;
+    const WM_CTLCOLOREDIT: u32 = 0x0133;
+    const WM_CTLCOLORSTATIC: u32 = 0x0138;
+    // Bảng màu đồng bộ bộ cài máy học sinh/giao diện giáo viên (COLORREF BGR).
+    const COLOR_HEADER: u32 = 0x0064_4D0E;
+    const COLOR_ACCENT: u32 = 0x003D_B3F2;
+    const COLOR_BG: u32 = 0x00F6_F4EE;
+    const COLOR_CARD: u32 = 0x00FF_FFFF;
+    const COLOR_TEXT: u32 = 0x0055_4133;
+    const COLOR_WHITE: u32 = 0x00FF_FFFF;
     const ID_MENU_OPEN: usize = 301;
     const ID_MENU_ROOM: usize = 302;
     const ID_MENU_EXIT: usize = 303;
@@ -399,6 +412,7 @@ mod win {
         fn IsDialogMessageW(hwnd: Hwnd, msg: *mut Msg) -> i32;
         fn PostQuitMessage(code: i32);
         fn GetDlgItem(hwnd: Hwnd, id: i32) -> Hwnd;
+        fn GetDlgCtrlID(hwnd: Hwnd) -> i32;
         fn GetWindowTextW(hwnd: Hwnd, buf: *mut u16, max: i32) -> i32;
         fn SendMessageW(hwnd: Hwnd, msg: u32, wp: usize, lp: isize) -> isize;
         fn SetFocus(hwnd: Hwnd) -> Hwnd;
@@ -467,6 +481,9 @@ mod win {
             face: *const u16,
         ) -> *mut c_void;
         fn GetStockObject(i: i32) -> *mut c_void;
+        fn CreateSolidBrush(color: u32) -> *mut c_void;
+        fn SetTextColor(hdc: *mut c_void, color: u32) -> u32;
+        fn SetBkMode(hdc: *mut c_void, mode: i32) -> i32;
     }
     #[link(name = "shell32")]
     extern "system" {
@@ -645,11 +662,40 @@ mod win {
         );
     }
 
+    static SETUP_BRUSH_HEADER: OnceLock<usize> = OnceLock::new();
+    static SETUP_BRUSH_ACCENT: OnceLock<usize> = OnceLock::new();
+    static SETUP_BRUSH_BG: OnceLock<usize> = OnceLock::new();
+    static SETUP_BRUSH_CARD: OnceLock<usize> = OnceLock::new();
+
+    unsafe fn setup_brush(slot: &OnceLock<usize>, color: u32) -> *mut c_void {
+        *slot.get_or_init(|| CreateSolidBrush(color) as usize) as *mut c_void
+    }
+
     static SETUP_RESULT: OnceLock<std::sync::Mutex<Option<(String, String)>>> = OnceLock::new();
     static SETUP_LEGACY: OnceLock<bool> = OnceLock::new();
 
     unsafe extern "system" fn setup_proc(hwnd: Hwnd, msg: u32, wp: usize, lp: isize) -> isize {
         match msg {
+            WM_CTLCOLORSTATIC => {
+                let hdc = wp as *mut c_void;
+                let id = GetDlgCtrlID(lp as Hwnd) as usize;
+                SetBkMode(hdc, 1); // TRANSPARENT
+                let (text_color, bg) = match id {
+                    ID_SETUP_HEADER_BG | ID_SETUP_HEADER_TITLE | ID_SETUP_HEADER_SUB => {
+                        (COLOR_WHITE, setup_brush(&SETUP_BRUSH_HEADER, COLOR_HEADER))
+                    }
+                    ID_SETUP_HEADER_STRIPE => {
+                        (COLOR_ACCENT, setup_brush(&SETUP_BRUSH_ACCENT, COLOR_ACCENT))
+                    }
+                    _ => (COLOR_TEXT, setup_brush(&SETUP_BRUSH_BG, COLOR_BG)),
+                };
+                SetTextColor(hdc, text_color);
+                bg as isize
+            }
+            WM_CTLCOLOREDIT => {
+                SetTextColor(wp as *mut c_void, COLOR_TEXT);
+                setup_brush(&SETUP_BRUSH_CARD, COLOR_CARD) as isize
+            }
             WM_COMMAND => {
                 match wp & 0xFFFF {
                     ID_SHOW => {
@@ -743,7 +789,7 @@ mod win {
                 h_instance: hinst,
                 h_icon: app_icon(hinst, false),
                 h_cursor: LoadCursorW(null_mut(), 32512usize as *const u16),
-                h_br_background: GetStockObject(0),
+                h_br_background: setup_brush(&SETUP_BRUSH_BG, COLOR_BG),
                 lpsz_menu_name: null(),
                 lpsz_class_name: class_name.as_ptr(),
                 h_icon_sm: app_icon(hinst, true),
@@ -751,7 +797,7 @@ mod win {
             if RegisterClassExW(&wc) == 0 {
                 return None;
             }
-            let (w, h) = (560, if legacy { 500 } else { 440 });
+            let (w, h) = (600, if legacy { 640 } else { 580 });
             let hwnd = CreateWindowExW(
                 0,
                 class_name.as_ptr(),
@@ -769,29 +815,41 @@ mod win {
             if hwnd.is_null() {
                 return None;
             }
-            let font = CreateFontW(
-                -16,
-                0,
-                0,
-                0,
-                400,
-                0,
-                0,
-                0,
-                1,
-                0,
-                0,
-                0,
-                0,
-                wide("Segoe UI").as_ptr(),
-            );
-            let label = |text: &str, y: i32, height: i32| {
-                control(hwnd, "STATIC", text, 0, 24, y, 496, height, 0, font)
+            let make_font = |height: i32, weight: i32| {
+                CreateFontW(
+                    height, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 0, 0,
+                    wide("Segoe UI").as_ptr(),
+                )
             };
-            label("Thầy đặt tên phòng và mã phòng do thầy tự chọn:", 16, 24);
-            label(
+            let font = make_font(-16, 400);
+            let font_bold = make_font(-17, 700);
+            let font_title = make_font(-30, 700);
+            // Dải tiêu đề xanh dầu + vạch vàng, đồng bộ bộ cài học sinh.
+            control(hwnd, "STATIC", "", 0, 0, 0, w, 86, ID_SETUP_HEADER_BG, font);
+            control(hwnd, "STATIC", "QLPM-AI", 0, 28, 10, 300, 40, ID_SETUP_HEADER_TITLE, font_title);
+            control(
+                hwnd,
+                "STATIC",
+                "Thiết lập phòng máy trên máy giáo viên",
+                0,
+                28,
+                52,
+                540,
+                24,
+                ID_SETUP_HEADER_SUB,
+                font,
+            );
+            control(hwnd, "STATIC", "", 0, 0, 86, w, 5, ID_SETUP_HEADER_STRIPE, font);
+            let label = |text: &str, y: i32, height: i32| {
+                control(hwnd, "STATIC", text, 0, 28, y, 544, height, 0, font)
+            };
+            let step = |text: &str, y: i32, height: i32| {
+                control(hwnd, "STATIC", text, 0, 28, y, 544, height, 0, font_bold)
+            };
+            label("Thầy đặt tên phòng và mã phòng do thầy tự chọn:", 104, 24);
+            step(
                 "1. Tên phòng (hiện trên giao diện và khi cài máy học sinh):",
-                48,
+                136,
                 24,
             );
             let name_edit = control(
@@ -799,36 +857,36 @@ mod win {
                 "EDIT",
                 "Phòng Tin học 1",
                 WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL,
-                24,
-                74,
-                496,
-                30,
+                28,
+                162,
+                544,
+                32,
                 ID_NAME,
                 font,
             );
-            label("2. Mã phòng do thầy tự chọn (ít nhất 8 ký tự, không khoảng trắng, ví dụ phongtin1-2026):", 114, 40);
+            step("2. Mã phòng do thầy tự chọn (ít nhất 8 ký tự, không khoảng trắng, ví dụ phongtin1-2026):", 202, 40);
             control(
                 hwnd,
                 "EDIT",
                 "",
                 WS_BORDER | WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL,
-                24,
-                156,
-                496,
-                30,
+                28,
+                244,
+                544,
+                32,
                 ID_CODE,
                 font,
             );
-            label("3. Nhập lại mã phòng để xác nhận:", 196, 24);
+            step("3. Nhập lại mã phòng để xác nhận:", 284, 24);
             control(
                 hwnd,
                 "EDIT",
                 "",
                 WS_BORDER | WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL,
-                24,
-                222,
-                496,
-                30,
+                28,
+                310,
+                544,
+                32,
                 ID_CONFIRM,
                 font,
             );
@@ -837,27 +895,32 @@ mod win {
                 "BUTTON",
                 "Hiện mã phòng",
                 WS_TABSTOP | BS_AUTOCHECKBOX,
-                24,
-                262,
+                28,
+                350,
                 180,
                 26,
                 ID_SHOW,
                 font,
             );
             if legacy {
-                label("Lưu ý: máy này đã có mã phòng cũ. Để trống ô mã phòng sẽ giữ mã cũ, máy học sinh đã cài vẫn kết nối. Đặt mã mới thì cần cài lại máy học sinh bằng mã mới.", 296, 60);
+                label("Lưu ý: máy này đã có mã phòng cũ. Để trống ô mã phòng sẽ giữ mã cũ, máy học sinh đã cài vẫn kết nối. Đặt mã mới thì cần cài lại máy học sinh bằng mã mới.", 384, 60);
             }
+            label(
+                "Bước tiếp theo trong giao diện giám sát: Cài đặt > Mật khẩu GV & ghép nối — đặt mật khẩu giáo viên một lần, rồi tạo mã ghép nối 6 số để cài từng máy học sinh mà không gõ mật khẩu tại máy học sinh.",
+                if legacy { 452 } else { 392 },
+                58,
+            );
             control(
                 hwnd,
                 "BUTTON",
                 "Lưu và mở giao diện giám sát",
                 WS_TABSTOP | BS_DEFPUSHBUTTON,
-                24,
+                28,
                 h - 84,
-                300,
-                42,
+                320,
+                46,
                 ID_SAVE,
-                font,
+                font_bold,
             );
             ShowWindow(hwnd, SW_SHOWNORMAL);
             UpdateWindow(hwnd);

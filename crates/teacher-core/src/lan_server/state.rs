@@ -293,6 +293,9 @@ pub(super) struct ServerShared {
     /// riêng để thao tác lịch không chờ điểm danh/nhật ký.
     pub(super) room_schedule: crate::room_schedule::RoomScheduleStore,
     pub(super) room_schedule_mutex: Mutex<()>,
+    /// Hash mật khẩu giáo viên (lưu `server_data/teacher_password.conf`)
+    /// + mã ghép nối một lần đang chờ (chỉ bộ nhớ). Xem `pairing.rs`.
+    pub(super) teacher_password: Mutex<super::pairing::TeacherPasswordState>,
 }
 
 #[derive(Debug, Clone)]

@@ -46,11 +46,13 @@ Tài liệu dành cho **giáo viên Tin học** và **kỹ thuật viên quản 
 
 1. **Máy giáo viên:** giải nén gói, nhấp đúp **`QLPM_AI_Server.exe`**. Lần đầu, cửa sổ thiết lập hiện ra: thầy đặt **Tên phòng** (ví dụ Phòng Tin học 1) và **Mã phòng do thầy tự chọn** (ít nhất 8 ký tự, ví dụ phongtin1-2026), nhập lại mã để xác nhận rồi bấm **Lưu và mở giao diện giám sát**. Nếu Windows hỏi quyền tường lửa, bấm **Yes** một lần. **Cửa sổ chương trình QLPM-AI** tự mở (tiêu đề kèm tên phòng, có biểu tượng QLPM-AI) — **không mở trình duyệt**. Đóng cửa sổ chỉ ẩn xuống khay hệ thống, máy chủ vẫn chạy nền; **nhấp biểu tượng QLPM-AI ở khay** (góc dưới phải màn hình) hoặc nhấp đúp lại chương trình/lối tắt để hiện lại cửa sổ, **bấm chuột phải** vào biểu tượng để mở menu **Mở giao diện giám sát**, **Tự khởi động khi đăng nhập Windows**, **Sửa tường lửa / Kiểm tra cổng điều khiển** hoặc **Thoát** (chỉ **Thoát** mới dừng hẳn máy chủ). Sau lần chạy đầu tiên, chương trình tự đăng ký **tự khởi động khi thầy đăng nhập Windows** (không cần quyền quản trị, chỉ chạy khay, không bật cửa sổ) và tạo lối tắt **QLPM-AI Máy giáo viên** trên Desktop + Start Menu. Cửa sổ chương trình cần **Microsoft Edge WebView2 Runtime** (có sẵn trên Windows 11 và hầu hết Windows 10 đã cập nhật); máy chưa có, chương trình báo rõ và tạm mở giao diện bằng trình duyệt, máy chủ vẫn chạy ở khay. Giao diện giám sát cũng có nút **Sửa tường lửa** và hiện trạng thái tường lửa; nếu máy học sinh quét thấy phòng nhưng không hiện trong lưới, thầy bấm nút này rồi bấm **Yes** khi Windows hỏi quyền. Nếu một bản QLPM-AI cũ vẫn đang chạy ở khay hệ thống, nhấp đúp bản mới sẽ hỏi thầy có muốn dừng bản cũ và khởi động lại bằng bản mới không, thầy chọn **Yes**. Đóng cửa sổ chương trình không dừng máy chủ; không còn cửa sổ đen phải giữ mở.
 2. **Máy học sinh:** sao chép cả thư mục gói sang máy học sinh (cùng mạng LAN), nhấp đúp **`CaiDat_QLPM_AI.exe`**, bấm **Yes** khi Windows hỏi quyền quản trị.
-3. Bấm **Quét phòng**, nhấp chọn đúng **Tên phòng** trong danh sách, nhập **Mã phòng** thầy đã đặt, nhập mật khẩu giáo viên (từ 10 ký tự, hiện dấu *) hai lần. Phím **Tab** chuyển ô, **Enter** bấm nút chính.
-4. Bấm **Kiểm tra kết nối** để xem chẩn đoán từng bước bằng tiếng Việt, hoặc bấm **Cài đặt** luôn. Bước 1-3 là kết nối chẩn đoán của bộ cài, chưa phải agent thật; bộ cài chỉ báo **Cài đặt thành công và kết nối tốt** ở Bước 4 khi agent MayTram thật đã xác thực, hiện biểu tượng QLPM-AI ở khay hệ thống máy học sinh và máy phải hiện trong lưới máy giáo viên. Địa chỉ máy giáo viên đã chọn được lưu làm dự phòng nếu lần sau dò phòng qua UDP không được.
-5. Quay lại máy giáo viên kiểm tra máy học sinh đã hiện trong lưới màn hình.
-6. **Gỡ cài đặt:** nhấp đúp `CaiDat_QLPM_AI.exe`, nhập mật khẩu giáo viên, bấm **Gỡ cài đặt**.
-7. **Đổi mã phòng:** nếu máy giáo viên đặt mã phòng mới, máy học sinh đã cài bằng mã cũ sẽ không kết nối nữa và phải cài lại bằng mã mới; cửa sổ cài đặt và nút Kiểm tra kết nối sẽ báo rõ điều này.
+3. **Đặt mật khẩu giáo viên một lần trên máy giáo viên:** trong giao diện giám sát mở **Cài đặt > Mật khẩu GV & ghép nối**, đặt mật khẩu giáo viên (ít nhất 10 ký tự, nhập hai lần, xác nhận). Chương trình chỉ lưu bản băm (hash) trong `server_data`, không lưu mật khẩu gốc nên không xem lại được; quên thì đặt lại tại đây.
+4. **Tạo mã ghép nối:** vẫn trong **Mật khẩu GV & ghép nối**, bấm **Tạo mã ghép nối** để nhận mã **6 số dùng một lần** (hiệu lực khoảng 10 phút, nhập sai quá 5 lần mã tự hủy, tạo mã mới hủy mã cũ). Mỗi mã chỉ cài được **một máy học sinh**; cài máy tiếp theo thầy tạo mã mới.
+5. **Trên máy học sinh:** bấm **Quét phòng**, nhấp chọn đúng **Tên phòng**, nhập **Mã phòng** thầy đã đặt, giữ lựa chọn **Ghép nối bằng mã 6 số một lần**, nhập mã ghép nối rồi bấm **CÀI ĐẶT** — **không phải gõ mật khẩu giáo viên tại máy học sinh**. Bộ cài chỉ nhận **hash mật khẩu đã niêm phong** từ máy giáo viên, không bao giờ nhận mật khẩu gốc. Cách nhập mật khẩu thủ công hai lần vẫn còn làm dự phòng khi không ghép nối được. Phím **Tab** chuyển ô, **Enter** bấm nút chính.
+6. Bấm **Kiểm tra kết nối** để xem chẩn đoán từng bước bằng tiếng Việt, hoặc bấm **Cài đặt** luôn. Bước 1-3 là kết nối chẩn đoán của bộ cài, chưa phải agent thật; bộ cài chỉ báo **Cài đặt thành công và kết nối tốt** ở Bước 4 khi agent MayTram thật đã xác thực, hiện biểu tượng QLPM-AI ở khay hệ thống máy học sinh và máy phải hiện trong lưới máy giáo viên. Địa chỉ máy giáo viên đã chọn được lưu làm dự phòng nếu lần sau dò phòng qua UDP không được.
+7. Quay lại máy giáo viên kiểm tra máy học sinh đã hiện trong lưới màn hình.
+8. **Gỡ cài đặt:** nhấp đúp `CaiDat_QLPM_AI.exe`, nhập **mật khẩu giáo viên hiện tại của máy đó** (mã ghép nối không dùng để gỡ), bấm **Gỡ cài đặt**.
+9. **Đổi mã phòng:** nếu máy giáo viên đặt mã phòng mới, máy học sinh đã cài bằng mã cũ sẽ không kết nối nữa và phải cài lại bằng mã mới; cửa sổ cài đặt và nút Kiểm tra kết nối sẽ báo rõ điều này.
 
 
 ### Máy giáo viên: tự khởi động, lối tắt và nhiều phòng
@@ -119,7 +121,20 @@ room=<secret phòng >= 24 ký tự lấy từ server giáo viên>
 server=AUTO
 password=<mật khẩu giáo viên >= 10 ký tự>
 ```
-Cài mới thiếu file tham số và thiếu `ROOM`/`PASSWORD`, hoặc `ROOM` < 24 ký tự, hoặc mật khẩu < 10 ký tự đều **thất bại** — không có giá trị mặc định nào được tự dùng.
+Hoặc cài bằng **mã ghép nối một lần** (không đặt mật khẩu trong file tham số; mỗi mã chỉ dùng cho một máy, khoảng 10 phút):
+```text
+room_name=<tên phòng>
+room=<mã phòng thầy đã đặt>
+server=AUTO
+pairing_code=<mã ghép nối 6 số tạo trên máy giáo viên>
+```
+Cài mới thiếu file tham số và thiếu `ROOM` kèm `PASSWORD` hoặc `pairing_code`, hoặc `ROOM` < 24 ký tự (cách secret cũ), hoặc mật khẩu < 10 ký tự đều **thất bại** — không có giá trị mặc định nào được tự dùng. Không truyền cả `pairing_code` và `password` cùng lúc. `--dry-run` với mã ghép nối **không gửi mã** nên mã vẫn còn nguyên để cài thật.
+
+#### Mật khẩu giáo viên, mã ghép nối và đặt lại mật khẩu
+
+- **Đặt/đặt lại mật khẩu:** chỉ trên máy giáo viên, **Cài đặt > Mật khẩu GV & ghép nối** (điện thoại LAN không thao tác được kể cả đã đăng nhập PIN). Đặt lại có hộp xác nhận nêu rõ hậu quả. Chỉ hash được lưu (`server_data\teacher_password.conf`); mã ghép nối chỉ sống trong bộ nhớ máy giáo viên, không ghi đĩa/log, mất khi tắt chương trình, chuyển phòng hoặc đặt lại mật khẩu.
+- **Khi đặt lại mật khẩu:** máy học sinh **đang kết nối** (agent bản mới) nhận hash mới ngay trong bộ nhớ cho mở khóa khẩn cấp/chiếu màn hình. Máy đang tắt, agent cũ, và việc **gỡ cài đặt/khởi động lại** vẫn dùng mật khẩu **cũ** cho tới khi ghép nối hoặc cài lại bằng mã ghép nối mới — vì agent chạy bằng tài khoản học sinh, `agent_secret.conf` chỉ đọc nên không tự ghi hash mới bền vững được (ghi vào nơi học sinh sửa được sẽ thành lỗ hổng tự đổi mật khẩu). Thầy ghi nhớ mật khẩu cũ cho tới khi mọi máy đã ghép nối/cài lại xong.
+- **Mã ghép nối sai/hết hạn/đã dùng:** bộ cài báo rõ bằng tiếng Việt; thầy tạo mã mới rồi thử lại. Nếu bộ cài đã gửi đúng mã mà không nhận được kết quả (mất mạng giữa chừng), mã coi như đã dùng — tạo mã mới. Trước khi gửi mã, bộ cài kiểm tra đúng tên phòng/mã phòng; sai phòng thì mã chưa bị dùng.
 
 #### Cách A — Cài im lặng hàng loạt bằng `.msi` (Khuyến nghị cho 30–50 máy)
 ```powershell

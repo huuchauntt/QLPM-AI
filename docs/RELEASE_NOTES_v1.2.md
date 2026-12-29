@@ -17,6 +17,12 @@
 - **Âm thanh kèm hình chiếu** (mặc định tắt): tích ô trong hộp thoại chiếu màn hình giáo viên để phát tiếng đầu ra của máy GV tới máy học sinh đồng bộ với hình (mono 22050 Hz, khoảng **0,35 Mbps/máy**). Chỉ nguồn màn hình giáo viên mới có tiếng; chiếu bài mẫu học sinh không kèm tiếng. Máy Agent bản cũ vẫn nhận hình, không nhận tiếng. Không có thiết bị phát tiếng/thiết bị lỗi thì hình vẫn chiếu và trạng thái báo rõ lỗi tiếng; máy chậm tự bỏ gói tiếng, không kéo chậm hình.
 - **Máy chậm không kéo cả lớp:** máy ghi chậm hơn hai nhịp khung bị bỏ qua tạm thời 1 giây rồi tự nhận khung mới nhất; đổi nguồn chiếu giữa chừng không còn làm máy đứng hình vì khung cũ lọt sau gói bắt đầu mới.
 
+### Mật khẩu giáo viên & mã ghép nối cài máy học sinh
+- Đặt mật khẩu giáo viên **một lần trên máy giáo viên** (**Cài đặt > Mật khẩu GV & ghép nối**, nhập hai lần + xác nhận); chỉ lưu hash PBKDF2 trong `server_data`, không lưu/xem lại được mật khẩu gốc. Điện thoại LAN không đặt lại mật khẩu/tạo mã được.
+- Cài máy học sinh bằng **mã ghép nối 6 số dùng một lần** (khoảng 10 phút, sai quá 5 lần tự hủy, mỗi mã một máy): không gõ mật khẩu giáo viên tại máy học sinh, bộ cài chỉ nhận hash đã niêm phong AEAD (khóa dẫn xuất PBKDF2 600.000 vòng từ khóa phòng + mã ghép nối + nonce hai phía). Cách nhập mật khẩu thủ công vẫn còn làm dự phòng; gỡ cài đặt vẫn cần mật khẩu hiện tại của máy.
+- Đặt lại mật khẩu: máy đang kết nối (agent mới) nhận mật khẩu mới ngay cho mở khóa khẩn cấp; máy tắt/agent cũ/gỡ cài đặt/khởi động lại vẫn mật khẩu cũ tới khi ghép nối/cài lại bằng mã mới.
+- Làm mới giao diện bộ cài máy học sinh và hộp thoại thiết lập phòng máy giáo viên (dải tiêu đề xanh dầu, vạch nhấn vàng, nút chính nổi bật, nhãn bước rõ ràng).
+
 ### Điều khiển bằng điện thoại
 - Bật thủ công trên máy giáo viên (mặc định tắt), quét QR và nhập PIN 6 số hiện trên máy giáo viên, điện thoại cùng mạng Wi-Fi/LAN.
 - Thao tác quản trị nhạy cảm vẫn chỉ làm trên máy giáo viên.

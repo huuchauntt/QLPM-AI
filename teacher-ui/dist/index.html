@@ -133,14 +133,78 @@
     #rooms-status { margin-top: 0.5rem; color: #475569; min-height: 1em; }
     #rooms-status.rooms-error { color: #b91c1c; font-weight: 600; }
 
+    /* Teacher password + one-time pairing code panel. */
+    #pairing-panel {
+      background: #eef4f6;
+      border: 1px solid #a6d9e5;
+      border-radius: 0.9rem;
+      padding: 0;
+      overflow: hidden;
+      box-shadow: 0 16px 40px rgba(15, 76, 92, .26);
+      font-size: 0.82rem;
+      color: #1e293b;
+    }
+    #pairing-panel.hidden { display: none; }
+    .pairing-hero {
+      display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center;
+      background: linear-gradient(120deg, #0e4d64, #157a94);
+      color: #ffffff; padding: 0.8rem 1rem;
+      border-bottom: 4px solid #f2b33d;
+    }
+    .pairing-hero strong { font-size: 1rem; display: inline-flex; align-items: center; gap: 6px; }
+    .pairing-hero span { color: #d9eef4; }
+    .pairing-hero .overlay-close { background: rgba(255,255,255,.16); color: #ffffff; }
+    .pairing-card {
+      background: #ffffff; border: 1px solid #d9ebf0; border-radius: 0.75rem;
+      margin: 0.75rem 1rem 0; padding: 0.75rem 0.9rem;
+    }
+    .pairing-card-title { font-weight: 800; color: #0e4d64; display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+    .pairing-state { font-size: 0.72rem; font-weight: 700; border-radius: 9999px; padding: 0.12rem 0.55rem; background: #e2eef1; color: #475569; }
+    .pairing-state-ok { background: #d9f2e3; color: #166534; }
+    .pairing-state-warn { background: #fde8c8; color: #9a4a00; }
+    .pairing-note { color: #475569; margin: 0.4rem 0 0.6rem; }
+    .pairing-warn {
+      color: #7c4a03; background: #fff7e0; border: 1px solid #f2d38a;
+      border-radius: 0.6rem; padding: 0.5rem 0.65rem; margin-top: 0.65rem;
+    }
+    .pairing-form { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: end; }
+    .pairing-form label { display: flex; flex-direction: column; gap: 0.2rem; font-weight: 600; color: #136c82; }
+    .pairing-form input[type="text"], .pairing-form input[type="password"] {
+      border: 1px solid #cde3e9; border-radius: 0.5rem; background: #f8fbfc;
+      padding: 0.5rem 0.65rem; color: #1e293b; min-width: 13rem; font-weight: 400;
+    }
+    .pairing-form .pairing-show { flex-direction: row; align-items: center; padding-bottom: 0.55rem; }
+    .pairing-btn-primary {
+      cursor: pointer; border-radius: 0.55rem; padding: 0.55rem 1rem; font-weight: 800;
+      background: #157a94; border: 1px solid #136c82; color: #ffffff;
+    }
+    .pairing-btn-primary:hover { filter: brightness(1.06); }
+    .pairing-btn {
+      cursor: pointer; border-radius: 0.55rem; padding: 0.55rem 0.9rem; font-weight: 700;
+      background: #ffffff; border: 1px solid #cde3e9; color: #136c82;
+    }
+    .pairing-code-row { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; margin-top: 0.5rem; }
+    .pairing-code {
+      font-size: 2.6rem; font-weight: 800; letter-spacing: 0.14em; line-height: 1;
+      color: #94a3b8; background: #f1f7f9; border: 2px dashed #cde3e9;
+      border-radius: 0.8rem; padding: 0.7rem 1.1rem; min-width: 11rem; text-align: center;
+      font-variant-numeric: tabular-nums;
+    }
+    .pairing-code-live { color: #0e4d64; background: #fff7e0; border: 2px solid #f2b33d; }
+    .pairing-code-meta { display: flex; flex-direction: column; gap: 0.55rem; color: #475569; }
+    .pairing-actions { display: flex; gap: 0.45rem; flex-wrap: wrap; }
+    .pairing-steps { color: #334155; margin: 0.65rem 0 0 1.1rem; display: grid; gap: 0.25rem; }
+    #pairing-status { margin: 0.65rem 1rem 0.85rem; color: #136c82; font-weight: 600; min-height: 1em; }
+    #pairing-status.pairing-error { color: #b91c1c; }
+
     /* Command ribbon, station signals, communication and HD control.
        Custom CSS is intentional: the offline bundle only has utilities
        that were already present in the page. */
-    .command-ribbon { display:flex; flex-wrap:wrap; gap:.55rem; align-items:stretch; }
-    .command-group { border:1px solid #d9ebf0; background:#f8fbfc; border-radius:.75rem; padding:.45rem; min-width:0; }
-    .command-group-title { font-size:.66rem; line-height:1; font-weight:800; letter-spacing:.06em; text-transform:uppercase; color:#136c82; margin:0 0 .4rem .15rem; }
-    .command-buttons { display:flex; flex-wrap:wrap; gap:.35rem; align-items:center; }
-    .selection-bar { flex:1 1 100%; display:flex; flex-wrap:wrap; align-items:center; gap:.5rem; padding:.45rem .6rem; border-radius:.65rem; background:#e9f2f6; color:#0f4c5c; font-size:.78rem; }
+    .command-ribbon { display:flex; flex-wrap:wrap; gap:.35rem; align-items:stretch; }
+    .command-group { border:1px solid #d9ebf0; background:#f8fbfc; border-radius:.75rem; padding:.35rem; min-width:0; }
+    .command-group-title { font-size:.66rem; line-height:1; font-weight:800; letter-spacing:.06em; text-transform:uppercase; color:#136c82; margin:0 0 .25rem .15rem; }
+    .command-buttons { display:flex; flex-wrap:wrap; gap:.25rem; align-items:center; }
+    .selection-bar { flex:1 1 100%; display:flex; flex-wrap:wrap; align-items:center; gap:.35rem; padding:.3rem .5rem; border-radius:.65rem; background:#e9f2f6; color:#0f4c5c; font-size:.78rem; }
     .selection-bar strong { color:#0f4c5c; }
     .selection-bar .selection-hint { color:#64748b; }
     .station-badges { display:flex; flex-wrap:wrap; gap:.25rem; align-items:center; }
@@ -176,49 +240,49 @@
     .machine-number-editor input::placeholder { color:#94a3b8; font-weight:700; }
     .machine-number-editor button { flex:1 1 auto; min-height:38px; justify-content:center; cursor:pointer; border-radius:.5rem; padding:.35rem .6rem; font-size:.8rem; font-weight:800; border:1px solid #157a94; background:#157a94; color:#ffffff; white-space:nowrap; }
     .machine-number-editor .machine-number-hint { flex:1 1 100%; font-size:.7rem; font-weight:600; color:#475569; line-height:1.35; }
-    .communication-summary { display:flex; flex-wrap:wrap; gap:.35rem; margin:.45rem 0; }
-    .machine-status-list { display:flex; flex-wrap:wrap; gap:.3rem; max-height:7.5rem; overflow-y:auto; padding:.1rem; }
+    .communication-summary { display:flex; flex-wrap:wrap; gap:.25rem; margin:.3rem 0; }
+    .machine-status-list { display:flex; flex-wrap:wrap; gap:.25rem; max-height:6rem; overflow-y:auto; padding:.1rem; }
     .machine-status-chip { border:1px solid #cbd5e1; background:#f8fafc; color:#475569; border-radius:9999px; padding:.14rem .5rem; font-size:.66rem; font-weight:700; white-space:nowrap; }
     .machine-status-chip.chat-open { border-color:#86efac; background:#f0fdf4; color:#166534; }
     .machine-status-chip.hand { border-color:#fcd34d; background:#fffbeb; color:#92400e; }
-    .panel-status { display:none; margin-top:.55rem; border-radius:.6rem; padding:.5rem .65rem; line-height:1.45; font-weight:600; }
+    .panel-status { display:none; margin-top:.4rem; border-radius:.6rem; padding:.4rem .55rem; line-height:1.35; font-weight:600; }
     .panel-status.show { display:block; }
     .panel-status.ok { background:#f0fdf4; border:1px solid #86efac; color:#14532d; }
     .panel-status.error { background:#fef2f2; border:1px solid #fca5a5; color:#991b1b; }
-    .rules-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(250px,1fr)); gap:.65rem; }
-    .rule-row { border:1px solid #d9ebf0; background:#f8fbfc; border-radius:.75rem; padding:.65rem; display:flex; flex-direction:column; gap:.4rem; }
+    .rules-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(230px,1fr)); gap:.45rem; }
+    .rule-row { border:1px solid #d9ebf0; background:#f8fbfc; border-radius:.75rem; padding:.5rem; display:flex; flex-direction:column; gap:.3rem; }
     .rule-head { display:flex; align-items:flex-start; justify-content:space-between; gap:.5rem; }
     .rule-name { font-weight:800; color:#0f4c5c; font-size:.82rem; }
-    .rule-desc { color:#475569; line-height:1.45; }
+    .rule-desc { color:#475569; line-height:1.35; }
     .rule-status { flex-shrink:0; border-radius:9999px; padding:.14rem .55rem; font-size:.66rem; font-weight:800; border:1px solid #cbd5e1; background:#f1f5f9; color:#475569; white-space:nowrap; }
     .rule-status.on { background:#ffedd5; border-color:#fdba74; color:#9a3412; }
     .rule-status.off { background:#dcfce7; border-color:#86efac; color:#166534; }
     .rule-status.mixed { background:#fef3c7; border-color:#fcd34d; color:#92400e; }
-    .rule-actions { display:flex; gap:.4rem; margin-top:auto; }
-    .rule-actions button { flex:1; cursor:pointer; border-radius:.55rem; padding:.45rem .6rem; font-size:.74rem; font-weight:800; border:1px solid #cde3e9; background:#ffffff; color:#136c82; }
+    .rule-actions { display:flex; gap:.3rem; margin-top:auto; }
+    .rule-actions button { flex:1; cursor:pointer; border-radius:.55rem; padding:.3rem .5rem; min-height:32px; line-height:1.2; font-size:.74rem; font-weight:800; border:1px solid #cde3e9; background:#ffffff; color:#136c82; }
     .rule-actions button.active-on { background:#fdb666; border-color:#fdb666; color:#1e293b; }
     .rule-actions button.active-off { background:#157a94; border-color:#157a94; color:#ffffff; }
     .rule-actions button:disabled,.panel-btn:disabled { opacity:.55; cursor:wait; }
-    .rules-warning { border:1px solid #fcd34d; background:#fffbeb; color:#92400e; border-radius:.7rem; padding:.55rem .7rem; line-height:1.5; font-weight:600; }
+    .rules-warning { border:1px solid #fcd34d; background:#fffbeb; color:#92400e; border-radius:.7rem; padding:.4rem .55rem; line-height:1.35; font-weight:600; }
     .badge-message { background:#fae8ff; color:#86198f; border-color:#f0abfc; }
-    .student-message { border:1px solid #f0abfc; background:#fdf4ff; color:#701a75; border-radius:.55rem; padding:.4rem .5rem; font-size:.72rem; overflow-wrap:anywhere; }
-    .station-actions { display:flex; flex-wrap:wrap; gap:.35rem; }
-    .station-actions button,.panel-btn { cursor:pointer; border-radius:.55rem; padding:.38rem .6rem; font-size:.72rem; font-weight:700; border:1px solid #cde3e9; background:#ffffff; color:#136c82; }
+    .student-message { border:1px solid #f0abfc; background:#fdf4ff; color:#701a75; border-radius:.55rem; padding:.3rem .45rem; font-size:.72rem; overflow-wrap:anywhere; }
+    .station-actions { display:flex; flex-wrap:wrap; gap:.25rem; }
+    .station-actions button,.panel-btn { cursor:pointer; border-radius:.55rem; padding:.3rem .55rem; min-height:32px; line-height:1.2; font-size:.72rem; font-weight:700; border:1px solid #cde3e9; background:#ffffff; color:#136c82; }
     .station-actions button:hover,.panel-btn:hover { filter:brightness(.97); }
     .panel-btn-primary { background:#157a94; border-color:#157a94; color:#ffffff; }
     .panel-btn-warn { background:#ffd467; border-color:#ffd467; color:#1e293b; }
     .panel-btn-danger { background:#fdb666; border-color:#fdb666; color:#1e293b; }
-    .teacher-panel { background:#ffffff; border:1px solid #d9ebf0; border-radius:.85rem; padding:.75rem; box-shadow:0 2px 8px rgba(21,122,148,.08); font-size:.78rem; }
-    .teacher-panel-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); gap:.75rem; }
-    .teacher-panel h2 { font-size:.82rem; margin:0 0 .45rem; color:#136c82; }
-    .teacher-panel label { display:flex; flex-direction:column; gap:.22rem; font-weight:700; color:#475569; }
-    .teacher-panel input[type="text"],.teacher-panel input[type="number"],.teacher-panel textarea { width:100%; border:1px solid #cde3e9; border-radius:.55rem; background:#f8fbfc; padding:.48rem .6rem; color:#1e293b; font-weight:400; }
-    .teacher-panel textarea { min-height:3.2rem; resize:vertical; }
-    .panel-fields { display:grid; gap:.5rem; }
-    .panel-actions { display:flex; flex-wrap:wrap; gap:.4rem; align-items:center; margin-top:.55rem; }
-    .panel-note { color:#64748b; margin-top:.45rem; line-height:1.45; }
-    .collect-result { display:none; border:1px solid #86efac; background:#f0fdf4; color:#14532d; border-radius:.85rem; padding:.7rem .8rem; font-size:.8rem; }
-    .collect-result.show { display:flex; flex-wrap:wrap; gap:.6rem; align-items:center; justify-content:space-between; }
+    .teacher-panel { background:#ffffff; border:1px solid #d9ebf0; border-radius:.85rem; padding:.6rem; box-shadow:0 2px 8px rgba(21,122,148,.08); font-size:.78rem; }
+    .teacher-panel-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:.5rem; }
+    .teacher-panel h2 { font-size:.82rem; margin:0 0 .3rem; color:#136c82; }
+    .teacher-panel label { display:flex; flex-direction:column; gap:.15rem; font-weight:700; color:#475569; }
+    .teacher-panel input[type="text"],.teacher-panel input[type="number"],.teacher-panel textarea { width:100%; border:1px solid #cde3e9; border-radius:.55rem; background:#f8fbfc; padding:.38rem .5rem; min-height:32px; color:#1e293b; font-weight:400; }
+    .teacher-panel textarea { min-height:2.6rem; resize:vertical; }
+    .panel-fields { display:grid; gap:.35rem; }
+    .panel-actions { display:flex; flex-wrap:wrap; gap:.3rem; align-items:center; margin-top:.4rem; }
+    .panel-note { color:#64748b; margin-top:.3rem; line-height:1.35; }
+    .collect-result { display:none; border:1px solid #86efac; background:#f0fdf4; color:#14532d; border-radius:.85rem; padding:.5rem .65rem; font-size:.8rem; }
+    .collect-result.show { display:flex; flex-wrap:wrap; gap:.4rem; align-items:center; justify-content:space-between; }
     .collect-result.warn { border-color:#fdba74; background:#fff7ed; color:#7c2d12; }
     .collect-result code { overflow-wrap:anywhere; }
     /* HD modal sits above the banner (z-65), command bar (z-60) and the
@@ -238,9 +302,9 @@
     .remote-mode-btn[aria-pressed="true"] { background:#fdb666 !important; color:#1e293b !important; }
     #qlpm-dialog-modal { z-index:300; padding:12px; }
     #qlpm-dialog-modal .qlpm-dialog-shell { width:min(calc(100vw - 24px),460px); border-radius:16px; border:1px solid #cde3e9; background:#ffffff; overflow:hidden; box-shadow:0 20px 45px rgba(15,23,42,.28); }
-    #qlpm-dialog-header { background:#157a94; color:#ffffff; padding:12px 16px; display:flex; align-items:center; justify-content:space-between; gap:8px; }
+    #qlpm-dialog-header { background:#157a94; color:#ffffff; padding:8px 12px; display:flex; align-items:center; justify-content:space-between; gap:8px; }
     #qlpm-dialog-header.qlpm-dialog-header-danger { background:#b91c1c; }
-    #qlpm-dialog-message { white-space:pre-line; line-height:1.5; color:#1e293b; font-size:13px; }
+    #qlpm-dialog-message { white-space:pre-line; line-height:1.4; color:#1e293b; font-size:13px; }
     #qlpm-dialog-ok { background:#157a94; color:#ffffff; }
     #qlpm-dialog-ok.qlpm-dialog-btn-danger { background:#dc2626; color:#ffffff; }
     #qlpm-dialog-ok:hover { filter:brightness(1.06); }
@@ -254,14 +318,14 @@
     .ic-sm { width: 13px; height: 13px; }
     .topbar button, .commandbar button, .menu-panel button, .station-actions button,
     .panel-btn, .ribbon-btn, .icon-btn, .overlay-close { display: inline-flex; align-items: center; gap: 5px; }
-    .topbar { display: flex; align-items: center; gap: 8px; background: #157a94; color: #ffffff; border-radius: 10px; padding: 3px 8px; min-height: 36px; position: relative; z-index: 65; flex: 0 0 auto; }
+    .topbar { display: flex; align-items: center; gap: 6px; background: #157a94; color: #ffffff; border-radius: 10px; padding: 3px 6px; min-height: 36px; position: relative; z-index: 65; flex: 0 0 auto; }
     .brand { display: flex; align-items: center; gap: 8px; min-width: 0; }
     .logo-box { width: 34px; height: 34px; background: #ffffff; color: #157a94; border-radius: 8px; display: flex; align-items: center; justify-content: center; flex: 0 0 auto; }
     .brand h1 { font-size: 15px; font-weight: 800; white-space: nowrap; }
     .room-name { font-size: 12.5px; font-weight: 600; opacity: .95; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 230px; }
     #exam-pill { font-size: 11.5px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: #ffd467; color: #1e293b; white-space: nowrap; }
     #exam-pill.exam-off { display: none; }
-    .pill-btn, .kpi-chip { display: inline-flex; align-items: center; gap: 5px; background: #ffffff; color: #136c82; border-radius: 999px; padding: 3px 9px; font-size: 12px; font-weight: 700; white-space: nowrap; }
+    .pill-btn, .kpi-chip { display: inline-flex; align-items: center; gap: 4px; background: #ffffff; color: #136c82; border-radius: 999px; padding: 2px 8px; min-height: 32px; line-height: 1.2; font-size: 12px; font-weight: 700; white-space: nowrap; }
     .pill-btn { cursor: pointer; }
     .kpi-chip { color: #475569; font-weight: 600; }
     .kpi-chip strong { color: #1e293b; }
@@ -272,23 +336,23 @@
     .live-dot.off { background: #f59e0b; }
     #firewall-badge { display: inline-flex; align-items: center; gap: 5px; }
     .menu-wrap { position: relative; flex: 0 0 auto; }
-    .menu-panel { position: absolute; top: calc(100% + 6px); left: 0; min-width: 238px; background: #ffffff; color: #1e293b; border: 1px solid #cde3e9; border-radius: 10px; box-shadow: 0 14px 34px rgba(15, 76, 92, .24); padding: 5px; z-index: 85; }
+    .menu-panel { position: absolute; top: calc(100% + 4px); left: 0; min-width: 210px; background: #ffffff; color: #1e293b; border: 1px solid #cde3e9; border-radius: 10px; box-shadow: 0 14px 34px rgba(15, 76, 92, .24); padding: 4px; z-index: 85; }
     .menu-panel.menu-right { left: auto; right: 0; }
     .menu-panel.hidden { display: none; }
-    .menu-item { width: 100%; text-align: left; padding: 7px 9px; border-radius: 7px; font-size: 12.5px; font-weight: 600; cursor: pointer; background: transparent; color: #1e293b; }
+    .menu-item { width: 100%; text-align: left; padding: 5px 8px; min-height: 32px; line-height: 1.2; border-radius: 7px; font-size: 12.5px; font-weight: 600; cursor: pointer; background: transparent; color: #1e293b; }
     .menu-item:hover { background: #e9f2f6; }
     .menu-item:disabled { opacity: .6; cursor: wait; }
     .menu-item.danger { color: #9a3412; }
     .menu-item.primary { color: #136c82; }
     .menu-item .menu-hint { margin-left: auto; font-size: 11px; color: #94a3b8; font-weight: 600; }
-    .menu-sep { border-top: 1px solid #e2eef1; margin: 5px 2px; }
-    .menu-note { font-size: 11.5px; color: #64748b; padding: 4px 9px; line-height: 1.45; }
-    .server-detail { font-size: 12px; color: #475569; padding: 6px 9px; line-height: 1.55; border-top: 1px solid #e2eef1; margin-top: 5px; max-width: 320px; }
+    .menu-sep { border-top: 1px solid #e2eef1; margin: 3px 2px; }
+    .menu-note { font-size: 11.5px; color: #64748b; padding: 3px 8px; line-height: 1.35; }
+    .server-detail { font-size: 12px; color: #475569; padding: 4px 8px; line-height: 1.4; border-top: 1px solid #e2eef1; margin-top: 3px; max-width: 320px; }
     .server-detail.hidden { display: none; }
-    .detail-kpis { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
-    .detail-kpi { background: #f3f7f9; border: 1px solid #e2eef1; border-radius: 7px; padding: 3px 8px; font-weight: 600; }
-    .commandbar { display: flex; align-items: center; gap: 4px; background: #ffffff; border: 1px solid #d9ebf0; border-radius: 10px; padding: 3px 6px; position: relative; z-index: 60; flex: 0 0 auto; flex-wrap: nowrap; }
-    .qbtn, .menu-btn { padding: 5px 8px; border-radius: 8px; font-size: 12.5px; font-weight: 700; white-space: nowrap; cursor: pointer; border: 1px solid transparent; }
+    .detail-kpis { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+    .detail-kpi { background: #f3f7f9; border: 1px solid #e2eef1; border-radius: 7px; padding: 2px 7px; font-weight: 600; }
+    .commandbar { display: flex; align-items: center; gap: 3px; background: #ffffff; border: 1px solid #d9ebf0; border-radius: 10px; padding: 3px 5px; position: relative; z-index: 60; flex: 0 0 auto; flex-wrap: nowrap; }
+    .qbtn, .menu-btn { padding: 4px 7px; min-height: 32px; line-height: 1.2; border-radius: 8px; font-size: 12.5px; font-weight: 700; white-space: nowrap; cursor: pointer; border: 1px solid transparent; }
     .qbtn-lock { background: #fdb666; color: #1e293b; }
     .qbtn-unlock { background: #a6d9e5; color: #0f4c5c; }
     .qbtn-hd { background: #157a94; color: #ffffff; }
@@ -296,18 +360,19 @@
     .menu-btn { background: #f3f7f9; border-color: #d9ebf0; color: #136c82; }
     .menu-btn:hover { background: #e9f2f6; }
     .menu-btn[aria-expanded="true"] { background: #157a94; color: #ffffff; border-color: #157a94; }
-    .cmd-sep { width: 1px; height: 24px; background: #d9ebf0; margin: 0 2px; flex: 0 0 auto; }
-    .selection-chip { margin-left: auto; display: inline-flex; align-items: center; gap: 5px; background: #e9f2f6; color: #0f4c5c; border-radius: 999px; padding: 5px 10px; font-size: 12px; font-weight: 700; white-space: nowrap; max-width: 200px; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; }
-    .workspace { flex: 1; min-height: 0; display: flex; gap: 8px; }
+    .cmd-sep { width: 1px; height: 22px; background: #d9ebf0; margin: 0 1px; flex: 0 0 auto; }
+    .selection-chip { margin-left: auto; display: inline-flex; align-items: center; gap: 5px; background: #e9f2f6; color: #0f4c5c; border-radius: 999px; padding: 4px 8px; min-height: 32px; font-size: 12px; font-weight: 700; white-space: nowrap; max-width: 200px; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; }
+    .workspace { flex: 1; min-height: 0; display: flex; gap: 6px; }
     .main-scroll { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; overflow-x: hidden; padding-right: 2px; }
     #tab-monitor { padding: 5px; }
     .overlay-panel { position: fixed; top: 104px; right: 10px; width: min(700px, 95vw); max-height: calc(100dvh - 118px); overflow-y: auto; z-index: 58; box-shadow: 0 16px 40px rgba(15, 76, 92, .26); }
     #rules-panel.overlay-panel { width: min(780px, 95vw); }
     .overlay-panel.hidden { display: none; }
-    .overlay-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+    .overlay-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 5px; }
     .overlay-head strong { color: #0f4c5c; font-size: .9rem; display: inline-flex; align-items: center; gap: 6px; }
-    .overlay-close { padding: 5px 9px; border-radius: 7px; background: #e9f2f6; color: #136c82; font-weight: 700; font-size: 12px; cursor: pointer; }
+    .overlay-close { padding: 4px 8px; min-height: 32px; line-height: 1.2; border-radius: 7px; background: #e9f2f6; color: #136c82; font-weight: 700; font-size: 12px; cursor: pointer; }
     #rooms-panel { position: fixed; top: 54px; right: 10px; width: min(740px, 95vw); max-height: calc(100dvh - 68px); overflow-y: auto; z-index: 70; box-shadow: 0 16px 40px rgba(15, 76, 92, .26); }
+    #pairing-panel { position: fixed; top: 54px; right: 10px; width: min(780px, 95vw); max-height: calc(100dvh - 68px); overflow-y: auto; z-index: 70; }
     /* Filter sidebar is a real flex column: opening it pushes the grid right,
        hiding it returns the full width (no overlay over the grid). */
     #left-sidebar { position: relative; flex: 0 0 234px; min-height: 0; overflow-y: auto; }
@@ -322,13 +387,13 @@
     .pc-card.rubber-hit { outline: 3px solid #157a94; outline-offset: 1px; }
     #attendance-panel.overlay-panel { width: min(880px, 96vw); }
     .att-table { width: 100%; border-collapse: collapse; font-size: 12px; }
-    .att-table th, .att-table td { border-bottom: 1px solid #e2eef1; padding: 4px 6px; text-align: left; vertical-align: middle; }
+    .att-table th, .att-table td { border-bottom: 1px solid #e2eef1; padding: 3px 5px; text-align: left; vertical-align: middle; }
     .att-table th { color: #136c82; background: #f3f7f9; white-space: nowrap; }
-    .att-table input[type="text"] { width: 100%; min-width: 90px; border: 1px solid #cde3e9; border-radius: 6px; background: #ffffff; padding: 3px 6px; font-size: 12px; }
+    .att-table input[type="text"] { width: 100%; min-width: 90px; border: 1px solid #cde3e9; border-radius: 6px; background: #ffffff; padding: 2px 5px; min-height: 28px; font-size: 12px; }
     .att-scroll { max-height: 300px; overflow-y: auto; border: 1px solid #e2eef1; border-radius: 8px; }
     #right-drawer { position: fixed; top: 104px; right: 10px; width: min(332px, 94vw); max-height: calc(100dvh - 118px); overflow-y: auto; z-index: 57; }
     .collect-result.show { position: fixed; right: 12px; bottom: 40px; z-index: 56; max-width: min(560px, 94vw); box-shadow: 0 14px 34px rgba(15, 76, 92, .24); }
-    .statusbar { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; background: #ffffff; border: 1px solid #d9ebf0; border-radius: 8px; padding: 2px 10px; font-size: 12px; color: #475569; min-height: 24px; }
+    .statusbar { flex: 0 0 auto; display: flex; align-items: center; gap: 6px; background: #ffffff; border: 1px solid #d9ebf0; border-radius: 8px; padding: 2px 8px; font-size: 12px; color: #475569; min-height: 24px; }
     #status-toast { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; color: #136c82; }
     .pc-card { padding: 3px; display: flex; flex-direction: column; gap: 3px; height: 100%; min-width: 0; position: relative; }
     /* Exact column count comes from the inline style set in renderGrid()
@@ -421,73 +486,73 @@
     .screen-waiting { background: linear-gradient(160deg, #3b82f6, #1d4ed8); border: 1px solid #2563eb; color: #eff6ff; }
     .screen-waiting .ic { width: 24px; height: 24px; }
     /* Send options: only send / send + open folder / send + open file */
-    .send-open-options { border: 1px solid #cde3e9; background: #f8fbfc; border-radius: 8px; padding: 6px 8px 7px; margin: 6px 0 2px; }
+    .send-open-options { border: 1px solid #cde3e9; background: #f8fbfc; border-radius: 8px; padding: 5px 7px 6px; margin: 4px 0 1px; }
     .send-open-options legend { font-size: 11.5px; font-weight: 800; color: #136c82; padding: 0 4px; }
-    .send-open-list { display: flex; flex-wrap: wrap; gap: 5px; }
-    .send-open-option { display: inline-flex; align-items: center; gap: 5px; border: 1px solid #cde3e9; background: #ffffff; color: #334155; border-radius: 999px; padding: 4px 10px 4px 8px; font-size: 12px; font-weight: 700; cursor: pointer; }
+    .send-open-list { display: flex; flex-wrap: wrap; gap: 4px; }
+    .send-open-option { display: inline-flex; align-items: center; gap: 4px; border: 1px solid #cde3e9; background: #ffffff; color: #334155; border-radius: 999px; padding: 3px 8px 3px 7px; min-height: 30px; line-height: 1.2; font-size: 12px; font-weight: 700; cursor: pointer; }
     .send-open-option input { accent-color: #157a94; width: 15px; height: 15px; cursor: pointer; }
     .send-open-option.on { background: #157a94; border-color: #157a94; color: #ffffff; }
     .send-open-option:hover { filter: brightness(.98); }
     /* "Khoa phan mem & noi dung" menu: one plain-language row per lock */
-    .menu-panel.menu-rules-panel { min-width: min(460px, 94vw); max-width: 94vw; }
-    .rules-menu-row { display: flex; align-items: flex-start; gap: 8px; padding: 6px 9px; border-radius: 8px; }
+    .menu-panel.menu-rules-panel { min-width: min(400px, 94vw); max-width: 94vw; }
+    .rules-menu-row { display: flex; align-items: center; gap: 6px; padding: 4px 8px; min-height: 32px; border-radius: 8px; }
     .rules-menu-row + .rules-menu-row { border-top: 1px solid #e2eef1; }
     .rules-menu-main { flex: 1; min-width: 0; }
     .rules-menu-name { font-size: 12.5px; font-weight: 800; color: #0f4c5c; }
-    .rules-menu-desc { font-size: 11.5px; color: #64748b; line-height: 1.45; margin-top: 1px; }
+    .rules-menu-desc { font-size: 11.5px; color: #64748b; line-height: 1.3; margin-top: 0; }
     .rule-when { color: #475569; }
     .rule-when strong { color: #136c82; }
     /* Grid controls live in the bottom status bar so the grid gets the
        height the old grid header row used to take. */
     .statusbar { flex-wrap: wrap; row-gap: 3px; }
     #status-toast { flex: 1 1 170px; min-width: 0; }
-    .grid-controls { display: inline-flex; align-items: center; gap: 7px; flex: 0 0 auto; margin-left: auto; }
+    .grid-controls { display: inline-flex; align-items: center; gap: 5px; flex: 0 0 auto; margin-left: auto; }
     .grid-controls-label { font-weight: 800; color: #1e293b; white-space: nowrap; display: inline-flex; align-items: center; gap: 5px; }
     #grid-count { padding: 1px 8px; border-radius: 999px; background: rgba(166,217,229,.45); color: #136c82; font-weight: 700; white-space: nowrap; }
     .grid-hint { color: #64748b; white-space: nowrap; }
     @media (max-width: 1599px) { .grid-hint { display: none; } }
     .grid-mode-group { display: inline-flex; border: 1px solid #cde3e9; border-radius: 8px; overflow: hidden; }
-    .grid-mode-btn { padding: 3px 9px; background: #ffffff; color: #334155; font-weight: 600; cursor: pointer; white-space: nowrap; }
+    .grid-mode-btn { padding: 3px 7px; min-height: 28px; line-height: 1.2; background: #ffffff; color: #334155; font-weight: 600; cursor: pointer; white-space: nowrap; }
     .grid-mode-btn.active { background: #157a94; color: #ffffff; font-weight: 700; }
     .grid-cols-label { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; color: #64748b; }
     .grid-cols-control { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; color: #64748b; }
-    #col-count-range { width: 92px; accent-color: #157a94; cursor: pointer; }
+    #col-count-range { width: 76px; accent-color: #157a94; cursor: pointer; }
     #col-count { width: 48px; border-radius: 7px; border: 1px solid #cde3e9; background: #f8fbfc; padding: 2px 4px; font-size: 12px; color: #1e293b; font-weight: 700; text-align: center; }
     .grid-cols-unit { color: #64748b; }
     /* Send/collect menu is a small panel: paths, folder pickers, file list */
-    .menu-panel.menu-files { min-width: min(540px, 94vw); max-width: 94vw; max-height: calc(100dvh - 130px); overflow-y: auto; }
-    .files-section { padding: 6px 9px; }
+    .menu-panel.menu-files { min-width: min(500px, 94vw); max-width: 94vw; max-height: calc(100dvh - 130px); overflow-y: auto; }
+    .files-section { padding: 5px 8px; }
     .files-section + .files-section { border-top: 1px solid #e2eef1; }
-    .files-title { font-size: 12px; font-weight: 800; color: #136c82; margin-bottom: 4px; display: flex; align-items: center; gap: 5px; }
-    .files-path-row { display: flex; gap: 5px; align-items: center; }
-    .files-path-row input[type="text"] { flex: 1; min-width: 0; border: 1px solid #cde3e9; border-radius: 7px; background: #f8fbfc; padding: 6px 8px; font-size: 12px; color: #1e293b; }
-    .files-btn { flex: 0 0 auto; padding: 6px 10px; border-radius: 7px; background: #157a94; color: #ffffff; font-size: 12px; font-weight: 700; cursor: pointer; white-space: nowrap; }
+    .files-title { font-size: 12px; font-weight: 800; color: #136c82; margin-bottom: 3px; display: flex; align-items: center; gap: 5px; }
+    .files-path-row { display: flex; gap: 4px; align-items: center; }
+    .files-path-row input[type="text"] { flex: 1; min-width: 0; border: 1px solid #cde3e9; border-radius: 7px; background: #f8fbfc; padding: 4px 7px; min-height: 32px; font-size: 12px; color: #1e293b; }
+    .files-btn { flex: 0 0 auto; padding: 4px 8px; min-height: 32px; line-height: 1.2; border-radius: 7px; background: #157a94; color: #ffffff; font-size: 12px; font-weight: 700; cursor: pointer; white-space: nowrap; }
     .files-btn.secondary { background: #e9f2f6; color: #136c82; border: 1px solid #cde3e9; }
     .files-btn.warn { background: #ffd467; color: #1e293b; }
     .files-btn:disabled { opacity: .55; cursor: not-allowed; }
-    .files-note { font-size: 11.5px; color: #64748b; line-height: 1.45; margin-top: 4px; overflow-wrap: anywhere; }
+    .files-note { font-size: 11.5px; color: #64748b; line-height: 1.35; margin-top: 3px; overflow-wrap: anywhere; }
     .files-note.error { color: #b91c1c; font-weight: 600; }
     .files-note.ok { color: #166534; font-weight: 600; }
-    .send-file-list { max-height: 168px; overflow-y: auto; display: flex; flex-direction: column; gap: 3px; margin-top: 5px; }
-    .send-file-row { display: flex; align-items: center; gap: 6px; border: 1px solid #e2eef1; background: #f8fbfc; border-radius: 7px; padding: 4px 6px 4px 9px; font-size: 12px; }
+    .send-file-list { max-height: 140px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; margin-top: 4px; }
+    .send-file-row { display: flex; align-items: center; gap: 5px; border: 1px solid #e2eef1; background: #f8fbfc; border-radius: 7px; padding: 3px 5px 3px 8px; min-height: 32px; font-size: 12px; }
     .send-file-name { flex: 1; min-width: 0; font-weight: 600; color: #1e293b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .send-file-size { color: #64748b; white-space: nowrap; }
-    .exam-collect-row { display: flex; align-items: flex-start; gap: 7px; background: #fffbeb; border: 1px solid #fcd34d; border-radius: 8px; padding: 7px 9px; cursor: pointer; }
+    .exam-collect-row { display: flex; align-items: center; gap: 6px; background: #fffbeb; border: 1px solid #fcd34d; border-radius: 8px; padding: 5px 8px; min-height: 32px; cursor: pointer; }
     .exam-collect-row input { margin-top: 2px; accent-color: #d97706; width: 16px; height: 16px; flex: 0 0 auto; }
     .exam-collect-row strong { font-size: 12.5px; color: #92400e; }
-    .exam-collect-row span { display: block; font-size: 11.5px; color: #78716c; line-height: 1.4; }
+    .exam-collect-row span { display: block; font-size: 11.5px; color: #78716c; line-height: 1.3; }
     .exam-collect-row.on { background: #fef3c7; border-color: #f59e0b; }
     .menu-item[aria-pressed="true"] { background: #ffedd5; color: #9a3412; font-weight: 800; }
     @media (max-width: 1600px) {
       /* 1366px teacher screens: keep the whole command bar on one row */
       .commandbar { gap: 3px; }
-      .qbtn, .menu-btn { padding: 6px 5px; font-size: 12px; gap: 4px; }
+      .qbtn, .menu-btn { padding: 4px 5px; font-size: 12px; gap: 4px; }
       .menu-btn .ic-sm { display: none; }
       .commandbar .ic { width: 15px; height: 15px; }
       .cmd-sep { display: none; }
       .room-name { max-width: 150px; }
-      .selection-chip { max-width: 158px; padding: 5px 8px; }
-      .kpi-chip, .pill-btn { padding: 4px 8px; }
+      .selection-chip { max-width: 158px; padding: 4px 7px; }
+      .kpi-chip, .pill-btn { padding: 2px 7px; }
     }
     @media (max-width: 900px) {
       body { overflow: auto; }
@@ -515,8 +580,8 @@
 
     #broadcast-live-bar {
       position: sticky; top: 0; z-index: 45;
-      display: flex; align-items: center; gap: 8px; flex-wrap: nowrap;
-      padding: 4px 10px; margin: 2px 0; border-radius: 9px;
+      display: flex; align-items: center; gap: 6px; flex-wrap: nowrap;
+      padding: 3px 8px; margin: 1px 0; border-radius: 9px;
       background: #fff7ed; border: 1.5px solid #fdb666;
       color: #7c2d12; font-size: 12px; font-weight: 700;
       box-shadow: 0 4px 12px rgba(217, 119, 6, .16);
@@ -531,7 +596,7 @@
       50% { opacity: .45; transform: scale(.86); }
     }
     #broadcast-live-bar .bc-stop-btn {
-      margin-left: auto; flex: 0 0 auto; white-space: nowrap; padding: 5px 12px; border-radius: 8px;
+      margin-left: auto; flex: 0 0 auto; white-space: nowrap; padding: 4px 10px; min-height: 32px; border-radius: 8px;
       background: #dc2626; color: #ffffff; font-size: 12px; font-weight: 800;
       cursor: pointer; display: inline-flex; align-items: center; gap: 5px;
     }
@@ -544,46 +609,94 @@
       box-shadow: 0 24px 60px rgba(15, 23, 42, .35);
     }
     .broadcast-head {
-      background: #157a94; color: #ffffff; padding: 11px 14px;
+      background: #157a94; color: #ffffff; padding: 8px 12px;
       display: flex; align-items: center; justify-content: space-between; gap: 8px;
       border-radius: 12px 12px 0 0;
     }
-    .broadcast-body { padding: 14px; font-size: 13px; color: #1e293b; }
+    .broadcast-body { padding: 10px; font-size: 13px; color: #1e293b; }
     .bc-tabs {
-      display: grid; grid-template-columns: 1fr 1fr; gap: 6px;
-      background: #f0f8fa; padding: 4px; border-radius: 10px; border: 1px solid #cde3e9;
+      display: grid; grid-template-columns: 1fr 1fr; gap: 4px;
+      background: #f0f8fa; padding: 3px; border-radius: 10px; border: 1px solid #cde3e9;
     }
     .bc-tab {
-      padding: 8px 10px; border-radius: 7px; font-size: 12.5px; font-weight: 700;
+      padding: 6px 8px; min-height: 34px; border-radius: 7px; font-size: 12.5px; font-weight: 700;
       color: #0f4c5c; cursor: pointer; background: transparent; transition: .15s;
     }
     .bc-tab.active { background: #157a94; color: #ffffff; box-shadow: 0 2px 6px rgba(21, 122, 148, .25); }
     .bc-mode-card {
-      display: flex; align-items: flex-start; gap: 9px; padding: 9px 11px;
+      display: flex; align-items: center; gap: 7px; padding: 6px 9px; min-height: 36px;
       border-radius: 10px; border: 1.5px solid #cde3e9; background: #f8fbfc; cursor: pointer;
     }
     .bc-mode-card:has(input:checked) { border-color: #157a94; background: #e9f5f8; }
-    .bc-mode-card input { margin-top: 3px; accent-color: #157a94; flex: 0 0 auto; }
+    .bc-mode-card input { margin-top: 0; accent-color: #157a94; flex: 0 0 auto; }
     .bc-mode-card strong { display: block; font-size: 12.5px; color: #0f4c5c; }
-    .bc-mode-card span { display: block; font-size: 11.5px; color: #475569; line-height: 1.4; margin-top: 2px; }
+    .bc-mode-card span { display: block; font-size: 11.5px; color: #475569; line-height: 1.3; margin-top: 1px; }
 
     #schedule-panel.overlay-panel { width: min(1080px, 97vw); }
     .schedule-scroll { overflow-x: auto; border: 1px solid #e2eef1; border-radius: 8px; }
     .schedule-table { width: 100%; min-width: 760px; border-collapse: collapse; font-size: 12px; }
-    .schedule-table th, .schedule-table td { border-bottom: 1px solid #e2eef1; border-right: 1px solid #eef5f7; padding: 4px 6px; text-align: left; vertical-align: top; }
+    .schedule-table th, .schedule-table td { border-bottom: 1px solid #e2eef1; border-right: 1px solid #eef5f7; padding: 3px 5px; text-align: left; vertical-align: top; }
     .schedule-table thead th { color: #136c82; background: #f3f7f9; white-space: nowrap; }
     .schedule-table thead th span { color: #64748b; font-weight: 400; }
     .schedule-table tbody th { color: #136c82; background: #f8fbfc; white-space: nowrap; }
     .schedule-filled { background: #eef7fa; }
     .schedule-sub { color: #64748b; font-size: 11px; }
-    .schedule-add-cell { width: 100%; min-height: 28px; border: 1px dashed #cde3e9; border-radius: 6px; background: #ffffff; color: #157a94; font-weight: 800; cursor: pointer; }
+    .schedule-add-cell { width: 100%; min-height: 30px; border: 1px dashed #cde3e9; border-radius: 6px; background: #ffffff; color: #157a94; font-weight: 800; cursor: pointer; }
     .schedule-add-cell:hover { background: #eef7fa; }
-    .schedule-cell-actions { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 4px; }
-    .schedule-cell-actions button { padding: 2px 6px; border-radius: 6px; background: #ffffff; border: 1px solid #cde3e9; color: #136c82; font-size: 11px; font-weight: 700; cursor: pointer; }
-    .schedule-form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: .55rem; }
-    .schedule-form-grid select, .schedule-form-grid input { width: 100%; border: 1px solid #cde3e9; border-radius: .55rem; background: #f8fbfc; padding: .48rem .6rem; color: #1e293b; font-weight: 400; }
+    .schedule-cell-actions { display: flex; gap: 3px; flex-wrap: wrap; margin-top: 3px; }
+    .schedule-cell-actions button { padding: 2px 6px; min-height: 26px; border-radius: 6px; background: #ffffff; border: 1px solid #cde3e9; color: #136c82; font-size: 11px; font-weight: 700; cursor: pointer; }
+    .schedule-form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: .4rem; }
+    .schedule-form-grid select, .schedule-form-grid input { width: 100%; border: 1px solid #cde3e9; border-radius: .55rem; background: #f8fbfc; padding: .38rem .5rem; min-height: 32px; color: #1e293b; font-weight: 400; }
     .schedule-error { color: #b91c1c; font-weight: 700; }
 .app-chip{display:inline-block;margin:.1rem;padding:.12rem .45rem;border-radius:999px;background:#e6f4f8;color:#0f4c5c;font-weight:600}
+
+    /* Compact pass: Tailwind-spaced containers (offline bundle has no
+       smaller utilities to swap in, so scope overrides here). Rows stay
+       >=32px where they are click targets; only gaps/padding shrink. */
+    #left-sidebar { padding: 8px; }
+    #left-sidebar.space-y-3 > :not([hidden]) ~ :not([hidden]),
+    #left-sidebar .space-y-2\.5 > :not([hidden]) ~ :not([hidden]) { margin-top: 6px; }
+    #left-sidebar .space-y-1 > :not([hidden]) ~ :not([hidden]) { margin-top: 1px; }
+    #left-sidebar label.flex { min-height: 28px; padding: 2px 4px; border-radius: 6px; gap: 6px; }
+    #left-sidebar label.flex:hover { background: #f3f7f9; }
+    #left-sidebar select, #left-sidebar > div > button { min-height: 32px; }
+    .main-scroll.space-y-2 > :not([hidden]) ~ :not([hidden]) { margin-top: 5px; }
+    #layout-editor { padding: 8px; }
+    #layout-editor.space-y-3 > :not([hidden]) ~ :not([hidden]) { margin-top: 7px; }
+    #layout-editor .gap-3 { gap: 7px; }
+    #layout-editor .space-y-2 > :not([hidden]) ~ :not([hidden]) { margin-top: 5px; }
+    #layout-editor .p-2\.5 { padding: 7px; }
+    #layout-editor .pb-2 { padding-bottom: 6px; }
+    #layout-editor button, #layout-editor input { min-height: 32px; }
+    #right-drawer.space-y-2\.5 > :not([hidden]) ~ :not([hidden]) { margin-top: 6px; }
+    #right-drawer .p-3 { padding: 8px; }
+    #right-drawer .space-y-2\.5 > :not([hidden]) ~ :not([hidden]),
+    #right-drawer .space-y-2 > :not([hidden]) ~ :not([hidden]) { margin-top: 6px; }
+    #right-drawer .space-y-1\.5 > :not([hidden]) ~ :not([hidden]),
+    #right-drawer .space-y-1\.5 > li ~ li { margin-top: 4px; }
+    #right-drawer .pb-2, #right-drawer .pb-1\.5 { padding-bottom: 5px; }
+    #right-drawer #insp-screen { padding: 7px; }
+    #right-drawer button, #right-drawer input { min-height: 32px; }
+    #right-drawer .icon-btn { min-height: 28px; min-width: 28px; justify-content: center; }
+    #remote-modal .remote-head { padding: 7px 10px; }
+    #remote-modal .remote-body { padding: 8px; }
+    #remote-modal .remote-body.space-y-3 > :not([hidden]) ~ :not([hidden]) { margin-top: 6px; }
+    #remote-modal .remote-head button, #remote-modal .remote-body button { min-height: 32px; }
+    #launch-fleet-modal .p-4 { padding: 10px; }
+    #launch-fleet-modal .space-y-3 > :not([hidden]) ~ :not([hidden]) { margin-top: 7px; }
+    #launch-fleet-modal .space-y-2 > :not([hidden]) ~ :not([hidden]) { margin-top: 5px; }
+    #launch-fleet-modal .gap-2 { gap: 5px; }
+    #launch-fleet-modal .grid button { padding: 7px 9px; min-height: 36px; }
+    #launch-fleet-modal input[type="text"], #launch-fleet-modal #launch-custom-btn { min-height: 34px; }
+    #launch-fleet-modal label.inline-flex { min-height: 28px; }
+    #qlpm-dialog-modal .p-4 { padding: 10px 12px; }
+    #qlpm-dialog-modal .space-y-4 > :not([hidden]) ~ :not([hidden]) { margin-top: 8px; }
+    #qlpm-dialog-modal button { min-height: 34px; }
+    .broadcast-body.space-y-3 > :not([hidden]) ~ :not([hidden]) { margin-top: 7px; }
+    .broadcast-body .space-y-2 > :not([hidden]) ~ :not([hidden]),
+    .broadcast-body .space-y-1\.5 > :not([hidden]) ~ :not([hidden]) { margin-top: 5px; }
+    .broadcast-body select, .broadcast-body button { min-height: 32px; }
+    .broadcast-body .py-2\.5 { padding-top: 6px; padding-bottom: 6px; }
     /* ===== Mobile Wi-Fi LAN pairing modal, PIN overlay & <=768px layout ===== */
     #btn-mobile-drawer, #btn-mobile-cols, #mobile-bottom-bar, #mobile-drawer, #mobile-drawer-backdrop, .remote-mobile-actions {
       display: none;
@@ -672,18 +785,18 @@
         width: min(86vw, 330px); background: #ffffff; box-shadow: 8px 0 30px rgba(15, 23, 42, .28);
         padding-bottom: env(safe-area-inset-bottom, 0px);
       }
-      .mobile-drawer-head { background: #157a94; color: #ffffff; padding: 12px 14px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-      .mobile-drawer-body { flex: 1 1 auto; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 14px; font-size: 13px; }
-      .mobile-drawer-sec-title { font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: .04em; color: #157a94; margin-bottom: 6px; }
-      .mobile-chip-grid { display: flex; flex-wrap: wrap; gap: 6px; }
+      .mobile-drawer-head { background: #157a94; color: #ffffff; padding: 9px 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+      .mobile-drawer-body { flex: 1 1 auto; overflow-y: auto; padding: 9px; display: flex; flex-direction: column; gap: 9px; font-size: 13px; }
+      .mobile-drawer-sec-title { font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: .04em; color: #157a94; margin-bottom: 4px; }
+      .mobile-chip-grid { display: flex; flex-wrap: wrap; gap: 5px; }
       .mobile-chip { min-height: 36px; padding: 5px 11px; border-radius: 999px; border: 1px solid #cde3e9; background: #f8fbfc; color: #1e293b; font-size: 12.5px; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; }
       .mobile-chip.active { background: #157a94; border-color: #157a94; color: #ffffff; }
-      .mobile-action-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
-      .mobile-action-btn { min-height: 42px; padding: 6px 8px; border-radius: 10px; border: 1px solid #d9ebf0; background: #f8fbfc; color: #0f4c5c; font-size: 12px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; gap: 5px; cursor: pointer; text-align: center; }
+      .mobile-action-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; }
+      .mobile-action-btn { min-height: 40px; padding: 5px 7px; border-radius: 10px; border: 1px solid #d9ebf0; background: #f8fbfc; color: #0f4c5c; font-size: 12px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; gap: 5px; cursor: pointer; text-align: center; }
       .mobile-action-btn.warn { background: #ffd467; border-color: #f5c342; color: #1e293b; }
       .mobile-action-btn.danger { background: #fff1f2; border-color: #fecdd3; color: #9f1239; }
 
-      .overlay-panel, #rooms-panel, #right-drawer {
+      .overlay-panel, #rooms-panel, #pairing-panel, #right-drawer {
         inset: 8px !important; top: 8px !important; right: 8px !important; left: 8px !important;
         width: auto !important; max-width: none !important; max-height: calc(100dvh - 16px) !important; z-index: 115;
       }
@@ -798,6 +911,7 @@
         <button id="btn-settings" data-menu-btn="settings-menu" aria-haspopup="true" aria-expanded="false" class="pill-btn" title="Cài đặt phòng và hiển thị"><svg class="ic " aria-hidden="true"><use href="#i-sliders"></use></svg>Cài đặt<svg class="ic ic-sm" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
         <div id="settings-menu" class="menu-panel menu-right hidden" role="menu" aria-label="Cài đặt">
           <button id="btn-room-secret" onclick="copyRoomSecret()" class="menu-item" title="Tên phòng và mã phòng do thầy tự chọn"><svg class="ic " aria-hidden="true"><use href="#i-key"></use></svg>Mã phòng</button>
+          <button id="btn-pairing" onclick="togglePairingPanel()" class="menu-item" title="Đặt mật khẩu giáo viên một lần trên máy này và tạo mã ghép nối 6 số để cài máy học sinh không cần gõ mật khẩu"><svg class="ic " aria-hidden="true"><use href="#i-key"></use></svg>Mật khẩu GV &amp; ghép nối</button>
           <button id="btn-firewall-repair" onclick="repairFirewall()" class="menu-item" title="Mở cổng điều khiển trên tường lửa Windows của máy giáo viên (có thể hiện hộp thoại quyền UAC, hãy bấm Yes)"><svg class="ic " aria-hidden="true"><use href="#i-shield"></use></svg>Sửa tường lửa</button>
           <div class="menu-sep"></div>
           <button id="btn-focus" onclick="toggleFocusMode()" class="menu-item" title="Ẩn các bảng phụ để mở rộng tối đa lưới giám sát"><svg class="ic " aria-hidden="true"><use href="#i-eye"></use></svg>Tập trung giám sát</button>
@@ -847,6 +961,52 @@
       <p id="rooms-status" role="status"></p>
     </section>
 
+    <!-- Mật khẩu giáo viên + mã ghép nối một lần để cài máy học sinh -->
+    <section id="pairing-panel" class="hidden" aria-label="Mật khẩu giáo viên và ghép nối">
+      <div class="pairing-hero">
+        <strong><svg class="ic" aria-hidden="true"><use href="#i-key"></use></svg> Mật khẩu GV &amp; ghép nối</strong>
+        <span>Đặt mật khẩu một lần tại máy giáo viên, cài máy học sinh bằng mã 6 số — không gõ mật khẩu tại máy học sinh.</span>
+        <span style="flex:1"></span>
+        <button class="overlay-close" onclick="togglePairingPanel()" title="Đóng bảng mật khẩu và ghép nối"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-x"></use></svg>Đóng</button>
+      </div>
+      <div class="pairing-card">
+        <div class="pairing-card-title">1 · Mật khẩu giáo viên <span id="teacher-password-state" class="pairing-state">Đang kiểm tra...</span></div>
+        <p class="pairing-note">Mật khẩu dùng để mở khóa khẩn cấp và gỡ cài đặt trên máy học sinh. Chương trình chỉ lưu bản băm (hash), không lưu mật khẩu gốc nên không xem lại được; quên thì đặt lại mật khẩu mới tại đây.</p>
+        <div class="pairing-form">
+          <label>Mật khẩu mới (ít nhất 10 ký tự)
+            <input id="teacher-password-input" type="password" placeholder="Mật khẩu giáo viên" autocomplete="new-password" />
+          </label>
+          <label>Nhập lại mật khẩu
+            <input id="teacher-password-confirm-input" type="password" placeholder="Nhập lại để xác nhận" autocomplete="new-password" />
+          </label>
+          <label class="pairing-show">
+            <input id="teacher-password-show" type="checkbox" onchange="toggleTeacherPasswordVisibility(this)" /> Hiện mật khẩu
+          </label>
+          <button id="btn-teacher-password-save" class="pairing-btn-primary" onclick="setTeacherPassword()" title="Lưu mật khẩu giáo viên trên máy này và đẩy mật khẩu mới cho các máy học sinh đang kết nối">Lưu mật khẩu</button>
+        </div>
+        <p class="pairing-warn">Khi đặt lại mật khẩu: máy học sinh <strong>đang kết nối</strong> nhận mật khẩu mới ngay cho mở khóa khẩn cấp. Máy đang tắt, agent cũ, và việc gỡ cài đặt/khởi động lại vẫn dùng mật khẩu cũ cho tới khi ghép nối hoặc cài lại bằng mã ghép nối mới.</p>
+      </div>
+      <div class="pairing-card">
+        <div class="pairing-card-title">2 · Mã ghép nối cài máy học sinh</div>
+        <div class="pairing-code-row">
+          <div id="pairing-code-display" class="pairing-code" aria-live="polite">— — —</div>
+          <div class="pairing-code-meta">
+            <div id="pairing-code-countdown">Chưa tạo mã.</div>
+            <div class="pairing-actions">
+              <button id="btn-pairing-generate" class="pairing-btn-primary" onclick="generatePairingCode()" title="Tạo mã ghép nối 6 số dùng một lần, hiệu lực khoảng 10 phút; tạo mã mới sẽ hủy mã cũ">Tạo mã ghép nối</button>
+              <button id="btn-pairing-cancel" class="pairing-btn" onclick="cancelPairingCode()" title="Hủy mã ghép nối đang chờ ngay">Hủy mã</button>
+            </div>
+          </div>
+        </div>
+        <ol class="pairing-steps">
+          <li>Trên máy học sinh, nhấp đúp <code>CaiDat_QLPM_AI.exe</code>, bấm <strong>Quét phòng</strong> và chọn đúng tên phòng.</li>
+          <li>Nhập <strong>mã phòng</strong> do thầy đặt, nhập <strong>mã ghép nối 6 số</strong> ở trên, rồi bấm <strong>CÀI ĐẶT</strong>.</li>
+          <li>Mỗi mã chỉ dùng cho <strong>một máy</strong> trong khoảng 10 phút; cài máy tiếp theo thì tạo mã mới. Nhập sai quá 5 lần mã tự hủy.</li>
+        </ol>
+      </div>
+      <p id="pairing-status" role="status" aria-live="polite"></p>
+    </section>
+
 
     <!-- Lịch phòng máy (Mốc 3): T2-T7, sáng/chiều 5 tiết, lặp học kỳ -->
     <section id="schedule-panel" class="teacher-panel overlay-panel hidden" aria-label="Lịch phòng máy">
@@ -870,7 +1030,7 @@
       <div id="schedule-status" class="panel-status" role="status" aria-live="polite"></div>
       <div id="schedule-grid" class="schedule-scroll">Chưa tải dữ liệu.</div>
       <div id="schedule-form">
-        <h2 style="margin-top:.7rem">Xếp lịch lặp theo học kỳ</h2>
+        <h2 style="margin-top:.45rem">Xếp lịch lặp</h2>
         <div class="schedule-form-grid">
           <label>Phòng
             <select id="schedule-form-room" title="Phòng được xếp lịch"></select>
@@ -904,16 +1064,16 @@
           <label>Ghi chú
             <input id="schedule-note" type="text" maxlength="200" placeholder="Không bắt buộc" autocomplete="off" />
           </label>
-          <label>Học kỳ bắt đầu
+          <label>Bắt đầu
             <input id="schedule-semester-start" type="date" title="Ngày bắt đầu khoảng lặp hằng tuần" />
           </label>
-          <label>Học kỳ kết thúc
+          <label>Kết thúc
             <input id="schedule-semester-end" type="date" title="Ngày kết thúc khoảng lặp hằng tuần" />
           </label>
         </div>
         <div class="panel-actions">
           <button class="panel-btn panel-btn-primary" onclick="createRoomSchedule()" title="Xếp lịch lặp hằng tuần trong học kỳ, chương trình tự chặn trùng lịch cùng phòng và tiết"><svg class="ic" aria-hidden="true"><use href="#i-plus"></use></svg>Xếp lịch</button>
-          <span class="panel-note">Trùng phòng + thứ + buổi + tiết trong học kỳ sẽ bị chặn và báo lớp đang giữ chỗ. Nghỉ một tuần thì bấm Xóa buổi này trong ô lịch.</span>
+          <span class="panel-note">Trùng phòng/thứ/buổi/tiết sẽ bị chặn. Nghỉ 1 tuần: bấm Xóa buổi này trong ô lịch.</span>
         </div>
       </div>
     </section>
@@ -938,10 +1098,10 @@
         <div id="menu-monitor" class="menu-panel hidden" role="menu" aria-label="Giám sát">
           <button class="menu-item primary" data-action="poll-live" title="Quét lại trạng thái và ảnh màn hình của cả phòng ngay"><svg class="ic " aria-hidden="true"><use href="#i-refresh"></use></svg>Quét lại ngay</button>
           <div class="menu-sep"></div>
-          <button id="btn-edit-layout" onclick="toggleEditLayout()" class="menu-item" title="Sắp xếp dãy, vị trí và số máy trên sơ đồ cả phòng"><svg class="ic " aria-hidden="true"><use href="#i-layout"></use></svg>Sắp xếp dãy &amp; số máy</button>
-          <button onclick="openAppsPanel()" class="menu-item" title="Liệt kê từng máy đang mở ứng dụng nào, ứng dụng đang dùng và tiêu đề cửa sổ"><svg class="ic " aria-hidden="true"><use href="#i-apps"></use></svg>Ứng dụng đang mở theo máy</button>
+          <button id="btn-edit-layout" onclick="toggleEditLayout()" class="menu-item" title="Sắp xếp dãy, vị trí và số máy trên sơ đồ cả phòng"><svg class="ic " aria-hidden="true"><use href="#i-layout"></use></svg>Sắp xếp sơ đồ</button>
+          <button onclick="openAppsPanel()" class="menu-item" title="Liệt kê từng máy đang mở ứng dụng nào, ứng dụng đang dùng và tiêu đề cửa sổ"><svg class="ic " aria-hidden="true"><use href="#i-apps"></use></svg>App đang mở</button>
           <button onclick="toggleSelectAll()" id="btn-select-all" class="menu-item" title="Chọn tất cả máy trực tuyến trong phòng, hoặc nhấn Ctrl+A (bấm lại để bỏ chọn tất cả)"><svg class="ic " aria-hidden="true"><use href="#i-check"></use></svg>Chọn tất cả (0)</button>
-          <button onclick="clearSelection()" id="btn-clear-selection" class="menu-item" title="Bỏ chọn mọi máy; lệnh tiếp theo áp dụng cho cả phòng"><svg class="ic " aria-hidden="true"><use href="#i-x"></use></svg>Bỏ chọn · Cả phòng</button>
+          <button onclick="clearSelection()" id="btn-clear-selection" class="menu-item" title="Bỏ chọn mọi máy; lệnh tiếp theo áp dụng cho cả phòng"><svg class="ic " aria-hidden="true"><use href="#i-x"></use></svg>Bỏ chọn</button>
         </div>
       </div>
       <div class="menu-wrap">
@@ -957,67 +1117,66 @@
         <div id="menu-lock" class="menu-panel hidden" role="menu" aria-label="Khóa">
           <button id="btn-internet-lock" onclick="setClassroomRule('internet_lock', true)" class="menu-item primary" title="Khóa Internet trên máy đã chọn (chưa chọn: cả phòng), áp dụng ngay không hỏi lại"><svg class="ic " aria-hidden="true"><use href="#i-globe"></use></svg>Khóa Internet</button>
           <button id="btn-internet-unlock" onclick="setClassroomRule('internet_lock', false)" class="menu-item" title="Mở Internet trên máy đã chọn (chưa chọn: cả phòng), áp dụng ngay không hỏi lại"><svg class="ic " aria-hidden="true"><use href="#i-wifi"></use></svg>Mở Internet</button>
-          <div id="internet-lock-status" class="menu-note" role="status">Internet: chưa rõ trạng thái</div>
-          <div class="menu-sep"></div>
+          <div id="internet-lock-status" class="menu-note" role="status">Internet: chưa rõ</div>
           <div class="menu-sep"></div>
           <button id="btn-usb-lock" onclick="setUsbLock(true)" class="menu-item" aria-pressed="false" title="Khóa cổng USB lưu trữ trên máy đã chọn (chưa chọn: cả phòng)"><svg class="ic " aria-hidden="true"><use href="#i-plug"></use></svg>Khóa USB</button>
           <button id="btn-usb-unlock" onclick="setUsbLock(false)" class="menu-item" aria-pressed="false" title="Mở cổng USB lưu trữ trên máy đã chọn (chưa chọn: cả phòng)"><svg class="ic " aria-hidden="true"><use href="#i-plug"></use></svg>Mở USB</button>
-          <div id="usb-lock-status" class="menu-note" role="status">USB: chưa rõ trạng thái</div>
+          <div id="usb-lock-status" class="menu-note" role="status">USB: chưa rõ</div>
         </div>
       </div>
       <div class="menu-wrap">
         <button class="menu-btn" data-menu-btn="menu-files" aria-haspopup="true" aria-expanded="false" title="Gửi bài, thu bài, chọn thư mục gửi và thư mục lưu bài đã thu trên máy giáo viên"><svg class="ic " aria-hidden="true"><use href="#i-folder"></use></svg>Gửi/Thu bài<svg class="ic ic-sm" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
         <div id="menu-files" class="menu-panel menu-files hidden" role="menu" aria-label="Gửi và thu bài">
           <div class="files-section">
-            <div class="files-title"><svg class="ic " aria-hidden="true"><use href="#i-upload"></use></svg>Gửi bài tới máy đã chọn (chưa chọn: cả phòng)</div>
-            <div id="files-scope" class="files-note" style="margin-top:0">Phạm vi hiện tại: cả phòng</div>
+            <div class="files-title"><svg class="ic " aria-hidden="true"><use href="#i-upload"></use></svg>Gửi bài</div>
+            <div id="files-scope" class="files-note" style="margin-top:0">Phạm vi: cả phòng</div>
             <fieldset class="send-open-options">
-              <legend>Khi gửi tới máy học sinh thì:</legend>
+              <legend>Sau khi gửi:</legend>
               <div class="send-open-list" role="radiogroup" aria-label="Cách mở sau khi gửi bài">
                 <label class="send-open-option" title="Chỉ chép file vào Desktop\BaiTap trên máy học sinh, không tự mở gì cả; học sinh tự mở khi thầy dặn">
                   <input type="radio" name="send-open-mode" value="none" onchange="setSendOpenMode(this.value)" />Chỉ gửi
                 </label>
                 <label class="send-open-option" title="Gửi xong tự mở thư mục chứa file (Desktop\BaiTap) trên máy học sinh để các em nhìn thấy file vừa nhận">
-                  <input type="radio" name="send-open-mode" value="folder" onchange="setSendOpenMode(this.value)" />Gửi và mở thư mục chứa file
+                  <input type="radio" name="send-open-mode" value="folder" onchange="setSendOpenMode(this.value)" />Gửi + mở thư mục
                 </label>
                 <label class="send-open-option" title="Gửi xong tự mở luôn file bài trên máy học sinh (cách cũ), các em làm bài ngay">
-                  <input type="radio" name="send-open-mode" value="file" onchange="setSendOpenMode(this.value)" />Gửi và mở file
+                  <input type="radio" name="send-open-mode" value="file" onchange="setSendOpenMode(this.value)" />Gửi + mở file
                 </label>
               </div>
-              <div class="files-note">Áp dụng cho cả ba cách gửi bên dưới (file chọn từ máy GV, file trong thư mục gửi, gửi cả thư mục). Chương trình nhớ lựa chọn này.</div>
+              <div class="files-note">Áp dụng cả 3 cách gửi; chương trình nhớ lựa chọn.</div>
             </fieldset>
-            <div class="files-note">Thư mục gửi trên máy giáo viên (chương trình nhớ lựa chọn):</div>
+            <div class="files-note">Thư mục gửi (máy GV):</div>
             <div class="files-path-row">
               <input id="send-dir-input" type="text" autocomplete="off" spellcheck="false" placeholder="Chưa chọn thư mục gửi" title="Đường dẫn thư mục chứa file bài để gửi; bấm Chọn thư mục hoặc sửa đường dẫn rồi bấm Lưu đường dẫn" />
-              <button id="btn-pick-send-dir" data-keep-open="1" onclick="pickFolder('send')" class="files-btn" title="Mở hộp thoại chọn thư mục gửi bài trên máy giáo viên và lưu lại">Chọn thư mục</button>
+              <button id="btn-pick-send-dir" data-keep-open="1" onclick="pickFolder('send')" class="files-btn" title="Mở hộp thoại chọn thư mục gửi bài trên máy giáo viên và lưu lại">Chọn…</button>
             </div>
-            <div class="files-path-row" style="margin-top:5px">
-              <button id="btn-refresh-send-files" data-keep-open="1" onclick="loadSendFiles(true)" class="files-btn secondary" title="Đọc lại danh sách file trong thư mục gửi đã chọn"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-refresh"></use></svg>Làm mới danh sách</button>
-              <button id="btn-send-file-picker" data-keep-open="1" onclick="applyAction('send_file')" class="files-btn secondary" title="Chọn một file bất kỳ trên máy giáo viên để gửi vào Desktop\BaiTap trên máy đã chọn (chưa chọn: cả phòng), theo tùy chọn mở ở trên"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-file"></use></svg>Gửi file chọn từ máy GV</button>
+            <div class="files-path-row" style="margin-top:4px">
+              <button id="btn-refresh-send-files" data-keep-open="1" onclick="loadSendFiles(true)" class="files-btn secondary" title="Đọc lại danh sách file trong thư mục gửi đã chọn"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-refresh"></use></svg>Làm mới</button>
+              <button id="btn-send-file-picker" data-keep-open="1" onclick="applyAction('send_file')" class="files-btn secondary" title="Chọn một file bất kỳ trên máy giáo viên để gửi vào Desktop\BaiTap trên máy đã chọn (chưa chọn: cả phòng), theo tùy chọn mở ở trên"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-file"></use></svg>Gửi file từ máy GV</button>
             </div>
-            <div class="files-path-row" style="margin-top:5px">
+            <div class="files-path-row" style="margin-top:4px">
               <button id="btn-send-folder" data-keep-open="1" onclick="sendWholeFolder()" class="files-btn warn" style="flex:1" title="Gửi toàn bộ thư mục gửi đã chọn (kể cả thư mục con, giữ nguyên cấu trúc) vào Desktop\BaiTap trên máy đã chọn (chưa chọn: cả phòng), theo tùy chọn mở ở trên"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-folder"></use></svg>Gửi cả thư mục</button>
             </div>
-            <div class="files-note">Gửi cả thư mục: chép mọi file trong thư mục gửi (kể cả thư mục con) sang máy học sinh, giữ nguyên cấu trúc thư mục.</div>
+            <div class="files-note">Gửi cả thư mục: chép cả thư mục con, giữ cấu trúc.</div>
             <div id="send-file-list" class="send-file-list" aria-label="File trong thư mục gửi"></div>
           </div>
           <div class="files-section">
             <div class="files-title"><svg class="ic " aria-hidden="true"><use href="#i-download"></use></svg>Thu bài từ Desktop\NopBai</div>
-            <div class="files-note">Thư mục lưu bài đã thu trên máy giáo viên (chương trình nhớ lựa chọn):</div>
+            <div class="files-note">Thư mục lưu bài thu (máy GV):</div>
             <div class="files-path-row">
               <input id="collect-dir-input" type="text" autocomplete="off" spellcheck="false" placeholder="Chưa chọn thư mục lưu bài đã thu" title="Đường dẫn thư mục lưu bài đã thu; bấm Chọn thư mục hoặc sửa đường dẫn rồi bấm Lưu đường dẫn" />
-              <button id="btn-pick-collect-dir" data-keep-open="1" onclick="pickFolder('collect')" class="files-btn" title="Mở hộp thoại chọn thư mục lưu bài đã thu trên máy giáo viên và lưu lại">Chọn thư mục</button>
+              <button id="btn-pick-collect-dir" data-keep-open="1" onclick="pickFolder('collect')" class="files-btn" title="Mở hộp thoại chọn thư mục lưu bài đã thu trên máy giáo viên và lưu lại">Chọn…</button>
             </div>
-            <div class="files-path-row" style="margin-top:5px">
-              <button id="btn-save-paths" data-keep-open="1" onclick="saveFilePaths()" class="files-btn secondary" title="Lưu hai đường dẫn thư mục gửi và thư mục lưu bài đã thu như đang ghi ở trên"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-save"></use></svg>Lưu đường dẫn</button>
-              <button data-keep-open="1" onclick="openCollectedFolder()" class="files-btn secondary" title="Mở thư mục lưu bài đã thu đã chọn trên máy giáo viên"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-folder"></use></svg>Mở thư mục bài đã thu</button>
+            <div class="files-path-row" style="margin-top:4px">
+              <button id="btn-save-paths" data-keep-open="1" onclick="saveFilePaths()" class="files-btn secondary" title="Lưu hai đường dẫn thư mục gửi và thư mục lưu bài đã thu như đang ghi ở trên"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-save"></use></svg>Lưu</button>
+              <button data-keep-open="1" onclick="openCollectedFolder()" class="files-btn secondary" title="Mở thư mục lưu bài đã thu đã chọn trên máy giáo viên"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-folder"></use></svg>Mở thư mục thu</button>
             </div>
-            <label id="exam-collect-row" class="exam-collect-row" style="margin-top:7px" title="Bật khi kiểm tra: bài thu về máy giáo viên, lưu và kiểm chứng xong thì tự xóa bài trong Desktop\NopBai trên máy học sinh">
+            <label id="exam-collect-row" class="exam-collect-row" style="margin-top:5px" title="Bật khi kiểm tra: bài thu về máy giáo viên, lưu và kiểm chứng xong thì tự xóa bài trong Desktop\NopBai trên máy học sinh">
               <input id="exam-collect-toggle" type="checkbox" onchange="setExamCollect(this.checked)" />
-              <span><strong>Kiểm tra: thu xong tự xóa bài trên máy HS</strong>
-              <span id="exam-collect-status">Đang tắt — thu bài thường, bài vẫn còn trên máy học sinh.</span></span>
+              <span><strong>Kiểm tra: thu xong tự xóa</strong>
+              <span id="exam-collect-status">Đang tắt — bài vẫn còn trên máy HS.</span></span>
             </label>
-            <button id="btn-collect" data-keep-open="1" onclick="applyAction('collect')" class="menu-item primary" style="margin-top:5px" title="Thu bài từ Desktop\NopBai của máy đã chọn (chưa chọn: cả phòng) về thư mục lưu đã chọn"><svg class="ic " aria-hidden="true"><use href="#i-download"></use></svg><span id="btn-collect-label">Thu bài</span></button>
+            <button id="btn-collect" data-keep-open="1" onclick="applyAction('collect')" class="menu-item primary" style="margin-top:4px" title="Thu bài từ Desktop\NopBai của máy đã chọn (chưa chọn: cả phòng) về thư mục lưu đã chọn"><svg class="ic " aria-hidden="true"><use href="#i-download"></use></svg><span id="btn-collect-label">Thu bài</span></button>
             <div id="files-status" class="files-note" role="status" aria-live="polite"></div>
           </div>
         </div>
@@ -1025,47 +1184,47 @@
       <div class="menu-wrap">
         <button class="menu-btn" data-menu-btn="menu-checkin" aria-haspopup="true" aria-expanded="false" title="Nhóm lệnh Điểm danh"><svg class="ic " aria-hidden="true"><use href="#i-clipboard-check"></use></svg>Điểm danh<svg class="ic ic-sm" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
         <div id="menu-checkin" class="menu-panel hidden" role="menu" aria-label="Điểm danh">
-          <button onclick="applyAction('checkin')" class="menu-item primary" title="Điểm danh học sinh: hiện hộp thoại để học sinh tự gõ Họ tên và Lớp trên máy đã chọn (chưa chọn: cả phòng)"><svg class="ic " aria-hidden="true"><use href="#i-clipboard-check"></use></svg>Điểm danh học sinh</button>
+          <button onclick="applyAction('checkin')" class="menu-item primary" title="Điểm danh học sinh: hiện hộp thoại để học sinh tự gõ Họ tên và Lớp trên máy đã chọn (chưa chọn: cả phòng)"><svg class="ic " aria-hidden="true"><use href="#i-clipboard-check"></use></svg>Điểm danh</button>
           <button onclick="applyAction('checkin_cancel')" class="menu-item" title="Hủy hộp thoại điểm danh đang chờ trên máy đã chọn (chưa chọn: cả phòng)"><svg class="ic " aria-hidden="true"><use href="#i-x"></use></svg>Hủy điểm danh</button>
           <div class="menu-sep"></div>
-          <button onclick="openAttendancePanel()" class="menu-item" title="Mở bảng điểm danh và nhật ký tiết theo ngày: sửa tên học sinh, xuất CSV"><svg class="ic " aria-hidden="true"><use href="#i-list-checks"></use></svg>Điểm danh &amp; Nhật ký tiết</button>
+          <button onclick="openAttendancePanel()" class="menu-item" title="Mở bảng điểm danh và nhật ký tiết theo ngày: sửa tên học sinh, xuất CSV"><svg class="ic " aria-hidden="true"><use href="#i-list-checks"></use></svg>Bảng &amp; nhật ký tiết</button>
         </div>
       </div>
       <div class="menu-wrap">
         <button class="menu-btn" data-menu-btn="menu-chat" aria-haspopup="true" aria-expanded="false" title="Nhóm lệnh Số máy, bong bóng và giao tiếp"><svg class="ic " aria-hidden="true"><use href="#i-message"></use></svg>Giao tiếp<svg class="ic ic-sm" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
         <div id="menu-chat" class="menu-panel menu-right hidden" role="menu" aria-label="Số máy, bong bóng và giao tiếp">
-          <button onclick="focusTeacherMessage()" class="menu-item" title="Soạn thông báo, bật/tắt bong bóng số máy và mở/đóng giao tiếp cho máy đã chọn (chưa chọn: cả phòng)"><svg class="ic " aria-hidden="true"><use href="#i-message"></use></svg>Thông báo, bong bóng &amp; giao tiếp</button>
-          <button onclick="clearHandScope()" class="menu-item" title="Hạ tay cho máy đã chọn; chưa chọn máy nào thì hạ tay cả phòng"><svg class="ic " aria-hidden="true"><use href="#i-hand"></use></svg>Hạ tay / Đã xử lý</button>
+          <button onclick="focusTeacherMessage()" class="menu-item" title="Soạn thông báo, bật/tắt bong bóng số máy và mở/đóng giao tiếp cho máy đã chọn (chưa chọn: cả phòng)"><svg class="ic " aria-hidden="true"><use href="#i-message"></use></svg>Thông báo &amp; giao tiếp</button>
+          <button onclick="clearHandScope()" class="menu-item" title="Hạ tay cho máy đã chọn; chưa chọn máy nào thì hạ tay cả phòng"><svg class="ic " aria-hidden="true"><use href="#i-hand"></use></svg>Hạ tay</button>
         </div>
       </div>
       <div class="menu-wrap">
-        <button class="menu-btn" data-menu-btn="menu-rules" aria-haspopup="true" aria-expanded="false" title="Khóa phần mềm &amp; nội dung: SafeGuard chạy nền chặn phần mềm cấm, giả lập/game, nội dung nhạy cảm và Cốc Cốc chạy nền. Mặc định đang khóa, thầy mở từng mục khi cần"><svg class="ic " aria-hidden="true"><use href="#i-shield"></use></svg>Khóa phần mềm &amp; nội dung<svg class="ic ic-sm" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
+        <button class="menu-btn" data-menu-btn="menu-rules" aria-haspopup="true" aria-expanded="false" title="Khóa phần mềm &amp; nội dung: SafeGuard chạy nền chặn phần mềm cấm, giả lập/game, nội dung nhạy cảm và Cốc Cốc chạy nền. Mặc định đang khóa, thầy mở từng mục khi cần"><svg class="ic " aria-hidden="true"><use href="#i-shield"></use></svg>Khóa PM &amp; nội dung<svg class="ic ic-sm" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
         <div id="menu-rules" class="menu-panel menu-right menu-rules-panel hidden" role="menu" aria-label="Khóa phần mềm và nội dung">
-          <div class="menu-note" style="padding-top:6px">Ba mục dưới đây chạy nền trên máy học sinh và <strong>mặc định đang khóa</strong> — cứ để vậy trong giờ học, chỉ mở khi bài học bị chặn nhầm. Áp dụng cho máy đã chọn, chưa chọn thì cả phòng. Khóa/Mở Internet nằm ở menu <strong>Khóa</strong>.</div>
+          <div class="menu-note" style="padding-top:4px"><strong>Mặc định đang khóa</strong>; chỉ mở khi bài bị chặn nhầm. Máy đã chọn, chưa chọn: cả phòng. Internet ở menu <strong>Khóa</strong>.</div>
           <div class="rules-menu-row" title="SafeGuard chạy nền: tự đóng/chặn game, phần mềm giả lập (Android...) và phần mềm cấm ngoài bài học ngay khi học sinh mở">
             <div class="rules-menu-main">
-              <div class="rules-menu-name"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-ban"></use></svg> SafeGuard: chặn phần mềm cấm, giả lập &amp; game</div>
-              <div class="rules-menu-desc">Khóa gì: game, giả lập, phần mềm ngoài bài học. Khi nào mở: bài học cần phần mềm bị đóng nhầm.</div>
+              <div class="rules-menu-name"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-ban"></use></svg> SafeGuard (PM cấm/game)</div>
+              <div class="rules-menu-desc">Mở khi PM bài học bị đóng nhầm.</div>
             </div>
             <span id="rules-menu-status-app_lock" class="rule-status">Chưa rõ</span>
           </div>
           <div class="rules-menu-row" title="Chặn nội dung nhạy cảm: theo dõi tiêu đề cửa sổ, thấy từ khóa 18+/bạo lực là đóng và ghi nhật ký">
             <div class="rules-menu-main">
-              <div class="rules-menu-name"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-eye-off"></use></svg> Chặn nội dung nhạy cảm (từ khóa 18+/bạo lực)</div>
-              <div class="rules-menu-desc">Khóa gì: cửa sổ có tiêu đề chứa từ khóa nhạy cảm. Khi nào mở: gần như không, nên giữ khóa.</div>
+              <div class="rules-menu-name"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-eye-off"></use></svg> Chặn nội dung 18+/bạo lực</div>
+              <div class="rules-menu-desc">Nên giữ khóa.</div>
             </div>
             <span id="rules-menu-status-sensitive_keywords" class="rule-status">Chưa rõ</span>
           </div>
           <div class="rules-menu-row" title="Khóa Cốc Cốc chạy nền: chống học sinh lách qua Sidebar, cửa sổ nổi PiP để xem TikTok/video trong giờ học">
             <div class="rules-menu-main">
-              <div class="rules-menu-name"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-globe"></use></svg> Khóa Cốc Cốc chạy nền (TikTok/Sidebar/PiP)</div>
-              <div class="rules-menu-desc">Khóa gì: Cốc Cốc chạy nền, Sidebar, PiP. Khi nào mở: bài học cần dùng Cốc Cốc.</div>
+              <div class="rules-menu-name"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-globe"></use></svg> Cốc Cốc chạy nền</div>
+              <div class="rules-menu-desc">Mở khi bài cần Cốc Cốc.</div>
             </div>
             <span id="rules-menu-status-coccoc_lock" class="rule-status">Chưa rõ</span>
           </div>
           <div class="menu-sep"></div>
           <button onclick="focusRulesPanel()" class="menu-item primary" title="Mở bảng Khóa phần mềm &amp; nội dung để khóa lại hoặc mở từng mục cho máy đã chọn (chưa chọn: cả phòng)"><svg class="ic " aria-hidden="true"><use href="#i-shield"></use></svg>Khóa / mở từng mục…</button>
-          <div id="rules-ribbon-status" class="menu-note">Chưa rõ trạng thái</div>
+          <div id="rules-ribbon-status" class="menu-note">Chưa rõ</div>
         </div>
       </div>
       <div class="menu-wrap">
@@ -1090,38 +1249,38 @@
       <div class="overlay-head"><strong><svg class="ic " aria-hidden="true"><use href="#i-message"></use></svg>Giao tiếp</strong><button class="overlay-close" onclick="closeOverlayPanel('communication-panel')" title="Đóng panel Giao tiếp"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-x"></use></svg>Đóng</button></div>
       <div class="teacher-panel-grid">
         <div>
-          <h2><svg class="ic " aria-hidden="true"><use href="#i-message"></use></svg> Thông báo một chiều / Trả lời</h2>
-          <div class="panel-note" style="margin-top:0;margin-bottom:.5rem">Học sinh chỉ nhắn lại được khi thầy <strong>Mở giao tiếp</strong> cho máy đó.</div>
+          <h2><svg class="ic " aria-hidden="true"><use href="#i-message"></use></svg> Thông báo</h2>
+          <div class="panel-note" style="margin-top:0;margin-bottom:.35rem">HS nhắn lại khi thầy <strong>Mở giao tiếp</strong>.</div>
           <div class="panel-fields">
             <label>Tiêu đề
               <input id="teacher-message-title" type="text" maxlength="120" value="Thông báo từ giáo viên" autocomplete="off" />
             </label>
             <label>Nội dung
-              <textarea id="teacher-message-text" maxlength="1000" placeholder="Ví dụ: Các em lưu bài vào Desktop\NopBai, cần thầy hỗ trợ thì bấm giơ tay trên bong bóng số máy nhé."></textarea>
+              <textarea id="teacher-message-text" maxlength="1000" placeholder="Ví dụ: Lưu bài vào Desktop\NopBai; cần hỗ trợ bấm giơ tay nhé."></textarea>
             </label>
           </div>
           <div class="panel-actions">
-            <button class="panel-btn panel-btn-primary" onclick="sendTeacherMessage()" title="Gửi thông báo tới máy đã chọn (chưa chọn: cả phòng)">Gửi thông báo / Trả lời</button>
+            <button class="panel-btn panel-btn-primary" onclick="sendTeacherMessage()" title="Gửi thông báo tới máy đã chọn (chưa chọn: cả phòng)">Gửi</button>
             <span id="message-scope" class="panel-note" style="margin-top:0"></span>
           </div>
         </div>
         <div>
-          <h2><svg class="ic " aria-hidden="true"><use href="#i-bubble"></use></svg> Bong bóng số máy &amp; giơ tay</h2>
-          <div class="panel-note" style="margin-top:0">Bong bóng chỉ hiện <strong>số máy</strong> và nút <strong>giơ tay</strong>. Sửa số máy bằng nút bút chì trên thẻ máy.</div>
+          <h2><svg class="ic " aria-hidden="true"><use href="#i-bubble"></use></svg> Bong bóng &amp; giơ tay</h2>
+          <div class="panel-note" style="margin-top:0">Chỉ hiện <strong>số máy</strong> + <strong>giơ tay</strong>. Sửa số: bút chì trên thẻ.</div>
           <div id="communication-summary" class="communication-summary" role="status" aria-live="polite"></div>
           <div class="panel-actions" style="margin-top:0">
             <button id="btn-bubble-on" class="panel-btn panel-btn-primary" onclick="setBubbleEnabled(true)" title="Bật bong bóng số máy và giơ tay trên máy đã chọn (chưa chọn: cả phòng)">Bật bong bóng</button>
             <button class="panel-btn" onclick="setBubbleEnabled(false)" title="Tắt bong bóng số máy trên máy đã chọn (chưa chọn: cả phòng); cũng đóng giao tiếp">Tắt bong bóng</button>
-            <button class="panel-btn panel-btn-warn" onclick="setBubbleLocked(true)" title="Học sinh không tự tắt/thu gọn bong bóng"><svg class="ic " aria-hidden="true"><use href="#i-lock"></use></svg>Khóa bong bóng</button>
-            <button class="panel-btn" onclick="setBubbleLocked(false)" title="Mở khóa bong bóng: học sinh tự thu gọn được, áp dụng máy đã chọn (chưa chọn: cả phòng)"><svg class="ic " aria-hidden="true"><use href="#i-unlock"></use></svg>Mở khóa bong bóng</button>
+            <button class="panel-btn panel-btn-warn" onclick="setBubbleLocked(true)" title="Học sinh không tự tắt/thu gọn bong bóng"><svg class="ic " aria-hidden="true"><use href="#i-lock"></use></svg>Khóa</button>
+            <button class="panel-btn" onclick="setBubbleLocked(false)" title="Mở khóa bong bóng: học sinh tự thu gọn được, áp dụng máy đã chọn (chưa chọn: cả phòng)"><svg class="ic " aria-hidden="true"><use href="#i-unlock"></use></svg>Mở khóa</button>
           </div>
           <div class="panel-actions">
             <button class="panel-btn panel-btn-primary" onclick="setChatEnabled(true)" title="Cho phép máy đã chọn/cả phòng gửi tin nhắn lại cho giáo viên"><svg class="ic " aria-hidden="true"><use href="#i-message"></use></svg>Mở giao tiếp</button>
             <button class="panel-btn panel-btn-danger" onclick="setChatEnabled(false)" title="Đóng nhắn tin tự do; học sinh chỉ còn giơ tay"><svg class="ic " aria-hidden="true"><use href="#i-message-off"></use></svg>Đóng giao tiếp</button>
           </div>
-          <div class="panel-note">Áp dụng cho máy đã chọn, chưa chọn thì cả phòng. Tắt bong bóng cũng đóng giao tiếp.</div>
+          <div class="panel-note">Chưa chọn: cả phòng. Tắt bong bóng = đóng giao tiếp.</div>
           <div style="margin-top:.55rem">
-            <div class="panel-note" style="margin-top:0;font-weight:700;color:#136c82">Trạng thái giao tiếp từng máy trong phạm vi hiện tại</div>
+            <div class="panel-note" style="margin-top:0;font-weight:700;color:#136c82">Giao tiếp từng máy</div>
             <div id="communication-machine-status" class="machine-status-list"></div>
           </div>
           <div id="communication-status" class="panel-status" role="status" aria-live="polite"></div>
@@ -1135,34 +1294,34 @@
         <span id="rules-scope" class="panel-note" style="margin-top:0"></span>
         <button class="overlay-close" onclick="closeOverlayPanel('rules-panel')" title="Đóng bảng Khóa phần mềm &amp; nội dung"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-x"></use></svg>Đóng</button>
       </div>
-      <div class="panel-note" style="margin:.35rem 0 .6rem">Đây là ba khóa chạy nền trên máy học sinh, <strong>mặc định đang khóa</strong> — trong giờ học cứ để nguyên, chỉ <strong>Mở khóa</strong> từng mục khi bài học bị chặn nhầm, học xong bấm <strong>Khóa lại</strong>. Áp dụng cho máy đã chọn, chưa chọn thì cả phòng, áp dụng ngay không hỏi lại. Nhãn bên phải mỗi mục cho biết đang khóa hay đang mở ở bao nhiêu máy. Khóa/Mở Internet nằm trong menu <strong>Khóa</strong> trên thanh lệnh.</div>
+      <div class="panel-note" style="margin:.25rem 0 .45rem"><strong>Mặc định đang khóa</strong> — chỉ <strong>Mở khóa</strong> khi bài bị chặn nhầm, xong bấm <strong>Khóa lại</strong>. Máy đã chọn, chưa chọn: cả phòng. Internet ở menu <strong>Khóa</strong>.</div>
       <div class="rules-grid">
         <div class="rule-row">
-          <div class="rule-head"><span class="rule-name"><svg class="ic " aria-hidden="true"><use href="#i-ban"></use></svg> SafeGuard: chặn phần mềm cấm, giả lập &amp; game</span><span id="rule-status-app_lock" class="rule-status">Chưa rõ</span></div>
-          <div class="rule-desc">Khóa gì: SafeGuard chạy nền, tự đóng/chặn game, phần mềm giả lập (Android…) và phần mềm cấm ngoài bài học ngay khi học sinh mở.<br><span class="rule-when"><strong>Khi nào mở:</strong> chỉ khi phần mềm của bài học bị đóng nhầm; xong việc khóa lại.</span></div>
+          <div class="rule-head"><span class="rule-name"><svg class="ic " aria-hidden="true"><use href="#i-ban"></use></svg> SafeGuard (PM cấm/game)</span><span id="rule-status-app_lock" class="rule-status">Chưa rõ</span></div>
+          <div class="rule-desc">Chặn game, giả lập, PM cấm ngoài bài học.<br><span class="rule-when"><strong>Mở khi:</strong> PM bài học bị đóng nhầm; xong khóa lại.</span></div>
           <div class="rule-actions">
             <button data-rule-btn="app_lock:true" onclick="setClassroomRule('app_lock', true)" title="Khóa lại SafeGuard (chặn phần mềm cấm, giả lập &amp; game) trên máy đã chọn (chưa chọn: cả phòng), áp dụng ngay không hỏi lại">Khóa lại</button>
             <button data-rule-btn="app_lock:false" onclick="setClassroomRule('app_lock', false)" title="Mở khóa SafeGuard trên máy đã chọn (chưa chọn: cả phòng): học sinh mở được game/giả lập/phần mềm cấm cho tới khi thầy khóa lại">Mở khóa</button>
           </div>
         </div>
         <div class="rule-row">
-          <div class="rule-head"><span class="rule-name"><svg class="ic " aria-hidden="true"><use href="#i-eye-off"></use></svg> Chặn nội dung nhạy cảm (từ khóa 18+/bạo lực)</span><span id="rule-status-sensitive_keywords" class="rule-status">Chưa rõ</span></div>
-          <div class="rule-desc">Khóa gì: theo dõi tiêu đề cửa sổ trên máy học sinh, thấy từ khóa nhạy cảm 18+/bạo lực là đóng cửa sổ đó và ghi nhật ký.<br><span class="rule-when"><strong>Khi nào mở:</strong> gần như không nên mở; chỉ mở tạm nếu bài học bị chặn nhầm vì trùng từ khóa.</span></div>
+          <div class="rule-head"><span class="rule-name"><svg class="ic " aria-hidden="true"><use href="#i-eye-off"></use></svg> Chặn nội dung 18+/bạo lực</span><span id="rule-status-sensitive_keywords" class="rule-status">Chưa rõ</span></div>
+          <div class="rule-desc">Tiêu đề cửa sổ chứa từ khóa 18+/bạo lực: đóng + ghi nhật ký.<br><span class="rule-when"><strong>Mở khi:</strong> gần như không; chỉ khi bài bị chặn nhầm.</span></div>
           <div class="rule-actions">
             <button data-rule-btn="sensitive_keywords:true" onclick="setClassroomRule('sensitive_keywords', true)" title="Khóa lại chặn nội dung nhạy cảm (từ khóa 18+/bạo lực trên tiêu đề cửa sổ) trên máy đã chọn (chưa chọn: cả phòng), áp dụng ngay không hỏi lại">Khóa lại</button>
             <button data-rule-btn="sensitive_keywords:false" onclick="setClassroomRule('sensitive_keywords', false)" title="Mở khóa chặn nội dung nhạy cảm trên máy đã chọn (chưa chọn: cả phòng): cửa sổ có từ khóa 18+/bạo lực sẽ không bị đóng nữa cho tới khi thầy khóa lại">Mở khóa</button>
           </div>
         </div>
         <div class="rule-row">
-          <div class="rule-head"><span class="rule-name"><svg class="ic " aria-hidden="true"><use href="#i-globe"></use></svg> Khóa Cốc Cốc chạy nền (TikTok/Sidebar/PiP)</span><span id="rule-status-coccoc_lock" class="rule-status">Chưa rõ</span></div>
-          <div class="rule-desc">Khóa gì: không cho Cốc Cốc chạy nền, mở Sidebar hay cửa sổ nổi PiP — chống học sinh lách xem TikTok/video trong giờ học.<br><span class="rule-when"><strong>Khi nào mở:</strong> khi bài học cần dùng trình duyệt Cốc Cốc; xong việc khóa lại.</span></div>
+          <div class="rule-head"><span class="rule-name"><svg class="ic " aria-hidden="true"><use href="#i-globe"></use></svg> Cốc Cốc chạy nền</span><span id="rule-status-coccoc_lock" class="rule-status">Chưa rõ</span></div>
+          <div class="rule-desc">Chặn Sidebar/PiP/TikTok chạy nền.<br><span class="rule-when"><strong>Mở khi:</strong> bài cần Cốc Cốc; xong khóa lại.</span></div>
           <div class="rule-actions">
             <button data-rule-btn="coccoc_lock:true" onclick="setClassroomRule('coccoc_lock', true)" title="Khóa lại Cốc Cốc chạy nền (Sidebar/PiP/TikTok) trên máy đã chọn (chưa chọn: cả phòng), áp dụng ngay không hỏi lại">Khóa lại</button>
             <button data-rule-btn="coccoc_lock:false" onclick="setClassroomRule('coccoc_lock', false)" title="Mở khóa Cốc Cốc chạy nền trên máy đã chọn (chưa chọn: cả phòng): học sinh dùng được Sidebar/PiP cho tới khi thầy khóa lại">Mở khóa</button>
           </div>
         </div>
       </div>
-      <div class="rules-warning" style="margin-top:.65rem"><svg class="ic " aria-hidden="true"><use href="#i-alert"></use></svg> Lưu ý: các khóa trên đang khóa mặc định và có thể đóng nhầm phần mềm bài học chưa lưu — nhắc học sinh lưu bài thường xuyên; nếu phần mềm bài học bị đóng nhầm, thầy <strong>Mở khóa</strong> đúng mục đó tại đây.</div>
+      <div class="rules-warning" style="margin-top:.45rem"><svg class="ic " aria-hidden="true"><use href="#i-alert"></use></svg> Khóa mặc định có thể đóng nhầm PM chưa lưu — nhắc HS lưu bài; bị chặn nhầm thì <strong>Mở khóa</strong> đúng mục.</div>
       <div id="rules-status" class="panel-status" role="status" aria-live="polite"></div>
     </section>
 
@@ -1179,13 +1338,13 @@
           <input id="attendance-date" type="date" onchange="loadAttendancePanel()" title="Chọn ngày xem điểm danh và nhật ký" style="border:1px solid #cde3e9;border-radius:.55rem;background:#f8fbfc;padding:.4rem .55rem" />
         </label>
         <button class="panel-btn panel-btn-primary" onclick="loadAttendancePanel()" title="Tải lại bảng điểm danh và nhật ký của ngày đã chọn"><svg class="ic " aria-hidden="true"><use href="#i-refresh"></use></svg>Làm mới</button>
-        <button class="panel-btn" onclick="exportAttendanceCsv('attendance')" title="Tải file CSV điểm danh của ngày đã chọn về máy giáo viên"><svg class="ic " aria-hidden="true"><use href="#i-download"></use></svg>Xuất CSV điểm danh</button>
-        <button class="panel-btn" onclick="exportAttendanceCsv('activity-log')" title="Tải file CSV nhật ký hoạt động của ngày đã chọn về máy giáo viên"><svg class="ic " aria-hidden="true"><use href="#i-download"></use></svg>Xuất CSV nhật ký</button>
+        <button class="panel-btn" onclick="exportAttendanceCsv('attendance')" title="Tải file CSV điểm danh của ngày đã chọn về máy giáo viên"><svg class="ic " aria-hidden="true"><use href="#i-download"></use></svg>CSV điểm danh</button>
+        <button class="panel-btn" onclick="exportAttendanceCsv('activity-log')" title="Tải file CSV nhật ký hoạt động của ngày đã chọn về máy giáo viên"><svg class="ic " aria-hidden="true"><use href="#i-download"></use></svg>CSV nhật ký</button>
       </div>
       <div id="attendance-status" class="panel-status" role="status" aria-live="polite"></div>
-      <h2 style="margin-top:.6rem">Bảng điểm danh <span class="panel-note">(sửa Họ tên / Lớp rồi bấm Lưu từng dòng)</span></h2>
+      <h2 style="margin-top:.45rem">Bảng điểm danh <span class="panel-note">(sửa rồi bấm Lưu từng dòng)</span></h2>
       <div class="att-scroll"><div id="attendance-table">Chưa tải dữ liệu.</div></div>
-      <h2 style="margin-top:.7rem">Nhật ký hoạt động quan trọng</h2>
+      <h2 style="margin-top:.5rem">Nhật ký</h2>
       <div class="panel-actions" style="margin-top:0">
         <label style="flex-direction:row;align-items:center;gap:.4rem">Máy
           <input id="log-filter-machine" type="text" placeholder="Số máy / tên HS" oninput="renderActivityLog()" title="Lọc nhật ký theo số máy, mã máy hoặc tên học sinh" style="border:1px solid #cde3e9;border-radius:.55rem;background:#f8fbfc;padding:.4rem .55rem" />
@@ -1213,11 +1372,11 @@
 
     <section id="apps-panel" class="teacher-panel overlay-panel hidden" aria-label="Ứng dụng đang mở theo máy">
       <div class="overlay-head">
-        <strong>Ứng dụng đang mở theo máy</strong>
+        <strong>App đang mở theo máy</strong>
         <button class="overlay-close" onclick="closeOverlayPanel('apps-panel')" title="Đóng danh sách ứng dụng đang mở">Đóng</button>
       </div>
       <div class="panel-actions" style="margin-top:0">
-        <label style="flex-direction:row;align-items:center;gap:.4rem">Tìm ứng dụng / máy
+        <label style="flex-direction:row;align-items:center;gap:.4rem">Tìm app/máy
           <input id="apps-filter-q" type="text" placeholder="Ví dụ: chrome, Word, số máy" oninput="renderAppsPanel()" title="Lọc theo tên ứng dụng, tiêu đề cửa sổ, số máy hoặc học sinh" style="border:1px solid #cde3e9;border-radius:.55rem;background:#f8fbfc;padding:.4rem .55rem;min-width:220px" />
         </label>
         <button class="panel-btn panel-btn-primary" onclick="renderAppsPanel()" title="Làm mới danh sách từ trạng thái máy mới nhất">Làm mới</button>
@@ -1254,11 +1413,11 @@
             </label>
             <label class="flex items-center gap-2 cursor-pointer">
               <input type="checkbox" class="status-filter accent-[#157a94]" value="chat" onchange="renderGrid()" />
-              <span>Giao tiếp đang mở</span>
+              <span>Giao tiếp mở</span>
             </label>
             <label class="flex items-center gap-2 cursor-pointer">
               <input type="checkbox" class="status-filter accent-[#157a94]" value="bubble" onchange="renderGrid()" />
-              <span>Bong bóng đang bật</span>
+              <span>Bong bóng bật</span>
             </label>
             <label class="flex items-center gap-2 cursor-pointer">
               <input type="checkbox" class="status-filter accent-[#157a94]" value="checkin" onchange="renderGrid()" />
@@ -1290,7 +1449,7 @@
           <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#e8f2f5]">
             <div class="flex items-center gap-2">
               <span class="px-2 py-0.5 rounded bg-[#157a94] text-[#ffffff] font-bold">Chế độ chỉnh sơ đồ</span>
-              <span class="text-[#334155] font-medium">Kéo-thả trực tiếp thẻ máy để đổi thứ tự, hoặc sửa tên/số máy &amp; dãy ngay trên từng thẻ.</span>
+              <span class="text-[#334155] font-medium">Kéo-thả thẻ để đổi vị trí; sửa tên/số/dãy trên thẻ.</span>
             </div>
             <div class="flex items-center gap-1.5">
               <button onclick="resetDefaultLayout()" title="Khôi phục sơ đồ mặc định 2 dãy cho cả phòng" class="ribbon-btn px-2.5 py-1 rounded-lg bg-[#f3f7f9] border border-[#cde3e9] text-[#334155] font-semibold cursor-pointer"><svg class="ic " aria-hidden="true"><use href="#i-refresh"></use></svg>Mặc định</button>
@@ -1301,7 +1460,7 @@
           <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
             <!-- Custom Rows Manager -->
             <div class="p-2.5 rounded-lg bg-[#f8fbfc] border border-[#d9ebf0] space-y-2">
-              <div class="font-bold text-[#136c82]">1. Tự điều chỉnh Dãy máy (Thêm / Đổi tên / Xóa)</div>
+              <div class="font-bold text-[#136c82]">1. Dãy máy</div>
               <div id="rows-manager-list" class="flex flex-wrap gap-1.5"></div>
               <div class="flex items-center gap-1.5 pt-1">
                 <input id="new-row-name" type="text" placeholder="VD: Dãy 3, Dãy Cửa sổ..." class="flex-1 rounded-lg border border-[#cde3e9] bg-[#ffffff] px-2.5 py-1 text-xs" />
@@ -1311,7 +1470,7 @@
 
             <!-- Auto-Renumber & Add Station -->
             <div class="p-2.5 rounded-lg bg-[#f8fbfc] border border-[#d9ebf0] space-y-2">
-              <div class="font-bold text-[#136c82]">2. Tự đánh số thứ tự hàng loạt &amp; Thêm máy</div>
+              <div class="font-bold text-[#136c82]">2. Đánh số &amp; thêm máy</div>
               <div class="flex flex-wrap items-center gap-1.5">
                 <label class="flex items-center gap-1">Tiền tố:
                   <input id="renumber-prefix" type="text" value="MÁY " class="w-16 rounded border border-[#cde3e9] bg-[#ffffff] px-1.5 py-1 text-xs font-mono" />
@@ -1322,7 +1481,7 @@
                 <button onclick="autoRenumberStations()" title="Đánh số lại toàn bộ máy theo thứ tự trên sơ đồ" class="ribbon-btn px-2.5 py-1 rounded-lg bg-[#a6d9e5] text-[#0f4c5c] font-bold cursor-pointer"><svg class="ic " aria-hidden="true"><use href="#i-hash"></use></svg>Đánh số lại</button>
                 <button onclick="addNewStation()" title="Thêm một máy vào sơ đồ phòng" class="ribbon-btn px-2.5 py-1 rounded-lg bg-[#ffd467] text-[#1e293b] font-bold cursor-pointer"><svg class="ic " aria-hidden="true"><use href="#i-plus"></use></svg>Thêm máy</button>
               </div>
-              <div class="text-[#64748b]">Kéo-thả thẻ để xếp vị trí, rồi <strong>Đánh số lại</strong> — số máy được lưu phía server, lần sau tự hiện lại. Sửa riêng từng máy bằng nút bút chì trên thẻ.</div>
+              <div class="text-[#64748b]"><strong>Đánh số lại</strong> lưu phía server. Sửa riêng: bút chì trên thẻ.</div>
             </div>
           </div>
         </section>
@@ -1349,12 +1508,12 @@
           <div id="insp-screen" class="rounded-lg border border-[#d9ebf0] p-2.5 bg-[#f8fbfc] space-y-2"></div>
 
           <div class="space-y-1.5 text-xs">
-            <label class="block font-semibold text-[#475569]" for="insp-student-name">Tên học sinh điểm danh</label>
+            <label class="block font-semibold text-[#475569]" for="insp-student-name">Tên HS điểm danh</label>
             <div class="flex gap-1.5">
               <input id="insp-student-name" type="text" maxlength="120" autocomplete="off" title="Họ tên học sinh điểm danh tại máy đang xem" class="flex-1 min-w-0 rounded-lg border border-[#cde3e9] bg-[#f8fbfc] px-2 py-1.5 text-xs" />
               <button onclick="saveInspectorStudentName()" title="Lưu tên học sinh điểm danh cho máy đang xem (cập nhật bản ghi điểm danh hôm nay nếu có)" class="ribbon-btn px-2.5 py-1.5 rounded-lg bg-[#157a94] text-[#ffffff] font-bold cursor-pointer">Lưu tên</button>
             </div>
-            <div class="text-[#64748b]">Sửa số máy bằng nút bút chì trên thẻ máy. Lệnh điều khiển máy nằm trên thanh lệnh phía trên (áp dụng máy đã chọn, chưa chọn: cả phòng).</div>
+            <div class="text-[#64748b]">Sửa số máy: bút chì trên thẻ. Lệnh ở thanh trên (chưa chọn: cả phòng).</div>
           </div>
         </div>
 
@@ -1374,19 +1533,19 @@
       <svg class="ic ic-sm" aria-hidden="true"><use href="#i-info"></use></svg>
       <div id="status-toast" title="Thông báo mới nhất của lớp học (chi tiết đầy đủ ở Chi tiết máy &amp; nhật ký)">Sẵn sàng giám sát</div>
       <div class="grid-controls" aria-label="Điều khiển lưới màn hình trực tiếp">
-        <span class="grid-controls-label" title="Lưới màn hình trực tiếp của cả phòng"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-monitor"></use></svg>Lưới màn hình trực tiếp</span>
+        <span class="grid-controls-label" title="Lưới màn hình trực tiếp của cả phòng"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-monitor"></use></svg>Lưới trực tiếp</span>
         <span id="grid-count" title="Số máy đang hiện trên lưới / tổng số máy trong sơ đồ">12 máy</span>
-        <span class="grid-hint" title="Kéo chuột từ vùng trống trên lưới để khoanh chọn nhiều máy; giữ Ctrl khi kéo/bấm để cộng thêm vào lựa chọn">Kéo chuột trên lưới để chọn nhiều máy · Ctrl+kéo cộng thêm</span>
+        <span class="grid-hint" title="Kéo chuột từ vùng trống trên lưới để khoanh chọn nhiều máy; giữ Ctrl khi kéo/bấm để cộng thêm vào lựa chọn">Kéo chọn nhiều · Ctrl+kéo cộng thêm</span>
         <div class="grid-mode-group" role="group" aria-label="Cách xếp lưới máy">
-          <button id="mode-grouped" onclick="setViewMode('grouped')" aria-pressed="true" title="Hiện lưới máy theo từng dãy, có nút Chọn dãy để chọn cả dãy" class="grid-mode-btn active">Theo từng dãy</button>
-          <button id="mode-flat" onclick="setViewMode('flat')" aria-pressed="false" title="Hiện toàn bộ máy thành một lưới liền mạch, không chia dãy" class="grid-mode-btn">Lưới liền mạch</button>
+          <button id="mode-grouped" onclick="setViewMode('grouped')" aria-pressed="true" title="Hiện lưới máy theo từng dãy, có nút Chọn dãy để chọn cả dãy" class="grid-mode-btn active">Theo dãy</button>
+          <button id="mode-flat" onclick="setViewMode('flat')" aria-pressed="false" title="Hiện toàn bộ máy thành một lưới liền mạch, không chia dãy" class="grid-mode-btn">Liền mạch</button>
         </div>
         <div class="grid-cols-control" title="Số cột thẻ máy trên lưới (3–10 cột): ít cột thì màn hình học sinh to và rõ hơn, nhiều cột thì xem được nhiều máy cùng lúc. Kéo thanh trượt hoặc nhập số; lựa chọn được ghi nhớ.">
           <span>Số cột:</span>
           <input id="col-count-range" type="range" min="3" max="10" step="1" value="4" oninput="setGridCols(this.value)" aria-label="Số cột thẻ máy trên lưới, kéo để chỉnh từ 3 đến 10 cột" title="Kéo để chỉnh số cột thẻ máy (3–10 cột)" />
           <input id="col-count" type="number" min="3" max="10" step="1" value="4" inputmode="numeric" oninput="syncGridColsInput(this.value)" onchange="setGridCols(this.value)" aria-label="Số cột thẻ máy trên lưới, nhập số từ 3 đến 10" title="Nhập số cột thẻ máy (3–10) rồi nhấn Enter hoặc bấm ra ngoài" />
           <span class="grid-cols-unit">cột</span>
-          <button onclick="fitFortyMachines()" title="Xếp 10 cột theo từng dãy để giám sát cùng lúc 4 dãy, mỗi dãy 10 máy (40 máy) trên một khung hình" class="grid-mode-btn" style="border:1px solid #cde3e9;border-radius:7px">Vừa 40 máy (4×10)</button>
+          <button onclick="fitFortyMachines()" title="Xếp 10 cột theo từng dãy để giám sát cùng lúc 4 dãy, mỗi dãy 10 máy (40 máy) trên một khung hình" class="grid-mode-btn" style="border:1px solid #cde3e9;border-radius:7px">40 máy (4×10)</button>
         </div>
       </div>
     </footer>
@@ -1410,7 +1569,7 @@
           <button id="rm-view-btn" title="Chỉ xem màn hình máy học sinh, không gửi chuột/phím" class="remote-mode-btn px-3 py-1.5 rounded-lg bg-[#ffffff] text-[#136c82] font-bold cursor-pointer" aria-pressed="true" onclick="setRemoteControl(false)"><svg class="ic " aria-hidden="true"><use href="#i-eye"></use></svg>Chỉ xem</button>
           <button id="rm-ctrl-btn" title="Điều khiển chuột và bàn phím của máy học sinh đang xem" class="remote-mode-btn px-3 py-1.5 rounded-lg bg-[#ffd467] text-[#1e293b] font-bold cursor-pointer" aria-pressed="false" onclick="setRemoteControl(true)"><svg class="ic " aria-hidden="true"><use href="#i-cursor"></use></svg>Điều khiển</button>
           <button onclick="sendRemoteEscape()" class="px-3 py-1.5 rounded-lg bg-[#ffffff]/20 hover:bg-[#ffffff]/30 text-[#ffffff] font-bold cursor-pointer" title="Gửi phím Esc tới máy học sinh">Gửi Esc</button>
-          <button onclick="closeRemoteModal()" title="Thoát điều khiển và đóng cửa sổ màn hình máy học sinh" class="ribbon-btn px-3 py-1.5 rounded-lg bg-[#fdb666] text-[#1e293b] font-bold cursor-pointer"><svg class="ic " aria-hidden="true"><use href="#i-x"></use></svg>Thoát điều khiển / Đóng</button>
+          <button onclick="closeRemoteModal()" title="Thoát điều khiển và đóng cửa sổ màn hình máy học sinh" class="ribbon-btn px-3 py-1.5 rounded-lg bg-[#fdb666] text-[#1e293b] font-bold cursor-pointer"><svg class="ic " aria-hidden="true"><use href="#i-x"></use></svg>Đóng</button>
         </div>
       </div>
       <div class="remote-body p-4 bg-[#f3f7f9] space-y-3">
@@ -1418,7 +1577,7 @@
           <img id="rm-screen-img" alt="Màn hình trực tiếp của máy học sinh" draggable="false" />
           <div id="rm-placeholder">Đang chờ ảnh màn hình HD…</div>
         </div>
-        <div id="rm-control-status" class="text-xs font-semibold text-[#136c82]" role="status">Chế độ Chỉ xem — ảnh HD cập nhật khoảng 0,65 giây/lần. Bấm Điều khiển để dùng chuột và bàn phím.</div>
+        <div id="rm-control-status" class="text-xs font-semibold text-[#136c82]" role="status">Chỉ xem — HD ~0,65 giây/lần. Bấm Điều khiển để dùng chuột/phím.</div>
         <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
           <div id="rm-apps" class="flex flex-wrap items-center gap-1.5"></div>
           <div class="flex items-center gap-2">
@@ -1446,7 +1605,7 @@
         <button onclick="closeLaunchFleetModal()" class="icon-btn" title="Đóng"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-x"></use></svg></button>
       </div>
       <div class="p-4 space-y-3">
-        <div class="font-bold text-[#136c82]">Chọn nhanh phần mềm dạy học (1 chạm):</div>
+        <div class="font-bold text-[#136c82]">Chọn nhanh:</div>
         <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
           <button onclick="launchOneAppFleet('word', 'Microsoft Word', 'word', 'WINWORD.EXE')" title="Mở Microsoft Word trên máy đang chọn hoặc cả phòng" class="p-2.5 rounded-xl border border-[#d9ebf0] hover:border-[#157a94] bg-[#f8fbfc] font-bold text-[#1e293b] cursor-pointer text-left"><svg class="ic " aria-hidden="true"><use href="#i-file"></use></svg> Word</button>
           <button onclick="launchOneAppFleet('excel', 'Microsoft Excel', 'excel', 'EXCEL.EXE')" title="Mở Microsoft Excel trên máy đang chọn hoặc cả phòng" class="p-2.5 rounded-xl border border-[#d9ebf0] hover:border-[#157a94] bg-[#f8fbfc] font-bold text-[#1e293b] cursor-pointer text-left"><svg class="ic " aria-hidden="true"><use href="#i-sheet"></use></svg> Excel</button>
@@ -1459,14 +1618,14 @@
         <hr class="border-[#e2eef1]" />
 
         <div class="space-y-2">
-          <label class="block font-bold text-[#136c82]" for="custom-app-input">Hoặc nhập tên phần mềm / đường dẫn .EXE / địa chỉ bài học:</label>
+          <label class="block font-bold text-[#136c82]" for="custom-app-input">Nhập tên / đường dẫn .EXE / địa chỉ:</label>
           <div class="flex gap-2">
             <input id="custom-app-input" type="text" placeholder="VD: notepad.exe, C:\Program Files\Pascal\fpc.exe hoặc https://olm.vn" class="flex-1 rounded-lg border border-[#cde3e9] bg-[#f8fbfc] px-3 py-2 text-xs text-[#1e293b]" />
-            <button id="launch-custom-btn" onclick="launchCustomAppFleet()" title="Mở phần mềm/địa chỉ đã nhập trên máy đang chọn hoặc cả phòng" class="px-3.5 py-2 rounded-lg bg-[#157a94] text-[#ffffff] font-bold cursor-pointer whitespace-nowrap">Phát cả phòng</button>
+            <button id="launch-custom-btn" onclick="launchCustomAppFleet()" title="Mở phần mềm/địa chỉ đã nhập trên máy đang chọn hoặc cả phòng" class="px-3.5 py-2 rounded-lg bg-[#157a94] text-[#ffffff] font-bold cursor-pointer whitespace-nowrap">Mở</button>
           </div>
           <label class="inline-flex items-center gap-2 text-[#475569] cursor-pointer">
             <input id="launch-maximize" type="checkbox" checked class="accent-[#157a94]" />
-            <span>Mở phóng to toàn cửa sổ (Maximize)</span>
+            <span>Phóng to cửa sổ</span>
           </label>
         </div>
       </div>
@@ -1546,17 +1705,17 @@
   <div id="broadcast-modal" class="hidden fixed inset-0 bg-slate-900/60 flex items-center justify-center" role="dialog" aria-modal="true" aria-labelledby="broadcast-modal-title" onclick="if (event.target === this) closeBroadcastModal()">
     <div class="broadcast-shell">
       <div class="broadcast-head">
-        <div id="broadcast-modal-title" class="text-sm font-bold flex items-center gap-2"><svg class="ic" aria-hidden="true"><use href="#i-cast"></use></svg>Chiếu màn hình tới máy học sinh</div>
+        <div id="broadcast-modal-title" class="text-sm font-bold flex items-center gap-2"><svg class="ic" aria-hidden="true"><use href="#i-cast"></use></svg>Trình chiếu</div>
         <button type="button" onclick="closeBroadcastModal()" class="icon-btn" title="Đóng"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-x"></use></svg></button>
       </div>
       <div class="broadcast-body space-y-3">
         <div class="bc-tabs" role="tablist" aria-label="Chọn nguồn chiếu">
-          <button type="button" class="bc-tab active" role="tab" aria-selected="true" data-bc-tab="teacher" onclick="switchBroadcastTab('teacher')">Màn hình Giáo viên</button>
-          <button type="button" class="bc-tab" role="tab" aria-selected="false" data-bc-tab="student" onclick="switchBroadcastTab('student')">Bài mẫu Học sinh</button>
+          <button type="button" class="bc-tab active" role="tab" aria-selected="true" data-bc-tab="teacher" onclick="switchBroadcastTab('teacher')">Màn hình GV</button>
+          <button type="button" class="bc-tab" role="tab" aria-selected="false" data-bc-tab="student" onclick="switchBroadcastTab('student')">Bài mẫu HS</button>
         </div>
 
         <div id="bc-pane-teacher" class="space-y-1.5">
-          <label for="bc-monitor-select" class="text-xs font-bold text-[#136c82] block">Chọn màn hình giáo viên cần chiếu:</label>
+          <label for="bc-monitor-select" class="text-xs font-bold text-[#136c82] block">Màn hình GV:</label>
           <div class="flex items-center gap-2">
             <select id="bc-monitor-select" class="flex-1 rounded-lg border border-[#cde3e9] bg-[#f8fbfc] px-2.5 py-2 text-xs font-semibold text-[#1e293b]"></select>
             <button type="button" onclick="loadBroadcastMonitors()" class="px-2.5 py-2 rounded-lg border border-[#cde3e9] bg-[#f3f9fb] text-[#136c82] text-xs font-bold cursor-pointer inline-flex items-center gap-1" title="Quét lại danh sách màn hình"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-refresh"></use></svg>Làm mới</button>
@@ -1564,31 +1723,31 @@
           <label class="bc-mode-card" for="bc-audio-checkbox">
             <input type="checkbox" id="bc-audio-checkbox" />
             <div>
-              <strong>Âm thanh kèm hình chiếu</strong>
-              <span>Phát tiếng đầu ra của máy giáo viên (video, bài giảng có tiếng) tới máy học sinh. Mặc định tắt; chỉ áp dụng khi chiếu màn hình giáo viên, thêm khoảng 0,35 Mbps mỗi máy.</span>
+              <strong>Âm thanh</strong>
+              <span>Tiếng máy GV tới HS. Mặc định tắt, chỉ khi chiếu GV (+~0,35 Mbps/máy).</span>
             </div>
           </label>
         </div>
 
         <div id="bc-pane-student" class="hidden space-y-1.5">
-          <label for="bc-student-select" class="text-xs font-bold text-[#136c82] block">Chọn máy học sinh làm bài mẫu (chỉ gửi tiếp JPEG gốc, không nén lại):</label>
+          <label for="bc-student-select" class="text-xs font-bold text-[#136c82] block" title="Chỉ gửi tiếp JPEG gốc, không nén lại">Máy HS làm mẫu:</label>
           <select id="bc-student-select" class="w-full rounded-lg border border-[#cde3e9] bg-[#f8fbfc] px-2.5 py-2 text-xs font-semibold text-[#1e293b]"></select>
         </div>
 
         <fieldset class="space-y-2">
-          <legend class="text-xs font-bold text-[#136c82] mb-1">Chế độ hiển thị trên máy học sinh:</legend>
+          <legend class="text-xs font-bold text-[#136c82] mb-1">Hiển thị ở máy HS:</legend>
           <label class="bc-mode-card">
             <input type="radio" name="bc-mode" value="locked" checked />
             <div>
-              <strong>Chế độ 1: Toàn màn hình (Khóa chuột &amp; bàn phím)</strong>
-              <span>Học sinh tập trung xem bài giảng. GV có thể dừng khẩn cấp tại máy HS bằng <strong>Ctrl+Alt+Shift+U</strong> + mật khẩu giáo viên.</span>
+              <strong>Toàn màn hình (khóa chuột/phím)</strong>
+              <span>Dừng khẩn cấp tại máy HS: <strong>Ctrl+Alt+Shift+U</strong> + mật khẩu GV.</span>
             </div>
           </label>
           <label class="bc-mode-card">
             <input type="radio" name="bc-mode" value="window" />
             <div>
-              <strong>Chế độ 2: Cửa sổ thu phóng (Không có nút đóng)</strong>
-              <span>Học sinh vừa xem hướng dẫn vừa thực hành song song; cửa sổ không đóng được cho tới khi GV bấm Dừng chiếu.</span>
+              <strong>Cửa sổ thu phóng</strong>
+              <span>Vừa xem vừa thực hành; không đóng được tới khi GV Dừng chiếu.</span>
             </div>
           </label>
         </fieldset>
@@ -1598,25 +1757,25 @@
           <label class="bc-mode-card">
             <input type="radio" name="bc-profile" value="slide" checked onchange="syncBroadcastProfile()" />
             <div>
-              <strong>Slide / tiết kiệm băng thông (mặc định)</strong>
-              <span>8–12 fps, hình đứng yên chỉ gửi nhịp giữ. Phù hợp slide, văn bản, thao tác phần mềm.</span>
+              <strong>Slide (mặc định)</strong>
+              <span>8–12 fps, tiết kiệm băng thông. Hợp slide/văn bản.</span>
             </div>
           </label>
           <label class="bc-mode-card">
             <input type="radio" name="bc-profile" value="video" onchange="syncBroadcastProfile()" />
             <div>
               <strong>Video mượt</strong>
-              <span>15–20 fps cho video chuyển động; tự hạ nhịp, chất lượng và độ phân giải khi quá tải rồi tăng lại thận trọng. Cần mạng dây Gigabit; muốn có tiếng ở máy học sinh thì tích "Âm thanh kèm hình chiếu".</span>
+              <span>15–20 fps, tự hạ khi quá tải. Cần mạng dây Gigabit; có tiếng thì tích "Âm thanh".</span>
             </div>
           </label>
         </fieldset>
 
         <div class="flex flex-wrap items-center justify-between gap-2">
-          <label for="bc-fps-select" class="text-xs font-bold text-[#136c82]">Tốc độ khung hình (tối ưu mạng LAN):</label>
+          <label for="bc-fps-select" class="text-xs font-bold text-[#136c82]">Khung hình:</label>
           <select id="bc-fps-select" class="rounded-lg border border-[#cde3e9] bg-[#f8fbfc] px-2.5 py-1.5 text-xs font-bold text-[#1e293b]">
-            <option value="8">8 fps (Tiết kiệm băng thông)</option>
-            <option value="10" selected>10 fps (Khuyến nghị)</option>
-            <option value="12">12 fps (Mượt hơn)</option>
+            <option value="8">8 fps (tiết kiệm)</option>
+            <option value="10" selected>10 fps (nên dùng)</option>
+            <option value="12">12 fps (mượt hơn)</option>
           </select>
         </div>
 
@@ -1715,7 +1874,7 @@
       </div>
 
       <div id="mobile-drawer-logout-wrap" class="hidden pt-2 border-t border-[#e2eef1]">
-        <button type="button" class="mobile-action-btn danger w-full" onclick="logoutMobileLan()"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-logout"></use></svg>Đăng xuất Điện thoại</button>
+        <button type="button" class="mobile-action-btn danger w-full" onclick="logoutMobileLan()"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-logout"></use></svg>Đăng xuất</button>
       </div>
     </div>
   </aside>
@@ -1866,7 +2025,7 @@
     // the Rules panel stayed open under the Power menu). Every opener
     // routes through closeAllPopups(exceptId) before showing its own.
     const POPUP_PANEL_IDS = ["communication-panel", "rules-panel",
-      "attendance-panel", "rooms-panel", "schedule-panel", "right-drawer", "left-sidebar",
+      "attendance-panel", "rooms-panel", "pairing-panel", "schedule-panel", "right-drawer", "left-sidebar",
       "layout-editor", "server-detail"];
     function closeAllPopups(exceptId = "", options = {}) {
       closeAllMenus(exceptId);
@@ -2740,7 +2899,7 @@
           ${result.exam ? `<div><strong>Chế độ kiểm tra:</strong> bài đã lưu và kiểm chứng trên máy giáo viên thì tự xóa trên máy học sinh.</div>` : ""}
           ${result.note ? `<div>${escapeHtml(result.note)}</div>` : ""}
         </div>
-        <span style="display:inline-flex;gap:.4rem"><button class="panel-btn panel-btn-primary" onclick="openCollectedFolder()" title="Mở thư mục bài đã thu trên máy giáo viên">${icon("folder")}Mở thư mục bài đã thu</button><button class="panel-btn" onclick="document.getElementById('collect-result').className='collect-result'" title="Đóng thông báo kết quả thu bài">${icon("x", "ic-sm")}Đóng</button></span>`;
+        <span style="display:inline-flex;gap:.4rem"><button class="panel-btn panel-btn-primary" onclick="openCollectedFolder()" title="Mở thư mục bài đã thu trên máy giáo viên">${icon("folder")}Mở thư mục thu</button><button class="panel-btn" onclick="document.getElementById('collect-result').className='collect-result'" title="Đóng thông báo kết quả thu bài">${icon("x", "ic-sm")}Đóng</button></span>`;
     }
 
     async function openCollectedFolder() {
@@ -6615,23 +6774,23 @@
       if (key === sendFilesRenderKey) return;
       sendFilesRenderKey = key;
       if (!live) {
-        box.innerHTML = `<div class="files-note">Kết nối Live Server để xem file trong thư mục gửi. Gửi file chọn từ máy GV vẫn dùng được ở chế độ Demo (mô phỏng).</div>`;
+        box.innerHTML = `<div class="files-note">Kết nối Live Server để xem file. Gửi file từ máy GV vẫn dùng được ở Demo.</div>`;
         return;
       }
       if (sendFilesState === "loading") {
-        box.innerHTML = `<div class="files-note">Đang đọc danh sách file trong thư mục gửi…</div>`;
+        box.innerHTML = `<div class="files-note">Đang đọc thư mục gửi…</div>`;
         return;
       }
       if (sendFilesState === "error") {
-        box.innerHTML = `<div class="files-note error">Chưa đọc được thư mục gửi: ${escapeHtml(sendFilesError)} Hãy chọn lại thư mục rồi bấm Làm mới danh sách.</div>`;
+        box.innerHTML = `<div class="files-note error">Chưa đọc được thư mục gửi: ${escapeHtml(sendFilesError)} Chọn lại thư mục rồi bấm Làm mới.</div>`;
         return;
       }
       if (!filePaths.send_dir) {
-        box.innerHTML = `<div class="files-note">Chưa chọn thư mục gửi — bấm Chọn thư mục ở trên, chương trình sẽ nhớ cho lần sau.</div>`;
+        box.innerHTML = `<div class="files-note">Chưa chọn thư mục gửi — bấm Chọn… ở trên.</div>`;
         return;
       }
       if (!sendFiles.length) {
-        box.innerHTML = `<div class="files-note">Thư mục gửi chưa có file ở cấp ngoài cùng. Thầy chép file bài vào <code>${escapeHtml(filePaths.send_dir)}</code> rồi bấm Làm mới danh sách — hoặc nếu file nằm trong thư mục con, bấm <strong>Gửi cả thư mục</strong> ở trên để gửi toàn bộ.</div>`;
+        box.innerHTML = `<div class="files-note">Thư mục gửi chưa có file. Chép file bài vào <code>${escapeHtml(filePaths.send_dir)}</code> rồi bấm Làm mới — file trong thư mục con thì bấm <strong>Gửi cả thư mục</strong>.</div>`;
         return;
       }
       box.innerHTML = sendFiles.map(f => `
@@ -6648,7 +6807,7 @@
       const live = liveMode && !forceDemoPreview;
       syncSendOpenUI();
       const scope = document.getElementById("files-scope");
-      if (scope) scope.textContent = `Phạm vi hiện tại: ${commandScopeText()} · Cách gửi: ${sendOpenLabel()}`;
+      if (scope) scope.textContent = `Phạm vi: ${commandScopeText()} · ${sendOpenLabel()}`;
       const sendFolderBtn = document.getElementById("btn-send-folder");
       if (sendFolderBtn) {
         sendFolderBtn.disabled = pathsBusy || !live;
@@ -6686,9 +6845,9 @@
       if (row) row.classList.toggle("on", examCollect);
       if (toggle && toggle.checked !== examCollect) toggle.checked = examCollect;
       if (status) status.textContent = examCollect
-        ? "Đang BẬT — lần thu bài tới: lưu và kiểm chứng xong tự xóa bài trong Desktop\\NopBai trên máy học sinh."
-        : "Đang tắt — thu bài thường, bài vẫn còn trên máy học sinh.";
-      if (label) label.textContent = examCollect ? "Thu bài kiểm tra (thu xong tự xóa trên máy HS)" : "Thu bài";
+        ? "Đang BẬT — thu xong tự xóa bài trên máy HS."
+        : "Đang tắt — bài vẫn còn trên máy HS.";
+      if (label) label.textContent = examCollect ? "Thu bài kiểm tra (tự xóa sau thu)" : "Thu bài";
       if (pill) pill.className = examCollect ? "" : "exam-off";
       renderSendFileList();
     }
@@ -8705,6 +8864,613 @@
         await loadRoomSchedule();
       } catch (err) {
         setScheduleStatus(err.message || String(err), true);
+      }
+    }
+
+    // --- 10e-context-menu.js ---
+    // === RIGHT-CLICK CONTEXT MENUS (grid) ===
+    // Right-click a student card -> menu for THAT machine (it becomes the
+    // only selection first, so every scoped command below targets just it).
+    // Right-click empty grid area -> whole-room menu (scoped commands clear
+    // any subset selection first, so they really apply to the whole room).
+    // Every item reuses an existing command/panel function; no new actions.
+    // The menu carries .menu-panel so the existing one-menu-at-a-time rule
+    // (closeAllMenus/closeAllPopups) and hover-preview blocking apply to it:
+    // opening any other menu/panel/modal closes this one.
+    let ctxMenuEl = null;
+    let ctxMenuUid = ""; // card uid, or "" for the whole-room menu
+
+    function ctxMenuStyleOnce() {
+      if (document.getElementById("ctx-menu-style")) return;
+      const style = document.createElement("style");
+      style.id = "ctx-menu-style";
+      style.textContent = [
+        "#ctx-menu{position:fixed;z-index:110;min-width:240px;",
+        "max-width:min(284px,94vw);max-height:calc(100dvh - 8px);overflow-y:auto;padding:4px}",
+        "#ctx-menu .ctx-head{padding:4px 8px 5px;border-bottom:1px solid #e2eef1;margin-bottom:3px}",
+        "#ctx-menu .ctx-title{font-size:12.5px;font-weight:800;color:#0f4c5c;",
+        "white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
+        "#ctx-menu .ctx-hint{font-size:11px;color:#64748b;line-height:1.3;",
+        "white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
+        "#ctx-menu .menu-item{min-height:29px;padding:4px 8px;font-size:12.5px;white-space:nowrap}",
+        "#ctx-menu .menu-item:disabled{opacity:.45;cursor:default}",
+        "#ctx-menu .menu-item:focus-visible{outline:2px solid #157a94;outline-offset:-2px}",
+        "#ctx-menu .ctx-pair{display:flex;gap:2px}",
+        "#ctx-menu .ctx-pair .menu-item{flex:1 1 0;min-width:0}",
+      ].join("");
+      document.head.appendChild(style);
+    }
+
+    function ctxMenuElement() {
+      if (ctxMenuEl) return ctxMenuEl;
+      ctxMenuStyleOnce();
+      ctxMenuEl = document.createElement("div");
+      ctxMenuEl.id = "ctx-menu";
+      ctxMenuEl.className = "menu-panel ctx-menu hidden";
+      ctxMenuEl.setAttribute("role", "menu");
+      ctxMenuEl.setAttribute("aria-label", "Menu chuột phải");
+      ctxMenuEl.addEventListener("click", (ev) => {
+        const btn = ev.target.closest ? ev.target.closest("[data-ctx-idx]") : null;
+        ev.stopPropagation();
+        if (!btn || btn.disabled) return;
+        const run = ctxMenuActions[Number(btn.dataset.ctxIdx)];
+        closeCtxMenu();
+        if (typeof run === "function") run();
+      });
+      ctxMenuEl.addEventListener("keydown", (ev) => {
+        if (ev.key !== "ArrowDown" && ev.key !== "ArrowUp"
+            && ev.key !== "Home" && ev.key !== "End") return;
+        const items = Array.from(ctxMenuEl.querySelectorAll(".menu-item:not(:disabled)"));
+        if (!items.length) return;
+        ev.preventDefault();
+        const at = items.indexOf(document.activeElement);
+        const next = ev.key === "Home" ? items[0]
+          : ev.key === "End" ? items[items.length - 1]
+          : items[(at + (ev.key === "ArrowDown" ? 1 : -1) + items.length) % items.length];
+        if (next) next.focus({ preventScroll: true });
+      });
+      document.body.appendChild(ctxMenuEl);
+      return ctxMenuEl;
+    }
+
+    let ctxMenuActions = [];
+
+    function closeCtxMenu() {
+      if (ctxMenuEl) ctxMenuEl.classList.add("hidden");
+      ctxMenuUid = "";
+      ctxMenuActions = [];
+    }
+
+    function ctxMenuIsOpen() {
+      return !!(ctxMenuEl && !ctxMenuEl.classList.contains("hidden"));
+    }
+
+    // Item: { label, icon, title, disabled, danger, primary, run }
+    // Row:  item | { sep:true } | { pair:[item, item] }
+    function ctxItemButton(item) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "menu-item" + (item.danger ? " danger" : item.primary ? " primary" : "");
+      btn.setAttribute("role", "menuitem");
+      btn.disabled = !!item.disabled;
+      if (item.title) btn.title = item.title;
+      btn.dataset.ctxIdx = String(ctxMenuActions.length);
+      ctxMenuActions.push(item.run);
+      btn.innerHTML = icon(item.icon || "check", "ic-sm");
+      btn.appendChild(document.createTextNode(item.label));
+      return btn;
+    }
+
+    function openCtxMenu(x, y, title, hint, rows) {
+      const menu = ctxMenuElement();
+      if (typeof closeAllMenus === "function") closeAllMenus("ctx-menu");
+      if (typeof hideHoverPreview === "function") hideHoverPreview();
+      ctxMenuActions = [];
+      menu.textContent = "";
+      const head = document.createElement("div");
+      head.className = "ctx-head";
+      const titleEl = document.createElement("div");
+      titleEl.className = "ctx-title";
+      titleEl.textContent = title;
+      titleEl.title = title;
+      head.appendChild(titleEl);
+      if (hint) {
+        const hintEl = document.createElement("div");
+        hintEl.className = "ctx-hint";
+        hintEl.textContent = hint;
+        hintEl.title = hint;
+        head.appendChild(hintEl);
+      }
+      menu.appendChild(head);
+      rows.forEach((row) => {
+        if (row.sep) {
+          const sep = document.createElement("div");
+          sep.className = "menu-sep";
+          menu.appendChild(sep);
+        } else if (row.pair) {
+          const pair = document.createElement("div");
+          pair.className = "ctx-pair";
+          row.pair.forEach((item) => pair.appendChild(ctxItemButton(item)));
+          menu.appendChild(pair);
+        } else {
+          menu.appendChild(ctxItemButton(row));
+        }
+      });
+      menu.classList.remove("hidden");
+      // Keep the whole menu on screen: flip left/up near the edges.
+      const w = menu.offsetWidth;
+      const h = menu.offsetHeight;
+      let left = x;
+      let top = y;
+      if (left + w > window.innerWidth - 4) left = Math.max(4, x - w);
+      if (top + h > window.innerHeight - 4) top = Math.max(4, y - h);
+      menu.style.left = `${Math.min(left, Math.max(4, window.innerWidth - w - 4))}px`;
+      menu.style.top = `${Math.min(top, Math.max(4, window.innerHeight - h - 4))}px`;
+      const first = menu.querySelector(".menu-item:not(:disabled)");
+      if (first) first.focus({ preventScroll: true });
+    }
+
+    // Whole-room scoped command: a subset selection would narrow it, so
+    // clear it first (no selection / select-all already means whole room).
+    function ctxRoomRun(fn) {
+      return () => {
+        if (selectedUids.size > 0 && !selectAllExplicit) clearSelection();
+        fn();
+      };
+    }
+
+    // Card scoped command: re-assert this machine as the only selection
+    // (it already is from the right-click, unless selection changed while
+    // the menu was open).
+    function ctxCardRun(uid, fn) {
+      return () => {
+        if (!(selectedUids.size === 1 && selectedUids.has(uid))) {
+          selectOnlyStation(uid);
+        }
+        fn();
+      };
+    }
+
+    function openRoomCtxMenu(x, y) {
+      ctxMenuUid = "";
+      const online = stations.filter(s => s.status !== "offline");
+      const allSelected = selectAllExplicit
+        || (online.length > 0 && selectedUids.size === online.length);
+      const subset = selectedUids.size > 0 && !selectAllExplicit;
+      const noOnline = online.length === 0;
+      openCtxMenu(x, y,
+        `Cả phòng · ${online.length} máy trực tuyến`,
+        subset ? `Đang chọn ${selectedUids.size} máy — lệnh dưới áp dụng cả phòng` : "",
+        [
+          { label: allSelected ? "Bỏ chọn tất cả" : "Chọn tất cả máy trực tuyến",
+            icon: "check", disabled: noOnline,
+            title: allSelected
+              ? "Bỏ chọn mọi máy; lệnh tiếp theo áp dụng cho cả phòng"
+              : "Chọn tất cả máy trực tuyến trong phòng (Ctrl+A chọn máy đang hiện)",
+            run: () => toggleSelectAll() },
+          { label: "Bỏ chọn", icon: "x", disabled: selectedUids.size === 0,
+            title: "Bỏ chọn mọi máy; lệnh tiếp theo áp dụng cho cả phòng",
+            run: () => clearSelection() },
+          { sep: true },
+          { pair: [
+            { label: "Khóa màn hình", icon: "lock", disabled: noOnline,
+              title: "Khóa màn hình, phím và chuột của cả phòng",
+              run: ctxRoomRun(() => applyAction("lock")) },
+            { label: "Mở khóa", icon: "unlock", disabled: noOnline,
+              title: "Mở khóa màn hình cho cả phòng",
+              run: ctxRoomRun(() => applyAction("unlock")) },
+          ] },
+          { pair: [
+            { label: "Khóa Internet", icon: "globe", disabled: noOnline,
+              title: "Khóa Internet trên cả phòng, áp dụng ngay không hỏi lại",
+              run: ctxRoomRun(() => setClassroomRule("internet_lock", true)) },
+            { label: "Mở Internet", icon: "wifi", disabled: noOnline,
+              title: "Mở Internet trên cả phòng, áp dụng ngay không hỏi lại",
+              run: ctxRoomRun(() => setClassroomRule("internet_lock", false)) },
+          ] },
+          { sep: true },
+          { label: "Điểm danh cả phòng", icon: "clipboard-check", primary: true,
+            disabled: noOnline,
+            title: "Hiện hộp thoại để học sinh tự gõ Họ tên và Lớp trên cả phòng",
+            run: ctxRoomRun(() => applyAction("checkin")) },
+          { label: "Bảng điểm danh & nhật ký", icon: "list-checks",
+            title: "Mở bảng điểm danh và nhật ký tiết theo ngày: sửa tên học sinh, xuất CSV",
+            run: () => openAttendancePanel() },
+          { pair: [
+            { label: "Chiếu GV", icon: "cast", disabled: noOnline,
+              title: "Chiếu màn hình giáo viên tới cả phòng",
+              run: ctxRoomRun(() => openBroadcastModal("teacher")) },
+            { label: "Chiếu bài bạn", icon: "presentation", disabled: noOnline,
+              title: "Chiếu bài mẫu từ 1 máy học sinh cho cả lớp xem",
+              run: ctxRoomRun(() => openBroadcastModal("student")) },
+          ] },
+          { label: "App đang mở (cả phòng)", icon: "apps",
+            title: "Liệt kê từng máy đang mở ứng dụng nào, ứng dụng đang dùng và tiêu đề cửa sổ",
+            run: () => {
+              const q = document.getElementById("apps-filter-q");
+              if (q) q.value = "";
+              openAppsPanel();
+            } },
+          { label: "Lịch phòng máy", icon: "calendar",
+            title: "Mở lịch phòng máy theo tuần (thứ 2–thứ 7, sáng/chiều 5 tiết)",
+            run: () => {
+              const panel = document.getElementById("schedule-panel");
+              if (panel && panel.classList.contains("hidden")) toggleSchedulePanel();
+            } },
+        ]);
+    }
+
+    function openCardCtxMenu(x, y, station) {
+      const uid = station.uid;
+      ctxMenuUid = uid;
+      // Select this machine first: the menu, the selection chip and every
+      // scoped command then agree on exactly this machine.
+      selectOnlyStation(uid);
+      const s = stations.find(st => st.uid === uid) || station;
+      ensureStationSignals(s);
+      const offline = s.status === "offline";
+      const internetLocked = typeof ruleValueOf === "function"
+        ? ruleValueOf(s, "internet_lock") : null;
+      const hasSignal = typeof hasStudentSignal === "function"
+        ? hasStudentSignal(s) : !!(s.hand || s.student_message);
+      const label = stationNumberLabel(s);
+      const hint = offline ? "Ngoại tuyến — chỉ bật máy (WOL) / sửa số máy"
+        : s.locked || s.blank ? "Đang khóa màn hình"
+        : s.hand ? "Đang giơ tay"
+        : String(s.appName || s.app || "").trim();
+      openCtxMenu(x, y, `${label} · ${stationDisplayName(s)}`, hint, [
+        { pair: [
+          { label: "Xem HD", icon: "eye", disabled: offline, primary: true,
+            title: `Xem màn hình ${label} cỡ lớn (chưa điều khiển)`,
+            run: ctxCardRun(uid, () => openRemoteModal(uid, false)) },
+          { label: "Điều khiển HD", icon: "cursor", disabled: offline, primary: true,
+            title: `Xem và điều khiển chuột, bàn phím của ${label}`,
+            run: ctxCardRun(uid, () => openRemoteModal(uid, true)) },
+        ] },
+        { pair: [
+          { label: "Khóa màn hình", icon: "lock",
+            disabled: offline || s.locked,
+            title: s.locked ? `${label} đang khóa rồi` : `Khóa màn hình, phím và chuột của ${label}`,
+            run: ctxCardRun(uid, () => applyAction("lock")) },
+          { label: "Mở khóa", icon: "unlock",
+            disabled: offline || !(s.locked || s.blank),
+            title: s.locked || s.blank ? `Mở khóa màn hình cho ${label}` : `${label} không đang khóa`,
+            run: ctxCardRun(uid, () => applyAction("unlock")) },
+        ] },
+        { pair: [
+          { label: "Khóa Internet", icon: "globe",
+            disabled: offline || internetLocked === true,
+            title: internetLocked === true
+              ? `Internet của ${label} đang khóa rồi`
+              : `Khóa Internet trên ${label}, áp dụng ngay không hỏi lại`,
+            run: ctxCardRun(uid, () => setClassroomRule("internet_lock", true)) },
+          { label: "Mở Internet", icon: "wifi",
+            disabled: offline || internetLocked === false,
+            title: internetLocked === false
+              ? `Internet của ${label} đang mở rồi`
+              : `Mở Internet trên ${label}, áp dụng ngay không hỏi lại`,
+            run: ctxCardRun(uid, () => setClassroomRule("internet_lock", false)) },
+        ] },
+        { sep: true },
+        { label: s.student_message ? "Trả lời tin nhắn" : "Gửi thông báo",
+          icon: s.student_message ? "reply" : "message", disabled: offline,
+          title: s.student_message
+            ? `Trả lời tin nhắn của ${label}`
+            : `Soạn thông báo gửi riêng tới ${label}`,
+          run: () => { if (s.student_message) replyToStudent(uid); else focusTeacherMessage(uid); } },
+        { label: s.hand ? "Hạ tay / đã xử lý" : "Đánh dấu đã xử lý",
+          icon: "hand", disabled: offline || !hasSignal,
+          title: hasSignal
+            ? `Hạ tay và đánh dấu đã xử lý cho ${label}`
+            : `${label} không giơ tay và không có tin nhắn chờ xử lý`,
+          run: () => handleStudentSignal(uid) },
+        { pair: [
+          { label: "Gửi file...", icon: "upload", disabled: offline,
+            title: `Chọn một file trên máy giáo viên gửi vào Desktop\\BaiTap của ${label}`,
+            run: ctxCardRun(uid, () => applyAction("send_file")) },
+          { label: "Thu bài", icon: "download", disabled: offline,
+            title: `Thu bài từ Desktop\\NopBai của ${label} về thư mục lưu đã chọn`,
+            run: ctxCardRun(uid, () => applyAction("collect")) },
+        ] },
+        { label: "Gửi cả thư mục", icon: "folder", disabled: offline,
+          title: `Gửi toàn bộ thư mục gửi đã chọn (kể cả thư mục con) vào Desktop\\BaiTap của ${label}`,
+          run: ctxCardRun(uid, () => sendWholeFolder()) },
+        { sep: true },
+        { label: "Mở 1 ứng dụng...", icon: "apps", disabled: offline,
+          title: `Mở 1 ứng dụng trên ${label}`,
+          run: ctxCardRun(uid, () => openLaunchFleetModal()) },
+        { label: "App đang mở của máy này", icon: "list-checks", disabled: offline,
+          title: `Liệt kê ứng dụng đang mở trên ${label}`,
+          run: () => {
+            const q = document.getElementById("apps-filter-q");
+            if (q) q.value = String(s.id || s.machine_number || "").trim();
+            openAppsPanel();
+          } },
+        { label: "Tắt hết App máy này", icon: "ban", danger: true, disabled: offline,
+          title: `Tắt toàn bộ ứng dụng học sinh đang mở trên ${label} (có hỏi xác nhận, giữ Windows & MayTram)`,
+          run: ctxCardRun(uid, () => closeAllAppsFleet()) },
+        { label: "Chiếu bài máy này cho cả lớp", icon: "presentation",
+          disabled: offline || !s.machineId,
+          title: `Chiếu màn hình ${label} làm bài mẫu cho cả phòng xem`,
+          run: () => {
+            // Recipients are the whole room, this machine is the source.
+            clearSelection();
+            openBroadcastModal("student");
+            const sel = document.getElementById("bc-student-select");
+            if (sel && s.machineId
+                && Array.from(sel.options).some(o => o.value === s.machineId)) {
+              sel.value = s.machineId;
+            }
+          } },
+        { sep: true },
+        { label: "Sửa số máy", icon: "pencil",
+          title: `Sửa số máy của ${label} (lưu lại cho các lần sau)`,
+          run: () => {
+            editingNumberUid = uid;
+            renderGrid();
+            setTimeout(() => {
+              const input = document.querySelector(
+                `[data-field="machine-number"][data-uid="${CSS.escape(uid)}"]`);
+              if (input) { input.focus(); input.select(); }
+            }, 30);
+          } },
+        { pair: [
+          { label: "Bật máy (WOL)", icon: "zap", disabled: !offline,
+            title: offline
+              ? `Gửi gói Magic Packet bật ${label} từ xa`
+              : `${label} đang trực tuyến rồi`,
+            run: ctxCardRun(uid, () => applyAction("wol_on")) },
+          { label: "Tắt máy", icon: "power", danger: true, disabled: offline,
+            title: `Tắt ${label} từ xa sau 10 giây (có hỏi xác nhận)`,
+            run: ctxCardRun(uid, () => applyAction("power_off")) },
+        ] },
+      ]);
+    }
+
+    // Only inside the machine grid is the browser menu replaced; everywhere
+    // else (and in text fields on a card, for paste etc.) it stays native.
+    document.addEventListener("contextmenu", (ev) => {
+      if (!ev.target || !ev.target.closest) return;
+      if (ev.target.closest("input, textarea, select, [contenteditable]")) return;
+      const grid = ev.target.closest("#tab-monitor");
+      if (!grid) return;
+      ev.preventDefault();
+      const card = ev.target.closest("[data-card-uid]");
+      const station = card
+        ? stations.find(s => s.uid === card.dataset.cardUid) : null;
+      if (station) openCardCtxMenu(ev.clientX, ev.clientY, station);
+      else openRoomCtxMenu(ev.clientX, ev.clientY);
+    });
+
+    // Close on outside press (any button), Escape, scroll, resize, blur.
+    // Opening another menu/panel/modal closes it via closeAllMenus above.
+    document.addEventListener("pointerdown", (ev) => {
+      if (ctxMenuIsOpen() && !(ev.target.closest && ev.target.closest("#ctx-menu"))) {
+        closeCtxMenu();
+      }
+    }, true);
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape" && ctxMenuIsOpen()) {
+        // Only this menu closes; do not also exit layout editing etc.
+        ev.preventDefault();
+        ev.stopImmediatePropagation();
+        closeCtxMenu();
+      }
+    });
+    document.addEventListener("scroll", (ev) => {
+      if (ctxMenuIsOpen()
+          && !(ev.target && ev.target.closest && ev.target.closest("#ctx-menu"))) {
+        closeCtxMenu();
+      }
+    }, true);
+    window.addEventListener("resize", closeCtxMenu);
+    window.addEventListener("blur", closeCtxMenu);
+    document.addEventListener("dragstart", closeCtxMenu);
+
+    // --- 10f-pairing.js ---
+    // === TEACHER PASSWORD + ONE-TIME PAIRING CODE ===
+    // The teacher sets the protection password once here (server stores
+    // only its PBKDF2 hash in server_data), then generates a 6-digit
+    // single-use pairing code per student PC install. The installer
+    // receives only the sealed hash; the password itself is never typed
+    // on a student machine and never shown again. Desktop-only on the
+    // server side too (Mobile LAN gets 403 for these routes).
+    let pairingBusy = false;
+    let pairingPasswordSet = false;
+    let pairingExpiresAtMs = 0;
+    let pairingCountdownTimer = null;
+
+    function setPairingStatus(text, isError = false) {
+      const el = document.getElementById("pairing-status");
+      if (!el) return;
+      el.textContent = text || "";
+      el.classList.toggle("pairing-error", !!isError);
+    }
+
+    async function pairingRequest(path, body = null) {
+      const opts = { cache: "no-store", headers: authHeaders() };
+      if (body !== null) {
+        opts.method = "POST";
+        opts.headers = authHeaders({ "Content-Type": "application/json" });
+        opts.body = JSON.stringify(body);
+      }
+      const res = await fetch(`${API_BASE}${path}`, opts);
+      let data = null;
+      try { data = await res.json(); } catch (e) { /* non-JSON error */ }
+      if (!res.ok || !data || data.ok === false) {
+        throw new Error((data && data.error) || `Máy giáo viên trả lỗi HTTP ${res.status}.`);
+      }
+      return data;
+    }
+
+    function formatPairingCode(code) {
+      const digits = String(code || "").replace(/\D/g, "");
+      return digits.length === 6 ? `${digits.slice(0, 3)} ${digits.slice(3)}` : "— — —";
+    }
+
+    function stopPairingCountdown() {
+      if (pairingCountdownTimer) {
+        clearInterval(pairingCountdownTimer);
+        pairingCountdownTimer = null;
+      }
+    }
+
+    function renderPairingCountdown() {
+      const el = document.getElementById("pairing-code-countdown");
+      const display = document.getElementById("pairing-code-display");
+      if (!el || !display) return;
+      const leftMs = pairingExpiresAtMs - Date.now();
+      if (!pairingExpiresAtMs || leftMs <= 0) {
+        pairingExpiresAtMs = 0;
+        stopPairingCountdown();
+        display.textContent = "— — —";
+        display.classList.remove("pairing-code-live");
+        el.textContent = "Chưa có mã đang hoạt động. Bấm Tạo mã ghép nối khi chuẩn bị cài một máy học sinh.";
+        return;
+      }
+      const leftSecs = Math.ceil(leftMs / 1000);
+      const mm = Math.floor(leftSecs / 60);
+      const ss = String(leftSecs % 60).padStart(2, "0");
+      el.textContent = `Mã dùng một lần, còn hiệu lực ${mm}:${ss}. Nhập mã này trên máy học sinh rồi bấm CÀI ĐẶT.`;
+    }
+
+    function startPairingCountdown(expiresInSecs) {
+      pairingExpiresAtMs = Date.now() + Math.max(0, Number(expiresInSecs) || 0) * 1000;
+      stopPairingCountdown();
+      renderPairingCountdown();
+      pairingCountdownTimer = setInterval(renderPairingCountdown, 1000);
+    }
+
+    async function loadTeacherPasswordStatus() {
+      try {
+        const data = await pairingRequest("/api/settings/teacher-password");
+        pairingPasswordSet = !!data.password_set;
+        const state = document.getElementById("teacher-password-state");
+        if (state) {
+          state.textContent = pairingPasswordSet
+            ? "Đã đặt mật khẩu"
+            : "Chưa đặt mật khẩu";
+          state.classList.toggle("pairing-state-ok", pairingPasswordSet);
+          state.classList.toggle("pairing-state-warn", !pairingPasswordSet);
+        }
+        const saveBtn = document.getElementById("btn-teacher-password-save");
+        if (saveBtn) saveBtn.textContent = pairingPasswordSet ? "Đặt lại mật khẩu" : "Lưu mật khẩu";
+        if (!pairingExpiresAtMs && data.pairing_active) {
+          // A code generated earlier is still waiting, but the server
+          // never re-shows it: only its remaining time/attempts.
+          startPairingCountdown(data.pairing_expires_in_secs);
+          const el = document.getElementById("pairing-code-countdown");
+          if (el) {
+            el.textContent = `Đang có một mã ghép nối chờ dùng (còn khoảng ${Math.ceil((data.pairing_expires_in_secs || 0) / 60)} phút, còn ${data.pairing_attempts_left} lần thử). Mã không hiện lại vì bảo mật; quên mã thì bấm Tạo mã ghép nối để tạo mã mới.`;
+          }
+        }
+        if (!pairingPasswordSet) {
+          setPairingStatus("Thầy đặt mật khẩu giáo viên trước, rồi mới tạo mã ghép nối để cài máy học sinh.");
+        }
+      } catch (e) {
+        setPairingStatus(`Chưa đọc được trạng thái mật khẩu: ${e.message}`, true);
+      }
+    }
+
+    async function togglePairingPanel() {
+      const panel = document.getElementById("pairing-panel");
+      if (!panel) return;
+      if (IS_MOBILE_LAN) {
+        await showNoticeModal({
+          title: "Chỉ thao tác trên máy giáo viên",
+          message: "Đặt mật khẩu giáo viên và tạo mã ghép nối chỉ làm trên máy giáo viên, không làm từ điện thoại.",
+        });
+        return;
+      }
+      const willOpen = panel.classList.contains("hidden");
+      if (willOpen) closeAllPopups("pairing-panel");
+      panel.classList.toggle("hidden", !willOpen);
+      if (willOpen) loadTeacherPasswordStatus();
+    }
+
+    function toggleTeacherPasswordVisibility(checkbox) {
+      const type = checkbox.checked ? "text" : "password";
+      document.getElementById("teacher-password-input").type = type;
+      document.getElementById("teacher-password-confirm-input").type = type;
+    }
+
+    async function setTeacherPassword() {
+      if (pairingBusy) return;
+      const password = document.getElementById("teacher-password-input").value;
+      const confirmPassword = document.getElementById("teacher-password-confirm-input").value;
+      if (password.length < 10) {
+        setPairingStatus("Mật khẩu giáo viên cần dài ít nhất 10 ký tự.", true);
+        return;
+      }
+      if (password !== confirmPassword) {
+        setPairingStatus("Hai ô mật khẩu chưa giống nhau. Thầy nhập lại cho khớp giúp em.", true);
+        return;
+      }
+      const ok = await showConfirmModal({
+        title: pairingPasswordSet ? "Đặt lại mật khẩu giáo viên?" : "Lưu mật khẩu giáo viên?",
+        message: pairingPasswordSet
+          ? "Máy học sinh đang kết nối sẽ nhận mật khẩu mới ngay cho mở khóa khẩn cấp.\n\nMáy đang tắt, agent cũ, và việc gỡ cài đặt/khởi động lại vẫn dùng mật khẩu CŨ cho tới khi ghép nối hoặc cài lại bằng mã ghép nối mới. Mã ghép nối đang chờ (nếu có) sẽ bị hủy.\n\nThầy chắc chắn đặt lại mật khẩu?"
+          : "Mật khẩu này dùng để mở khóa khẩn cấp và gỡ cài đặt trên máy học sinh. Chương trình chỉ lưu bản băm, không xem lại được mật khẩu gốc.\n\nThầy chắc chắn lưu mật khẩu này?",
+        confirmText: pairingPasswordSet ? "Đặt lại mật khẩu" : "Lưu mật khẩu",
+        danger: pairingPasswordSet,
+      });
+      if (!ok) return;
+      pairingBusy = true;
+      setPairingStatus("Đang lưu mật khẩu và đẩy tới các máy đang kết nối...");
+      try {
+        const data = await pairingRequest("/api/settings/teacher-password", {
+          password,
+          confirm_password: confirmPassword,
+          confirm: true,
+        });
+        document.getElementById("teacher-password-input").value = "";
+        document.getElementById("teacher-password-confirm-input").value = "";
+        pairingExpiresAtMs = 0;
+        renderPairingCountdown();
+        setPairingStatus(data.message || "Đã lưu mật khẩu giáo viên.");
+        addLog("info", data.message || "Đã lưu mật khẩu giáo viên.");
+        await loadTeacherPasswordStatus();
+      } catch (e) {
+        setPairingStatus(e.message, true);
+      } finally {
+        pairingBusy = false;
+      }
+    }
+
+    async function generatePairingCode() {
+      if (pairingBusy) return;
+      pairingBusy = true;
+      setPairingStatus("Đang tạo mã ghép nối...");
+      try {
+        const data = await pairingRequest("/api/settings/pairing-code", {});
+        const display = document.getElementById("pairing-code-display");
+        if (display) {
+          display.textContent = formatPairingCode(data.code);
+          display.classList.add("pairing-code-live");
+        }
+        startPairingCountdown(data.expires_in_secs);
+        setPairingStatus(`Đã tạo mã ghép nối cho phòng ${data.room_name || ""}. Nhập mã trên đúng một máy học sinh; cài máy tiếp theo thầy tạo mã mới.`);
+      } catch (e) {
+        setPairingStatus(e.message, true);
+      } finally {
+        pairingBusy = false;
+      }
+    }
+
+    async function cancelPairingCode() {
+      if (pairingBusy) return;
+      pairingBusy = true;
+      try {
+        const data = await pairingRequest("/api/settings/pairing-code/cancel", {});
+        pairingExpiresAtMs = 0;
+        renderPairingCountdown();
+        setPairingStatus(data.cancelled
+          ? "Đã hủy mã ghép nối đang chờ."
+          : "Không có mã ghép nối nào đang chờ.");
+      } catch (e) {
+        setPairingStatus(e.message, true);
+      } finally {
+        pairingBusy = false;
       }
     }
 

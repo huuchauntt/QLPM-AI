@@ -182,8 +182,15 @@ pub(super) fn teacher_command_activity(packet: &TeacherPacket) -> Option<(&'stat
                 relative_paths.len()
             ),
         )),
+        // Không bao giờ ghi hash vào nhật ký; sự kiện đặt lại mật khẩu
+        // đã được ghi một dòng tổng hợp ở pairing.rs.
+        TeacherPacket::SetTeacherPasswordHash { .. } => Some((
+            "teacher-password",
+            "Giáo viên đẩy mật khẩu bảo vệ mới cho máy đang kết nối".to_string(),
+        )),
         TeacherPacket::Challenge { .. }
         | TeacherPacket::Welcome { .. }
+        | TeacherPacket::PairingResult { .. }
         | TeacherPacket::RequestThumb { .. }
         | TeacherPacket::SetStreamMode { .. }
         | TeacherPacket::RemoteInput { .. }

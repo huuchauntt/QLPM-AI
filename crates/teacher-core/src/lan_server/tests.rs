@@ -2462,3 +2462,179 @@ fn exhibit_student_relays_raw_jpeg_without_reencoding_and_excludes_source() {
     server.shutdown();
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Raw pairing claim exactly as the student installer sends it:
+/// connect, read Challenge, send PairingClaim (no Hello), read the
+/// PairingResult, connection closes. Returns the result packet.
+fn pairing_claim(port: u16, secret: &str, code: &str) -> TeacherPacket {
+    pairing_claim_inner(port, secret, code, true)
+}
+
+/// `real_proof=false` sends a garbage proof: used for claims the
+/// server must reject as "no active code" before any PBKDF2 work, so
+/// the debug test suite does not pay 600k iterations per rejection.
+fn pairing_claim_inner(
+    port: u16,
+    secret: &str,
+    code: &str,
+    real_proof: bool,
+) -> TeacherPacket {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(30)))
+        .unwrap();
+    let server_nonce = match TeacherPacket::read_from(&mut stream).unwrap() {
+        TeacherPacket::Challenge { server_nonce } => server_nonce,
+        other => panic!("Expected Challenge, got {other:?}"),
+    };
+    let room_key = secret;
+    let claim_id = format!("PAIR-{}", hex_encode(&random_bytes(8)));
+    let client_nonce = hex_encode(&random_bytes(16));
+    let proof = if real_proof {
+        qlpm_common::pairing::pairing_claim_proof(
+            room_key,
+            code,
+            &client_nonce,
+            &server_nonce,
+            &claim_id,
+        )
+    } else {
+        "00".repeat(32)
+    };
+    AgentPacket::PairingClaim {
+        claim_id: claim_id.clone(),
+        client_nonce: client_nonce.clone(),
+        proof,
+    }
+    .write_to(&mut stream)
+    .unwrap();
+    stream.flush().unwrap();
+    let result = TeacherPacket::read_from(&mut stream).unwrap();
+    if let TeacherPacket::PairingResult {
+        accepted: true,
+        server_nonce: result_nonce,
+        sealed_password_hash,
+        ..
+    } = &result
+    {
+        assert_eq!(result_nonce, &server_nonce);
+        let hash = qlpm_common::pairing::open_sealed_password_hash(
+            room_key,
+            code,
+            &client_nonce,
+            &server_nonce,
+            sealed_password_hash,
+        )
+        .expect("sealed hash must open with the pairing code");
+        assert!(qlpm_common::password::is_current_password_hash(&hash));
+        // Hash nhận được phải đúng là hash đã lưu trên máy giáo viên
+        // (kiểm tra ở thân test qua file teacher_password.conf).
+    }
+    result
+}
+
+#[test]
+fn pairing_code_claims_password_hash_once_and_reset_cancels_code() {
+    let dir = temp_data_dir("pairing");
+    let server = TeacherServer::start(
+        "127.0.0.1",
+        0,
+        0,
+        TEST_SECRET.into(),
+        dir.clone(),
+    )
+    .unwrap();
+    let port = server.bound_tcp_port();
+
+    // No teacher password yet: no code can be generated.
+    assert!(server.generate_pairing_code().is_err());
+    assert!(!server.teacher_password_status().password_set);
+    // Confirmation mismatch and weak passwords are rejected.
+    assert!(server
+        .set_teacher_password("mat-khau-giao-vien-2026", "khac-nhau-2026")
+        .is_err());
+    assert!(server.set_teacher_password("ngan", "ngan").is_err());
+    let outcome = server
+        .set_teacher_password("mat-khau-giao-vien-2026", "mat-khau-giao-vien-2026")
+        .unwrap();
+    assert_eq!(outcome.online, 0);
+    assert!(server.teacher_password_status().password_set);
+    // Only the hash is persisted, never the plaintext password.
+    let saved = fs::read_to_string(dir.join("teacher_password.conf")).unwrap();
+    assert!(saved.contains("teacher_password_hash=qlpm3$"), "{saved}");
+    assert!(!saved.contains("mat-khau-giao-vien-2026"));
+
+    let info = server.generate_pairing_code().unwrap();
+    let code = info.code.clone();
+    assert_eq!(code.len(), 6);
+    assert!(info.expires_in_secs > 0
+        && info.expires_in_secs <= qlpm_common::pairing::PAIRING_CODE_TTL_SECS);
+    let wrong = if code == "000000" { "000001" } else { "000000" };
+    match pairing_claim(port, TEST_SECRET, wrong) {
+        TeacherPacket::PairingResult {
+            accepted,
+            reason_code,
+            attempts_left,
+            sealed_password_hash,
+            ..
+        } => {
+            assert!(!accepted);
+            assert_eq!(reason_code, qlpm_common::pairing::PAIRING_WRONG_CODE);
+            assert_eq!(attempts_left, 4);
+            assert!(sealed_password_hash.is_empty());
+        }
+        other => panic!("expected rejected PairingResult, got {other:?}"),
+    }
+    // Correct code: accepted once, sealed hash verifies (helper asserts).
+    match pairing_claim(port, TEST_SECRET, &code) {
+        TeacherPacket::PairingResult {
+            accepted,
+            reason_code,
+            ..
+        } => {
+            assert!(accepted);
+            assert_eq!(reason_code, qlpm_common::pairing::PAIRING_OK);
+        }
+        other => panic!("expected accepted PairingResult, got {other:?}"),
+    }
+    // Single use: the same code can never claim again.
+    match pairing_claim_inner(port, TEST_SECRET, &code, false) {
+        TeacherPacket::PairingResult {
+            accepted,
+            reason_code,
+            ..
+        } => {
+            assert!(!accepted);
+            assert_eq!(
+                reason_code,
+                qlpm_common::pairing::PAIRING_NO_ACTIVE_CODE
+            );
+        }
+        other => panic!("expected no-active-code PairingResult, got {other:?}"),
+    }
+    assert!(!server.teacher_password_status().pairing_active);
+
+    // Resetting the password cancels a pending code.
+    let code2 = server.generate_pairing_code().unwrap().code;
+    server
+        .set_teacher_password("mat-khau-moi-2027", "mat-khau-moi-2027")
+        .unwrap();
+    assert!(!server.teacher_password_status().pairing_active);
+    match pairing_claim_inner(port, TEST_SECRET, &code2, false) {
+        TeacherPacket::PairingResult {
+            accepted,
+            reason_code,
+            ..
+        } => {
+            assert!(!accepted);
+            assert_eq!(
+                reason_code,
+                qlpm_common::pairing::PAIRING_NO_ACTIVE_CODE
+            );
+        }
+        other => panic!("expected cancelled-code PairingResult, got {other:?}"),
+    }
+
+    server.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+}

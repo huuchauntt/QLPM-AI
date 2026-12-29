@@ -24,10 +24,10 @@ pub mod gui;
 pub mod provisioning;
 
 use provisioning::{
-    acquire_installer_mutex, build_reprovision_plan, build_student_provisioning_plan,
-    build_uninstall_plan, dry_run_install_report, dry_run_uninstall_report,
-    ensure_agent_connected, execute_setup_plan, execute_uninstall_plan, read_params_file,
-    verify_uninstall_request, ParamsFile, StudentInstallSpec,
+    acquire_installer_mutex, build_provisioning_plan_with_password_hash, build_reprovision_plan,
+    build_student_provisioning_plan, build_uninstall_plan, dry_run_install_report,
+    dry_run_uninstall_report, ensure_agent_connected, execute_setup_plan, execute_uninstall_plan,
+    read_params_file, verify_uninstall_request, ParamsFile, StudentInstallSpec,
 };
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
@@ -48,6 +48,11 @@ struct Cli {
     server: Option<String>,
     last_teacher_ip: Option<String>,
     password: Option<String>,
+    /// Mã ghép nối 6 số một lần (thay cho mật khẩu khi cài mới).
+    pairing_code: Option<String>,
+    /// Địa chỉ máy giáo viên đã kiểm chứng (GUI đặt sau khi kiểm tra kết
+    /// nối đạt) để claim không phải dò lại và không đốt lượt thử.
+    pairing_teacher_addr: Option<String>,
     params_file: Option<PathBuf>,
     maytram_src: Option<PathBuf>,
     dir: Option<PathBuf>,
@@ -109,6 +114,7 @@ fn parse_cli(args: &[String]) -> Result<Cli, String> {
             "--check-connection" => cli.check_connection = true,
             "--server" => cli.server = Some(take_value("--server")?),
             "--password" => cli.password = Some(take_value("--password")?),
+            "--pairing-code" => cli.pairing_code = Some(take_value("--pairing-code")?),
             "--params-file" => cli.params_file = Some(PathBuf::from(take_value("--params-file")?)),
             "--maytram-src" => cli.maytram_src = Some(PathBuf::from(take_value("--maytram-src")?)),
             "--dir" => cli.dir = Some(PathBuf::from(take_value("--dir")?)),
@@ -130,7 +136,10 @@ fn print_help() {
     println!("QLPM-AI Installer (v{}) — bộ cài máy học sinh", env!("CARGO_PKG_VERSION"));
     println!("Nhấp đúp file này (không tham số) để mở cửa sổ cài đặt bằng chuột.");
     println!();
-    println!("Cài mới / cập nhật ROOM-SERVER-PASSWORD (khuyến nghị dùng file tham số để bí mật không nằm trên dòng lệnh):");
+    println!("Cài mới bằng mã ghép nối 6 số một lần (khuyến nghị: không gõ mật khẩu giáo viên trên máy học sinh):");
+    println!("  CaiDat_QLPM_AI --install-student --room-name <ten_phong> --room <ma_phong> --pairing-code <123456> [--server AUTO|<ip>]");
+    println!("  (Tạo mã trên máy giáo viên: Cài đặt > Mật khẩu GV & ghép nối. Bộ cài chỉ nhận hash mật khẩu đã niêm phong.)");
+    println!("Cài mới / cập nhật ROOM-SERVER-PASSWORD thủ công (dự phòng; khuyến nghị dùng file tham số để bí mật không nằm trên dòng lệnh):");
     println!("  CaiDat_QLPM_AI --install-student --params-file <file> [--dir <path>] [--quiet] [--dry-run] [--start-now]");
     println!("  CaiDat_QLPM_AI --install-student --room <secret_phong_24+> --password <mk_10+> [--server AUTO|<ip>]");
     println!("Sửa chữa/nâng cấp giữ nguyên secret + mật khẩu cũ (chỉ áp SERVER mới nếu truyền):");
@@ -140,9 +149,10 @@ fn print_help() {
     println!("  CaiDat_QLPM_AI --uninstall --admin-force-uninstall   (quản trị viên ghi đè tường minh, không mật khẩu)");
     println!();
     println!("File tham số (key=value, bộ cài xóa file sau khi đọc):");
-    println!("  room=<secret phòng >= 24 ký tự lấy từ server giáo viên>");
+    println!("  room_name=<tên phòng>  (kèm room=<mã phòng> khi ghép nối)");
+    println!("  room=<secret phòng >= 24 ký tự, hoặc mã phòng khi có room_name>");
     println!("  server=AUTO");
-    println!("  password=<mật khẩu giáo viên >= 10 ký tự>");
+    println!("  pairing_code=<mã ghép nối 6 số một lần>  (hoặc password=<mật khẩu giáo viên >= 10 ký tự>)");
     println!();
     println!("--dry-run chỉ in kế hoạch, tuyệt đối không ghi/xóa file hay sửa hệ thống.");
 }
@@ -414,12 +424,21 @@ fn run_install(cli: &Cli, dir: PathBuf) -> i32 {
     let non_empty = |v: Option<String>| v.filter(|s| !s.is_empty());
     let mut room = non_empty(cli.room.clone()).or(params.room);
     let mut password = non_empty(cli.password.clone()).or(params.password);
+    let pairing_code = non_empty(cli.pairing_code.clone()).or(params.pairing_code);
+    let room_name = non_empty(cli.room_name.clone()).or(params.room_name);
     let server = non_empty(cli.server.clone()).or(params.server);
+    // Khi thầy truyền tên phòng + mã phòng (cách ghép nối/GUI), khóa
+    // phòng nội bộ được dẫn xuất tại chỗ; khi truyền thẳng secret 64 hex
+    // hoặc secret >= 24 ký tự kiểu cũ thì giữ nguyên như trước. GUI đã
+    // dẫn xuất sẵn nên không truyền room_name qua đường này.
+    if let (Some(name), Some(code)) = (&room_name, &room) {
+        room = Some(diagnostics::room_key_from_input(name, code));
+    }
 
     // Interactive fallback: ask instead of failing when a teacher runs the
     // installer by hand without parameters and there is no existing config
     // to repair. Silent/MSI runs never prompt.
-    if room.is_none() && password.is_none() && !cli.quiet && is_interactive() {
+    if room.is_none() && password.is_none() && pairing_code.is_none() && !cli.quiet && is_interactive() {
         if provisioning::read_existing_install(&dir).is_none() {
             room = prompt("Secret phòng (ROOM, >= 24 ký tự, lấy từ server giáo viên): ", false)
                 .filter(|s| !s.trim().is_empty())
@@ -431,19 +450,92 @@ fn run_install(cli: &Cli, dir: PathBuf) -> i32 {
         }
     }
 
-    let (spec, plan) = match (room, password) {
-        (Some(room_key), Some(teacher_password)) => {
-            let spec = StudentInstallSpec {
-                install_dir: dir.clone(),
-                room_key,
-                server_ip: server.clone().unwrap_or_else(|| "AUTO".to_string()),
-                last_teacher_ip: cli.last_teacher_ip.clone().unwrap_or_else(|| {
+    let make_spec = |room_key: String, teacher_password: String, teacher_ip: String| {
+        StudentInstallSpec {
+            install_dir: dir.clone(),
+            room_key,
+            server_ip: server.clone().unwrap_or_else(|| "AUTO".to_string()),
+            last_teacher_ip: if !teacher_ip.is_empty() {
+                teacher_ip
+            } else {
+                cli.last_teacher_ip.clone().unwrap_or_else(|| {
                     // A fixed --server is also the best fallback address.
-                    server.clone().filter(|v| !v.eq_ignore_ascii_case("AUTO")).unwrap_or_default()
-                }),
-                teacher_password,
-                enable_remote_power_wol: true,
-            };
+                    server
+                        .clone()
+                        .filter(|v| !v.eq_ignore_ascii_case("AUTO"))
+                        .unwrap_or_default()
+                })
+            },
+            teacher_password,
+            enable_remote_power_wol: true,
+        }
+    };
+
+    let (spec, plan) = match (room, password, pairing_code) {
+        (Some(room_key), None, Some(pairing_code)) => {
+            // Ghép nối: nhận hash mật khẩu giáo viên từ máy giáo viên,
+            // bộ cài không biết mật khẩu gốc. Dry-run tuyệt đối không
+            // gửi claim để không tiêu thụ mã một lần.
+            if cli.dry_run {
+                let spec = make_spec(room_key, String::new(), String::new());
+                // Hash mẫu đúng định dạng chỉ để dựng kế hoạch dry-run;
+                // không ghi đĩa, không phải hash thật.
+                let sample_hash = format!(
+                    "qlpm3$pbkdf2-hmac-sha256$600000${}${}",
+                    "00".repeat(16),
+                    "11".repeat(32)
+                );
+                match build_provisioning_plan_with_password_hash(&spec, &sample_hash) {
+                    Ok(plan) => {
+                        if !cli.quiet {
+                            println!("[Dry-run] Ghép nối: chưa gửi mã ghép nối, mã vẫn còn nguyên. Khi cài thật, bộ cài nhận hash mật khẩu giáo viên đã niêm phong từ máy giáo viên.");
+                        }
+                        (spec, plan)
+                    }
+                    Err(e) => {
+                        if !cli.quiet {
+                            eprintln!("Lỗi cài đặt: {e}");
+                        }
+                        return 2;
+                    }
+                }
+            } else {
+                let preferred_addr = cli.pairing_teacher_addr.clone().or_else(|| {
+                    server
+                        .clone()
+                        .filter(|v| !v.eq_ignore_ascii_case("AUTO"))
+                });
+                if !cli.quiet {
+                    println!("Đang ghép nối với máy giáo viên bằng mã 6 số một lần...");
+                }
+                match diagnostics::claim_pairing_password_hash(
+                    &room_key,
+                    &pairing_code,
+                    preferred_addr.as_deref(),
+                ) {
+                    Ok((password_hash, teacher_ip)) => {
+                        let spec = make_spec(room_key, String::new(), teacher_ip);
+                        match build_provisioning_plan_with_password_hash(&spec, &password_hash) {
+                            Ok(plan) => (spec, plan),
+                            Err(e) => {
+                                if !cli.quiet {
+                                    eprintln!("Lỗi cài đặt: {e}");
+                                }
+                                return 2;
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        if !cli.quiet {
+                            eprintln!("Ghép nối chưa đạt: {e}");
+                        }
+                        return 1;
+                    }
+                }
+            }
+        }
+        (Some(room_key), Some(teacher_password), None) => {
+            let spec = make_spec(room_key, teacher_password, String::new());
             match build_student_provisioning_plan(&spec) {
                 Ok(plan) => (spec, plan),
                 Err(e) => {
@@ -454,12 +546,12 @@ fn run_install(cli: &Cli, dir: PathBuf) -> i32 {
                 }
             }
         }
-        (None, None) => {
+        (None, None, None) => {
             // Repair/upgrade: keep existing secret + password hash, apply a
             // new SERVER only when one was supplied.
             if !cli.quiet {
                 println!(
-                    "Máy này đã có cấu hình QLPM-AI: đang sửa chữa/nâng cấp, GIỮ NGUYÊN mã bí mật phòng và mật khẩu giáo viên cũ (không hỏi lại). Muốn đặt lại mật khẩu, hãy nhấp đúp CaiDat_QLPM_AI.exe để mở cửa sổ cài đặt và nhập mật khẩu mới, hoặc dùng --params-file."
+                    "Máy này đã có cấu hình QLPM-AI: đang sửa chữa/nâng cấp, GIỮ NGUYÊN mã bí mật phòng và mật khẩu giáo viên cũ (không hỏi lại). Muốn đặt lại mật khẩu, hãy đặt mật khẩu mới trên máy giáo viên rồi ghép nối/cài lại bằng mã ghép nối, hoặc nhập mật khẩu thủ công trong cửa sổ cài đặt."
                 );
             }
             match build_reprovision_plan(&dir, server.as_deref(), true) {
@@ -472,10 +564,18 @@ fn run_install(cli: &Cli, dir: PathBuf) -> i32 {
                 }
             }
         }
+        (Some(_), Some(_), Some(_)) => {
+            if !cli.quiet {
+                eprintln!(
+                    "Lỗi cài đặt: chỉ chọn một cách — mã ghép nối (--pairing-code) hoặc mật khẩu thủ công (--password), không truyền cả hai."
+                );
+            }
+            return 2;
+        }
         _ => {
             if !cli.quiet {
                 eprintln!(
-                    "Lỗi cài đặt: phải truyền cả ROOM và PASSWORD khi cài mới/đổi thông tin, hoặc không truyền cả hai để sửa chữa giữ nguyên cấu hình cũ."
+                    "Lỗi cài đặt: cài mới cần ROOM kèm mã ghép nối (--pairing-code) hoặc PASSWORD thủ công; sửa chữa giữ nguyên cấu hình cũ thì không truyền cả ba."
                 );
             }
             return 2;

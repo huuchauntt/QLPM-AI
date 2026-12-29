@@ -78,11 +78,55 @@ pub(super) fn run_command_loop(
         };
 
         match packet {
-            TeacherPacket::Challenge { .. } | TeacherPacket::Welcome { .. } => {
+            TeacherPacket::Challenge { .. }
+            | TeacherPacket::Welcome { .. }
+            | TeacherPacket::PairingResult { .. } => {
                 push_log(
                     log_lines,
-                    "Bỏ qua gói Challenge/Welcome bất ngờ giữa phiên.".to_string(),
+                    "Bỏ qua gói Challenge/Welcome/PairingResult bất ngờ giữa phiên.".to_string(),
                 );
+            }
+
+            TeacherPacket::SetTeacherPasswordHash {
+                request_id,
+                password_hash,
+            } => {
+                // Giáo viên vừa đặt lại mật khẩu: áp dụng hash mới ngay
+                // cho mở khóa khẩn cấp/chiếu màn hình trong bộ nhớ. Agent
+                // chạy bằng tài khoản học sinh, agent_secret.conf chỉ đọc
+                // nên không ghi đè bền vững được (ghi vào thư mục học
+                // sinh sửa được sẽ thành lỗ hổng tự đổi mật khẩu); sau
+                // khởi động lại/gỡ cài đặt vẫn là hash cũ cho tới khi
+                // ghép nối/cài lại. Wire decode đã chặn hash yếu/rác,
+                // kiểm tra lại tại đây cho chắc (fail-closed).
+                let (ok, summary) =
+                    if qlpm_common::password::is_current_password_hash(&password_hash) {
+                        screen_lock.configure(&password_hash, options.execute_os_actions);
+                        (
+                            true,
+                            "Đã áp dụng mật khẩu giáo viên mới cho mở khóa khẩn cấp trên máy này"
+                                .to_string(),
+                        )
+                    } else {
+                        (
+                            false,
+                            "Từ chối hash mật khẩu giáo viên không hợp lệ; giữ nguyên mật khẩu cũ"
+                                .to_string(),
+                        )
+                    };
+                write_packet(
+                    &writer,
+                    &AgentPacket::ActionAck {
+                        request_id,
+                        ok,
+                        summary: summary.clone(),
+                    },
+                )?;
+                push_log(
+                    log_lines,
+                    format!("[#{request_id}] SetTeacherPasswordHash -> {summary}"),
+                );
+                commands_handled += 1;
             }
 
             TeacherPacket::RequestThumb { request_id } => {

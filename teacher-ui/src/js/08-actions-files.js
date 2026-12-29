@@ -537,23 +537,23 @@
       if (key === sendFilesRenderKey) return;
       sendFilesRenderKey = key;
       if (!live) {
-        box.innerHTML = `<div class="files-note">Kết nối Live Server để xem file trong thư mục gửi. Gửi file chọn từ máy GV vẫn dùng được ở chế độ Demo (mô phỏng).</div>`;
+        box.innerHTML = `<div class="files-note">Kết nối Live Server để xem file. Gửi file từ máy GV vẫn dùng được ở Demo.</div>`;
         return;
       }
       if (sendFilesState === "loading") {
-        box.innerHTML = `<div class="files-note">Đang đọc danh sách file trong thư mục gửi…</div>`;
+        box.innerHTML = `<div class="files-note">Đang đọc thư mục gửi…</div>`;
         return;
       }
       if (sendFilesState === "error") {
-        box.innerHTML = `<div class="files-note error">Chưa đọc được thư mục gửi: ${escapeHtml(sendFilesError)} Hãy chọn lại thư mục rồi bấm Làm mới danh sách.</div>`;
+        box.innerHTML = `<div class="files-note error">Chưa đọc được thư mục gửi: ${escapeHtml(sendFilesError)} Chọn lại thư mục rồi bấm Làm mới.</div>`;
         return;
       }
       if (!filePaths.send_dir) {
-        box.innerHTML = `<div class="files-note">Chưa chọn thư mục gửi — bấm Chọn thư mục ở trên, chương trình sẽ nhớ cho lần sau.</div>`;
+        box.innerHTML = `<div class="files-note">Chưa chọn thư mục gửi — bấm Chọn… ở trên.</div>`;
         return;
       }
       if (!sendFiles.length) {
-        box.innerHTML = `<div class="files-note">Thư mục gửi chưa có file ở cấp ngoài cùng. Thầy chép file bài vào <code>${escapeHtml(filePaths.send_dir)}</code> rồi bấm Làm mới danh sách — hoặc nếu file nằm trong thư mục con, bấm <strong>Gửi cả thư mục</strong> ở trên để gửi toàn bộ.</div>`;
+        box.innerHTML = `<div class="files-note">Thư mục gửi chưa có file. Chép file bài vào <code>${escapeHtml(filePaths.send_dir)}</code> rồi bấm Làm mới — file trong thư mục con thì bấm <strong>Gửi cả thư mục</strong>.</div>`;
         return;
       }
       box.innerHTML = sendFiles.map(f => `
@@ -570,7 +570,7 @@
       const live = liveMode && !forceDemoPreview;
       syncSendOpenUI();
       const scope = document.getElementById("files-scope");
-      if (scope) scope.textContent = `Phạm vi hiện tại: ${commandScopeText()} · Cách gửi: ${sendOpenLabel()}`;
+      if (scope) scope.textContent = `Phạm vi: ${commandScopeText()} · ${sendOpenLabel()}`;
       const sendFolderBtn = document.getElementById("btn-send-folder");
       if (sendFolderBtn) {
         sendFolderBtn.disabled = pathsBusy || !live;
@@ -608,9 +608,9 @@
       if (row) row.classList.toggle("on", examCollect);
       if (toggle && toggle.checked !== examCollect) toggle.checked = examCollect;
       if (status) status.textContent = examCollect
-        ? "Đang BẬT — lần thu bài tới: lưu và kiểm chứng xong tự xóa bài trong Desktop\\NopBai trên máy học sinh."
-        : "Đang tắt — thu bài thường, bài vẫn còn trên máy học sinh.";
-      if (label) label.textContent = examCollect ? "Thu bài kiểm tra (thu xong tự xóa trên máy HS)" : "Thu bài";
+        ? "Đang BẬT — thu xong tự xóa bài trên máy HS."
+        : "Đang tắt — bài vẫn còn trên máy HS.";
+      if (label) label.textContent = examCollect ? "Thu bài kiểm tra (tự xóa sau thu)" : "Thu bài";
       if (pill) pill.className = examCollect ? "" : "exam-off";
       renderSendFileList();
     }

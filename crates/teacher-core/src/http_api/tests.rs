@@ -2206,6 +2206,10 @@ fn mobile_lan_default_off_qr_pin_lockout_token_isolation_and_disable() {
         ("POST", "/api/rooms"),
         ("POST", "/api/rooms/r1/edit"),
         ("POST", "/api/rooms/r1/delete"),
+        ("GET", "/api/settings/teacher-password"),
+        ("POST", "/api/settings/teacher-password"),
+        ("POST", "/api/settings/pairing-code"),
+        ("POST", "/api/settings/pairing-code/cancel"),
     ] {
         let blocked = authed_request(mobile_port, &mobile_token, method, path, b"{}");
         assert!(

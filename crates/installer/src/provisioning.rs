@@ -44,7 +44,9 @@ use qlpm_common::agent_status::{active_console_session_id, read_agent_status, re
 #[cfg(windows)]
 use qlpm_common::agent_status::now_secs;
 use qlpm_common::discovery::{DEFAULT_TCP_PORT, DEFAULT_UDP_DISCOVERY_PORT};
-use qlpm_common::password::{hash_password, validate_new_password, verify_password};
+use qlpm_common::password::{
+    hash_password, is_current_password_hash, validate_new_password, verify_password,
+};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -324,7 +326,9 @@ pub fn validate_install_dir(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub fn validate_install_spec(spec: &StudentInstallSpec) -> Result<(), String> {
+/// Phần kiểm tra chung cho cả cài thủ công (gõ mật khẩu) lẫn ghép nối
+/// (nhận hash từ máy giáo viên): thư mục, khóa phòng, địa chỉ máy giáo viên.
+pub fn validate_install_spec_common(spec: &StudentInstallSpec) -> Result<(), String> {
     validate_install_dir(&spec.install_dir)?;
     validate_room_key(&spec.room_key)?;
     validate_server(&spec.server_ip)?;
@@ -334,6 +338,11 @@ pub fn validate_install_spec(spec: &StudentInstallSpec) -> Result<(), String> {
             return Err("last_teacher_ip phải là địa chỉ máy giáo viên cụ thể.".to_string());
         }
     }
+    Ok(())
+}
+
+pub fn validate_install_spec(spec: &StudentInstallSpec) -> Result<(), String> {
+    validate_install_spec_common(spec)?;
     validate_new_password(&spec.teacher_password)
 }
 
@@ -666,6 +675,24 @@ pub fn build_student_provisioning_plan(spec: &StudentInstallSpec) -> Result<Prov
     Ok(build_plan(spec, password_hash))
 }
 
+/// Kế hoạch cài bằng hash mật khẩu giáo viên nhận qua ghép nối: bộ cài
+/// không hề biết mật khẩu gốc (`spec.teacher_password` để rỗng), chỉ ghi
+/// đúng hash máy giáo viên đã niêm phong gửi sang. Hash yếu/cũ/rác bị từ
+/// chối trước khi ghi bất cứ thứ gì.
+pub fn build_provisioning_plan_with_password_hash(
+    spec: &StudentInstallSpec,
+    password_hash: &str,
+) -> Result<ProvisioningPlan, String> {
+    validate_install_spec_common(spec)?;
+    if !is_current_password_hash(password_hash) {
+        return Err(
+            "Hash mật khẩu nhận từ máy giáo viên không hợp lệ (không phải định dạng qlpm3 đầy đủ). Thầy tạo mã ghép nối mới rồi thử lại; nếu vẫn lỗi, dùng cách nhập mật khẩu thủ công."
+                .to_string(),
+        );
+    }
+    Ok(build_plan(spec, password_hash.to_string()))
+}
+
 /// Existing installation state needed for repair / upgrade without new
 /// parameters: keep the current room secret and password hash.
 pub struct ExistingInstall {
@@ -768,8 +795,12 @@ pub fn build_uninstall_plan(install_dir: &Path, purge_archive: bool) -> Result<U
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ParamsFile {
     pub room: Option<String>,
+    pub room_name: Option<String>,
     pub server: Option<String>,
     pub password: Option<String>,
+    /// Mã ghép nối 6 số một lần: thay cho `password` khi cài bằng ghép
+    /// nối (bộ cài nhận hash từ máy giáo viên, không biết mật khẩu gốc).
+    pub pairing_code: Option<String>,
     pub purge_archive: bool,
 }
 
@@ -803,6 +834,20 @@ pub fn parse_params_content(raw: &str) -> Result<ParamsFile, String> {
                     return Err("File tham số có dòng password trùng lặp.".to_string());
                 }
             }
+            "room_name" => {
+                if params.room_name.replace(value.trim().to_string()).is_some() {
+                    return Err("File tham số có dòng room_name trùng lặp.".to_string());
+                }
+            }
+            "pairing_code" => {
+                if params
+                    .pairing_code
+                    .replace(value.trim().to_string())
+                    .is_some()
+                {
+                    return Err("File tham số có dòng pairing_code trùng lặp.".to_string());
+                }
+            }
             "purge_archive" => {
                 params.purge_archive = matches!(
                     value.trim().to_ascii_lowercase().as_str(),
@@ -811,7 +856,7 @@ pub fn parse_params_content(raw: &str) -> Result<ParamsFile, String> {
             }
             other => {
                 return Err(format!(
-                    "File tham số có khóa không nhận diện được: '{other}' (chỉ chấp nhận room/server/password/purge_archive)."
+                    "File tham số có khóa không nhận diện được: '{other}' (chỉ chấp nhận room/room_name/server/password/pairing_code/purge_archive)."
                 ));
             }
         }
@@ -2052,7 +2097,11 @@ pub fn dry_run_install_report(spec: &StudentInstallSpec, plan: &ProvisioningPlan
         format!("Thư mục cài đặt: {}", spec.install_dir.display()),
         format!("SERVER: {}", spec.server_ip),
         "ROOM: đã cung cấp (secret >= 24 ký tự, không hiển thị).".to_string(),
-        "PASSWORD: đã cung cấp (>= 10 ký tự), sẽ lưu dạng PBKDF2-HMAC-SHA256 600000 vòng, muối ngẫu nhiên 16 byte.".to_string(),
+        if spec.teacher_password.is_empty() {
+            "MẬT KHẨU GIÁO VIÊN: ghép nối bằng mã 6 số một lần — bộ cài chỉ nhận hash PBKDF2-HMAC-SHA256 600000 vòng đã niêm phong từ máy giáo viên, không biết mật khẩu gốc.".to_string()
+        } else {
+            "PASSWORD: đã cung cấp (>= 10 ký tự), sẽ lưu dạng PBKDF2-HMAC-SHA256 600000 vòng, muối ngẫu nhiên 16 byte.".to_string()
+        },
         format!("Sẽ ghi: {} (không bí mật)", plan.config_path.display()),
         format!("Sẽ ghi: {} (room secret + hash, ACL Users chỉ đọc)", plan.secret_config_path.display()),
         format!("Sẽ sao lưu trạng thái hệ thống vào {} trước khi thay đổi.", plan.backup_path.display()),
@@ -2267,6 +2316,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!(tricky.password.as_deref(), Some("Mat\"Khau\\"));
+        // Ghép nối: room_name + mã phòng + pairing_code thay cho password.
+        let pairing = parse_params_content(
+            "room_name=Phòng Tin học 1\nroom=phongtin1-2026\npairing_code=123456\n",
+        )
+        .unwrap();
+        assert_eq!(pairing.room_name.as_deref(), Some("Phòng Tin học 1"));
+        assert_eq!(pairing.pairing_code.as_deref(), Some("123456"));
+        assert!(pairing.password.is_none());
+        assert!(parse_params_content("pairing_code=123456\npairing_code=654321\n").is_err());
         assert!(parse_params_content("unknown_key=x\n").is_err());
         assert!(parse_params_content("room=a\nroom=b\n").is_err());
         assert!(parse_params_content("khong-co-dau-bang\n").is_err());

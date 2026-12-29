@@ -163,6 +163,33 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
             return;
         }
     };
+    // Bộ cài máy học sinh ghép nối bằng mã 6 số gửi PairingClaim thay
+    // cho Hello: trả hash mật khẩu giáo viên đã niêm phong (không bao
+    // giờ mật khẩu gốc), không đăng ký máy trạm, rồi đóng kết nối. Mã
+    // ghép nối dùng một lần và bị tiêu thụ ngay cả khi gửi kết quả lỗi.
+    if let Ok(AgentPacket::PairingClaim {
+        claim_id,
+        client_nonce,
+        proof,
+    }) = AgentPacket::decode(&hello_frame)
+    {
+        let (result, accepted, log_reason) =
+            handle_pairing_claim(&shared, &claim_id, &client_nonce, &proof, &server_nonce);
+        let sent = result.write_to(&mut writer_stream).is_ok() && writer_stream.flush().is_ok();
+        record_connection_event_kind(
+            &shared,
+            &peer_addr,
+            &claim_id,
+            if accepted { "pairing" } else { "pairing-rejected" },
+            &if sent {
+                log_reason
+            } else {
+                format!("{log_reason} (gửi kết quả về bộ cài thất bại; nếu mã đã đúng thì mã đã bị tiêu thụ, thầy tạo mã mới.)")
+            },
+        );
+        let _ = writer_stream.shutdown(Shutdown::Both);
+        return;
+    }
     let (machine_id, hostname_raw, student_raw, mac_raw, agent_nonce, proof) =
         match AgentPacket::decode(&hello_frame) {
             Ok(AgentPacket::Hello {
@@ -553,8 +580,10 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
         };
 
         match packet {
-            AgentPacket::Hello { .. } => {
-                // Identity is fixed at handshake; a second Hello changes nothing.
+            AgentPacket::Hello { .. } | AgentPacket::PairingClaim { .. } => {
+                // Identity is fixed at handshake; a second Hello changes
+                // nothing, and pairing claims are only valid as the very
+                // first handshake packet (handled before the session).
             }
             AgentPacket::Heartbeat {
                 active_app,

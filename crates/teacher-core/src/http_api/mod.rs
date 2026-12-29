@@ -26,6 +26,9 @@
 //! - `POST /api/action/collect[?source_dir=NopBai][&exam=1][&targets=...]` -> `TeacherPacket::CollectFiles` (exam=1: thu + kiểm chứng xong mới xóa bài trên máy HS)
 //! - `POST /api/action/usb-lock?locked=true|false&targets=...` -> `TeacherPacket::SetUsbLock` (khóa USB thật; `/api/stations` có `usb_locked`, `usb_lock_error`)
 //! - `GET /api/settings/paths` -> `{send_dir, collect_dir}`; `POST /api/settings/paths?send_dir=&collect_dir=` lưu bền vững trong `server_data`
+//! - `GET /api/settings/teacher-password` -> `{password_set, pairing_active, pairing_expires_in_secs, pairing_attempts_left}` (không bao giờ trả hash/mã đang chờ; chỉ máy giáo viên)
+//! - `POST /api/settings/teacher-password` JSON `{password, confirm_password, confirm:true}` -> đặt/đặt lại mật khẩu (chỉ lưu hash trong `server_data`, đẩy hash mới cho máy đang kết nối; chỉ máy giáo viên)
+//! - `POST /api/settings/pairing-code` -> `{code, expires_in_secs, room_name}` mã ghép nối 6 số một lần ~10 phút; `POST /api/settings/pairing-code/cancel` hủy mã (chỉ máy giáo viên)
 //! - `POST /api/action/pick-folder?kind=send|collect` -> `{ok,path,send_dir,collect_dir}` hộp thoại chọn thư mục native Windows, lưu lựa chọn
 //! - `GET /api/send-files` -> `{send_dir, files:[{name,size}]}` tệp thường trong thư mục gửi đã chọn
 //! - `POST /api/action/send-from-folder?filename=&targets=...[&open=none|folder|file]` -> gửi tệp từ `send_dir` như send-file
@@ -181,6 +184,11 @@ fn is_desktop_only_route(method: &str, path: &str) -> bool {
         return true;
     }
     if method == "POST" && path == "/api/rooms" {
+        return true;
+    }
+    // Mật khẩu giáo viên + mã ghép nối: chỉ thao tác trên máy giáo viên,
+    // điện thoại LAN không đặt lại mật khẩu/tạo mã được kể cả đã đăng nhập PIN.
+    if path == "/api/settings/teacher-password" || path.starts_with("/api/settings/pairing-code") {
         return true;
     }
     // Lịch phòng: điện thoại chỉ xem, sửa lịch chỉ trên máy giáo viên.
@@ -982,6 +990,100 @@ fn handle_http_connection(
                 }
                 Err(message) => respond_bad_request(&mut stream, &message),
             }
+        }
+        ("GET", "/api/settings/teacher-password") => {
+            let status = server.teacher_password_status();
+            let json = format!(
+                r#"{{"ok":true,"password_set":{},"pairing_active":{},"pairing_expires_in_secs":{},"pairing_attempts_left":{}}}"#,
+                status.password_set,
+                status.pairing_active,
+                status.pairing_expires_in_secs,
+                status.pairing_attempts_left
+            );
+            let _ = write_http_response(
+                &mut stream,
+                "200 OK",
+                "application/json; charset=utf-8",
+                json.as_bytes(),
+            );
+        }
+        ("POST", "/api/settings/teacher-password") => {
+            // Mật khẩu chỉ đi trong body JSON qua API localhost có token,
+            // không bao giờ nằm trên URL/nhật ký. Bắt buộc confirm:true
+            // (giao diện hỏi xác nhận trước, nhất là khi đặt lại) và hai
+            // ô mật khẩu khớp nhau; server kiểm tra lại cả hai.
+            match parse_flat_json(&body) {
+                Ok(fields) => {
+                    let password = fields.get("password").cloned().unwrap_or_default();
+                    let confirm_password = fields
+                        .get("confirm_password")
+                        .cloned()
+                        .unwrap_or_default();
+                    let confirmed = fields
+                        .get("confirm")
+                        .map(|v| v == "true")
+                        .unwrap_or(false);
+                    if !confirmed {
+                        respond_bad_request(
+                            &mut stream,
+                            "Thầy xác nhận đặt lại mật khẩu trong hộp thoại trước giúp em.",
+                        );
+                        return;
+                    }
+                    match server.set_teacher_password(&password, &confirm_password) {
+                        Ok(outcome) => {
+                            let json = format!(
+                                r#"{{"ok":true,"password_set":true,"pushed":{},"skipped_old_agent":{},"push_failed":{},"online":{},"message":"{}"}}"#,
+                                outcome.pushed,
+                                outcome.skipped_old_agent,
+                                outcome.push_failed,
+                                outcome.online,
+                                json_escape(&format!(
+                                    "Đã lưu mật khẩu giáo viên (chỉ lưu bản băm). Đã đẩy mật khẩu mới cho {}/{} máy đang kết nối. Máy đang tắt hoặc agent cũ vẫn giữ mật khẩu cũ cho tới khi ghép nối/cài lại bằng mã ghép nối mới.",
+                                    outcome.pushed, outcome.online
+                                ))
+                            );
+                            let _ = write_http_response(
+                                &mut stream,
+                                "200 OK",
+                                "application/json; charset=utf-8",
+                                json.as_bytes(),
+                            );
+                        }
+                        Err(message) => respond_bad_request(&mut stream, &message),
+                    }
+                }
+                Err(message) => respond_bad_request(&mut stream, &message),
+            }
+        }
+        ("POST", "/api/settings/pairing-code") => {
+            match server.generate_pairing_code() {
+                Ok(info) => {
+                    let json = format!(
+                        r#"{{"ok":true,"code":"{}","expires_in_secs":{},"room_name":"{}"}}"#,
+                        json_escape(&info.code),
+                        info.expires_in_secs,
+                        json_escape(&info.room_name)
+                    );
+                    let _ = write_http_response(
+                        &mut stream,
+                        "200 OK",
+                        "application/json; charset=utf-8",
+                        json.as_bytes(),
+                    );
+                }
+                Err(message) => respond_bad_request(&mut stream, &message),
+            }
+        }
+        ("POST", "/api/settings/pairing-code/cancel") => {
+            let cancelled = server.cancel_pairing_code();
+            let json = format!(r#"{{"ok":true,"cancelled":{cancelled}}}"#);
+            let _ = write_http_response(
+                &mut stream,
+                "200 OK",
+                "application/json; charset=utf-8",
+                json.as_bytes(),
+            );
         }
         ("POST", "/api/action/pick-folder") => {
             let kind = query

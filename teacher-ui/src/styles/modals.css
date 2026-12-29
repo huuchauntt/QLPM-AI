@@ -15,9 +15,9 @@
     .remote-mode-btn[aria-pressed="true"] { background:#fdb666 !important; color:#1e293b !important; }
     #qlpm-dialog-modal { z-index:300; padding:12px; }
     #qlpm-dialog-modal .qlpm-dialog-shell { width:min(calc(100vw - 24px),460px); border-radius:16px; border:1px solid #cde3e9; background:#ffffff; overflow:hidden; box-shadow:0 20px 45px rgba(15,23,42,.28); }
-    #qlpm-dialog-header { background:#157a94; color:#ffffff; padding:12px 16px; display:flex; align-items:center; justify-content:space-between; gap:8px; }
+    #qlpm-dialog-header { background:#157a94; color:#ffffff; padding:8px 12px; display:flex; align-items:center; justify-content:space-between; gap:8px; }
     #qlpm-dialog-header.qlpm-dialog-header-danger { background:#b91c1c; }
-    #qlpm-dialog-message { white-space:pre-line; line-height:1.5; color:#1e293b; font-size:13px; }
+    #qlpm-dialog-message { white-space:pre-line; line-height:1.4; color:#1e293b; font-size:13px; }
     #qlpm-dialog-ok { background:#157a94; color:#ffffff; }
     #qlpm-dialog-ok.qlpm-dialog-btn-danger { background:#dc2626; color:#ffffff; }
     #qlpm-dialog-ok:hover { filter:brightness(1.06); }
