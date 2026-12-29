@@ -32,6 +32,7 @@ pub mod paths_settings;
 pub mod records;
 pub mod room_layout;
 pub mod rooms;
+pub mod screen_capture;
 pub mod violation_log;
 pub mod win_ui;
 

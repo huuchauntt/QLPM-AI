@@ -978,25 +978,25 @@ dependencies = [
 
 [[package]]
 name = "qlpm-agent"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "qlpm-common",
 ]
 
 [[package]]
 name = "qlpm-common"
-version = "1.1.1"
+version = "1.2.0"
 
 [[package]]
 name = "qlpm-installer"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "qlpm-common",
 ]
 
 [[package]]
 name = "qlpm-teacher"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "qlpm-common",
  "wry",

@@ -436,6 +436,12 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
             );
         }
     }
+    shared.broadcast.maybe_start_for_new_station(
+        room.generation,
+        &machine_id,
+        agent_capabilities,
+        &writer,
+    );
 
     // Keepalive: agent coi 30s không nhận khung nào là mất phiên (C12),
     // nên server gửi RequestThumb định kỳ 10s cho từng máy đang online.
@@ -551,18 +557,30 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                 }
             }
             AgentPacket::ScreenThumb {
+                width,
+                height,
                 format,
                 image_bytes,
-                ..
             } => {
                 let fmt = clean_display_text(&format, 16).to_ascii_lowercase();
                 let fmt = if fmt.is_empty() { "bmp".to_string() } else { fmt };
-                let mut guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(st) = guard.get_mut(&machine_id) {
-                    if st.conn_id == conn_id {
-                        st.latest_thumb = Some(Arc::new((fmt, image_bytes)));
-                        st.thumb_seq = st.thumb_seq.saturating_add(1);
+                let is_jpeg = fmt == "jpeg";
+                let entry = Arc::new((fmt, image_bytes));
+                let mut updated = false;
+                {
+                    let mut guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(st) = guard.get_mut(&machine_id) {
+                        if st.conn_id == conn_id {
+                            st.latest_thumb = Some(Arc::clone(&entry));
+                            st.thumb_seq = st.thumb_seq.saturating_add(1);
+                            updated = true;
+                        }
                     }
+                }
+                if updated && is_jpeg {
+                    shared
+                        .broadcast
+                        .on_student_jpeg_frame(&machine_id, width, height, entry);
                 }
             }
             AgentPacket::FileCollected {
@@ -1168,12 +1186,25 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
     // Room switch already removed the station; fall back to the
     // persisted number and the last known display name. Đọc số máy đã
     // lưu ngoài khóa stations.
+    let is_active_disconnect = online_identity.is_some();
     let (disconnect_number, disconnect_name) = online_identity.unwrap_or_else(|| {
         (
             machine_number_for(&shared, &room.name, &machine_id),
             display_name.clone(),
         )
     });
+    if is_active_disconnect && shared.broadcast.is_exhibit_source(&machine_id) {
+        let _ = stop_broadcast_internal(&shared, 0);
+        log_activity(
+            &shared,
+            &room.name,
+            &machine_id,
+            &disconnect_number,
+            &disconnect_name,
+            "broadcast-stop",
+            "Đã dừng chiếu bài mẫu vì máy nguồn vừa ngắt kết nối.".to_string(),
+        );
+    }
     eprintln!("[QLPM-AI] Máy học sinh '{machine_id}' ({peer_addr}) đã ngắt kết nối: {disconnect_reason}.");
     record_connection_event_kind(&shared, &peer_addr, &machine_id, "disconnected",
         &format!("Máy đã ngắt kết nối: {disconnect_reason}."));

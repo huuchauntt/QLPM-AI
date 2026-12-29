@@ -1695,5 +1695,79 @@
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn broadcast_and_monitors_http_endpoints() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("qlpm_http_bc_{nanos}"));
+        fs::create_dir_all(&dir).unwrap();
+        let html_path = dir.join("index.html");
+        fs::write(
+            &html_path,
+            "<!doctype html><html><head><title>QLPM</title></head><body><script>const T=\"__QLPM_TOKEN__\";const M=\"__QLPM_CLIENT_MODE__\";</script></body></html>",
+        )
+        .unwrap();
+
+        let server =
+            TeacherServer::start("127.0.0.1", 0, 0, TEST_SECRET.into(), dir.clone()).unwrap();
+        let (port, shutdown) =
+            start_http_bridge("127.0.0.1:0", server.clone(), html_path, None, None).unwrap();
+
+        let html = String::from_utf8_lossy(&http_request(
+            port,
+            format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n")
+                .as_bytes(),
+        ))
+        .into_owned();
+        let marker = "const T=\"";
+        let start = html.find(marker).unwrap() + marker.len();
+        let end = html[start..].find('"').unwrap() + start;
+        let token = html[start..end].to_string();
+
+        let monitors = authed_request(port, &token, "GET", "/api/monitors", b"");
+        assert!(monitors.starts_with("HTTP/1.1 200 OK"), "{monitors}");
+        assert!(monitors.contains(r#""monitors":["{}"# ) || monitors.contains(r#""index":0"#), "{monitors}");
+
+        let info_before = authed_request(port, &token, "GET", "/api/info", b"");
+        assert!(info_before.contains(r#""broadcast_active":false"#), "{info_before}");
+
+        let bad_student = authed_request(
+            port,
+            &token,
+            "POST",
+            "/api/broadcast/start",
+            br#"{"kind":"student","mode":"locked"}"#,
+        );
+        assert!(bad_student.starts_with("HTTP/1.1 400"), "{bad_student}");
+
+        let started = authed_request(
+            port,
+            &token,
+            "POST",
+            "/api/broadcast/start",
+            br#"{"kind":"teacher","monitor":"0","mode":"window","fps":"10","targets":"all"}"#,
+        );
+        assert!(started.starts_with("HTTP/1.1 200 OK"), "{started}");
+        assert!(started.contains(r#""active":true"#), "{started}");
+        assert!(started.contains(r#""mode":2"#), "{started}");
+
+        let info_active = authed_request(port, &token, "GET", "/api/info", b"");
+        assert!(info_active.contains(r#""broadcast_active":true"#), "{info_active}");
+
+        let status = authed_request(port, &token, "GET", "/api/broadcast/status", b"");
+        assert!(status.starts_with("HTTP/1.1 200 OK"), "{status}");
+        assert!(status.contains(r#""active":true"#), "{status}");
+
+        let stopped = authed_request(port, &token, "POST", "/api/broadcast/stop", b"");
+        assert!(stopped.starts_with("HTTP/1.1 200 OK"), "{stopped}");
+        assert!(stopped.contains(r#""active":false"#), "{stopped}");
+
+        shutdown.store(true, Ordering::SeqCst);
+        server.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
 
 

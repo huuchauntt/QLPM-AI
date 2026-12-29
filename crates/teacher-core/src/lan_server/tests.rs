@@ -1737,3 +1737,184 @@
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn teacher_broadcast_sends_start_frames_stop_and_skips_legacy_agent() {
+        use qlpm_common::wire::BROADCAST_MODE_LOCKED;
+
+        let dir = temp_data_dir("bc_teacher");
+        fs::create_dir_all(&dir).unwrap();
+        let server =
+            TeacherServer::start("127.0.0.1", 0, 0, TEST_SECRET.into(), dir.clone()).unwrap();
+        let port = server.bound_tcp_port();
+
+        let (mut c_new, mut s_new) = connect_agent(port, TEST_SECRET, "MAY01", "An");
+        let (mut c_old, mut s_old) = connect_agent_with_capabilities(
+            port,
+            TEST_SECRET,
+            "MAY02",
+            "Binh",
+            AGENT_CAP_DELETE_COLLECTED_CHECKS,
+        );
+        assert!(wait_until(2000, || server.connected_stations().len() == 2));
+
+        let status = server
+            .start_broadcast(
+                10,
+                BroadcastSource::Teacher { monitor_index: 0 },
+                BROADCAST_MODE_LOCKED,
+                10,
+                None,
+                Some("Bài giảng Tin"),
+            )
+            .expect("start teacher broadcast");
+        assert!(status.active);
+        assert_eq!(status.compatible_count, 1);
+        assert_eq!(status.unsupported_count, 1);
+
+        c_new.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let first = recv_teacher(&mut c_new, &mut s_new);
+        match first {
+            TeacherPacket::BroadcastStart { mode, label, fps, .. } => {
+                assert_eq!(mode, BROADCAST_MODE_LOCKED);
+                assert_eq!(label, "Bài giảng Tin");
+                assert_eq!(fps, 10);
+            }
+            other => panic!("Expected BroadcastStart, got {other:?}"),
+        }
+
+        let frame = recv_teacher(&mut c_new, &mut s_new);
+        match frame {
+            TeacherPacket::BroadcastFrame {
+                seq,
+                width,
+                height,
+                jpeg_bytes,
+            } => {
+                assert!(seq >= 1);
+                assert!(width > 0 && height > 0);
+                assert!(jpeg_bytes.starts_with(&[0xFF, 0xD8]));
+            }
+            other => panic!("Expected BroadcastFrame, got {other:?}"),
+        }
+
+        // Legacy agent without AGENT_CAP_BROADCAST_VIEWER must not receive broadcast packets
+        // (ignore the automatic SetBubble pushed on initial connect).
+        c_old
+            .set_read_timeout(Some(Duration::from_millis(300)))
+            .unwrap();
+        while let Ok(raw) = read_frame(&mut c_old) {
+            let pt = s_old.open(&raw).unwrap();
+            let pkt = TeacherPacket::decode(&pt).unwrap();
+            assert!(
+                !matches!(
+                    pkt,
+                    TeacherPacket::BroadcastStart { .. }
+                        | TeacherPacket::BroadcastFrame { .. }
+                        | TeacherPacket::BroadcastStop { .. }
+                ),
+                "legacy agent must not receive broadcast packet: {pkt:?}"
+            );
+        }
+
+        let stopped = server.stop_broadcast(11);
+        assert!(!stopped.active);
+
+        let mut got_stop = false;
+        for _ in 0..8 {
+            if let Ok(raw) = read_frame(&mut c_new) {
+                let pt = s_new.open(&raw).unwrap();
+                if let Ok(TeacherPacket::BroadcastStop { request_id: 11 }) =
+                    TeacherPacket::decode(&pt)
+                {
+                    got_stop = true;
+                    break;
+                }
+            }
+        }
+        assert!(got_stop, "expected BroadcastStop on compatible agent");
+
+        server.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn exhibit_student_relays_raw_jpeg_without_reencoding_and_excludes_source() {
+        use qlpm_common::wire::BROADCAST_MODE_WINDOW;
+
+        let dir = temp_data_dir("bc_exhibit");
+        fs::create_dir_all(&dir).unwrap();
+        let server =
+            TeacherServer::start("127.0.0.1", 0, 0, TEST_SECRET.into(), dir.clone()).unwrap();
+        let port = server.bound_tcp_port();
+
+        let (mut c_src, mut s_src) = connect_agent(port, TEST_SECRET, "MAY01", "Nguồn");
+        let (mut c_dst, mut s_dst) = connect_agent(port, TEST_SECRET, "MAY02", "Đích");
+        assert!(wait_until(2000, || server.connected_stations().len() == 2));
+
+        let status = server
+            .start_broadcast(
+                20,
+                BroadcastSource::Student {
+                    machine_id: "MAY01".to_string(),
+                },
+                BROADCAST_MODE_WINDOW,
+                10,
+                None,
+                None,
+            )
+            .expect("start exhibit broadcast");
+        assert!(status.active);
+        assert_eq!(status.kind, "student");
+        assert_eq!(status.compatible_count, 1);
+
+        // Source receives HD SetStreamMode, NOT BroadcastStart.
+        c_src.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        match recv_teacher(&mut c_src, &mut s_src) {
+            TeacherPacket::SetStreamMode { hd: true, .. } => {}
+            other => panic!("expected SetStreamMode(hd=true) on source, got {other:?}"),
+        }
+
+        c_dst.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        match recv_teacher(&mut c_dst, &mut s_dst) {
+            TeacherPacket::BroadcastStart { mode, .. } => {
+                assert_eq!(mode, BROADCAST_MODE_WINDOW);
+            }
+            other => panic!("expected BroadcastStart on peer, got {other:?}"),
+        }
+
+        // Send unique raw JPEG bytes (marker + sentinel payload) to prove zero re-encoding.
+        let raw_jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 4, 5, 6, 0xFF, 0xD9];
+        send_agent(
+            &mut c_src,
+            &mut s_src,
+            &AgentPacket::ScreenThumb {
+                width: 640,
+                height: 360,
+                format: "jpeg".to_string(),
+                image_bytes: raw_jpeg.clone(),
+            },
+        );
+
+        match recv_teacher(&mut c_dst, &mut s_dst) {
+            TeacherPacket::BroadcastFrame {
+                width,
+                height,
+                jpeg_bytes,
+                ..
+            } => {
+                assert_eq!(width, 640);
+                assert_eq!(height, 360);
+                assert_eq!(jpeg_bytes, raw_jpeg);
+            }
+            other => panic!("expected relayed BroadcastFrame, got {other:?}"),
+        }
+
+        // Disconnecting source auto-stops exhibit broadcast.
+        let _ = c_src.shutdown(Shutdown::Both);
+        drop(c_src);
+        assert!(wait_until(2000, || !server.broadcast_status().active));
+
+        server.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
+

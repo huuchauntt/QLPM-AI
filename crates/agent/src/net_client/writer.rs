@@ -183,6 +183,7 @@ impl Drop for SessionCleanupGuard {
             screen_lock.clear_on_emergency_unlock();
         }
         classroom_ui::clear_session_callbacks(self.execute_os_actions);
+        crate::broadcast_viewer::shared_viewer().stop();
         if self.execute_os_actions {
             // Tránh kẹt phím bổ trợ/nút chuột nếu mất kết nối giữa tổ hợp phím.
             remote_input::release_all_inputs();

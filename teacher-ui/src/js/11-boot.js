@@ -14,7 +14,7 @@
       if (ev.target.closest(".menu-panel")) {
         const item = ev.target.closest("button");
         if (item && !item.dataset.keepOpen) closeAllMenus();
-      } else if (!ev.target.closest(".menu-wrap, .overlay-panel, #rooms-panel, #right-drawer, #left-sidebar, #layout-editor, #btn-rooms, #btn-filter-edge, #remote-modal, #launch-fleet-modal, #mobile-lan-modal, #btn-mobile-lan, #mobile-drawer, #btn-mobile-drawer, #mobile-bottom-bar, #mobile-pin-overlay, #qlpm-dialog-modal")) {
+      } else if (!ev.target.closest(".menu-wrap, .overlay-panel, #rooms-panel, #right-drawer, #left-sidebar, #layout-editor, #btn-rooms, #btn-filter-edge, #remote-modal, #launch-fleet-modal, #mobile-lan-modal, #btn-mobile-lan, #broadcast-modal, #btn-broadcast-teacher, #btn-broadcast-student, #broadcast-live-bar, #mobile-drawer, #btn-mobile-drawer, #mobile-bottom-bar, #mobile-pin-overlay, #qlpm-dialog-modal")) {
         // Click outside every menu/panel closes the open one (only one
         // is ever open; see closeAllPopups). This includes clicks in
         // the machine grid / on a card: those close stray popups but
@@ -134,6 +134,7 @@
         // panel AND turns edit mode off (no keepEditLayout here).
         closeLaunchFleetModal();
         if (typeof closeMobileLanModal === "function") closeMobileLanModal();
+        if (typeof closeBroadcastModal === "function") closeBroadcastModal();
         if (typeof closeMobileDrawer === "function") closeMobileDrawer();
         closeAllPopups();
       }

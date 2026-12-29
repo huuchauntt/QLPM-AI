@@ -50,6 +50,7 @@ const MAX_COLLECT_SESSION_AGE: Duration = Duration::from_secs(60 * 60);
 
 
 mod activity;
+mod broadcast;
 mod collect;
 mod discovery;
 mod dispatch;
@@ -59,11 +60,13 @@ mod state;
 #[cfg(test)]
 mod tests;
 
+pub use self::broadcast::{BroadcastSource, BroadcastStatusSnapshot};
 pub use self::collect::{sanitize_basename, sanitize_machine_dir};
 pub use self::persistence::validate_machine_number;
 pub use self::state::{ConnectedStationSnapshot, ConnectionEvent};
 
 use self::activity::*;
+use self::broadcast::*;
 use self::collect::*;
 use self::discovery::*;
 use self::persistence::*;
@@ -143,6 +146,7 @@ impl TeacherServer {
             records_mutex: Mutex::new(()),
             paths_settings: Mutex::new(load_paths_settings(&data_dir)),
             folder_ack_info: Mutex::new(BTreeMap::new()),
+            broadcast: Arc::new(BroadcastController::new()),
         });
 
         // Optional UDP discovery: periodic signed beacon broadcast plus a
@@ -214,6 +218,8 @@ impl TeacherServerHandle {
             room.generation = room.generation.wrapping_add(1);
             (old_name, room.generation)
         };
+        // Stop any active broadcast while old-room stations are still listed so they get BroadcastStop.
+        let _ = stop_broadcast_internal(&self.shared, 0);
         // Disconnect old-room stations. The active room was swapped
         // first, so a reconnect attempt racing this switch already has
         // to authenticate against the new room.
@@ -489,7 +495,28 @@ impl TeacherServerHandle {
     /// sau khi nâng cấp nhận về (di chuyển thành tệp của phòng đó) để
     /// các phòng khác không nhận nhầm cùng một sơ đồ.
 
+    pub fn broadcast_status(&self) -> BroadcastStatusSnapshot {
+        broadcast_status_snapshot(&self.shared)
+    }
+
+    pub fn start_broadcast(
+        &self,
+        req_id: u64,
+        source: BroadcastSource,
+        mode: u8,
+        fps: u8,
+        targets: Option<&[String]>,
+        label: Option<&str>,
+    ) -> Result<BroadcastStatusSnapshot, String> {
+        start_broadcast_internal(&self.shared, req_id, source, mode, fps, targets, label)
+    }
+
+    pub fn stop_broadcast(&self, req_id: u64) -> BroadcastStatusSnapshot {
+        stop_broadcast_internal(&self.shared, req_id)
+    }
+
     pub fn shutdown(&self) {
+        let _ = stop_broadcast_internal(&self.shared, 0);
         self.shared.shutdown.store(true, Ordering::SeqCst);
         let writers: Vec<Arc<Mutex<StationWriter>>> = {
             let guard = self.shared.stations.lock().unwrap_or_else(|e| e.into_inner());

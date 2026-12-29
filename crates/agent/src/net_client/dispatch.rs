@@ -1231,6 +1231,9 @@ pub(super) fn run_command_loop(
                 locked: new_locked,
                 message,
             } => {
+                if new_locked {
+                    crate::broadcast_viewer::shared_viewer().stop();
+                }
                 // C12: locking without an emergency password hash is refused
                 // with an error ACK. C7: a teacher unlock forgives recent
                 // SafeGuard rule+title pairs for 10 minutes.
@@ -1397,6 +1400,78 @@ pub(super) fn run_command_loop(
                         if ok { "" } else { " FAILED" }
                     ),
                 );
+                commands_handled += 1;
+            }
+
+            TeacherPacket::BroadcastStart {
+                request_id,
+                mode,
+                label,
+                fps,
+            } => {
+                let viewer = crate::broadcast_viewer::shared_viewer();
+                viewer.configure(options.execute_os_actions);
+                let cb_writer = Arc::clone(&writer);
+                let cb: crate::broadcast_viewer::EmergencyStopCallback = Arc::new(move || {
+                    let _ = write_packet(
+                        &cb_writer,
+                        &AgentPacket::ActionAck {
+                            request_id: 0,
+                            ok: true,
+                            summary: "Giáo viên đã dừng chiếu khẩn cấp trên máy trạm (Ctrl+Alt+Shift+U)"
+                                .to_string(),
+                        },
+                    );
+                });
+                let (ok, summary) = match viewer.start(mode, &label, fps, Some(cb)) {
+                    Ok(()) => (
+                        true,
+                        format!(
+                            "Đã bắt đầu nhận chiếu ({}, {} fps): {label}",
+                            if mode == qlpm_common::wire::BROADCAST_MODE_LOCKED {
+                                "toàn màn hình khóa chuột/phím"
+                            } else {
+                                "cửa sổ thu phóng"
+                            },
+                            fps
+                        ),
+                    ),
+                    Err(e) => (false, format!("Không mở được cửa sổ chiếu: {e}")),
+                };
+                write_packet(
+                    &writer,
+                    &AgentPacket::ActionAck {
+                        request_id,
+                        ok,
+                        summary: summary.clone(),
+                    },
+                )?;
+                push_log(log_lines, format!("[#{request_id}] BroadcastStart -> {summary}"));
+                commands_handled += 1;
+            }
+
+            TeacherPacket::BroadcastFrame {
+                seq,
+                width,
+                height,
+                jpeg_bytes,
+            } => {
+                // High-frequency streaming frame: never emit ActionAck.
+                crate::broadcast_viewer::shared_viewer().push_frame(seq, width, height, jpeg_bytes);
+            }
+
+            TeacherPacket::BroadcastStop { request_id } => {
+                crate::broadcast_viewer::shared_viewer().stop();
+                let summary = "Đã dừng chiếu màn hình".to_string();
+                write_packet(
+                    &writer,
+                    &AgentPacket::ActionAck {
+                        request_id,
+                        ok: true,
+                        summary: summary.clone(),
+                    },
+                )?;
+                push_log(log_lines, format!("[#{request_id}] BroadcastStop -> {summary}"));
                 commands_handled += 1;
             }
         }

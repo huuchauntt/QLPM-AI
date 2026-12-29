@@ -78,6 +78,8 @@
       <button onclick="applyAction('lock')" class="qbtn qbtn-lock" title="Khóa máy đã chọn (chưa chọn: cả phòng)"><svg class="ic " aria-hidden="true"><use href="#i-lock"></use></svg>Khóa</button>
       <button onclick="applyAction('unlock')" class="qbtn qbtn-unlock" title="Mở khóa máy đã chọn (chưa chọn: cả phòng)"><svg class="ic " aria-hidden="true"><use href="#i-unlock"></use></svg>Mở khóa</button>
       <button onclick="openRemoteModal(inspectedUid, true)" class="qbtn qbtn-hd" title="Xem và điều khiển màn hình máy đang chọn"><svg class="ic " aria-hidden="true"><use href="#i-cursor"></use></svg>Điều khiển HD</button>
+      <button id="btn-broadcast-teacher" type="button" onclick="openBroadcastModal('teacher')" class="qbtn qbtn-broadcast" title="Chiếu màn hình giáo viên tới cả phòng hoặc các máy đã chọn"><svg class="ic " aria-hidden="true"><use href="#i-cast"></use></svg>Chiếu GV</button>
+      <button id="btn-broadcast-student" type="button" onclick="openBroadcastModal('student')" class="qbtn qbtn-exhibit" title="Chiếu bài mẫu từ 1 máy học sinh cho cả lớp xem"><svg class="ic " aria-hidden="true"><use href="#i-presentation"></use></svg>Chiếu bài bạn</button>
       <span class="cmd-sep"></span>
       <div class="menu-wrap">
         <button class="menu-btn" data-menu-btn="menu-monitor" aria-haspopup="true" aria-expanded="false" title="Nhóm lệnh Giám sát"><svg class="ic " aria-hidden="true"><use href="#i-monitor"></use></svg>Giám sát<svg class="ic ic-sm" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
@@ -221,6 +223,12 @@
         </div>
       </div>
       <span id="selection-status" class="selection-chip" role="status" aria-live="polite" title="Nhấp thẻ: chọn 1 máy · Tích ô/Ctrl+nhấp: chọn nhiều · Shift+nhấp: chọn một khoảng · Bỏ chọn: áp dụng cả phòng"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-user"></use></svg><span id="selection-status-text">Cả phòng</span></span>
+    </div>
+
+    <div id="broadcast-live-bar" class="hidden" role="status" aria-live="polite">
+      <span class="bc-live-dot" aria-hidden="true"></span>
+      <span id="broadcast-live-text">Đang chiếu màn hình...</span>
+      <button type="button" class="bc-stop-btn" onclick="stopBroadcast()"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-stop"></use></svg>Dừng chiếu</button>
     </div>
 
     <div id="collect-result" class="collect-result" role="status" aria-live="polite"></div>
@@ -644,6 +652,71 @@
     </div>
   </div>
 
+  <!-- BROADCAST & EXHIBIT STUDENT MODAL (v1.2 Đợt 2C) -->
+  <div id="broadcast-modal" class="hidden fixed inset-0 bg-slate-900/60 flex items-center justify-center" role="dialog" aria-modal="true" aria-labelledby="broadcast-modal-title" onclick="if (event.target === this) closeBroadcastModal()">
+    <div class="broadcast-shell">
+      <div class="broadcast-head">
+        <div id="broadcast-modal-title" class="text-sm font-bold flex items-center gap-2"><svg class="ic" aria-hidden="true"><use href="#i-cast"></use></svg>Chiếu màn hình tới máy học sinh</div>
+        <button type="button" onclick="closeBroadcastModal()" class="icon-btn" title="Đóng"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-x"></use></svg></button>
+      </div>
+      <div class="broadcast-body space-y-3">
+        <div class="bc-tabs" role="tablist" aria-label="Chọn nguồn chiếu">
+          <button type="button" class="bc-tab active" role="tab" aria-selected="true" data-bc-tab="teacher" onclick="switchBroadcastTab('teacher')">Màn hình Giáo viên</button>
+          <button type="button" class="bc-tab" role="tab" aria-selected="false" data-bc-tab="student" onclick="switchBroadcastTab('student')">Bài mẫu Học sinh</button>
+        </div>
+
+        <div id="bc-pane-teacher" class="space-y-1.5">
+          <label for="bc-monitor-select" class="text-xs font-bold text-[#136c82] block">Chọn màn hình giáo viên cần chiếu:</label>
+          <div class="flex items-center gap-2">
+            <select id="bc-monitor-select" class="flex-1 rounded-lg border border-[#cde3e9] bg-[#f8fbfc] px-2.5 py-2 text-xs font-semibold text-[#1e293b]"></select>
+            <button type="button" onclick="loadBroadcastMonitors()" class="px-2.5 py-2 rounded-lg border border-[#cde3e9] bg-[#f3f9fb] text-[#136c82] text-xs font-bold cursor-pointer inline-flex items-center gap-1" title="Quét lại danh sách màn hình"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-refresh"></use></svg>Làm mới</button>
+          </div>
+        </div>
+
+        <div id="bc-pane-student" class="hidden space-y-1.5">
+          <label for="bc-student-select" class="text-xs font-bold text-[#136c82] block">Chọn máy học sinh làm bài mẫu (chỉ gửi tiếp JPEG gốc, không nén lại):</label>
+          <select id="bc-student-select" class="w-full rounded-lg border border-[#cde3e9] bg-[#f8fbfc] px-2.5 py-2 text-xs font-semibold text-[#1e293b]"></select>
+        </div>
+
+        <fieldset class="space-y-2">
+          <legend class="text-xs font-bold text-[#136c82] mb-1">Chế độ hiển thị trên máy học sinh:</legend>
+          <label class="bc-mode-card">
+            <input type="radio" name="bc-mode" value="locked" checked />
+            <div>
+              <strong>Chế độ 1: Toàn màn hình (Khóa chuột &amp; bàn phím)</strong>
+              <span>Học sinh tập trung xem bài giảng. GV có thể dừng khẩn cấp tại máy HS bằng <strong>Ctrl+Alt+Shift+U</strong> + mật khẩu giáo viên.</span>
+            </div>
+          </label>
+          <label class="bc-mode-card">
+            <input type="radio" name="bc-mode" value="window" />
+            <div>
+              <strong>Chế độ 2: Cửa sổ thu phóng (Không có nút đóng)</strong>
+              <span>Học sinh vừa xem hướng dẫn vừa thực hành song song; cửa sổ không đóng được cho tới khi GV bấm Dừng chiếu.</span>
+            </div>
+          </label>
+        </fieldset>
+
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <label for="bc-fps-select" class="text-xs font-bold text-[#136c82]">Tốc độ khung hình (tối ưu mạng LAN):</label>
+          <select id="bc-fps-select" class="rounded-lg border border-[#cde3e9] bg-[#f8fbfc] px-2.5 py-1.5 text-xs font-bold text-[#1e293b]">
+            <option value="8">8 fps (Tiết kiệm băng thông)</option>
+            <option value="10" selected>10 fps (Khuyến nghị)</option>
+            <option value="12">12 fps (Mượt hơn)</option>
+          </select>
+        </div>
+
+        <div id="bc-scope-text" class="text-xs font-semibold text-[#0f4c5c] bg-[#f0f8fa] border border-[#cde3e9] rounded-lg px-2.5 py-2">Phạm vi nhận: cả phòng.</div>
+        <div id="bc-unsupported-note" class="hidden text-xs font-semibold text-[#92400e] bg-[#fffbeb] border border-[#fcd34d] rounded-lg px-2.5 py-2"></div>
+        <div id="bc-status-text" class="text-xs font-semibold min-h-[16px] text-[#136c82]" role="status"></div>
+
+        <div class="flex flex-wrap gap-2 pt-1">
+          <button id="bc-btn-start" type="button" onclick="startBroadcast()" class="flex-1 py-2.5 px-4 rounded-xl bg-[#157a94] hover:bg-[#136c82] text-[#ffffff] font-bold text-xs cursor-pointer inline-flex items-center justify-center gap-1.5"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-cast"></use></svg>Bắt đầu chiếu</button>
+          <button id="bc-btn-stop" type="button" onclick="stopBroadcast()" class="hidden flex-1 py-2.5 px-4 rounded-xl bg-[#dc2626] hover:bg-[#b91c1c] text-[#ffffff] font-bold text-xs cursor-pointer inline-flex items-center justify-center gap-1.5"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-stop"></use></svg>Dừng chiếu</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- MOBILE LAN PIN LOGIN OVERLAY (Mobile LAN clients only) -->
   <div id="mobile-pin-overlay" class="hidden fixed inset-0 flex items-center justify-center" role="dialog" aria-modal="true" aria-labelledby="mobile-pin-title">
     <form class="mobile-pin-card space-y-4" onsubmit="submitMobilePin(event)">
@@ -706,6 +779,9 @@
       <div>
         <div class="mobile-drawer-sec-title">Lệnh phòng máy</div>
         <div class="mobile-action-grid">
+          <button type="button" class="mobile-action-btn" onclick="openBroadcastModal('teacher'); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-cast"></use></svg>Chiếu GV</button>
+          <button type="button" class="mobile-action-btn warn" onclick="openBroadcastModal('student'); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-presentation"></use></svg>Chiếu bài bạn</button>
+          <button id="mobile-bc-stop-btn" type="button" class="mobile-action-btn danger hidden" onclick="stopBroadcast(); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-stop"></use></svg>Dừng chiếu</button>
           <button type="button" class="mobile-action-btn" onclick="pollLiveServer(true); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-refresh"></use></svg>Quét lại</button>
           <button type="button" class="mobile-action-btn" onclick="clearHandScope(); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-hand"></use></svg>Hạ tay</button>
           <button type="button" class="mobile-action-btn warn" onclick="setClassroomRule('internet_lock', true); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-globe"></use></svg>Khóa Net</button>

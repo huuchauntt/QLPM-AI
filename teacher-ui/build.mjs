@@ -22,6 +22,7 @@ const JS_ORDER = [
   "09-attendance-ui.js",
   "10-dialogs.js",
   "10b-mobile.js",
+  "10c-broadcast.js",
   "11-boot.js",
 ];
 

@@ -56,7 +56,10 @@
 //! - `POST /api/rooms/<id>/delete` JSON `{confirm:true}` -> delete (UI confirms first)
 
 use crate::firewall::{mobile_firewall_status, repair_mobile_firewall};
-use crate::lan_server::{validate_machine_number, ConnectedStationSnapshot, TeacherServerHandle};
+use crate::lan_server::{
+    validate_machine_number, BroadcastSource, ConnectedStationSnapshot, TeacherServerHandle,
+};
+use crate::screen_capture::enumerate_monitors;
 use crate::mobile_lan::{
     is_allowed_lan_peer, MobileLanManager, PinLoginOutcome, DEFAULT_MOBILE_HTTP_PORT,
     MOBILE_DEFAULT_TTL_MINS,
@@ -68,10 +71,11 @@ use qlpm_common::protocol::{
     is_safe_path_component, validate_machine_id, SafetyViolationEvent, MAX_COLLECT_BYTES,
 };
 use qlpm_common::wire::{
-    TeacherPacket, MAX_REMOTE_INPUT_TEXT_CHARS, PUSH_OPEN_FILE, PUSH_OPEN_FOLDER, PUSH_OPEN_NONE,
-    MAX_SHOW_MESSAGE_TEXT_CHARS, MAX_SHOW_MESSAGE_TITLE_CHARS, REMOTE_INPUT_BUTTON_DOWN,
-    REMOTE_INPUT_BUTTON_UP, REMOTE_INPUT_KEY_DOWN, REMOTE_INPUT_KEY_UP, REMOTE_INPUT_MOVE,
-    REMOTE_INPUT_TEXT, REMOTE_INPUT_WHEEL,
+    TeacherPacket, BROADCAST_MODE_LOCKED, BROADCAST_MODE_WINDOW, MAX_REMOTE_INPUT_TEXT_CHARS,
+    PUSH_OPEN_FILE, PUSH_OPEN_FOLDER, PUSH_OPEN_NONE, MAX_SHOW_MESSAGE_TEXT_CHARS,
+    MAX_SHOW_MESSAGE_TITLE_CHARS, REMOTE_INPUT_BUTTON_DOWN, REMOTE_INPUT_BUTTON_UP,
+    REMOTE_INPUT_KEY_DOWN, REMOTE_INPUT_KEY_UP, REMOTE_INPUT_MOVE, REMOTE_INPUT_TEXT,
+    REMOTE_INPUT_WHEEL,
 };
 use qlpm_common::wol;
 use std::fs;
@@ -609,8 +613,9 @@ fn handle_http_connection(
                 BridgeKind::Desktop => "desktop",
                 BridgeKind::MobileLan => "mobile",
             };
+            let bc = server.broadcast_status();
             let json = format!(
-                r#"{{"name":"QLPM-AI","version":"{}","room_name":"{}","tcp_port":{},"online_count":{},"firewall_state":"{}","firewall_message":"{}","exe_path":"{}","client_mode":"{}","mobile_lan_enabled":{}}}"#,
+                r#"{{"name":"QLPM-AI","version":"{}","room_name":"{}","tcp_port":{},"online_count":{},"firewall_state":"{}","firewall_message":"{}","exe_path":"{}","client_mode":"{}","mobile_lan_enabled":{},"broadcast_active":{},"broadcast_label":"{}"}}"#,
                 env!("CARGO_PKG_VERSION"),
                 json_escape(&server.room_name()),
                 server.bound_tcp_port(),
@@ -619,7 +624,9 @@ fn handle_http_connection(
                 json_escape(&fw_message),
                 json_escape(&exe_path),
                 client_mode,
-                mobile_lan.is_enabled()
+                mobile_lan.is_enabled(),
+                bc.active,
+                json_escape(&bc.label)
             );
             let _ = write_http_response(
                 &mut stream,
@@ -1935,6 +1942,168 @@ fn handle_http_connection(
                 "200 OK",
                 "application/json; charset=utf-8",
                 br#"{"ok":true}"#,
+            );
+        }
+        ("GET", "/api/monitors") => {
+            let monitors = enumerate_monitors();
+            let mut items = Vec::with_capacity(monitors.len());
+            for m in monitors {
+                items.push(format!(
+                    r#"{{"index":{},"name":"{}","width":{},"height":{},"primary":{}}}"#,
+                    m.index,
+                    json_escape(&m.name),
+                    m.width,
+                    m.height,
+                    m.primary
+                ));
+            }
+            let json = format!(r#"{{"monitors":[{}]}}"#, items.join(","));
+            let _ = write_http_response(
+                &mut stream,
+                "200 OK",
+                "application/json; charset=utf-8",
+                json.as_bytes(),
+            );
+        }
+        ("GET", "/api/broadcast/status") => {
+            let json = server.broadcast_status().to_json();
+            let _ = write_http_response(
+                &mut stream,
+                "200 OK",
+                "application/json; charset=utf-8",
+                json.as_bytes(),
+            );
+        }
+        ("POST", "/api/broadcast/start") => {
+            let body_fields = if body.iter().any(|b| !b.is_ascii_whitespace()) {
+                match parse_flat_json(&body) {
+                    Ok(map) => map,
+                    Err(e) => {
+                        respond_bad_request(&mut stream, &format!("JSON không hợp lệ: {e}"));
+                        return;
+                    }
+                }
+            } else {
+                std::collections::BTreeMap::new()
+            };
+            let param = |key: &str| -> Option<String> {
+                body_fields
+                    .get(key)
+                    .cloned()
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| query.and_then(|q| query_param(q, key)).filter(|s| !s.trim().is_empty()))
+            };
+            let kind_str = param("kind").unwrap_or_else(|| "teacher".to_string());
+            let source = match kind_str.trim().to_ascii_lowercase().as_str() {
+                "teacher" | "gv" => {
+                    let monitor_index = param("monitor")
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .unwrap_or(0);
+                    BroadcastSource::Teacher { monitor_index }
+                }
+                "student" | "hs" => {
+                    let Some(machine_id) = param("source") else {
+                        respond_bad_request(&mut stream, "Thiếu mã máy học sinh nguồn (source).");
+                        return;
+                    };
+                    let machine_id = machine_id.trim().to_string();
+                    if !validate_machine_id(&machine_id) {
+                        respond_bad_request(&mut stream, "Mã máy học sinh nguồn không hợp lệ.");
+                        return;
+                    }
+                    BroadcastSource::Student { machine_id }
+                }
+                _ => {
+                    respond_bad_request(&mut stream, "Tham số kind phải là 'teacher' hoặc 'student'.");
+                    return;
+                }
+            };
+            let mode = match param("mode")
+                .unwrap_or_else(|| "locked".to_string())
+                .trim()
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "locked" | "1" => BROADCAST_MODE_LOCKED,
+                "window" | "2" => BROADCAST_MODE_WINDOW,
+                _ => {
+                    respond_bad_request(&mut stream, "Tham số mode phải là 'locked' (1) hoặc 'window' (2).");
+                    return;
+                }
+            };
+            let fps = param("fps")
+                .and_then(|s| s.parse::<u8>().ok())
+                .unwrap_or(10)
+                .clamp(4, 15);
+            let targets_raw = param("targets").unwrap_or_else(|| "all".to_string());
+            let targets_vec: Option<Vec<String>> = if targets_raw.trim().eq_ignore_ascii_case("all") {
+                None
+            } else {
+                let mut list = Vec::new();
+                for part in targets_raw.split(',') {
+                    let id = part.trim();
+                    if id.is_empty() {
+                        continue;
+                    }
+                    if !validate_machine_id(id) {
+                        respond_bad_request(&mut stream, &format!("Mã máy đích không hợp lệ: '{id}'."));
+                        return;
+                    }
+                    list.push(id.to_string());
+                }
+                if list.is_empty() {
+                    respond_bad_request(&mut stream, "Danh sách máy đích trống.");
+                    return;
+                }
+                Some(list)
+            };
+            let custom_label = param("label");
+            let req_id = next_req_id.fetch_add(1, Ordering::SeqCst);
+            match server.start_broadcast(
+                req_id,
+                source,
+                mode,
+                fps,
+                targets_vec.as_deref(),
+                custom_label.as_deref(),
+            ) {
+                Ok(snap) => {
+                    let mode_txt = if mode == BROADCAST_MODE_LOCKED {
+                        "khóa phím/chuột"
+                    } else {
+                        "cửa sổ thu phóng"
+                    };
+                    let _ = server.append_class_log(
+                        "info",
+                        &format!(
+                            "Bắt đầu chiếu: {} ({mode_txt}, {fps} fps, {}/{} máy tương thích)",
+                            snap.label, snap.compatible_count, snap.target_count
+                        ),
+                    );
+                    let json = snap.to_json();
+                    let _ = write_http_response(
+                        &mut stream,
+                        "200 OK",
+                        "application/json; charset=utf-8",
+                        json.as_bytes(),
+                    );
+                }
+                Err(msg) => respond_bad_request(&mut stream, &msg),
+            }
+        }
+        ("POST", "/api/broadcast/stop") => {
+            let req_id = next_req_id.fetch_add(1, Ordering::SeqCst);
+            let was_active = server.broadcast_status().active;
+            let snap = server.stop_broadcast(req_id);
+            if was_active {
+                let _ = server.append_class_log("info", "Đã dừng chiếu màn hình");
+            }
+            let json = snap.to_json();
+            let _ = write_http_response(
+                &mut stream,
+                "200 OK",
+                "application/json; charset=utf-8",
+                json.as_bytes(),
             );
         }
         _ => {

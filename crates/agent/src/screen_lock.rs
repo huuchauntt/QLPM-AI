@@ -419,6 +419,52 @@ impl ScreenLockController {
         }
     }
 
+    pub fn has_password_hash(&self) -> bool {
+        !self.inner.password_hash().trim().is_empty()
+    }
+
+    /// Verify teacher emergency password reusing the shared rate-limit throttle
+    /// and unlock audit log (used by both screen lock and locked broadcast viewer).
+    pub fn verify_emergency_password(&self, password: &str) -> Result<bool, Duration> {
+        {
+            let mut throttle = self
+                .inner
+                .throttle
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            throttle.check_and_reserve(Instant::now())?;
+        }
+        struct ReserveGuard<'a>(&'a Mutex<UnlockThrottle>);
+        impl Drop for ReserveGuard<'_> {
+            fn drop(&mut self) {
+                if let Ok(mut t) = self.0.lock() {
+                    t.finish_attempt();
+                }
+            }
+        }
+        let _guard = ReserveGuard(&self.inner.throttle);
+        let hash = self.inner.password_hash();
+        let matched = verify_password(password, &hash);
+        let mut throttle = self
+            .inner
+            .throttle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if matched {
+            throttle.record_success();
+            drop(throttle);
+            log_unlock_event("Mở khóa khẩn cấp chiếu màn hình thành công.");
+        } else {
+            let wait = throttle.record_failure(Instant::now());
+            drop(throttle);
+            log_unlock_event(&format!(
+                "Thử mật khẩu mở khóa khẩn cấp chiếu màn hình sai (chờ {}s).",
+                wait_secs_ceil(wait)
+            ));
+        }
+        Ok(matched)
+    }
+
     /// Lock or unlock. Locking is refused (C12) when no emergency password hash is
     /// configured: a remote lock with no local way back in must never happen.
     pub fn set_locked(&self, locked: bool, message: &str) -> Result<(), String> {

@@ -37,8 +37,17 @@ pub const MAX_DELETE_RELATIVE_PATH_CHARS: usize = 1024;
 /// gói dạng cũ (kết thúc ngay sau `relative_paths`, xóa theo đường dẫn
 /// như trước) thay vì byte thừa làm decode lỗi và ngắt phiên.
 pub const AGENT_CAP_DELETE_COLLECTED_CHECKS: u32 = 1 << 0;
+/// Agent hỗ trợ nhận chiếu màn hình (tags 121/122/123).
+pub const AGENT_CAP_BROADCAST_VIEWER: u32 = 1 << 1;
 /// Mọi khả năng bản agent hiện tại quảng bá trong Hello.
-pub const AGENT_CAPABILITIES_CURRENT: u32 = AGENT_CAP_DELETE_COLLECTED_CHECKS;
+pub const AGENT_CAPABILITIES_CURRENT: u32 =
+    AGENT_CAP_DELETE_COLLECTED_CHECKS | AGENT_CAP_BROADCAST_VIEWER;
+
+/// BroadcastStart.mode: 1 = toàn màn hình & khóa chuột/phím, 2 = cửa sổ thu phóng không tự đóng.
+pub const BROADCAST_MODE_LOCKED: u8 = 1;
+pub const BROADCAST_MODE_WINDOW: u8 = 2;
+pub const MAX_BROADCAST_LABEL_CHARS: usize = 120;
+pub const MAX_BROADCAST_JPEG_BYTES: usize = 2 * 1024 * 1024;
 /// Độ dài thẻ xác thực AEAD nối sau ciphertext khi `SecureSession::seal`.
 pub const AEAD_TAG_BYTES: usize = 16;
 
@@ -301,6 +310,24 @@ pub enum TeacherPacket {
         /// mới không bị xóa). Gói cũ không có trường này decode thành
         /// `checks` rỗng và agent từ chối xóa (fail-closed).
         checks: Vec<(u64, String)>,
+    },
+    /// Bắt đầu chiếu màn hình GV hoặc bài mẫu HS tới máy trạm (tag 121).
+    BroadcastStart {
+        request_id: u64,
+        mode: u8,
+        label: String,
+        fps: u8,
+    },
+    /// Khung hình JPEG của phiên chiếu đang mở (tag 122, không ack).
+    BroadcastFrame {
+        seq: u64,
+        width: u16,
+        height: u16,
+        jpeg_bytes: Vec<u8>,
+    },
+    /// Kết thúc chiếu màn hình trên máy trạm (tag 123).
+    BroadcastStop {
+        request_id: u64,
     },
 }
 
@@ -901,6 +928,37 @@ impl TeacherPacket {
                 }
                 e.finish()
             }
+            Self::BroadcastStart {
+                request_id,
+                mode,
+                label,
+                fps,
+            } => {
+                let mut e = Enc::new(121);
+                e.u64(*request_id);
+                e.u8(*mode);
+                e.str(label);
+                e.u8(*fps);
+                e.finish()
+            }
+            Self::BroadcastFrame {
+                seq,
+                width,
+                height,
+                jpeg_bytes,
+            } => {
+                let mut e = Enc::new(122);
+                e.u64(*seq);
+                e.u16(*width);
+                e.u16(*height);
+                e.bytes(jpeg_bytes);
+                e.finish()
+            }
+            Self::BroadcastStop { request_id } => {
+                let mut e = Enc::new(123);
+                e.u64(*request_id);
+                e.finish()
+            }
         }
     }
 
@@ -1137,6 +1195,54 @@ impl TeacherPacket {
                 };
                 d.finish("DeleteCollectedFiles")?;
                 Ok(packet)
+            }
+            121 => {
+                let request_id = d.u64()?;
+                let mode = d.u8()?;
+                if mode != BROADCAST_MODE_LOCKED && mode != BROADCAST_MODE_WINDOW {
+                    return Err(format!(
+                        "BroadcastStart.mode phải là {BROADCAST_MODE_LOCKED} hoặc {BROADCAST_MODE_WINDOW}, nhận {mode}"
+                    ));
+                }
+                let label = d.str_limit("BroadcastStart.label", MAX_BROADCAST_LABEL_CHARS)?;
+                let fps = d.u8()?;
+                if !(1..=30).contains(&fps) {
+                    return Err(format!("BroadcastStart.fps phải trong 1..=30, nhận {fps}"));
+                }
+                d.finish("BroadcastStart")?;
+                Ok(Self::BroadcastStart {
+                    request_id,
+                    mode,
+                    label,
+                    fps,
+                })
+            }
+            122 => {
+                let seq = d.u64()?;
+                let width = d.u16()?;
+                let height = d.u16()?;
+                let jpeg_bytes = d.bytes()?;
+                if width == 0 || height == 0 {
+                    return Err("BroadcastFrame.width/height phải > 0".to_string());
+                }
+                if jpeg_bytes.is_empty() || jpeg_bytes.len() > MAX_BROADCAST_JPEG_BYTES {
+                    return Err(format!(
+                        "BroadcastFrame.jpeg_bytes phải có 1..={MAX_BROADCAST_JPEG_BYTES} bytes, nhận {}",
+                        jpeg_bytes.len()
+                    ));
+                }
+                d.finish("BroadcastFrame")?;
+                Ok(Self::BroadcastFrame {
+                    seq,
+                    width,
+                    height,
+                    jpeg_bytes,
+                })
+            }
+            123 => {
+                let request_id = d.u64()?;
+                d.finish("BroadcastStop")?;
+                Ok(Self::BroadcastStop { request_id })
             }
             tag => Err(format!("Mã gói TeacherPacket không hợp lệ: {tag}")),
         }
@@ -1715,7 +1821,7 @@ mod tests {
         // (teacher cũ bỏ qua 4 byte cuối, proof không đổi).
         let frame =
             encode_hello_with_capabilities(&hello, AGENT_CAPABILITIES_CURRENT).unwrap();
-        assert_eq!(hello_capabilities(&frame), AGENT_CAP_DELETE_COLLECTED_CHECKS);
+        assert_eq!(hello_capabilities(&frame), AGENT_CAPABILITIES_CURRENT);
         assert_eq!(AgentPacket::decode(&frame).unwrap(), hello);
         // Byte thừa lạ / gói khác: coi như agent cũ, không lỗi.
         let mut garbage = hello.encode();
@@ -1729,6 +1835,60 @@ mod tests {
             &AgentPacket::StudentEvent { kind: STUDENT_EVENT_CLEAR, text: String::new() },
             AGENT_CAPABILITIES_CURRENT,
         ).is_none());
+    }
+
+    #[test]
+    fn broadcast_packets_roundtrip_and_validate() {
+        assert_ne!(AGENT_CAPABILITIES_CURRENT & AGENT_CAP_BROADCAST_VIEWER, 0);
+
+        let start = TeacherPacket::BroadcastStart {
+            request_id: 42,
+            mode: BROADCAST_MODE_LOCKED,
+            label: "Màn hình GV — Tin 8".into(),
+            fps: 10,
+        };
+        assert_eq!(TeacherPacket::decode(&start.encode()).unwrap(), start);
+
+        let start_win = TeacherPacket::BroadcastStart {
+            request_id: 43,
+            mode: BROADCAST_MODE_WINDOW,
+            label: "Bài mẫu MAY01".into(),
+            fps: 12,
+        };
+        assert_eq!(TeacherPacket::decode(&start_win.encode()).unwrap(), start_win);
+
+        // Invalid mode / fps / oversized label rejected
+        for bad in [
+            TeacherPacket::BroadcastStart { request_id: 1, mode: 0, label: "x".into(), fps: 10 },
+            TeacherPacket::BroadcastStart { request_id: 1, mode: 3, label: "x".into(), fps: 10 },
+            TeacherPacket::BroadcastStart { request_id: 1, mode: 1, label: "x".into(), fps: 0 },
+            TeacherPacket::BroadcastStart { request_id: 1, mode: 1, label: "x".into(), fps: 31 },
+            TeacherPacket::BroadcastStart {
+                request_id: 1,
+                mode: 1,
+                label: "a".repeat(MAX_BROADCAST_LABEL_CHARS + 1),
+                fps: 10,
+            },
+        ] {
+            assert!(TeacherPacket::decode(&bad.encode()).is_err(), "{bad:?}");
+        }
+
+        let frame = TeacherPacket::BroadcastFrame {
+            seq: 9,
+            width: 1280,
+            height: 720,
+            jpeg_bytes: vec![0xFF, 0xD8, 0xFF, 0xD9],
+        };
+        assert_eq!(TeacherPacket::decode(&frame.encode()).unwrap(), frame);
+        assert!(TeacherPacket::decode(&TeacherPacket::BroadcastFrame {
+            seq: 1, width: 0, height: 720, jpeg_bytes: vec![1, 2],
+        }.encode()).is_err());
+        assert!(TeacherPacket::decode(&TeacherPacket::BroadcastFrame {
+            seq: 1, width: 1280, height: 720, jpeg_bytes: Vec::new(),
+        }.encode()).is_err());
+
+        let stop = TeacherPacket::BroadcastStop { request_id: 44 };
+        assert_eq!(TeacherPacket::decode(&stop.encode()).unwrap(), stop);
     }
 
     #[test]

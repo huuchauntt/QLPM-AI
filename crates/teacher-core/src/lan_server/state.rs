@@ -288,6 +288,7 @@ pub(super) struct ServerShared {
     /// failures and the final file's ack (the one that opens the sent
     /// folder) are logged, enriched with the folder name/total.
     pub(super) folder_ack_info: Mutex<BTreeMap<u64, FolderAckInfo>>,
+    pub(super) broadcast: Arc<BroadcastController>,
 }
 
 #[derive(Debug, Clone)]

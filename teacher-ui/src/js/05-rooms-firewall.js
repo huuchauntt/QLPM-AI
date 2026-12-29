@@ -609,6 +609,10 @@
         forceDemoPreview = false;
         serverInfo = info;
         if (typeof updateMobileLanDot === "function") updateMobileLanDot(!!info.mobile_lan_enabled);
+        if (typeof applyBroadcastStatus === "function" && typeof info.broadcast_active === "boolean") {
+          applyBroadcastStatus({ active: info.broadcast_active, label: info.broadcast_label || "" });
+        }
+        if (typeof refreshBroadcastStatus === "function") refreshBroadcastStatus();
         // Learn the active room FIRST (app startup / reconnect):
         // loadServerLayout and the poll below persist the layout
         // locally, and with activeRoomId still null that wrote the
@@ -929,16 +933,18 @@
       const epoch = roomSwitchEpoch;
       pollPromise = (async () => {
         try {
-          const [liveList, acks, violations, connEvents] = await Promise.all([
+          const [liveList, acks, violations, connEvents, bcSnap] = await Promise.all([
             fetchJsonWithTimeout(`${API_BASE}/api/stations`, 2500),
             fetchJsonWithTimeout(`${API_BASE}/api/acks`, 2500).catch(() => []),
             fetchJsonWithTimeout(`${API_BASE}/api/violations`, 2500).catch(() => []),
-            fetchJsonWithTimeout(`${API_BASE}/api/connection-events`, 2500).catch(() => [])
+            fetchJsonWithTimeout(`${API_BASE}/api/connection-events`, 2500).catch(() => []),
+            fetchJsonWithTimeout(`${API_BASE}/api/broadcast/status`, 2000).catch(() => null)
           ]);
           // Room switched mid-poll: everything fetched belongs to the
           // previous room. Discard it; the queued/interval poll for the
           // new room repopulates the grid.
           if (epoch !== roomSwitchEpoch) return;
+          if (bcSnap && typeof applyBroadcastStatus === "function") applyBroadcastStatus(bcSnap);
           if (Array.isArray(connEvents)) {
             connEvents.slice().reverse().forEach(ev => {
               if (!seenConnEventIds.has(ev.id)) {

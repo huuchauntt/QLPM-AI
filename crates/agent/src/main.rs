@@ -7,6 +7,7 @@
 //!   --discover [--room <key>] [--udp-port <port>] [--timeout-ms <ms>] ...
 
 pub mod actions;
+pub mod broadcast_viewer;
 pub mod capture;
 pub mod classroom_ui;
 pub mod coccoc_lock;

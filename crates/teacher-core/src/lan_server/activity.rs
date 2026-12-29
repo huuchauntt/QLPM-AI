@@ -180,7 +180,10 @@ pub(super) fn teacher_command_activity(packet: &TeacherPacket) -> Option<(&'stat
         | TeacherPacket::RequestThumb { .. }
         | TeacherPacket::SetStreamMode { .. }
         | TeacherPacket::RemoteInput { .. }
-        | TeacherPacket::SetBubble { .. } => None,
+        | TeacherPacket::SetBubble { .. }
+        | TeacherPacket::BroadcastStart { .. }
+        | TeacherPacket::BroadcastFrame { .. }
+        | TeacherPacket::BroadcastStop { .. } => None,
     }
 }
 

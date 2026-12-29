@@ -110,6 +110,7 @@
       if (exceptId !== "left-sidebar") setLeftSidebarVisible(false);
       if (exceptId !== "launch-fleet-modal") closeLaunchFleetModal();
       if (exceptId !== "mobile-lan-modal" && typeof closeMobileLanModal === "function") closeMobileLanModal();
+      if (exceptId !== "broadcast-modal" && typeof closeBroadcastModal === "function") closeBroadcastModal();
       if (exceptId !== "mobile-drawer" && typeof closeMobileDrawer === "function") closeMobileDrawer();
       // Opening another menu/panel/modal (or pressing Escape) leaves
       // edit mode too: otherwise cards stayed draggable with edit bars
