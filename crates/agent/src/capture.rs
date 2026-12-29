@@ -337,6 +337,20 @@ pub fn capture_screen_rgb(width: u16, height: u16, active_app: &str, locked: boo
     render_state_rgb(width, height, active_app, locked)
 }
 
+/// Sàn chất lượng JPEG cho ảnh thumbnail nhỏ (≤480×270): preset mặc định
+/// 320×180 q60 phóng to khi giáo viên hover xem trước bị mờ/vỡ chữ, trong
+/// khi nâng q60 -> q74 chỉ thêm vài KB/khung. 40 máy gửi mỗi 2,5 giây:
+/// kể cả 30 KB/khung cũng chỉ ~0,5 MB/s (~4 Mbps) vào máy giáo viên, an
+/// toàn cho LAN phòng máy. Khung HD/chiếu bài mẫu (≥640) giữ nguyên
+/// chất lượng máy giáo viên yêu cầu, không tự ý nâng (băng thông theo fps).
+pub(crate) fn effective_jpeg_quality(width: u16, height: u16, quality: u8) -> u8 {
+    if width <= 480 && height <= 270 {
+        quality.max(74)
+    } else {
+        quality
+    }
+}
+
 /// Capture screen and encode as Baseline DCT JPEG (`image/jpeg`, YCbCr 4:2:0).
 /// On Windows, encodes directly from the cached `CreateDIBSection` BGRA buffer with no intermediate
 /// RGB copy.
@@ -347,6 +361,7 @@ pub fn capture_screen_jpeg(
     locked: bool,
     quality: u8,
 ) -> Vec<u8> {
+    let quality = effective_jpeg_quality(width, height, quality);
     #[cfg(windows)]
     {
         if !locked {
@@ -373,7 +388,12 @@ pub fn capture_state_jpeg(
     quality: u8,
 ) -> Vec<u8> {
     let rgb = render_state_rgb(width, height, active_app, locked);
-    encode_rgb_to_jpeg(width, height, &rgb, quality)
+    encode_rgb_to_jpeg(
+        width,
+        height,
+        &rgb,
+        effective_jpeg_quality(width, height, quality),
+    )
 }
 
 /// Capture (or synthesize) a valid 24-bit Windows BMP thumbnail of the student workstation.
@@ -643,6 +663,17 @@ mod tests {
             .chunks_exact(3)
             .any(|px| px == [0x67, 0xD4, 0xFF]);
         assert!(has_yellow, "Scratch thumbnail must contain #ffd467 yellow highlight");
+    }
+
+    #[test]
+    fn thumbnail_quality_floor_only_applies_to_small_frames() {
+        // Preset thumbnail mặc định 320x180 q60 -> q74 (hover đỡ mờ).
+        assert_eq!(effective_jpeg_quality(320, 180, 60), 74);
+        assert_eq!(effective_jpeg_quality(480, 270, 70), 74);
+        // Đã cao hơn sàn thì giữ nguyên; khung HD/chiếu không tự nâng.
+        assert_eq!(effective_jpeg_quality(320, 180, 85), 85);
+        assert_eq!(effective_jpeg_quality(1280, 720, 62), 62);
+        assert_eq!(effective_jpeg_quality(1280, 720, 72), 72);
     }
 
     #[test]

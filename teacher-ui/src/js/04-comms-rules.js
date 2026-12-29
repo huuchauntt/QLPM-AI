@@ -365,6 +365,16 @@
       renderRulesPanel();
       updateUsbStatus();
       updateFilesPanel();
+      const remoteBtn = document.getElementById("btn-remote-hd");
+      if (remoteBtn) {
+        const exactlyOneOnline = !selectAllExplicit && selectedUids.size === 1
+          && stations.some(s => selectedUids.has(s.uid) && s.status !== "offline");
+        remoteBtn.classList.toggle("qbtn-dimmed", !exactlyOneOnline);
+        remoteBtn.setAttribute("aria-disabled", exactlyOneOnline ? "false" : "true");
+        remoteBtn.title = exactlyOneOnline
+          ? "Xem và điều khiển màn hình máy đang chọn"
+          : "Chọn đúng 1 máy đang trực tuyến trên lưới trước, rồi bấm Điều khiển HD";
+      }
       const selectBtn = document.getElementById("btn-select-all");
       if (selectBtn) {
         setBtnLabel(selectBtn, "check", selectAllExplicit || (selectedUids.size === online.length && online.length > 0)

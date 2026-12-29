@@ -8,8 +8,12 @@
 //!    đưa lên trước (giữ nguyên nội dung học sinh đang gõ). Chạy trên luồng UI
 //!    riêng nên không chặn command loop của phiên mạng.
 //! 2. **Bong bóng giao tiếp**: nhỏ ở giữa mép trên màn hình, topmost, kéo dời
-//!    được. Chỉ hiển thị **số máy** do giáo viên đặt và nút **Giơ tay** (bấm
-//!    lại để hạ tay, gửi `StudentEvent` kind 1/5). Mặc định không nhắn tin tự
+//!    được, nền trong suốt (chỉ số máy và hình bàn tay hiện rõ, không che nội
+//!    dung bài học; vùng bấm vẫn giữ nguyên kích thước cho dễ bấm). Chỉ hiển
+//!    thị **số máy** do giáo viên đặt và **hình bàn tay** (bấm để giơ tay,
+//!    bấm lại để hạ tay, gửi `StudentEvent` kind 1/5; đang giơ thì bàn tay
+//!    xanh lá đậm, chưa giơ thì nhạt). Giáo viên tiếp nhận (hand-clear) thì
+//!    bàn tay hạ xuống lặng lẽ, không mở panel "đã ghi nhận" trên máy học sinh. Mặc định không nhắn tin tự
 //!    do: chỉ khi giáo viên mở `chat_enabled` cho máy/nhóm/phòng, bong bóng
 //!    mới có nút Nhắn tin mở panel ô chat; giáo viên đóng là khóa nhắn tin
 //!    ngay (agent từ chối `StudentEvent` tin nhắn khi `chat_enabled=false`).
@@ -121,6 +125,19 @@ pub fn student_event_label(kind: u8) -> &'static str {
         STUDENT_EVENT_CLEAR => "Xóa trạng thái",
         _ => "Trạng thái",
     }
+}
+
+/// Xác nhận tiếp nhận giơ tay mà máy giáo viên gửi kèm hand-clear
+/// (ShowMessage với tiêu đề/nội dung cố định phía teacher-core).
+/// Nhận diện theo cả tiêu đề lẫn nội dung để một tin nhắn thường của
+/// giáo viên tình cờ chứa vài chữ giống nhau không bị nuốt mất: phải
+/// khớp tiêu đề xác nhận, hoặc nội dung xác nhận nguyên văn.
+pub fn is_hand_ack_message(title: &str, text: &str) -> bool {
+    let title = title.trim();
+    let text = text.trim();
+    title == "Giáo viên đã ghi nhận"
+        || text == "Thầy/cô đã ghi nhận yêu cầu của em."
+        || (title.contains("đã ghi nhận") && text.contains("đã ghi nhận yêu cầu"))
 }
 
 /// Trạng thái thuần của giao diện lớp học (máy trạng thái test được).
@@ -257,7 +274,17 @@ impl ClassroomState {
         }
     }
 
-    pub fn show_message(&mut self, title: &str, text: &str) {
+    /// Hiện thông báo giáo viên. Trả về true nếu đây là xác nhận tiếp
+    /// nhận giơ tay (hand-clear): khi đó chỉ hạ tay lặng lẽ, KHÔNG mở
+    /// panel trao đổi — học sinh đang làm bài không bị hộp thoại
+    /// "Giáo viên đã ghi nhận" che màn hình/giành focus.
+    pub fn show_message(&mut self, title: &str, text: &str) -> bool {
+        if is_hand_ack_message(title, text) {
+            self.hand_raised = false;
+            self.feedback.clear();
+            self.panel_bring_front = false;
+            return true;
+        }
         let title = truncate_chars(title, MAX_SHOW_MESSAGE_TITLE_CHARS);
         self.teacher_title = if title.is_empty() {
             "Thông báo từ giáo viên".to_string()
@@ -269,6 +296,7 @@ impl ClassroomState {
         self.panel_open = true;
         self.panel_bring_front = true;
         self.feedback.clear();
+        false
     }
 
     /// Bấm bong bóng: mở/đóng panel. Trả về trạng thái panel sau khi bấm.
@@ -450,8 +478,9 @@ pub enum BubbleHit {
     Collapsed,
 }
 
-/// Bố cục bong bóng: [số máy 0..100][Giơ tay 100..188][Nhắn tin 188..288
-/// chỉ khi chat_enabled]. Thu gọn: toàn bộ là tab mở rộng.
+/// Bố cục bong bóng: [số máy 0..100][hình bàn tay 100..188][Nhắn tin
+/// 188..288 chỉ khi chat_enabled]. Thu gọn: toàn bộ là tab mở rộng.
+/// Nền trong suốt nhưng vùng bấm giữ nguyên các mốc này cho dễ bấm.
 pub const BUBBLE_MACHINE_W: i32 = 100;
 pub const BUBBLE_HAND_W: i32 = 88;
 pub const BUBBLE_CHAT_W: i32 = 100;
@@ -464,6 +493,37 @@ pub fn bubble_width(chat_enabled: bool, collapsed: bool) -> i32 {
         BUBBLE_MACHINE_W + BUBBLE_HAND_W
     }
 }
+/// Đường viền hình bàn tay giơ lên (logic thuần): một đa giác duy nhất
+/// gồm bốn ngón, ngón cái chìa sang trái và lòng bàn tay, vẽ trong ô
+/// bàn tay cao 40px với tâm ngang `cx`. Thay cho chữ Giơ tay/Hạ tay:
+/// học sinh nhìn hình là hiểu, và nền trong suốt nên không che bài.
+pub fn hand_polygon(cx: i32) -> [(i32, i32); 22] {
+    [
+        (cx - 11, 37), // cổ tay trái
+        (cx - 12, 21), // lòng bàn tay trái
+        (cx - 20, 15), // ngón cái chìa ra
+        (cx - 19, 10), // đầu ngón cái
+        (cx - 11, 15), // hõm ngón cái
+        (cx - 11, 6),  // ngón trỏ trái
+        (cx - 8, 3),   // đầu ngón trỏ
+        (cx - 5, 5),   // ngón trỏ phải
+        (cx - 4, 12),  // kẽ ngón
+        (cx - 3, 4),   // ngón giữa trái
+        (cx, 2),       // đầu ngón giữa (cao nhất)
+        (cx + 3, 4),   // ngón giữa phải
+        (cx + 4, 12),  // kẽ ngón
+        (cx + 5, 5),   // ngón áp út trái
+        (cx + 8, 3),   // đầu ngón áp út
+        (cx + 10, 6),  // ngón áp út phải
+        (cx + 11, 13), // kẽ ngón
+        (cx + 12, 8),  // ngón út trái
+        (cx + 15, 7),  // đầu ngón út
+        (cx + 16, 11), // ngón út phải
+        (cx + 13, 22), // lòng bàn tay phải
+        (cx + 12, 37), // cổ tay phải
+    ]
+}
+
 pub fn bubble_hit(x: i32, chat_enabled: bool, collapsed: bool) -> BubbleHit {
     if collapsed {
         return BubbleHit::Collapsed;
@@ -618,12 +678,16 @@ pub fn show_message(
     event_sender: EventSender,
     execute_os: bool,
 ) -> Result<String, String> {
-    with_inner(|inner| {
+    let was_hand_ack = with_inner(|inner| {
         inner.event_sender = Some(event_sender);
-        inner.state.show_message(title, text);
+        inner.state.show_message(title, text)
     });
     sync_ui(execute_os)?;
-    Ok("Đã hiện thông báo của giáo viên trên máy học sinh".to_string())
+    Ok(if was_hand_ack {
+        "Giáo viên đã tiếp nhận: đã hạ tay lặng lẽ trên máy học sinh, không mở panel".to_string()
+    } else {
+        "Đã hiện thông báo của giáo viên trên máy học sinh".to_string()
+    })
 }
 
 /// Phiên mạng kết thúc: gỡ callback, ẩn cửa sổ (tránh học sinh bị kẹt).
@@ -656,7 +720,7 @@ pub fn notify_screen_lock_changed() {
 #[cfg(windows)]
 mod win32 {
     use super::{
-        bubble_hit, bubble_width, classroom_zorder_plan, student_event_label,
+        bubble_hit, bubble_width, classroom_zorder_plan, hand_polygon, student_event_label,
         validate_checkin_input, validate_student_event, with_inner, BubbleHit,
         ScreenLockTransition, BUBBLE_CHAT_W, BUBBLE_HAND_W, BUBBLE_MACHINE_W,
     };
@@ -701,6 +765,7 @@ mod win32 {
     const WS_EX_TOPMOST: u32 = 0x0000_0008;
     const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
     const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
+    const WS_EX_LAYERED: u32 = 0x0008_0000;
     const ES_AUTOHSCROLL: u32 = 0x0080;
     const BS_DEFPUSHBUTTON: u32 = 0x0001;
 
@@ -881,6 +946,21 @@ mod win32 {
         fn ReleaseCapture() -> i32;
         fn GetCursorPos(lp_point: *mut Point) -> i32;
         fn LoadCursorW(h_instance: HINSTANCE, lp_cursor_name: *const u16) -> *mut c_void;
+        fn GetDC(hwnd: HWND) -> *mut c_void;
+        fn ReleaseDC(hwnd: HWND, hdc: *mut c_void) -> i32;
+        fn ValidateRect(hwnd: HWND, lp_rect: *const Rect) -> i32;
+        fn UpdateLayeredWindow(
+            hwnd: HWND,
+            hdc_dst: *mut c_void,
+            ppt_dst: *const Point,
+            psize: *const Size,
+            hdc_src: *mut c_void,
+            ppt_src: *const Point,
+            cr_key: u32,
+            pblend: *const BlendFunction,
+            dw_flags: u32,
+        ) -> i32;
+        fn SetLayeredWindowAttributes(hwnd: HWND, cr_key: u32, b_alpha: u8, dw_flags: u32) -> i32;
     }
     #[link(name = "gdi32")]
     extern "system" {
@@ -905,6 +985,65 @@ mod win32 {
             psz_face_name: *const u16,
         ) -> HFONT;
         fn SelectObject(hdc: *mut c_void, h: *mut c_void) -> *mut c_void;
+        fn CreateCompatibleDC(hdc: *mut c_void) -> *mut c_void;
+        fn DeleteDC(hdc: *mut c_void) -> i32;
+        fn CreateDIBSection(
+            hdc: *mut c_void,
+            pbmi: *const BitmapInfo,
+            usage: u32,
+            ppv_bits: *mut *mut c_void,
+            h_section: *mut c_void,
+            offset: u32,
+        ) -> *mut c_void;
+        fn CreatePen(style: i32, width: i32, color: u32) -> *mut c_void;
+        fn Polygon(hdc: *mut c_void, apt: *const Point, cpt: i32) -> i32;
+        fn MoveToEx(hdc: *mut c_void, x: i32, y: i32, lppt: *mut Point) -> i32;
+        fn LineTo(hdc: *mut c_void, x: i32, y: i32) -> i32;
+        fn RoundRect(
+            hdc: *mut c_void,
+            left: i32,
+            top: i32,
+            right: i32,
+            bottom: i32,
+            width: i32,
+            height: i32,
+        ) -> i32;
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Size {
+        cx: i32,
+        cy: i32,
+    }
+
+    #[repr(C)]
+    struct BlendFunction {
+        blend_op: u8,
+        blend_flags: u8,
+        source_constant_alpha: u8,
+        alpha_format: u8,
+    }
+
+    #[repr(C)]
+    struct BitmapInfoHeader {
+        bi_size: u32,
+        bi_width: i32,
+        bi_height: i32,
+        bi_planes: u16,
+        bi_bit_count: u16,
+        bi_compression: u32,
+        bi_size_image: u32,
+        bi_x_pels_per_meter: i32,
+        bi_y_pels_per_meter: i32,
+        bi_clr_used: u32,
+        bi_clr_important: u32,
+    }
+
+    #[repr(C)]
+    struct BitmapInfo {
+        header: BitmapInfoHeader,
+        colors: [u32; 1],
     }
 
     static THREAD_STARTED: AtomicBool = AtomicBool::new(false);
@@ -1137,7 +1276,7 @@ mod win32 {
             let bubble_cls = to_wide("QLPM_BubbleClass");
             let bubble_title = to_wide("QLPM-AI");
             let bubble = CreateWindowExW(
-                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
                 bubble_cls.as_ptr(),
                 bubble_title.as_ptr(),
                 WS_POPUP,
@@ -1592,7 +1731,229 @@ mod win32 {
         DefWindowProcW(hwnd, msg, w_param, l_param)
     }
 
+    // Marker colors for the per-pixel alpha pass: the bubble background
+    // is almost fully transparent (alpha 16 keeps the whole rectangle
+    // clickable — alpha 0 pixels would let clicks fall through), the
+    // pill behind the hand is translucent, everything else (number,
+    // hand, chat label) is opaque. Colors are COLORREF (BGR).
+    const BUBBLE_BG_MARKER: u32 = 0x0020_1A14;
+    const BUBBLE_PILL_IDLE: u32 = 0x0025_333A;
+    const BUBBLE_PILL_RAISED: u32 = 0x002E_5A0E;
+
+    /// Draw the bubble content (number + hand + optional chat label)
+    /// into any DC. Shared by the layered renderer and the solid
+    /// fallback paint.
+    unsafe fn draw_bubble_content(
+        hdc: *mut c_void,
+        width: i32,
+        height: i32,
+        machine_number: &str,
+        collapsed: bool,
+        chat_enabled: bool,
+        hand_raised: bool,
+    ) {
+        let full = Rect { left: 0, top: 0, right: width, bottom: height };
+        let bg = CreateSolidBrush(BUBBLE_BG_MARKER);
+        FillRect(hdc, &full, bg);
+        DeleteObject(bg);
+
+        let font_name = to_wide("Segoe UI");
+        let font = CreateFontW(19, 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 0, 0, font_name.as_ptr());
+        let old_font = SelectObject(hdc, font);
+        SetBkMode(hdc, TRANSPARENT);
+
+        // Text with a dark halo so it stays readable over any lesson
+        // content showing through the transparent background.
+        let halo_text = |left: i32, cell_w: i32, text: &str| {
+            let wide = to_wide(text);
+            for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, 1), (-1, 1), (1, -1)] {
+                SetTextColor(hdc, 0x0000_0000);
+                let mut rc = Rect {
+                    left: left + dx,
+                    top: dy,
+                    right: left + cell_w + dx,
+                    bottom: height + dy,
+                };
+                DrawTextW(hdc, wide.as_ptr(), -1, &mut rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            }
+            SetTextColor(hdc, 0x00FF_FFFF);
+            let mut rc = Rect { left, top: 0, right: left + cell_w, bottom: height };
+            DrawTextW(hdc, wide.as_ptr(), -1, &mut rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        };
+
+        if collapsed {
+            halo_text(0, width, "»");
+        } else {
+            halo_text(0, BUBBLE_MACHINE_W, machine_number);
+
+            // Hand cell: translucent pill + hand silhouette. Raised =
+            // solid green hand, white outline, radiating ticks and a
+            // stronger pill; idle = cream hand, amber outline.
+            let hand_left = BUBBLE_MACHINE_W;
+            let cx = hand_left + BUBBLE_HAND_W / 2;
+            let pill_color = if hand_raised { BUBBLE_PILL_RAISED } else { BUBBLE_PILL_IDLE };
+            let pill_brush = CreateSolidBrush(pill_color);
+            let pill_pen = CreatePen(0, 1, pill_color);
+            let old_brush = SelectObject(hdc, pill_brush);
+            let old_pen = SelectObject(hdc, pill_pen);
+            RoundRect(hdc, cx - 30, 3, cx + 30, height - 3, 16, 16);
+
+            let (fill, outline) = if hand_raised {
+                (0x0050_B000, 0x00FF_FFFF) // green #00B050, white outline
+            } else {
+                (0x00D6_F3FF, 0x0010_557A) // cream #FFF3D6, dark amber outline
+            };
+            let hand_brush = CreateSolidBrush(fill);
+            let hand_pen = CreatePen(0, 2, outline);
+            SelectObject(hdc, hand_brush);
+            SelectObject(hdc, hand_pen);
+            let points: Vec<Point> = hand_polygon(cx)
+                .iter()
+                .map(|(x, y)| Point { x: *x, y: *y })
+                .collect();
+            Polygon(hdc, points.as_ptr(), points.len() as i32);
+            // Finger separations.
+            let line_pen = CreatePen(0, 1, outline);
+            SelectObject(hdc, line_pen);
+            for x in [cx - 4, cx + 4, cx + 11] {
+                MoveToEx(hdc, x, 12, null_mut());
+                LineTo(hdc, x, 18);
+            }
+            if hand_raised {
+                // Radiating ticks above the fingers: "đang giơ" at a glance.
+                let tick_pen = CreatePen(0, 3, 0x0050_B000);
+                SelectObject(hdc, tick_pen);
+                for (x1, y1, x2, y2) in [(cx - 24, 8, cx - 28, 3), (cx + 24, 8, cx + 28, 3)] {
+                    MoveToEx(hdc, x1, y1, null_mut());
+                    LineTo(hdc, x2, y2);
+                }
+                SelectObject(hdc, old_pen);
+                DeleteObject(tick_pen);
+            }
+            SelectObject(hdc, old_brush);
+            SelectObject(hdc, old_pen);
+            DeleteObject(pill_brush);
+            DeleteObject(pill_pen);
+            DeleteObject(hand_brush);
+            DeleteObject(hand_pen);
+            DeleteObject(line_pen);
+
+            if chat_enabled {
+                halo_text(BUBBLE_MACHINE_W + BUBBLE_HAND_W, BUBBLE_CHAT_W, "Nhắn tin");
+            }
+        }
+        SelectObject(hdc, old_font);
+        DeleteObject(font);
+    }
+
+    /// Render the bubble as a per-pixel-alpha layered window so the
+    /// background is transparent and only the machine number and the
+    /// hand show over the lesson. Returns false when layered rendering
+    /// is unavailable (caller falls back to a solid paint).
+    unsafe fn render_bubble_layered(hwnd: HWND) -> bool {
+        let (machine_number, collapsed, chat_enabled, hand_raised) = with_inner(|inner| {
+            (
+                inner.state.machine_number.clone(),
+                inner.state.bubble_collapsed,
+                inner.state.chat_enabled,
+                inner.state.hand_raised,
+            )
+        });
+        let mut rc = Rect { left: 0, top: 0, right: 0, bottom: 0 };
+        GetClientRect(hwnd, &mut rc);
+        let (width, height) = (rc.right - rc.left, rc.bottom - rc.top);
+        if width <= 0 || height <= 0 {
+            return false;
+        }
+        let mut win_rc = Rect { left: 0, top: 0, right: 0, bottom: 0 };
+        GetWindowRect(hwnd, &mut win_rc);
+
+        let screen_dc = GetDC(null_mut());
+        if screen_dc.is_null() {
+            return false;
+        }
+        let mem_dc = CreateCompatibleDC(screen_dc);
+        if mem_dc.is_null() {
+            ReleaseDC(null_mut(), screen_dc);
+            return false;
+        }
+        let bmi = BitmapInfo {
+            header: BitmapInfoHeader {
+                bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
+                bi_width: width,
+                bi_height: -height, // top-down
+                bi_planes: 1,
+                bi_bit_count: 32,
+                bi_compression: 0, // BI_RGB
+                bi_size_image: 0,
+                bi_x_pels_per_meter: 0,
+                bi_y_pels_per_meter: 0,
+                bi_clr_used: 0,
+                bi_clr_important: 0,
+            },
+            colors: [0],
+        };
+        let mut bits: *mut c_void = null_mut();
+        let dib = CreateDIBSection(mem_dc, &bmi, 0, &mut bits, null_mut(), 0);
+        if dib.is_null() || bits.is_null() {
+            DeleteDC(mem_dc);
+            ReleaseDC(null_mut(), screen_dc);
+            return false;
+        }
+        let old_bmp = SelectObject(mem_dc, dib);
+        draw_bubble_content(mem_dc, width, height, &machine_number, collapsed, chat_enabled, hand_raised);
+
+        // Per-pixel alpha from the marker colors. GDI drawing leaves
+        // the alpha byte at 0, so set it explicitly for every pixel.
+        let pixels = std::slice::from_raw_parts_mut(bits as *mut u32, (width * height) as usize);
+        for pixel in pixels.iter_mut() {
+            let rgb = *pixel & 0x00FF_FFFF;
+            let alpha: u32 = match rgb {
+                BUBBLE_BG_MARKER => 16,
+                BUBBLE_PILL_IDLE => 64,
+                BUBBLE_PILL_RAISED => 175,
+                _ => 255,
+            };
+            *pixel = (alpha << 24) | rgb;
+        }
+
+        let pos = Point { x: win_rc.left, y: win_rc.top };
+        let size = Size { cx: width, cy: height };
+        let src = Point { x: 0, y: 0 };
+        let blend = BlendFunction {
+            blend_op: 0, // AC_SRC_OVER
+            blend_flags: 0,
+            source_constant_alpha: 255,
+            alpha_format: 1, // AC_SRC_ALPHA
+        };
+        const ULW_ALPHA: u32 = 0x0000_0002;
+        let ok = UpdateLayeredWindow(
+            hwnd,
+            screen_dc,
+            &pos,
+            &size,
+            mem_dc,
+            &src,
+            0,
+            &blend,
+            ULW_ALPHA,
+        ) != 0;
+        SelectObject(mem_dc, old_bmp);
+        DeleteObject(dib);
+        DeleteDC(mem_dc);
+        ReleaseDC(null_mut(), screen_dc);
+        ok
+    }
+
     unsafe fn paint_bubble(hwnd: HWND) {
+        if render_bubble_layered(hwnd) {
+            ValidateRect(hwnd, null());
+            return;
+        }
+        // Fallback: mostly-opaque layered window with a solid paint, so
+        // the bubble never ends up invisible if per-pixel alpha fails.
+        const LWA_ALPHA: u32 = 0x0000_0002;
+        SetLayeredWindowAttributes(hwnd, 0, 235, LWA_ALPHA);
         let (machine_number, collapsed, chat_enabled, hand_raised) = with_inner(|inner| {
             (
                 inner.state.machine_number.clone(),
@@ -1608,56 +1969,15 @@ mod win32 {
         }
         let mut rc = Rect { left: 0, top: 0, right: 0, bottom: 0 };
         GetClientRect(hwnd, &mut rc);
-        let font_name = to_wide("Segoe UI");
-        let font = CreateFontW(19, 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 0, 0, font_name.as_ptr());
-        let old = SelectObject(hdc, font);
-        SetBkMode(hdc, TRANSPARENT);
-        SetTextColor(hdc, 0x00FF_FFFF);
-
-        // Vẽ một ô màu + chữ căn giữa. Màu BGR.
-        let cell = |left: i32, width: i32, color: u32, text: &str| {
-            let mut cell_rc = Rect {
-                left,
-                top: 0,
-                right: left + width,
-                bottom: rc.bottom,
-            };
-            let brush = CreateSolidBrush(color);
-            FillRect(hdc, &cell_rc, brush);
-            DeleteObject(brush);
-            let wide = to_wide(text);
-            DrawTextW(
-                hdc,
-                wide.as_ptr(),
-                -1,
-                &mut cell_rc,
-                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-            );
-        };
-
-        if collapsed {
-            cell(0, rc.right, 0x003D_A3E8, "»"); // amber
-        } else {
-            // Số máy (teal) | Giơ tay/Hạ tay (amber khi chưa giơ, xanh lá khi
-            // đang giơ) | Nhắn tin (xanh dương, chỉ khi giáo viên mở chat).
-            cell(0, BUBBLE_MACHINE_W, 0x0086_7C0E, &machine_number);
-            cell(
-                BUBBLE_MACHINE_W,
-                BUBBLE_HAND_W,
-                if hand_raised { 0x0050_B000 } else { 0x003D_A3E8 },
-                if hand_raised { "Hạ tay" } else { "Giơ tay" },
-            );
-            if chat_enabled {
-                cell(
-                    BUBBLE_MACHINE_W + BUBBLE_HAND_W,
-                    BUBBLE_CHAT_W,
-                    0x00C0_7000,
-                    "Nhắn tin",
-                );
-            }
-        }
-        SelectObject(hdc, old);
-        DeleteObject(font);
+        draw_bubble_content(
+            hdc,
+            rc.right - rc.left,
+            rc.bottom - rc.top,
+            &machine_number,
+            collapsed,
+            chat_enabled,
+            hand_raised,
+        );
         EndPaint(hwnd, &ps);
     }
 
@@ -2123,6 +2443,39 @@ mod tests {
         assert_eq!(st.next_hand_event_kind(), STUDENT_EVENT_CLEAR);
         st.mark_hand_event_sent(STUDENT_EVENT_CLEAR);
         assert!(!st.hand_raised);
+    }
+
+    #[test]
+    fn hand_ack_lowers_hand_silently_without_panel() {
+        let mut st = ClassroomState::default();
+        st.set_bubble(true, false, "07", false);
+        st.mark_hand_event_sent(STUDENT_EVENT_RAISE_HAND);
+        assert!(st.hand_raised);
+        // Exact hand-clear confirmation from the teacher side.
+        assert!(st.show_message("Giáo viên đã ghi nhận", "Thầy/cô đã ghi nhận yêu cầu của em."));
+        assert!(!st.hand_raised, "ack lowers the hand");
+        assert!(!st.panel_open, "ack must not open the exchange panel");
+        assert!(!st.panel_bring_front);
+        assert!(!st.message_from_teacher);
+        // A normal teacher message still opens the panel.
+        assert!(!st.show_message("Thầy nhắc", "Em mở bài 3 nhé"));
+        assert!(st.panel_open && st.message_from_teacher);
+        // A message merely mentioning the words is not swallowed.
+        assert!(!is_hand_ack_message("Thông báo", "Thầy đã ghi nhận danh sách lớp"));
+    }
+
+    #[test]
+    fn hand_polygon_fits_hand_cell() {
+        let cx = BUBBLE_MACHINE_W + BUBBLE_HAND_W / 2;
+        let points = hand_polygon(cx);
+        assert_eq!(points.len(), 22);
+        for (x, y) in points {
+            assert!((BUBBLE_MACHINE_W..BUBBLE_MACHINE_W + BUBBLE_HAND_W).contains(&x), "x={x}");
+            assert!((0..40).contains(&y), "y={y}");
+        }
+        // Middle finger is the highest point; thumb sticks out left.
+        assert_eq!(points.iter().map(|(_, y)| *y).min(), Some(2));
+        assert!(points.iter().map(|(x, _)| *x).min().unwrap() < cx - 15);
     }
 
     #[test]

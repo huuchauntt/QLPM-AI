@@ -228,6 +228,25 @@
       const btnS = document.getElementById("btn-broadcast-student");
       if (btnT) btnT.classList.toggle("active", isActive && broadcastStatus.kind !== "student");
       if (btnS) btnS.classList.toggle("active", isActive && broadcastStatus.kind === "student");
+      // Compact state on the Trình chiếu menu button itself, so the
+      // teacher sees broadcasting is on without a permanent status row;
+      // the full bar (with Dừng chiếu) only appears while active.
+      const menuBtn = document.getElementById("btn-broadcast-menu");
+      if (menuBtn) {
+        menuBtn.classList.toggle("active", isActive);
+        menuBtn.title = isActive
+          ? `Đang chiếu: ${broadcastStatus.label || "Màn hình GV"} — bấm Dừng chiếu trên thanh đỏ để dừng`
+          : "Trình chiếu: chiếu màn hình giáo viên hoặc chiếu bài của một học sinh cho cả lớp xem";
+      }
+      const menuLabel = document.getElementById("btn-broadcast-menu-label");
+      if (menuLabel) menuLabel.textContent = isActive ? "Đang chiếu" : "Trình chiếu";
+      const menuStatus = document.getElementById("menu-broadcast-status");
+      if (menuStatus) {
+        menuStatus.classList.toggle("hidden", !isActive);
+        if (isActive) {
+          menuStatus.textContent = `Đang chiếu: ${broadcastStatus.label || "Màn hình GV"} · ${broadcastStatus.compatible_count}/${broadcastStatus.target_count} máy · Dừng ở thanh đỏ phía trên lưới.`;
+        }
+      }
 
       const modalStop = document.getElementById("bc-btn-stop");
       if (modalStop) modalStop.classList.toggle("hidden", !isActive);
@@ -364,8 +383,16 @@
           headers: authHeaders(),
         });
         if (res.status === 401 && IS_MOBILE_LAN && typeof handleMobileUnauthorized === "function") { handleMobileUnauthorized(); return; }
-        const data = await res.json().catch(() => ({ active: false }));
-        applyBroadcastStatus(data);
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.ok === false) {
+          // Keep the bar + Dừng chiếu visible and resync from the server
+          // instead of hiding them while broadcasting may still run.
+          setBroadcastStatusText(`Không dừng chiếu được: ${data.error || `HTTP ${res.status}`}. Thầy bấm Dừng chiếu lại.`, true);
+          addLog("alert", `Không dừng chiếu được: ${data.error || `HTTP ${res.status}`}`);
+          refreshBroadcastStatus();
+          return;
+        }
+        applyBroadcastStatus(Object.keys(data).length ? data : { active: false });
         addLog("info", "Đã dừng chiếu màn hình");
         setBroadcastStatusText("Đã dừng chiếu.");
       } catch (err) {

@@ -374,10 +374,13 @@
       return "";
     }
 
-    function cardNumberEditorHtml(s, safeUid, assignedNumber, userName) {
+    function cardNumberEditorHtml(s, safeUid, assignedNumber, userName, shownNumber = "") {
       if (editingNumberUid !== s.uid) return "";
+      // Prefill with the number currently shown on the card (the saved
+      // number, or the number in the layout name when none is saved yet)
+      // so the box never opens blank/white with nothing to read.
       const draftNumber = Object.prototype.hasOwnProperty.call(machineNumberDrafts, s.uid)
-        ? machineNumberDrafts[s.uid] : assignedNumber;
+        ? machineNumberDrafts[s.uid] : (assignedNumber || shownNumber);
       return `<div data-machine-number-editor="1" class="machine-number-editor">
           <label for="machine-number-${safeUid}">Số máy</label>
           <input id="machine-number-${safeUid}" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6"
@@ -386,7 +389,7 @@
             aria-label="Số máy do giáo viên đặt cho ${escapeHtml(userName)}" />
           <button data-action="save-machine-number" data-uid="${safeUid}" title="Lưu số máy phía server theo phòng+máy; lần sau tự hiện lại">${icon("check", "ic-sm")}Lưu</button>
           <button data-action="cancel-machine-number" data-uid="${safeUid}" class="machine-number-cancel" title="Hủy sửa số máy">${icon("x", "ic-sm")}Hủy</button>
-          <span class="machine-number-hint">${assignedNumber ? `Đã lưu: ${escapeHtml(assignedNumber)}` : "Chưa đặt số"}</span>
+          <span class="machine-number-hint">${assignedNumber ? `Số máy đã lưu: ${escapeHtml(assignedNumber)} — sửa rồi bấm Lưu` : "Chưa đặt số máy — số trong ô là số trên sơ đồ, bấm Lưu để đặt chính thức"}</span>
         </div>`;
     }
 
@@ -418,7 +421,7 @@
         && !/^\(.*\)$/.test(studentLabel);
       const offline = s.status === "offline";
       const dotCls = offline ? "off" : (s.locked || s.blank ? "lock" : (s.hand || s.alert ? "warn" : ""));
-      const numberEditor = cardNumberEditorHtml(s, safeUid, assignedNumber, userName);
+      const numberEditor = cardNumberEditorHtml(s, safeUid, assignedNumber, userName, shownNumber);
       const badgesHtml = cardBadgesHtml(s, safeUid, offline);
       const appOverlay = !offline && s.appName
         ? `<span class="card-overlay-app" title="${escapeHtml(s.app || s.appName)}">${escapeHtml(s.appName)}</span>` : "";
@@ -519,7 +522,7 @@
         const wantEditor = editingNumberUid === s.uid;
         const hasEditor = !!editorSlot.querySelector('[data-machine-number-editor]');
         if (wantEditor && !hasEditor) {
-          editorSlot.innerHTML = cardNumberEditorHtml(s, safeUid, assignedNumber, userName);
+          editorSlot.innerHTML = cardNumberEditorHtml(s, safeUid, assignedNumber, userName, shownNumber);
         } else if (!wantEditor && hasEditor) {
           editorSlot.innerHTML = "";
         }
@@ -981,11 +984,84 @@
 
     // === Hover preview: dwell ~300ms on a card -> 16:9 preview, taller
     // than the old 50vw x 50vh box but still about 1/4 of the screen ====
+    // The grid thumbnail is only 320x180, so blowing it up to ~1/4 of the
+    // teacher screen looked very blurry. There is no separate HD image
+    // endpoint: HD is the same /api/thumb/<id> picture after switching
+    // that ONE machine to stream-mode=hd (1280x720, q72, 700ms — the
+    // mode the Điều khiển HD modal uses). Hover therefore requests HD
+    // for the hovered machine only and restores thumb mode when the
+    // preview closes, unless the remote modal / a student-broadcast
+    // source already owns HD for that machine (then it is left alone).
     let hoverUid = "";
     let hoverVisibleUid = "";
     let hoverShowTimer = null;
     let hoverHideTimer = null;
     let hoverPreviewHtml = "";
+    let hoverHdMachineId = ""; // machine WE switched to HD for hover
+    let hoverPollTimer = null;
+    let hoverPollInFlight = false;
+
+    function hoverHdOwnedElsewhere(machineId) {
+      if (!machineId) return false;
+      if (typeof remoteMachineId !== "undefined" && remoteMachineId === machineId) return true;
+      return typeof broadcastStatus !== "undefined" && !!broadcastStatus.active
+        && broadcastStatus.source_machine_id === machineId;
+    }
+
+    function releaseHoverHd() {
+      const machineId = hoverHdMachineId;
+      hoverHdMachineId = "";
+      if (!machineId || !liveMode || forceDemoPreview) return;
+      // Remote modal / broadcast source took the machine over: they own
+      // restoring thumb mode, downgrading here would blur them.
+      if (hoverHdOwnedElsewhere(machineId)) return;
+      postApi(`/api/action/stream-mode?mode=thumb&targets=${encodeURIComponent(machineId)}`)
+        .catch(() => {});
+    }
+
+    function requestHoverHd(station) {
+      if (!liveMode || forceDemoPreview || !station
+          || station.status === "offline" || !station.machineId) {
+        releaseHoverHd();
+        return;
+      }
+      const machineId = station.machineId;
+      if (hoverHdMachineId === machineId) return;
+      releaseHoverHd(); // restore the previously hovered machine first
+      ThumbQueue.ensure(station, true); // current frame first, HD next
+      if (hoverHdOwnedElsewhere(machineId)) return; // already HD
+      hoverHdMachineId = machineId;
+      postApi(`/api/action/stream-mode?mode=hd&targets=${encodeURIComponent(machineId)}`)
+        .catch(() => { if (hoverHdMachineId === machineId) hoverHdMachineId = ""; });
+    }
+
+    // While the preview is up, refresh just that machine (~0.9s) instead
+    // of waiting for the 2.5s whole-room poll, so the HD frame that the
+    // agent sends right after stream-mode=hd appears promptly.
+    function startHoverPoll() {
+      if (hoverPollTimer || !liveMode || forceDemoPreview) return;
+      hoverPollTimer = setInterval(async () => {
+        if (!hoverVisibleUid || hoverPollInFlight || !liveMode || forceDemoPreview) return;
+        const station = stations.find(st => st.uid === hoverVisibleUid);
+        if (!station || !station.machineId || station.status === "offline") return;
+        hoverPollInFlight = true;
+        const epoch = roomSwitchEpoch;
+        try {
+          const snap = await fetchJsonWithTimeout(
+            `${API_BASE}/api/station/${encodeURIComponent(station.machineId)}`, 2000);
+          if (epoch !== roomSwitchEpoch || hoverVisibleUid !== station.uid) return;
+          if (typeof applySingleLiveStation === "function" && applySingleLiveStation(snap)) {
+            ThumbQueue.ensure(station, true);
+            refreshHoverPreview();
+          }
+        } catch (e) { /* next tick / room poll retries */ }
+        finally { hoverPollInFlight = false; }
+      }, 900);
+    }
+
+    function stopHoverPoll() {
+      if (hoverPollTimer) { clearInterval(hoverPollTimer); hoverPollTimer = null; }
+    }
 
     function hoverPreviewBlocked() {
       if (editLayoutMode || editingNumberUid) return true;
@@ -1002,6 +1078,8 @@
     function hideHoverPreview() {
       if (hoverShowTimer) { clearTimeout(hoverShowTimer); hoverShowTimer = null; }
       if (hoverHideTimer) { clearTimeout(hoverHideTimer); hoverHideTimer = null; }
+      stopHoverPoll();
+      releaseHoverHd();
       hoverUid = "";
       hoverVisibleUid = "";
       hoverPreviewHtml = "";
@@ -1032,7 +1110,9 @@
       let screenW = (-b + Math.sqrt(Math.max(0, b * b - 4 * a * c))) / (2 * a);
       const maxBoxW = Math.min(vw * 0.56, vw - 16);
       const maxBoxH = vh - minTop - 8;
-      screenW = Math.min(screenW, maxBoxW - 16, (maxBoxH - overhead) * 16 / 9);
+      // Never wider than the HD source (1280px): upscaling past the
+      // native resolution only adds blur, e.g. on a 4K teacher screen.
+      screenW = Math.min(screenW, maxBoxW - 16, (maxBoxH - overhead) * 16 / 9, 1280);
       screenW = Math.max(240, screenW);
       // Final safety clamp for very small windows: fitting wins.
       screenW = Math.min(screenW, Math.max(160, vw - 32), Math.max(160, (vh - minTop - 8 - overhead) * 16 / 9));
@@ -1066,7 +1146,9 @@
       const statusIcon = station.blank ? "eye-off" : station.locked ? "lock"
         : station.hand ? "hand" : station.alert ? "alert" : "";
       const meta = [station.row,
-        station.status === "offline" ? "" : (station.appName || ""), usbStatusText(station)]
+        station.status === "offline" ? "" : (station.appName || ""), usbStatusText(station),
+        liveMode && !forceDemoPreview && station.status !== "offline" && station.machineId
+          ? "ảnh HD 1280×720" : ""]
         .filter(Boolean).join(" · ");
       const hoverUser = cardUserName(station);
       const html = `
@@ -1086,6 +1168,8 @@
       hoverVisibleUid = uid;
       box.classList.add("show");
       positionHoverPreview(card);
+      requestHoverHd(station);
+      startHoverPoll();
     }
 
     function refreshHoverPreview() {
@@ -1126,6 +1210,8 @@
         if (hoverVisibleUid && hoverVisibleUid !== uid) {
           hoverVisibleUid = "";
           hoverPreviewHtml = "";
+          stopHoverPoll();
+          releaseHoverHd();
           const box = document.getElementById("hover-preview");
           if (box) box.classList.remove("show");
         }

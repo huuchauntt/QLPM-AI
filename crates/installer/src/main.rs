@@ -520,14 +520,14 @@ fn run_install(cli: &Cli, dir: PathBuf) -> i32 {
             }
             if cli.start_now {
                 match ensure_agent_connected(&dir, install_started_at) {
-                    Ok(st) => {
+                    Ok(_st) => {
                         if !cli.quiet {
-                            println!("  - Agent thật ({}) đã kết nối tới máy giáo viên {}.", st.machine_id, st.teacher_addr);
+                            println!("  - Chương trình máy học sinh đã kết nối tới máy giáo viên.");
                         }
                     }
                     Err(e) => {
                         if !cli.quiet {
-                            eprintln!("Cài đặt chưa hoàn tất: agent thật chưa kết nối tới máy giáo viên: {e}");
+                            eprintln!("Cài đặt chưa hoàn tất. {e}");
                         }
                         return 1;
                     }

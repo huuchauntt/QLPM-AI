@@ -49,6 +49,7 @@ mod win {
     use std::ffi::c_void;
     use std::path::PathBuf;
     use std::ptr::{null, null_mut};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::OnceLock;
 
     type Hwnd = *mut c_void;
@@ -73,6 +74,12 @@ mod win {
     const WM_CLOSE: u32 = 0x0010;
     const WM_DESTROY: u32 = 0x0002;
     const WM_SETFONT: u32 = 0x0030;
+    // Worker-thread -> UI-thread messages. All heavy work (LAN scan,
+    // connection check, provisioning, waiting for the agent) runs off
+    // the UI thread: running it inside wnd_proc froze the window for
+    // tens of seconds and Windows marked it "Not Responding".
+    const WM_APP_PROGRESS: u32 = 0x8000 + 31;
+    const WM_APP_DONE: u32 = 0x8000 + 32;
     const MB_ICONERROR: u32 = 0x0010;
     const MB_ICONINFORMATION: u32 = 0x0040;
     const SW_SHOWNORMAL: i32 = 1;
@@ -153,6 +160,7 @@ mod win {
         fn SetWindowTextW(hwnd: Hwnd, lp_string: *const u16) -> i32;
         fn SendMessageW(hwnd: Hwnd, msg: u32, w_param: usize, l_param: isize) -> isize;
         fn EnableWindow(hwnd: Hwnd, b_enable: i32) -> i32;
+        fn PostMessageW(hwnd: Hwnd, msg: u32, w_param: usize, l_param: isize) -> i32;
         fn SetFocus(hwnd: Hwnd) -> Hwnd;
         fn MessageBoxW(hwnd: Hwnd, text: *const u16, caption: *const u16, u_type: u32) -> i32;
         fn GetSystemMetrics(index: i32) -> i32;
@@ -315,24 +323,77 @@ mod win {
         }
     }
 
-    unsafe fn do_scan(hwnd: Hwnd) {
+    /// Result of a worker-thread job, delivered to the UI thread via
+    /// WM_APP_DONE. `dialog` is (text, is_success); `rooms` is set by
+    /// the scan job so the UI thread can fill the list box.
+    struct WorkerOutcome {
+        status: String,
+        dialog: Option<(String, bool)>,
+        rooms: Option<Vec<diagnostics::HeardRoom>>,
+    }
+
+    impl WorkerOutcome {
+        fn message(text: String, ok: bool) -> Self {
+            Self {
+                status: text.clone(),
+                dialog: Some((text, ok)),
+                rooms: None,
+            }
+        }
+    }
+
+    static BUSY: AtomicBool = AtomicBool::new(false);
+
+    /// Run `job` on a worker thread. The job reports progress through
+    /// the callback (posted to the UI thread) and returns the outcome;
+    /// buttons stay disabled and the window cannot be closed meanwhile,
+    /// so an install is never orphaned half-way.
+    unsafe fn spawn_worker<F>(hwnd: Hwnd, job: F)
+    where
+        F: FnOnce(&dyn Fn(&str)) -> WorkerOutcome + Send + 'static,
+    {
+        if BUSY.swap(true, Ordering::SeqCst) {
+            return;
+        }
         set_busy(hwnd, true);
-        set_status(hwnd, "Đang dò các phòng trong mạng LAN, thầy chờ vài giây...");
-        let rooms = diagnostics::discover_rooms(std::time::Duration::from_secs(3));
-        let list = GetDlgItem(hwnd, ID_ROOMLIST as i32);
-        SendMessageW(list, 0x0184, 0, 0); // LB_RESETCONTENT
-        for room in &rooms {
-            let text = format!("{} ({})", room.room_name, room.teacher_ip);
-            SendMessageW(list, 0x0180, 0, wide(&text).as_ptr() as isize); // LB_ADDSTRING
-        }
-        set_busy(hwnd, false);
-        if rooms.is_empty() {
-            set_status(hwnd, "Chưa dò thấy phòng nào. Thầy kiểm tra máy giáo viên đã mở QLPM_AI_Server.exe chưa, hai máy cùng mạng LAN/Wi-Fi chưa, rồi bấm Quét phòng lại. Thầy cũng có thể tự nhập tên phòng và mã phòng ở dưới.");
-        } else {
-            SendMessageW(list, 0x0186, 0, 0); // LB_SETCURSEL
-            SetWindowTextW(GetDlgItem(hwnd, ID_ROOM as i32), wide(&rooms[0].room_name).as_ptr());
-            set_status(hwnd, &format!("Đã dò thấy {} phòng. Thầy nhấp chọn đúng tên phòng, nhập mã phòng do thầy đặt rồi bấm Kiểm tra kết nối hoặc Cài đặt.", rooms.len()));
-        }
+        let hwnd_addr = hwnd as usize;
+        std::thread::spawn(move || {
+            let progress = move |text: &str| {
+                let boxed = Box::into_raw(Box::new(text.to_string()));
+                // SAFETY: boxed is reclaimed by the UI thread on
+                // WM_APP_PROGRESS, or here if posting fails.
+                unsafe {
+                    if PostMessageW(hwnd_addr as Hwnd, WM_APP_PROGRESS, 0, boxed as isize) == 0 {
+                        drop(Box::from_raw(boxed));
+                    }
+                }
+            };
+            let outcome = job(&progress);
+            let boxed = Box::into_raw(Box::new(outcome));
+            // SAFETY: same ownership hand-off as progress above.
+            unsafe {
+                if PostMessageW(hwnd_addr as Hwnd, WM_APP_DONE, 0, boxed as isize) == 0 {
+                    drop(Box::from_raw(boxed));
+                }
+            }
+        });
+    }
+
+    unsafe fn do_scan(hwnd: Hwnd) {
+        spawn_worker(hwnd, move |progress| {
+            progress("Đang dò các phòng trong mạng LAN, thầy chờ vài giây...");
+            let rooms = diagnostics::discover_rooms(std::time::Duration::from_secs(3));
+            let status = if rooms.is_empty() {
+                "Chưa dò thấy phòng nào. Thầy kiểm tra máy giáo viên đã mở QLPM_AI_Server.exe chưa, hai máy cùng mạng LAN/Wi-Fi chưa, rồi bấm Quét phòng lại. Thầy cũng có thể tự nhập tên phòng và mã phòng ở dưới.".to_string()
+            } else {
+                format!("Đã dò thấy {} phòng. Thầy nhấp chọn đúng tên phòng, nhập mã phòng do thầy đặt rồi bấm Kiểm tra kết nối hoặc Cài đặt.", rooms.len())
+            };
+            WorkerOutcome {
+                status,
+                dialog: None,
+                rooms: Some(rooms),
+            }
+        });
     }
 
     unsafe fn do_check(hwnd: Hwnd) {
@@ -344,26 +405,34 @@ mod win {
             message(hwnd, e, MB_ICONERROR);
             return;
         }
-        set_busy(hwnd, true);
-        set_status(hwnd, "Đang kiểm tra kết nối tới máy giáo viên, thầy chờ vài giây...");
-        let check = diagnostics::check_connection_detailed(&room_name, &code);
-        let mut lines = check.lines;
         let dir = INSTALL_DIR.get().cloned().unwrap_or_else(|| PathBuf::from(r"C:\ProgramData\QLPM-AI"));
-        let since = qlpm_common::agent_status::now_secs().saturating_sub(180);
-        let agent_ok = qlpm_common::agent_status::read_agent_status(&dir)
-            .map(|st| st.is_connected_fresh(since, qlpm_common::agent_status::active_console_session_id()))
-            .unwrap_or(false);
-        if agent_ok {
-            lines.push("✓ Bước 4: Agent MayTram thật đang kết nối tới máy giáo viên.".to_string());
-        } else {
-            lines.push("✗ Bước 4: Agent MayTram thật chưa kết nối/hiện trên máy giáo viên. Kiểm tra chẩn đoán ở trên không thay thế agent thật.".to_string());
-            lines.push(format!("Cách sửa: bấm Cài đặt để cập nhật cấu hình và khởi chạy lại agent; bộ cài chỉ báo thành công khi agent thật kết nối. {}", provisioning::agent_status_summary(&dir)));
-        }
-        let ok = check.ok && agent_ok;
-        set_busy(hwnd, false);
-        let text = lines.join("\r\n");
-        set_status(hwnd, &text);
-        message(hwnd, &text, if ok { MB_ICONINFORMATION } else { MB_ICONERROR });
+        spawn_worker(hwnd, move |progress| {
+            progress("Đang kiểm tra kết nối tới máy giáo viên, thầy chờ vài giây...");
+            let check = diagnostics::check_connection_detailed(&room_name, &code);
+            let since = qlpm_common::agent_status::now_secs().saturating_sub(180);
+            let agent_ok = qlpm_common::agent_status::read_agent_status(&dir)
+                .map(|st| st.is_connected_fresh(since, qlpm_common::agent_status::active_console_session_id()))
+                .unwrap_or(false);
+            if check.ok && agent_ok {
+                WorkerOutcome::message(
+                    "Kết nối tốt!\n\nMáy học sinh đang kết nối tới máy giáo viên và phải hiện trên màn hình của thầy.".to_string(),
+                    true,
+                )
+            } else if check.ok {
+                // Network + room code are fine; only the real agent is
+                // not connected yet (it may still be starting — that is
+                // a normal in-between state, not an error to decode).
+                WorkerOutcome::message(
+                    format!(
+                        "Mạng và mã phòng đạt. {}\n\nThầy bấm Cài đặt để khởi chạy lại chương trình máy học sinh.",
+                        provisioning::agent_status_summary(&dir)
+                    ),
+                    false,
+                )
+            } else {
+                WorkerOutcome::message(check.lines.join("\r\n"), false)
+            }
+        });
     }
 
     unsafe fn do_install(hwnd: Hwnd) {
@@ -377,59 +446,66 @@ mod win {
             return;
         }
         let dir = INSTALL_DIR.get().cloned().unwrap_or_else(|| PathBuf::from(r"C:\ProgramData\QLPM-AI"));
-        set_busy(hwnd, true);
-        set_status(hwnd, "Đang dò máy giáo viên đã chọn và cài đặt máy học sinh, thầy chờ vài giây...");
-        // Resolve the selected teacher address BEFORE writing config so the
-        // agent can fall back to it when UDP discovery later fails. The
-        // diagnostic identity itself never counts as the real agent.
-        let pre_check = diagnostics::check_connection_detailed(&room_name, &code);
-        let mut cli = base_cli(&dir);
-        cli.install = true;
-        // GUI verifies the real agent itself below; CLI --start-now would
-        // duplicate the wait and hide the step-by-step result.
-        cli.start_now = false;
-        cli.room = Some(diagnostics::room_key_from_input(&room_name, &code));
-        cli.password = Some(password);
-        cli.server = Some("AUTO".to_string());
-        cli.last_teacher_ip = pre_check.teacher_ip.clone().or_else(|| selected_teacher_ip(hwnd));
-        let install_started_at = qlpm_common::agent_status::now_secs().saturating_sub(1);
-        let code_rc = run_install(&cli, dir.clone());
-        if code_rc == 0 {
-            let _diag_ok = pre_check.ok;
-            let lines = pre_check.lines;
-            // check_connection proves the room code + network path with a
-            // throwaway DIAG identity; it does not prove the installed
-            // agent itself is running. run_install only warns when the
-            // Scheduled Task fails to start the agent, so verify the
-            // process here before telling the teacher it succeeded —
-            // otherwise "cài báo thành công" while the grid stays 0/0.
+        let selected_ip = selected_teacher_ip(hwnd);
+        spawn_worker(hwnd, move |progress| {
+            progress("Đang kiểm tra kết nối tới máy giáo viên, thầy chờ vài giây...");
+            // Resolve the selected teacher address BEFORE writing config
+            // so the agent can fall back to it when UDP discovery later
+            // fails. The diagnostic identity itself never counts as the
+            // real agent.
+            let pre_check = diagnostics::check_connection_detailed(&room_name, &code);
+            let mut cli = base_cli(&dir);
+            cli.install = true;
+            // GUI verifies the real agent itself below; CLI --start-now
+            // would duplicate the wait and hide the step-by-step result.
+            cli.start_now = false;
+            cli.room = Some(diagnostics::room_key_from_input(&room_name, &code));
+            cli.password = Some(password);
+            cli.server = Some("AUTO".to_string());
+            cli.last_teacher_ip = pre_check.teacher_ip.clone().or(selected_ip);
+            let install_started_at = qlpm_common::agent_status::now_secs().saturating_sub(1);
+            progress("Đang cài đặt máy học sinh, thầy chờ vài giây...");
+            let code_rc = run_install(&cli, dir.clone());
+            if code_rc != 0 {
+                let text = "Cài đặt chưa thành công.\n\nThầy thử:\n1. Đóng cửa sổ này, bấm chuột phải vào CaiDat_QLPM_AI.exe, chọn Run as administrator và bấm Yes.\n2. Kiểm tra MayTram.exe nằm cùng thư mục với bộ cài.\n3. Bấm Cài đặt lại.\n\nNếu vẫn lỗi, thầy chụp màn hình này gửi hỗ trợ.".to_string();
+                return WorkerOutcome {
+                    status: format!(
+                        "{text}\r\n\r\nNhật ký cài đặt: {}",
+                        dir.join(provisioning::LOG_FILE_NAME).display()
+                    ),
+                    dialog: Some((text, false)),
+                    rooms: None,
+                };
+            }
             // Only a fresh authenticated status from the real agent in
             // this desktop session counts as success. A MayTram process
-            // existing (watchdog parent, wrong session, worker looping on
-            // discovery) previously produced a false "kết nối tốt" while
-            // the teacher grid stayed 0/0.
-            set_status(hwnd, "Đã cài đặt, đang chờ chương trình máy học sinh kết nối thật tới máy giáo viên...");
+            // existing (watchdog parent, wrong session, worker looping
+            // on discovery) previously produced a false "kết nối tốt"
+            // while the teacher grid stayed 0/0.
+            progress("Đã cài đặt. Đang chờ chương trình máy học sinh kết nối tới máy giáo viên, có thể mất khoảng nửa phút...");
             let agent_result = provisioning::ensure_agent_connected(&dir, install_started_at);
-            set_busy(hwnd, false);
-            let text = if agent_result.is_ok() {
-                let st = agent_result.unwrap();
-                format!("Cài đặt thành công và kết nối tốt!\r\n\r\n{}\r\n✓ Bước 4: Chương trình máy học sinh ({}) đã kết nối thật tới máy giáo viên {}.\r\n\r\nMáy học sinh phải hiện trên giao diện máy giáo viên. Hãy ghi nhớ mật khẩu giáo viên vừa đặt.", lines.join("\r\n"), st.machine_id, st.teacher_addr)
-            } else {
-                format!("Đã ghi cấu hình nhưng chương trình máy học sinh chưa kết nối thật nên máy chưa hiện trên giao diện máy giáo viên:\r\n\r\n{}\r\n\r\n{}", lines.join("\r\n"), agent_result.unwrap_err())
+            // Say plainly when only one auto-start path registered,
+            // instead of leaving a WARN buried in the log.
+            let autostart_note = match provisioning::autostart_status() {
+                (false, true) => "\n\nLưu ý: lịch tự khởi động chưa đăng ký được; máy vẫn tự chạy khi đăng nhập bằng cách dự phòng. Thầy nên bấm Cài đặt lại bằng quyền quản trị khi có dịp.",
+                (true, false) => "\n\nLưu ý: cách tự khởi động dự phòng chưa đăng ký được; lịch tự khởi động chính vẫn hoạt động.",
+                _ => "",
             };
-            set_status(hwnd, &text);
-            message(hwnd, &text, if text.starts_with("Cài đặt thành công") { MB_ICONINFORMATION } else { MB_ICONERROR });
-        } else {
-            set_busy(hwnd, false);
-            let err = format!(
-                "Cài đặt chưa thành công.\r\n\r\nKết quả kiểm tra kết nối trước khi cài:\r\n{}\r\n\r\nNguyên nhân cụ thể trong nhật ký cài đặt:\r\n{}\r\n\r\nCách sửa: chạy bộ cài bằng quyền quản trị (chuột phải CaiDat_QLPM_AI.exe, Run as administrator, bấm Yes), bảo đảm MayTram.exe nằm cùng thư mục bộ cài, rồi bấm Cài đặt lại. Nhật ký đầy đủ: {}\r\nThầy chụp màn hình này gửi hỗ trợ nếu vẫn lỗi.",
-                pre_check.lines.join("\r\n"),
-                provisioning::provisioning_log_tail(&dir, 8),
-                dir.join(provisioning::LOG_FILE_NAME).display()
-            );
-            set_status(hwnd, &err);
-            message(hwnd, &err, MB_ICONERROR);
-        }
+            match agent_result {
+                Ok(_) => WorkerOutcome::message(
+                    format!("Cài đặt thành công!\n\nMáy học sinh đã kết nối tới máy giáo viên và sẽ hiện trên màn hình của thầy.\nHãy ghi nhớ mật khẩu giáo viên vừa đặt.{autostart_note}"),
+                    true,
+                ),
+                Err(e) => {
+                    let text = if pre_check.ok {
+                        format!("{e}{autostart_note}")
+                    } else {
+                        format!("Đã cài đặt, nhưng máy chưa kết nối được tới máy giáo viên nên chưa hiện trên màn hình của thầy.\n\nThầy kiểm tra:\n1. Máy giáo viên đã mở QLPM-AI chưa.\n2. Hai máy có cùng mạng LAN/Wi-Fi không.\n3. Tên phòng và mã phòng đã đúng chưa.\n\nSau đó thầy bấm Cài đặt lại.{autostart_note}")
+                    };
+                    WorkerOutcome::message(text, false)
+                }
+            }
+        });
     }
 
     unsafe fn do_uninstall(hwnd: Hwnd) {
@@ -441,26 +517,56 @@ mod win {
             return;
         }
         let dir = INSTALL_DIR.get().cloned().unwrap_or_else(|| PathBuf::from(r"C:\ProgramData\QLPM-AI"));
-        set_busy(hwnd, true);
-        set_status(hwnd, "Đang gỡ cài đặt và hoàn nguyên cài đặt hệ thống, thầy chờ vài giây...");
-        let mut cli = base_cli(&dir);
-        cli.uninstall = true;
-        cli.password = Some(password);
-        let code = run_uninstall(&cli, dir);
-        set_busy(hwnd, false);
-        if code == 0 {
-            let ok = "Đã gỡ cài đặt QLPM-AI khỏi máy này và hoàn nguyên cài đặt hệ thống.";
-            set_status(hwnd, ok);
-            message(hwnd, ok, MB_ICONINFORMATION);
-        } else {
-            let err = "Gỡ cài đặt chưa thành công. Mật khẩu giáo viên có thể chưa đúng; hãy nhập lại rồi thử lại.";
-            set_status(hwnd, err);
-            message(hwnd, err, MB_ICONERROR);
-        }
+        spawn_worker(hwnd, move |progress| {
+            progress("Đang gỡ cài đặt và hoàn nguyên cài đặt hệ thống, thầy chờ vài giây...");
+            let mut cli = base_cli(&dir);
+            cli.uninstall = true;
+            cli.password = Some(password);
+            if run_uninstall(&cli, dir) == 0 {
+                WorkerOutcome::message(
+                    "Đã gỡ cài đặt QLPM-AI khỏi máy này và hoàn nguyên cài đặt hệ thống.".to_string(),
+                    true,
+                )
+            } else {
+                WorkerOutcome::message(
+                    "Gỡ cài đặt chưa thành công. Mật khẩu giáo viên có thể chưa đúng; hãy nhập lại rồi thử lại.".to_string(),
+                    false,
+                )
+            }
+        });
     }
 
     unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w_param: usize, l_param: isize) -> isize {
         match msg {
+            WM_APP_PROGRESS => {
+                // SAFETY: l_param is the Box<String> from spawn_worker.
+                let text = unsafe { Box::from_raw(l_param as *mut String) };
+                set_status(hwnd, &text);
+                0
+            }
+            WM_APP_DONE => {
+                // SAFETY: l_param is the Box<WorkerOutcome> from spawn_worker.
+                let outcome = unsafe { Box::from_raw(l_param as *mut WorkerOutcome) };
+                BUSY.store(false, Ordering::SeqCst);
+                set_busy(hwnd, false);
+                if let Some(rooms) = &outcome.rooms {
+                    let list = GetDlgItem(hwnd, ID_ROOMLIST as i32);
+                    SendMessageW(list, 0x0184, 0, 0); // LB_RESETCONTENT
+                    for room in rooms {
+                        let text = format!("{} ({})", room.room_name, room.teacher_ip);
+                        SendMessageW(list, 0x0180, 0, wide(&text).as_ptr() as isize); // LB_ADDSTRING
+                    }
+                    if let Some(first) = rooms.first() {
+                        SendMessageW(list, 0x0186, 0, 0); // LB_SETCURSEL
+                        SetWindowTextW(GetDlgItem(hwnd, ID_ROOM as i32), wide(&first.room_name).as_ptr());
+                    }
+                }
+                set_status(hwnd, &outcome.status);
+                if let Some((text, ok)) = &outcome.dialog {
+                    message(hwnd, text, if *ok { MB_ICONINFORMATION } else { MB_ICONERROR });
+                }
+                0
+            }
             WM_COMMAND => {
                 match w_param & 0xFFFF {
                     ID_INSTALL => do_install(hwnd),
@@ -481,14 +587,22 @@ mod win {
                     }
                     ID_UNINSTALL => do_uninstall(hwnd),
                     ID_CLOSE => {
-                        DestroyWindow(hwnd);
+                        if BUSY.load(Ordering::SeqCst) {
+                            set_status(hwnd, "Đang xử lý, thầy chờ xong rồi đóng cửa sổ giúp em.");
+                        } else {
+                            DestroyWindow(hwnd);
+                        }
                     }
                     _ => {}
                 }
                 0
             }
             WM_CLOSE => {
-                DestroyWindow(hwnd);
+                if BUSY.load(Ordering::SeqCst) {
+                    set_status(hwnd, "Đang xử lý, thầy chờ xong rồi đóng cửa sổ giúp em.");
+                } else {
+                    DestroyWindow(hwnd);
+                }
                 0
             }
             WM_DESTROY => {

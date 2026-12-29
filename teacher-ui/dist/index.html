@@ -166,11 +166,16 @@
     .machine-number-big { min-width:3.1rem; text-align:center; font-size:1.55rem; line-height:1; font-weight:900; letter-spacing:.02em; color:#0f4c5c; background:#e0f2fe; border:2px solid #157a94; border-radius:.65rem; padding:.28rem .35rem; }
     .machine-number-big.unset { color:#94a3b8; background:#f8fafc; border-color:#cbd5e1; border-style:dashed; }
     .machine-number-caption { font-size:.6rem; line-height:1.1; font-weight:800; letter-spacing:.07em; text-transform:uppercase; color:#136c82; text-align:center; margin-top:.16rem; }
-    .machine-number-editor { display:flex; align-items:center; gap:.35rem; background:#f8fbfc; border:1px solid #d9ebf0; border-radius:.6rem; padding:.32rem .4rem; }
-    .machine-number-editor label { font-size:.68rem; font-weight:800; color:#136c82; white-space:nowrap; }
-    .machine-number-editor input { width:4.2rem; min-width:0; border:1px solid #a6d9e5; border-radius:.45rem; background:#ffffff; padding:.28rem .4rem; font-size:.85rem; font-weight:800; text-align:center; color:#0f4c5c; }
-    .machine-number-editor button { cursor:pointer; border-radius:.45rem; padding:.32rem .55rem; font-size:.7rem; font-weight:800; border:1px solid #157a94; background:#157a94; color:#ffffff; white-space:nowrap; }
-    .machine-number-editor .machine-number-hint { font-size:.64rem; color:#64748b; line-height:1.25; }
+    /* Editor wraps inside narrow cards (10 columns): the input keeps a
+       readable minimum width on its own row instead of being squeezed
+       to a blank white sliver by label + Lưu/Hủy + hint on one line. */
+    .machine-number-editor { display:flex; flex-wrap:wrap; align-items:center; gap:.35rem; background:#f0f8fa; border:1.5px solid #157a94; border-radius:.6rem; padding:.4rem; }
+    .machine-number-editor label { font-size:.78rem; font-weight:800; color:#0f4c5c; white-space:nowrap; }
+    .machine-number-editor input { flex:1 1 76px; width:76px; min-width:76px; height:38px; border:2px solid #157a94; border-radius:.5rem; background:#fffbeb; padding:.3rem .45rem; font-size:1.1rem; line-height:1.2; font-weight:900; letter-spacing:.05em; text-align:center; color:#0f172a; caret-color:#b91c1c; }
+    .machine-number-editor input:focus { outline:3px solid rgba(21,122,148,.35); outline-offset:1px; background:#ffffff; }
+    .machine-number-editor input::placeholder { color:#94a3b8; font-weight:700; }
+    .machine-number-editor button { flex:1 1 auto; min-height:38px; justify-content:center; cursor:pointer; border-radius:.5rem; padding:.35rem .6rem; font-size:.8rem; font-weight:800; border:1px solid #157a94; background:#157a94; color:#ffffff; white-space:nowrap; }
+    .machine-number-editor .machine-number-hint { flex:1 1 100%; font-size:.7rem; font-weight:600; color:#475569; line-height:1.35; }
     .communication-summary { display:flex; flex-wrap:wrap; gap:.35rem; margin:.45rem 0; }
     .machine-status-list { display:flex; flex-wrap:wrap; gap:.3rem; max-height:7.5rem; overflow-y:auto; padding:.1rem; }
     .machine-status-chip { border:1px solid #cbd5e1; background:#f8fafc; color:#475569; border-radius:9999px; padding:.14rem .5rem; font-size:.66rem; font-weight:700; white-space:nowrap; }
@@ -287,6 +292,7 @@
     .qbtn-lock { background: #fdb666; color: #1e293b; }
     .qbtn-unlock { background: #a6d9e5; color: #0f4c5c; }
     .qbtn-hd { background: #157a94; color: #ffffff; }
+    .qbtn-dimmed { opacity: .55; }
     .menu-btn { background: #f3f7f9; border-color: #d9ebf0; color: #136c82; }
     .menu-btn:hover { background: #e9f2f6; }
     .menu-btn[aria-expanded="true"] { background: #157a94; color: #ffffff; border-color: #157a94; }
@@ -401,7 +407,7 @@
     /* Absolute fill of the fixed 16:9 preview box (out of flow, so the
        frame inside can never stretch the box taller than intended). */
     .hover-preview-screen > * { position: absolute; inset: 0; width: 100% !important; height: 100% !important; margin: 0 !important; }
-    .hover-preview-screen img { width: 100%; height: 100%; object-fit: contain; }
+    .hover-preview-screen img { width: 100%; height: 100%; object-fit: contain; image-rendering: auto; background: #0f172a; }
     /* Card screen states (no Online/Offline wording on the card):
        offline = crossed-out screen, online = the student screen itself,
        online but no picture arriving = blue screen with a flashing "!". */
@@ -497,15 +503,25 @@
     .qbtn-exhibit { background: #ffd467; color: #1e293b; border: 1px solid #f5c342; }
     .qbtn-exhibit:hover { background: #f5c342; }
     .qbtn-broadcast.active, .qbtn-exhibit.active { background: #dc2626; color: #ffffff; border-color: #b91c1c; }
+    .menu-btn.qbtn-broadcast { border-color: #136c82; }
+    .menu-btn.qbtn-broadcast:hover { background: #136c82; color: #ffffff; }
+    .menu-btn.qbtn-broadcast[aria-expanded="true"] { background: #136c82; color: #ffffff; border-color: #136c82; }
+    .menu-btn.qbtn-broadcast.active { background: #dc2626; color: #ffffff; border-color: #b91c1c; }
+    #menu-broadcast .menu-item.active { background: #fee2e2; color: #991b1b; font-weight: 800; }
+    /* .hidden must win over the display:flex/inline-flex rules below and
+       in mobile.css, otherwise the live bar / stop buttons never hide. */
+    #broadcast-live-bar.hidden, #bc-btn-stop.hidden,
+    .mobile-action-btn.hidden, #menu-broadcast-status.hidden { display: none !important; }
 
     #broadcast-live-bar {
       position: sticky; top: 0; z-index: 45;
-      display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
-      padding: 7px 14px; margin: 4px 0 2px; border-radius: 10px;
+      display: flex; align-items: center; gap: 8px; flex-wrap: nowrap;
+      padding: 4px 10px; margin: 2px 0; border-radius: 9px;
       background: #fff7ed; border: 1.5px solid #fdb666;
-      color: #7c2d12; font-size: 12.5px; font-weight: 700;
+      color: #7c2d12; font-size: 12px; font-weight: 700;
       box-shadow: 0 4px 12px rgba(217, 119, 6, .16);
     }
+    #broadcast-live-text { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .bc-live-dot {
       width: 10px; height: 10px; border-radius: 999px; background: #dc2626;
       flex: 0 0 auto; animation: qlpmBcPulse 1.15s infinite ease-in-out;
@@ -515,7 +531,7 @@
       50% { opacity: .45; transform: scale(.86); }
     }
     #broadcast-live-bar .bc-stop-btn {
-      margin-left: auto; padding: 5px 12px; border-radius: 8px;
+      margin-left: auto; flex: 0 0 auto; white-space: nowrap; padding: 5px 12px; border-radius: 8px;
       background: #dc2626; color: #ffffff; font-size: 12px; font-weight: 800;
       cursor: pointer; display: inline-flex; align-items: center; gap: 5px;
     }
@@ -906,9 +922,15 @@
     <div class="commandbar card-shadow" aria-label="Nhóm lệnh điều khiển phòng máy">
       <button onclick="applyAction('lock')" class="qbtn qbtn-lock" title="Khóa máy đã chọn (chưa chọn: cả phòng)"><svg class="ic " aria-hidden="true"><use href="#i-lock"></use></svg>Khóa</button>
       <button onclick="applyAction('unlock')" class="qbtn qbtn-unlock" title="Mở khóa máy đã chọn (chưa chọn: cả phòng)"><svg class="ic " aria-hidden="true"><use href="#i-unlock"></use></svg>Mở khóa</button>
-      <button onclick="openRemoteModal(inspectedUid, true)" class="qbtn qbtn-hd" title="Xem và điều khiển màn hình máy đang chọn"><svg class="ic " aria-hidden="true"><use href="#i-cursor"></use></svg>Điều khiển HD</button>
-      <button id="btn-broadcast-teacher" type="button" onclick="openBroadcastModal('teacher')" class="qbtn qbtn-broadcast" title="Chiếu màn hình giáo viên tới cả phòng hoặc các máy đã chọn"><svg class="ic " aria-hidden="true"><use href="#i-cast"></use></svg>Chiếu GV</button>
-      <button id="btn-broadcast-student" type="button" onclick="openBroadcastModal('student')" class="qbtn qbtn-exhibit" title="Chiếu bài mẫu từ 1 máy học sinh cho cả lớp xem"><svg class="ic " aria-hidden="true"><use href="#i-presentation"></use></svg>Chiếu bài bạn</button>
+      <button id="btn-remote-hd" type="button" onclick="openRemoteForSelected(true)" class="qbtn qbtn-hd" title="Xem và điều khiển màn hình máy đang chọn (chọn đúng 1 máy trên lưới trước)"><svg class="ic " aria-hidden="true"><use href="#i-cursor"></use></svg>Điều khiển HD</button>
+      <div class="menu-wrap">
+        <button id="btn-broadcast-menu" type="button" class="menu-btn qbtn-broadcast" data-menu-btn="menu-broadcast" aria-haspopup="true" aria-expanded="false" title="Trình chiếu: chiếu màn hình giáo viên hoặc chiếu bài của một học sinh cho cả lớp xem"><svg class="ic " aria-hidden="true"><use href="#i-cast"></use></svg><span id="btn-broadcast-menu-label">Trình chiếu</span><svg class="ic ic-sm" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
+        <div id="menu-broadcast" class="menu-panel hidden" role="menu" aria-label="Trình chiếu">
+          <button id="btn-broadcast-teacher" type="button" class="menu-item" onclick="openBroadcastModal('teacher')" title="Chiếu màn hình giáo viên tới cả phòng hoặc các máy đã chọn"><svg class="ic " aria-hidden="true"><use href="#i-cast"></use></svg>Chiếu GV</button>
+          <button id="btn-broadcast-student" type="button" class="menu-item" onclick="openBroadcastModal('student')" title="Chiếu bài mẫu từ 1 máy học sinh cho cả lớp xem"><svg class="ic " aria-hidden="true"><use href="#i-presentation"></use></svg>Chiếu bài bạn</button>
+          <div id="menu-broadcast-status" class="menu-note hidden" role="status"></div>
+        </div>
+      </div>
       <span class="cmd-sep"></span>
       <div class="menu-wrap">
         <button class="menu-btn" data-menu-btn="menu-monitor" aria-haspopup="true" aria-expanded="false" title="Nhóm lệnh Giám sát"><svg class="ic " aria-hidden="true"><use href="#i-monitor"></use></svg>Giám sát<svg class="ic ic-sm" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
@@ -2728,6 +2750,16 @@
       renderRulesPanel();
       updateUsbStatus();
       updateFilesPanel();
+      const remoteBtn = document.getElementById("btn-remote-hd");
+      if (remoteBtn) {
+        const exactlyOneOnline = !selectAllExplicit && selectedUids.size === 1
+          && stations.some(s => selectedUids.has(s.uid) && s.status !== "offline");
+        remoteBtn.classList.toggle("qbtn-dimmed", !exactlyOneOnline);
+        remoteBtn.setAttribute("aria-disabled", exactlyOneOnline ? "false" : "true");
+        remoteBtn.title = exactlyOneOnline
+          ? "Xem và điều khiển màn hình máy đang chọn"
+          : "Chọn đúng 1 máy đang trực tuyến trên lưới trước, rồi bấm Điều khiển HD";
+      }
       const selectBtn = document.getElementById("btn-select-all");
       if (selectBtn) {
         setBtnLabel(selectBtn, "check", selectAllExplicit || (selectedUids.size === online.length && online.length > 0)
@@ -4622,10 +4654,13 @@
       return "";
     }
 
-    function cardNumberEditorHtml(s, safeUid, assignedNumber, userName) {
+    function cardNumberEditorHtml(s, safeUid, assignedNumber, userName, shownNumber = "") {
       if (editingNumberUid !== s.uid) return "";
+      // Prefill with the number currently shown on the card (the saved
+      // number, or the number in the layout name when none is saved yet)
+      // so the box never opens blank/white with nothing to read.
       const draftNumber = Object.prototype.hasOwnProperty.call(machineNumberDrafts, s.uid)
-        ? machineNumberDrafts[s.uid] : assignedNumber;
+        ? machineNumberDrafts[s.uid] : (assignedNumber || shownNumber);
       return `<div data-machine-number-editor="1" class="machine-number-editor">
           <label for="machine-number-${safeUid}">Số máy</label>
           <input id="machine-number-${safeUid}" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6"
@@ -4634,7 +4669,7 @@
             aria-label="Số máy do giáo viên đặt cho ${escapeHtml(userName)}" />
           <button data-action="save-machine-number" data-uid="${safeUid}" title="Lưu số máy phía server theo phòng+máy; lần sau tự hiện lại">${icon("check", "ic-sm")}Lưu</button>
           <button data-action="cancel-machine-number" data-uid="${safeUid}" class="machine-number-cancel" title="Hủy sửa số máy">${icon("x", "ic-sm")}Hủy</button>
-          <span class="machine-number-hint">${assignedNumber ? `Đã lưu: ${escapeHtml(assignedNumber)}` : "Chưa đặt số"}</span>
+          <span class="machine-number-hint">${assignedNumber ? `Số máy đã lưu: ${escapeHtml(assignedNumber)} — sửa rồi bấm Lưu` : "Chưa đặt số máy — số trong ô là số trên sơ đồ, bấm Lưu để đặt chính thức"}</span>
         </div>`;
     }
 
@@ -4666,7 +4701,7 @@
         && !/^\(.*\)$/.test(studentLabel);
       const offline = s.status === "offline";
       const dotCls = offline ? "off" : (s.locked || s.blank ? "lock" : (s.hand || s.alert ? "warn" : ""));
-      const numberEditor = cardNumberEditorHtml(s, safeUid, assignedNumber, userName);
+      const numberEditor = cardNumberEditorHtml(s, safeUid, assignedNumber, userName, shownNumber);
       const badgesHtml = cardBadgesHtml(s, safeUid, offline);
       const appOverlay = !offline && s.appName
         ? `<span class="card-overlay-app" title="${escapeHtml(s.app || s.appName)}">${escapeHtml(s.appName)}</span>` : "";
@@ -4767,7 +4802,7 @@
         const wantEditor = editingNumberUid === s.uid;
         const hasEditor = !!editorSlot.querySelector('[data-machine-number-editor]');
         if (wantEditor && !hasEditor) {
-          editorSlot.innerHTML = cardNumberEditorHtml(s, safeUid, assignedNumber, userName);
+          editorSlot.innerHTML = cardNumberEditorHtml(s, safeUid, assignedNumber, userName, shownNumber);
         } else if (!wantEditor && hasEditor) {
           editorSlot.innerHTML = "";
         }
@@ -5229,11 +5264,84 @@
 
     // === Hover preview: dwell ~300ms on a card -> 16:9 preview, taller
     // than the old 50vw x 50vh box but still about 1/4 of the screen ====
+    // The grid thumbnail is only 320x180, so blowing it up to ~1/4 of the
+    // teacher screen looked very blurry. There is no separate HD image
+    // endpoint: HD is the same /api/thumb/<id> picture after switching
+    // that ONE machine to stream-mode=hd (1280x720, q72, 700ms — the
+    // mode the Điều khiển HD modal uses). Hover therefore requests HD
+    // for the hovered machine only and restores thumb mode when the
+    // preview closes, unless the remote modal / a student-broadcast
+    // source already owns HD for that machine (then it is left alone).
     let hoverUid = "";
     let hoverVisibleUid = "";
     let hoverShowTimer = null;
     let hoverHideTimer = null;
     let hoverPreviewHtml = "";
+    let hoverHdMachineId = ""; // machine WE switched to HD for hover
+    let hoverPollTimer = null;
+    let hoverPollInFlight = false;
+
+    function hoverHdOwnedElsewhere(machineId) {
+      if (!machineId) return false;
+      if (typeof remoteMachineId !== "undefined" && remoteMachineId === machineId) return true;
+      return typeof broadcastStatus !== "undefined" && !!broadcastStatus.active
+        && broadcastStatus.source_machine_id === machineId;
+    }
+
+    function releaseHoverHd() {
+      const machineId = hoverHdMachineId;
+      hoverHdMachineId = "";
+      if (!machineId || !liveMode || forceDemoPreview) return;
+      // Remote modal / broadcast source took the machine over: they own
+      // restoring thumb mode, downgrading here would blur them.
+      if (hoverHdOwnedElsewhere(machineId)) return;
+      postApi(`/api/action/stream-mode?mode=thumb&targets=${encodeURIComponent(machineId)}`)
+        .catch(() => {});
+    }
+
+    function requestHoverHd(station) {
+      if (!liveMode || forceDemoPreview || !station
+          || station.status === "offline" || !station.machineId) {
+        releaseHoverHd();
+        return;
+      }
+      const machineId = station.machineId;
+      if (hoverHdMachineId === machineId) return;
+      releaseHoverHd(); // restore the previously hovered machine first
+      ThumbQueue.ensure(station, true); // current frame first, HD next
+      if (hoverHdOwnedElsewhere(machineId)) return; // already HD
+      hoverHdMachineId = machineId;
+      postApi(`/api/action/stream-mode?mode=hd&targets=${encodeURIComponent(machineId)}`)
+        .catch(() => { if (hoverHdMachineId === machineId) hoverHdMachineId = ""; });
+    }
+
+    // While the preview is up, refresh just that machine (~0.9s) instead
+    // of waiting for the 2.5s whole-room poll, so the HD frame that the
+    // agent sends right after stream-mode=hd appears promptly.
+    function startHoverPoll() {
+      if (hoverPollTimer || !liveMode || forceDemoPreview) return;
+      hoverPollTimer = setInterval(async () => {
+        if (!hoverVisibleUid || hoverPollInFlight || !liveMode || forceDemoPreview) return;
+        const station = stations.find(st => st.uid === hoverVisibleUid);
+        if (!station || !station.machineId || station.status === "offline") return;
+        hoverPollInFlight = true;
+        const epoch = roomSwitchEpoch;
+        try {
+          const snap = await fetchJsonWithTimeout(
+            `${API_BASE}/api/station/${encodeURIComponent(station.machineId)}`, 2000);
+          if (epoch !== roomSwitchEpoch || hoverVisibleUid !== station.uid) return;
+          if (typeof applySingleLiveStation === "function" && applySingleLiveStation(snap)) {
+            ThumbQueue.ensure(station, true);
+            refreshHoverPreview();
+          }
+        } catch (e) { /* next tick / room poll retries */ }
+        finally { hoverPollInFlight = false; }
+      }, 900);
+    }
+
+    function stopHoverPoll() {
+      if (hoverPollTimer) { clearInterval(hoverPollTimer); hoverPollTimer = null; }
+    }
 
     function hoverPreviewBlocked() {
       if (editLayoutMode || editingNumberUid) return true;
@@ -5250,6 +5358,8 @@
     function hideHoverPreview() {
       if (hoverShowTimer) { clearTimeout(hoverShowTimer); hoverShowTimer = null; }
       if (hoverHideTimer) { clearTimeout(hoverHideTimer); hoverHideTimer = null; }
+      stopHoverPoll();
+      releaseHoverHd();
       hoverUid = "";
       hoverVisibleUid = "";
       hoverPreviewHtml = "";
@@ -5280,7 +5390,9 @@
       let screenW = (-b + Math.sqrt(Math.max(0, b * b - 4 * a * c))) / (2 * a);
       const maxBoxW = Math.min(vw * 0.56, vw - 16);
       const maxBoxH = vh - minTop - 8;
-      screenW = Math.min(screenW, maxBoxW - 16, (maxBoxH - overhead) * 16 / 9);
+      // Never wider than the HD source (1280px): upscaling past the
+      // native resolution only adds blur, e.g. on a 4K teacher screen.
+      screenW = Math.min(screenW, maxBoxW - 16, (maxBoxH - overhead) * 16 / 9, 1280);
       screenW = Math.max(240, screenW);
       // Final safety clamp for very small windows: fitting wins.
       screenW = Math.min(screenW, Math.max(160, vw - 32), Math.max(160, (vh - minTop - 8 - overhead) * 16 / 9));
@@ -5314,7 +5426,9 @@
       const statusIcon = station.blank ? "eye-off" : station.locked ? "lock"
         : station.hand ? "hand" : station.alert ? "alert" : "";
       const meta = [station.row,
-        station.status === "offline" ? "" : (station.appName || ""), usbStatusText(station)]
+        station.status === "offline" ? "" : (station.appName || ""), usbStatusText(station),
+        liveMode && !forceDemoPreview && station.status !== "offline" && station.machineId
+          ? "ảnh HD 1280×720" : ""]
         .filter(Boolean).join(" · ");
       const hoverUser = cardUserName(station);
       const html = `
@@ -5334,6 +5448,8 @@
       hoverVisibleUid = uid;
       box.classList.add("show");
       positionHoverPreview(card);
+      requestHoverHd(station);
+      startHoverPoll();
     }
 
     function refreshHoverPreview() {
@@ -5374,6 +5490,8 @@
         if (hoverVisibleUid && hoverVisibleUid !== uid) {
           hoverVisibleUid = "";
           hoverPreviewHtml = "";
+          stopHoverPoll();
+          releaseHoverHd();
           const box = document.getElementById("hover-preview");
           if (box) box.classList.remove("show");
         }
@@ -5573,6 +5691,27 @@
       updateRemoteControlUI();
     }
 
+    // Command-bar "Điều khiển HD": only the ONE machine the teacher has
+    // actually selected may be controlled. inspectedUid alone is not a
+    // selection (it defaults to / falls back to the first station), so
+    // with no selection, select-all, or several machines selected this
+    // must stop and ask instead of silently controlling a machine.
+    function openRemoteForSelected(startControlling = true) {
+      const selected = (typeof selectedUids !== "undefined" && !selectAllExplicit)
+        ? stations.filter(s => selectedUids.has(s.uid)) : [];
+      if (selected.length !== 1) {
+        addLog("alert", selected.length === 0
+          ? "Chưa chọn máy để điều khiển HD: thầy nhấp chọn đúng 1 máy trên lưới trước (chưa chọn máy nào thì lệnh áp dụng cả phòng, không điều khiển riêng một máy được)."
+          : `Đang chọn ${selected.length} máy: thầy chọn đúng 1 máy rồi bấm Điều khiển HD.`);
+        return;
+      }
+      if (selected[0].status === "offline") {
+        addLog("alert", `Máy ${stationNumberLabel(selected[0])} đang ngoại tuyến: thầy chọn một máy đang trực tuyến để điều khiển HD.`);
+        return;
+      }
+      openRemoteModal(selected[0].uid, startControlling);
+    }
+
     function openRemoteModal(uidOrId, startControlling = false) {
       const s = stations.find(x => x.uid === uidOrId || x.id === uidOrId);
       if (!s || s.status === "offline") {
@@ -5580,6 +5719,11 @@
         addLog("alert", "Chưa mở được điều khiển HD: hãy chọn một máy đang trực tuyến trên lưới trước.");
         return;
       }
+      // Hover preview may have switched this machine to HD: transfer
+      // ownership to the remote modal instead of restoring thumb mode
+      // (closeAllPopups -> hideHoverPreview) and racing the HD request.
+      if (typeof hoverHdMachineId !== "undefined" && s.machineId
+          && hoverHdMachineId === s.machineId) hoverHdMachineId = "";
       // Modal actually opening: one-open rule, ends layout editing.
       closeAllPopups();
       if (liveMode && !forceDemoPreview && remoteMachineId && remoteMachineId !== s.machineId) {
@@ -5658,6 +5802,15 @@
     }
 
     function setRemoteControl(active) {
+      if (active) {
+        const s = stations.find(x => x.uid === inspectedUid);
+        if (!remoteModalIsOpen() || !s || s.status === "offline") {
+          addLog("alert", "Chưa chọn máy để điều khiển: thầy chọn đúng 1 máy đang trực tuyến trên lưới rồi bấm Điều khiển HD.");
+          remoteControlActive = false;
+          updateRemoteControlUI();
+          return;
+        }
+      }
       remoteControlActive = !!active;
       updateRemoteControlUI();
       if (remoteControlActive) {
@@ -8011,6 +8164,25 @@
       const btnS = document.getElementById("btn-broadcast-student");
       if (btnT) btnT.classList.toggle("active", isActive && broadcastStatus.kind !== "student");
       if (btnS) btnS.classList.toggle("active", isActive && broadcastStatus.kind === "student");
+      // Compact state on the Trình chiếu menu button itself, so the
+      // teacher sees broadcasting is on without a permanent status row;
+      // the full bar (with Dừng chiếu) only appears while active.
+      const menuBtn = document.getElementById("btn-broadcast-menu");
+      if (menuBtn) {
+        menuBtn.classList.toggle("active", isActive);
+        menuBtn.title = isActive
+          ? `Đang chiếu: ${broadcastStatus.label || "Màn hình GV"} — bấm Dừng chiếu trên thanh đỏ để dừng`
+          : "Trình chiếu: chiếu màn hình giáo viên hoặc chiếu bài của một học sinh cho cả lớp xem";
+      }
+      const menuLabel = document.getElementById("btn-broadcast-menu-label");
+      if (menuLabel) menuLabel.textContent = isActive ? "Đang chiếu" : "Trình chiếu";
+      const menuStatus = document.getElementById("menu-broadcast-status");
+      if (menuStatus) {
+        menuStatus.classList.toggle("hidden", !isActive);
+        if (isActive) {
+          menuStatus.textContent = `Đang chiếu: ${broadcastStatus.label || "Màn hình GV"} · ${broadcastStatus.compatible_count}/${broadcastStatus.target_count} máy · Dừng ở thanh đỏ phía trên lưới.`;
+        }
+      }
 
       const modalStop = document.getElementById("bc-btn-stop");
       if (modalStop) modalStop.classList.toggle("hidden", !isActive);
@@ -8147,8 +8319,16 @@
           headers: authHeaders(),
         });
         if (res.status === 401 && IS_MOBILE_LAN && typeof handleMobileUnauthorized === "function") { handleMobileUnauthorized(); return; }
-        const data = await res.json().catch(() => ({ active: false }));
-        applyBroadcastStatus(data);
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.ok === false) {
+          // Keep the bar + Dừng chiếu visible and resync from the server
+          // instead of hiding them while broadcasting may still run.
+          setBroadcastStatusText(`Không dừng chiếu được: ${data.error || `HTTP ${res.status}`}. Thầy bấm Dừng chiếu lại.`, true);
+          addLog("alert", `Không dừng chiếu được: ${data.error || `HTTP ${res.status}`}`);
+          refreshBroadcastStatus();
+          return;
+        }
+        applyBroadcastStatus(Object.keys(data).length ? data : { active: false });
         addLog("info", "Đã dừng chiếu màn hình");
         setBroadcastStatusText("Đã dừng chiếu.");
       } catch (err) {
@@ -8454,7 +8634,7 @@
       if (ev.target.closest(".menu-panel")) {
         const item = ev.target.closest("button");
         if (item && !item.dataset.keepOpen) closeAllMenus();
-      } else if (!ev.target.closest(".menu-wrap, .overlay-panel, #rooms-panel, #right-drawer, #left-sidebar, #layout-editor, #btn-rooms, #btn-filter-edge, #remote-modal, #launch-fleet-modal, #mobile-lan-modal, #btn-mobile-lan, #broadcast-modal, #btn-broadcast-teacher, #btn-broadcast-student, #broadcast-live-bar, #mobile-drawer, #btn-mobile-drawer, #mobile-bottom-bar, #mobile-pin-overlay, #qlpm-dialog-modal")) {
+      } else if (!ev.target.closest(".menu-wrap, .overlay-panel, #rooms-panel, #right-drawer, #left-sidebar, #layout-editor, #btn-rooms, #btn-filter-edge, #remote-modal, #launch-fleet-modal, #mobile-lan-modal, #btn-mobile-lan, #broadcast-modal, #broadcast-live-bar, #mobile-drawer, #btn-mobile-drawer, #mobile-bottom-bar, #mobile-pin-overlay, #qlpm-dialog-modal")) {
         // Click outside every menu/panel closes the open one (only one
         // is ever open; see closeAllPopups). This includes clicks in
         // the machine grid / on a card: those close stray popups but

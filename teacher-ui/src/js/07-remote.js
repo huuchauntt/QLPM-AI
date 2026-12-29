@@ -157,6 +157,27 @@
       updateRemoteControlUI();
     }
 
+    // Command-bar "Điều khiển HD": only the ONE machine the teacher has
+    // actually selected may be controlled. inspectedUid alone is not a
+    // selection (it defaults to / falls back to the first station), so
+    // with no selection, select-all, or several machines selected this
+    // must stop and ask instead of silently controlling a machine.
+    function openRemoteForSelected(startControlling = true) {
+      const selected = (typeof selectedUids !== "undefined" && !selectAllExplicit)
+        ? stations.filter(s => selectedUids.has(s.uid)) : [];
+      if (selected.length !== 1) {
+        addLog("alert", selected.length === 0
+          ? "Chưa chọn máy để điều khiển HD: thầy nhấp chọn đúng 1 máy trên lưới trước (chưa chọn máy nào thì lệnh áp dụng cả phòng, không điều khiển riêng một máy được)."
+          : `Đang chọn ${selected.length} máy: thầy chọn đúng 1 máy rồi bấm Điều khiển HD.`);
+        return;
+      }
+      if (selected[0].status === "offline") {
+        addLog("alert", `Máy ${stationNumberLabel(selected[0])} đang ngoại tuyến: thầy chọn một máy đang trực tuyến để điều khiển HD.`);
+        return;
+      }
+      openRemoteModal(selected[0].uid, startControlling);
+    }
+
     function openRemoteModal(uidOrId, startControlling = false) {
       const s = stations.find(x => x.uid === uidOrId || x.id === uidOrId);
       if (!s || s.status === "offline") {
@@ -164,6 +185,11 @@
         addLog("alert", "Chưa mở được điều khiển HD: hãy chọn một máy đang trực tuyến trên lưới trước.");
         return;
       }
+      // Hover preview may have switched this machine to HD: transfer
+      // ownership to the remote modal instead of restoring thumb mode
+      // (closeAllPopups -> hideHoverPreview) and racing the HD request.
+      if (typeof hoverHdMachineId !== "undefined" && s.machineId
+          && hoverHdMachineId === s.machineId) hoverHdMachineId = "";
       // Modal actually opening: one-open rule, ends layout editing.
       closeAllPopups();
       if (liveMode && !forceDemoPreview && remoteMachineId && remoteMachineId !== s.machineId) {
@@ -242,6 +268,15 @@
     }
 
     function setRemoteControl(active) {
+      if (active) {
+        const s = stations.find(x => x.uid === inspectedUid);
+        if (!remoteModalIsOpen() || !s || s.status === "offline") {
+          addLog("alert", "Chưa chọn máy để điều khiển: thầy chọn đúng 1 máy đang trực tuyến trên lưới rồi bấm Điều khiển HD.");
+          remoteControlActive = false;
+          updateRemoteControlUI();
+          return;
+        }
+      }
       remoteControlActive = !!active;
       updateRemoteControlUI();
       if (remoteControlActive) {

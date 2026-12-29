@@ -251,7 +251,7 @@
             //    then every frame is sealed.
             let mut teacher = StubTeacher::handshake(conn, true);
 
-            // 2. Initial Heartbeat + JPEG ScreenThumb (320x180)
+            // 2. Initial Heartbeat + JPEG ScreenThumb (480x270)
             assert!(matches!(
                 teacher.read(),
                 AgentPacket::Heartbeat { locked: false, .. }
@@ -263,7 +263,7 @@
                     format,
                     image_bytes,
                 } => {
-                    assert_eq!((width, height), (320, 180));
+                    assert_eq!((width, height), (480, 270));
                     assert_eq!(format, "jpeg");
                     assert_eq!(&image_bytes[0..2], &[0xFF, 0xD8]);
                     image_bytes

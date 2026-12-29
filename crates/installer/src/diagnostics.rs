@@ -114,16 +114,12 @@ fn check_connection_inner(room_name: &str, code_input: &str) -> (bool, Vec<Strin
         &mut seen,
     ) {
         Ok(found) => {
-            lines.push(format!(
-                "✓ Bước 1: Đã dò thấy máy giáo viên tại {}:{} và mã phòng khớp.",
-                found.0, found.1
-            ));
+            lines.push("✓ Bước 1: Đã dò thấy máy giáo viên và mã phòng khớp.".to_string());
             found
         }
         Err(DiscoveryError::WrongRoomCode { teacher_ip }) => {
-            lines.push(format!(
-                "✗ Bước 1: Nghe thấy máy giáo viên ({teacher_ip}) nhưng mã phòng chưa khớp."
-            ));
+            let _ = teacher_ip;
+            lines.push("✗ Bước 1: Nghe thấy máy giáo viên nhưng mã phòng chưa khớp.".to_string());
             lines.push(
                 "Cách sửa: kiểm tra lại tên phòng đã chọn và mã phòng do thầy đặt trên máy giáo viên. Nếu máy giáo viên vừa đổi mã phòng, máy học sinh phải cài lại bằng mã mới."
                     .to_string(),
@@ -201,7 +197,7 @@ fn check_connection_inner(room_name: &str, code_input: &str) -> (bool, Vec<Strin
             if accepted && ct_eq(proof.as_bytes(), expected.as_bytes()) {
                 lines.push("✓ Bước 3: Xác thực mã phòng thành công.".to_string());
                 lines.push(
-                    "Kết luận chẩn đoán: mạng và mã phòng đạt. Đây là kết nối kiểm tra của bộ cài, chưa phải agent MayTram thật; bấm Cài đặt để bộ cài cập nhật cấu hình và chờ agent thật hiện trên giao diện máy giáo viên."
+                    "Mạng và mã phòng đạt. Bấm Cài đặt để chương trình máy học sinh kết nối thật."
                         .to_string(),
                 );
                 (true, lines, Some(ip.clone()), Some(addr.clone()))

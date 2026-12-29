@@ -405,14 +405,57 @@ pub fn task_xml_is_group_principal(xml: &str) -> bool {
     // defaults to InteractiveToken, and GroupId + InteractiveToken
     // registers successfully but the task never runs (Microsoft
     // TASK_LOGON_GROUP trap — root cause of agent not starting after
-    // reboot/logon in real testing 26/12/2026). Absence in the queried
-    // XML therefore fails this check, it does not pass it.
+    // reboot/logon in real testing 26/12/2026).
+    //
+    // NOTE: that reasoning applies to the XML we *submit* (which always
+    // carries <LogonType>Group</LogonType>, asserted in tests). The XML
+    // schtasks *returns* for a group principal may omit LogonType
+    // because the service normalizes it, so on the queried XML only an
+    // explicitly wrong LogonType fails; GroupId + LogonTrigger + the
+    // watchdog action must all be present.
     (xml.contains("S-1-5-32-545") || xml.contains("<GroupId>BUILTIN\\Users</GroupId>"))
         && !xml.contains("<LogonType>InteractiveToken</LogonType>")
         && !xml.contains("<LogonType>Password</LogonType>")
         && !xml.contains("<LogonType>S4U</LogonType>")
         && xml.contains("LogonTrigger")
         && xml.contains("--watchdog --config")
+}
+
+/// True when an *optional* cleanup step failed only because there was
+/// nothing to stop/delete (fresh install: no old task, no running
+/// agent, no legacy firewall rule, no Run value). Those are the normal
+/// state, not a problem: logging them as WARN made the install log
+/// (and any dialog quoting it) look like a string of failures on a
+/// perfectly healthy first install. Matching is by command shape plus
+/// the well-known "not found / not running" phrasings of schtasks,
+/// taskkill, netsh and reg (English Windows; other locales fall back
+/// to the WARN path, which is noisy but safe).
+pub fn is_benign_optional_failure(cmd: &OsCommand, error: &str) -> bool {
+    let args: Vec<&str> = cmd.args.iter().map(|a| a.as_str()).collect();
+    let is_cleanup = matches!(
+        (cmd.program.as_str(), args.first().copied()),
+        ("schtasks.exe", Some("/End"))
+            | ("schtasks.exe", Some("/Delete"))
+            | ("taskkill.exe", _)
+            | ("netsh.exe", _)
+            | ("reg.exe", Some("delete"))
+    ) && (cmd.program != "netsh.exe"
+        || args.windows(2).any(|w| w == ["firewall", "delete"]));
+    if !is_cleanup {
+        return false;
+    }
+    let e = error.to_ascii_lowercase();
+    [
+        "cannot find",
+        "not found",
+        "no tasks are running",
+        "no rules match",
+        "does not exist",
+        "không tìm thấy",
+        "không tồn tại",
+    ]
+    .iter()
+    .any(|phrase| e.contains(phrase))
 }
 
 fn setup_commands(spec: &StudentInstallSpec, plan_paths: &PlanPaths) -> Vec<OsCommand> {
@@ -819,6 +862,47 @@ fn append_log(install_dir: &Path, lines: &[String]) {
 // Windows execution helpers
 // ---------------------------------------------------------------------------
 
+/// Decode captured console output. Most tools (reg/netsh/tasklist)
+/// print in the OEM/ANSI code page, but `schtasks /Query /XML` prints
+/// UTF-16LE: decoding that as UTF-8 yields NUL-interleaved text in
+/// which no substring ever matches, so a correctly registered
+/// Scheduled Task verified as "chưa đăng ký đúng" on every install.
+/// Detect a UTF-16 BOM, or NUL bytes in the odd positions typical of
+/// BOM-less UTF-16LE ASCII, and decode accordingly.
+fn decode_console_output(bytes: &[u8]) -> String {
+    let utf16 = |units: &[u8], little_endian: bool| -> String {
+        let units: Vec<u16> = units
+            .chunks_exact(2)
+            .map(|pair| {
+                if little_endian {
+                    u16::from_le_bytes([pair[0], pair[1]])
+                } else {
+                    u16::from_be_bytes([pair[0], pair[1]])
+                }
+            })
+            .collect();
+        String::from_utf16_lossy(&units)
+    };
+    if bytes.starts_with(&[0xFF, 0xFE]) {
+        return utf16(&bytes[2..], true);
+    }
+    if bytes.starts_with(&[0xFE, 0xFF]) {
+        return utf16(&bytes[2..], false);
+    }
+    if bytes.len() >= 8 {
+        let pairs = bytes.len() / 2;
+        let nul_odd = bytes.iter().skip(1).step_by(2).filter(|b| **b == 0).count();
+        let nul_even = bytes.iter().step_by(2).filter(|b| **b == 0).count();
+        if nul_odd * 2 > pairs && nul_even == 0 {
+            return utf16(bytes, true);
+        }
+        if nul_even * 2 > pairs && nul_odd == 0 {
+            return utf16(bytes, false);
+        }
+    }
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
 #[cfg(windows)]
 fn run_command(cmd: &OsCommand) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
@@ -844,8 +928,8 @@ fn run_command(cmd: &OsCommand) -> Result<(), String> {
     if output.status.success() {
         Ok(())
     } else {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = decode_console_output(&output.stderr);
+        let stdout = decode_console_output(&output.stdout);
         let detail = if stderr.trim().is_empty() { stdout.trim() } else { stderr.trim() };
         Err(format!(
             "{} thất bại (mã {:?}){}",
@@ -878,7 +962,7 @@ fn run_capture(program: &str, args: &[&str]) -> Option<String> {
     }
     let output = command.output().ok()?;
     if output.status.success() {
-        Some(String::from_utf8_lossy(&output.stdout).into_owned())
+        Some(decode_console_output(&output.stdout))
     } else {
         None
     }
@@ -993,27 +1077,52 @@ pub fn start_agent_task() -> Result<(), String> {
 }
 
 
-/// Human-readable summary of the agent's own status record, for installer
-/// diagnostics. This distinguishes "process exists" from "worker actually
-/// authenticated and should be visible on the teacher grid".
+/// Short teacher-language summary of the agent's own status record.
+/// Deliberately free of machine ids, addresses, session numbers and
+/// raw state names: those belong in the log files, not in a dialog a
+/// teacher has to act on. In particular `starting` is a normal
+/// in-between state ("đang khởi động"), not an error.
 pub fn agent_status_summary(install_dir: &Path) -> String {
-    let tray = match read_tray_ready(install_dir) {
-        Some(tr) => format!("Biểu tượng khay hệ thống: đã tạo (pid {}, phiên {}, lúc {}).", tr.pid, tr.session_id.map(|v| v.to_string()).unwrap_or_else(|| "?".into()), tr.timestamp),
-        None => "Biểu tượng khay hệ thống: chưa có dấu hiệu đã tạo (logs/tray_ready.conf chưa có); agent có thể chưa chạy trong phiên đăng nhập hiện tại hoặc Explorer chưa sẵn sàng.".to_string(),
-    };
-    let agent = match read_agent_status(install_dir) {
-        Some(st) => format!(
-            "Trạng thái agent thật: {} (máy {}, phiên đăng nhập {}, lúc {}, máy giáo viên {}). {}",
-            st.state,
-            if st.machine_id.is_empty() { "?" } else { &st.machine_id },
-            st.session_id.map(|v| v.to_string()).unwrap_or_else(|| "?".into()),
-            st.timestamp,
-            if st.teacher_addr.is_empty() { "chưa rõ" } else { &st.teacher_addr },
-            st.detail
-        ),
-        None => "Agent chưa ghi trạng thái nào (logs/agent_status.conf chưa có): chương trình máy học sinh có thể chưa chạy, chạy sai phiên đăng nhập, hoặc không ghi được thư mục logs.".to_string(),
-    };
-    format!("{agent} {tray}")
+    match read_agent_status(install_dir) {
+        Some(st) if st.state == "connected" => {
+            "Chương trình máy học sinh đang kết nối tới máy giáo viên.".to_string()
+        }
+        Some(st) if st.state == "starting" => {
+            "Chương trình máy học sinh đang khởi động, chưa kết nối xong.".to_string()
+        }
+        Some(_) => {
+            "Chương trình máy học sinh đã chạy nhưng chưa kết nối được tới máy giáo viên."
+                .to_string()
+        }
+        None => {
+            "Chương trình máy học sinh chưa chạy trên máy này.".to_string()
+        }
+    }
+}
+
+/// Which logon auto-start paths are verifiably registered right now:
+/// `(scheduled_task_ok, run_key_ok)`. Lets the GUI tell the teacher in
+/// one short sentence when only the fallback is in place, instead of
+/// burying a WARN in the provisioning log.
+pub fn autostart_status() -> (bool, bool) {
+    #[cfg(windows)]
+    {
+        let task_ok = run_capture("schtasks.exe", &["/Query", "/TN", TASK_NAME, "/XML"])
+            .as_deref()
+            .map(task_xml_is_group_principal)
+            .unwrap_or(false);
+        let run_ok = reg_query_value(
+            r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+            "QLPM_MayTram",
+        )
+        .map(|(_, data)| data.contains("--watchdog --config"))
+        .unwrap_or(false);
+        (task_ok, run_ok)
+    }
+    #[cfg(not(windows))]
+    {
+        (false, false)
+    }
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -1092,17 +1201,31 @@ pub fn ensure_agent_connected(install_dir: &Path, since: u64) -> Result<AgentSta
         if let Some(st) = wait_agent_connected(install_dir, relaunched_at, std::time::Duration::from_secs(15)) {
             return Ok(st);
         }
+        // Technical detail goes to the provisioning log for support;
+        // the returned message is what the teacher sees, so it stays
+        // short and says only what to do next.
         let log_tail = std::fs::read_to_string(install_dir.join("logs").join("agent.log"))
             .map(|raw| {
                 let lines: Vec<&str> = raw.lines().collect();
                 lines[lines.len().saturating_sub(5)..].join(" | ")
             })
             .unwrap_or_default();
-        Err(format!(
-            "Chương trình máy học sinh chưa kết nối được tới máy giáo viên sau khi khởi chạy bằng Scheduled Task và khởi chạy trực tiếp. {} Nhật ký agent gần nhất: {} Cách sửa: kiểm tra máy giáo viên đang mở và cùng mạng LAN, bấm Cài đặt lại; nếu vẫn không hiện, đăng xuất rồi đăng nhập lại máy học sinh để agent tự chạy khi đăng nhập.",
-            agent_status_summary(install_dir),
-            if log_tail.is_empty() { "(chưa có logs/agent.log)".to_string() } else { log_tail }
-        ))
+        append_log(
+            install_dir,
+            &[format!(
+                "Agent chưa kết nối sau Scheduled Task + khởi chạy trực tiếp. {} Nhật ký agent gần nhất: {}",
+                agent_status_summary(install_dir),
+                if log_tail.is_empty() {
+                    "(chưa có logs/agent.log)".to_string()
+                } else {
+                    log_tail
+                }
+            )],
+        );
+        Err(
+            "Chương trình máy học sinh chưa kết nối được tới máy giáo viên nên máy chưa hiện trên màn hình của thầy.\n\nThầy kiểm tra máy giáo viên đã mở QLPM-AI chưa, hai máy có cùng mạng LAN/Wi-Fi không, rồi bấm Cài đặt lại. Nếu vẫn chưa hiện, thầy đăng xuất rồi đăng nhập lại máy học sinh."
+                .to_string(),
+        )
     }
     #[cfg(not(windows))]
     {
@@ -1637,10 +1760,14 @@ pub fn execute_setup_plan(
                         failure = Some(e);
                         break;
                     }
+                    // Nothing to stop/delete on a fresh install is the
+                    // normal state, not a warning worth alarming over.
+                    Err(e) if is_benign_optional_failure(cmd, &e) => {
+                        logs.push(format!("OK: {} (không có gì để dừng/xóa)", cmd.description))
+                    }
                     Err(e) => logs.push(format!("WARN (bước tùy chọn): {e}")),
                 }
             }
-            let _ = fs::remove_file(&task_xml_path);
 
             if failure.is_none() {
                 // Post-conditions: at least one verified auto-start path.
@@ -1648,20 +1775,33 @@ pub fn execute_setup_plan(
                 // the agent starting at logon, so a single registration
                 // failure must not abort the whole install (real test
                 // 26/12/2026: install failed, agent never launched).
-                let task_ok = run_capture("schtasks.exe", &["/Query", "/TN", TASK_NAME, "/XML"])
-                    .as_deref()
-                    .map(task_xml_is_group_principal)
-                    .unwrap_or(false);
-                let run_ok = reg_query_value(
-                    r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
-                    "QLPM_MayTram",
-                )
-                .map(|(_, data)| data.contains("--watchdog --config"))
-                .unwrap_or(false);
+                let (mut task_ok, run_ok) = autostart_status();
+                if !task_ok {
+                    // One retry with the same definition file before
+                    // giving up on the task: a transient Task Scheduler
+                    // hiccup (or a half-registered task from an earlier
+                    // attempt) should not silently demote the machine
+                    // to the Run-key fallback for good.
+                    let task_xml = task_xml_path.to_string_lossy().into_owned();
+                    match run_command(&OsCommand::new(
+                        "Đăng ký lại Scheduled Task tự khởi động khi đăng nhập",
+                        "schtasks.exe",
+                        &["/Create", "/TN", TASK_NAME, "/XML", &task_xml, "/F"],
+                        false,
+                    )) {
+                        Ok(()) => {
+                            task_ok = autostart_status().0;
+                            if task_ok {
+                                logs.push("OK: Scheduled Task đăng ký lại thành công.".to_string());
+                            }
+                        }
+                        Err(e) => logs.push(format!("WARN: đăng ký lại Scheduled Task vẫn lỗi: {e}")),
+                    }
+                }
                 if task_ok {
                     logs.push("OK: Scheduled Task tự khởi động đã đăng ký đúng nhóm Users.".to_string());
                 } else {
-                    logs.push("WARN: Scheduled Task chưa đăng ký đúng; dựa vào HKLM Run dự phòng.".to_string());
+                    logs.push("WARN: Scheduled Task chưa đăng ký được sau hai lần thử; máy vẫn tự chạy khi đăng nhập nhờ HKLM Run dự phòng, nhưng thầy nên bấm Cài đặt lại bằng quyền quản trị khi có dịp.".to_string());
                 }
                 if run_ok {
                     logs.push("OK: HKLM Run dự phòng đã đăng ký.".to_string());
@@ -1680,6 +1820,7 @@ pub fn execute_setup_plan(
                     logs.push("WARN: Rule Firewall UDP chưa tạo được; agent vẫn dò chủ động và dùng địa chỉ máy giáo viên đã lưu.".to_string());
                 }
             }
+            let _ = fs::remove_file(&task_xml_path);
 
             if let Some(error) = failure {
                 if fresh_install {
@@ -1757,6 +1898,9 @@ pub fn execute_uninstall_plan(
             for cmd in &cmds {
                 match run_command(cmd) {
                     Ok(()) => logs.push(format!("OK: {}", cmd.description)),
+                    Err(e) if is_benign_optional_failure(cmd, &e) => {
+                        logs.push(format!("OK: {} (không có gì để dừng/xóa)", cmd.description))
+                    }
                     Err(e) => logs.push(format!("SKIP/WARN: {e}")),
                 }
             }
@@ -1986,6 +2130,66 @@ mod tests {
         assert!(xml.contains("IgnoreNew"));
         assert!(xml.contains("LogonTrigger"));
         assert!(xml.contains("--watchdog --config"));
+    }
+
+    #[test]
+    fn benign_cleanup_failures_are_not_warnings() {
+        let end_task = OsCommand::new("Dừng task", "schtasks.exe", &["/End", "/TN", TASK_NAME], false);
+        assert!(is_benign_optional_failure(
+            &end_task,
+            "ERROR: The system cannot find the file specified."
+        ));
+        let kill = OsCommand::new("Dừng MayTram", "taskkill.exe", &["/F", "/IM", "MayTram.exe"], false);
+        assert!(is_benign_optional_failure(
+            &kill,
+            "ERROR: The process \"MayTram.exe\" not found."
+        ));
+        let del_rule = OsCommand::new(
+            "Xóa rule",
+            "netsh.exe",
+            &["advfirewall", "firewall", "delete", "rule", "name=QLPM_Allow_LAN_UDP"],
+            false,
+        );
+        assert!(is_benign_optional_failure(&del_rule, "No rules match the specified criteria."));
+        // Real failures still warn: access denied, and non-cleanup steps.
+        assert!(!is_benign_optional_failure(&end_task, "ERROR: Access is denied."));
+        let create = OsCommand::new(
+            "Đăng ký task",
+            "schtasks.exe",
+            &["/Create", "/TN", TASK_NAME, "/XML", "x.xml", "/F"],
+            false,
+        );
+        assert!(!is_benign_optional_failure(
+            &create,
+            "ERROR: The system cannot find the file specified."
+        ));
+        let add_rule = OsCommand::new(
+            "Thêm rule",
+            "netsh.exe",
+            &["advfirewall", "firewall", "add", "rule", "name=QLPM_Allow_LAN_UDP"],
+            false,
+        );
+        assert!(!is_benign_optional_failure(&add_rule, "No rules match."));
+    }
+
+    #[test]
+    fn console_output_decodes_utf16_schtasks_xml() {
+        let xml = scheduled_task_xml(
+            Path::new(r"C:\ProgramData\QLPM-AI\MayTram.exe"),
+            Path::new(r"C:\ProgramData\QLPM-AI\agent_config.conf"),
+        );
+        // BOM-less UTF-16LE, as schtasks /Query /XML prints when piped.
+        let mut bytes = Vec::new();
+        for unit in xml.encode_utf16() {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        let decoded = decode_console_output(&bytes);
+        assert!(task_xml_is_group_principal(&decoded), "{decoded}");
+        // With BOM, and plain ASCII output from reg/netsh, also decode.
+        let mut bom = vec![0xFF, 0xFE];
+        bom.extend_from_slice(&bytes);
+        assert_eq!(decode_console_output(&bom), xml);
+        assert_eq!(decode_console_output(b"OK\r\n"), "OK\r\n");
     }
 
     #[test]

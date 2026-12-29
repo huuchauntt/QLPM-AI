@@ -79,9 +79,9 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-pub const DEFAULT_THUMB_WIDTH: u16 = 320;
-pub const DEFAULT_THUMB_HEIGHT: u16 = 180;
-pub const DEFAULT_THUMB_QUALITY: u8 = 60;
+pub const DEFAULT_THUMB_WIDTH: u16 = 480;
+pub const DEFAULT_THUMB_HEIGHT: u16 = 270;
+pub const DEFAULT_THUMB_QUALITY: u8 = 70;
 pub const DEFAULT_THUMB_INTERVAL_MS: u32 = 2500;
 
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);

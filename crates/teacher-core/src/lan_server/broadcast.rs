@@ -344,6 +344,11 @@ impl BroadcastController {
             if !a.started_ids.lock().unwrap_or_else(|e| e.into_inner()).insert(machine_id.to_string()) {
                 return;
             }
+            // Máy mới vào giữa lúc slide đứng yên: xóa dấu khung tĩnh để
+            // nhịp chụp kế tiếp (≤100 ms) gửi khung ngay thay vì chờ nhịp
+            // giữ ~1 fps. Máy đang xem nhận lại JPEG trùng hệt sẽ tự bỏ
+            // qua theo hash phía viewer, không chớp hình.
+            *self.last_frame.lock().unwrap_or_else(|e| e.into_inner()) = None;
             TeacherPacket::BroadcastStart {
                 request_id: 0,
                 mode: a.mode,
@@ -1215,15 +1220,26 @@ pub(super) fn stop_broadcast_internal(
                     .map(|st| Arc::clone(&st.writer))
             };
             if let Some(writer) = writer_opt {
+                // Khôi phục thumbnail sau chiếu bài mẫu ở 480x270 q70
+                // (thay 320x180 q60): hover phóng to đỡ mờ, băng thông
+                // 40 máy/2,5 s vẫn chỉ ~0,5-0,7 MB/s. Lưu ý cho phần UI:
+                // hover xem trước nên xin khung HD thật qua
+                // POST /api/action/stream-mode?mode=hd&targets=<id>
+                // (1280x720 q72, agent gửi ngay 1 khung + nhịp 700 ms)
+                // sau ~300 ms hover ổn định, và mode=thumb khi rời hover
+                // để máy không kẹt ở HD; chỉ phóng to CSS ảnh 320px sẽ
+                // luôn mờ. Preset mặc định tương ứng ở http_api
+                // (stream-mode thumb) và agent DEFAULT_THUMB_* nên đồng
+                // bộ 480x270 q70 khi sửa các file đó.
                 let _ = write_teacher_packet(
                     &writer,
                     &TeacherPacket::SetStreamMode {
                         request_id: req_id,
                         hd: false,
-                        width: 320,
-                        height: 180,
+                        width: 480,
+                        height: 270,
                         interval_ms: 2500,
-                        quality: 60,
+                        quality: 70,
                     },
                 );
             }

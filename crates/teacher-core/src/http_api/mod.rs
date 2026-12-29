@@ -1658,10 +1658,10 @@ fn handle_http_connection(
                 TeacherPacket::SetStreamMode {
                     request_id: req_id,
                     hd: false,
-                    width: 320,
-                    height: 180,
+                    width: 480,
+                    height: 270,
                     interval_ms: 2500,
-                    quality: 60,
+                    quality: 70,
                 }
             };
             respond_action_result(

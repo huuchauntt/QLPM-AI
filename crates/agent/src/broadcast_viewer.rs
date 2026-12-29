@@ -11,6 +11,17 @@
 //! Pure-Rust JPEG decoding reuses `qlpm_common::jpeg::decode_jpeg_to_bgra_into`
 //! with a 1-slot pending mailbox so slow machines drop stale frames instead of
 //! accumulating latency.
+//!
+//! Chống nhấp nháy (flicker): khung tĩnh nhịp giữ ~1 fps của máy giáo viên
+//! (JPEG trùng hệt) bị bỏ qua theo hash trước khi giải mã, khung giải mã ra
+//! pixel trùng hệt khung đang hiện cũng không vẽ lại; cửa sổ chỉ vẽ khi có
+//! khung mới thật, vẽ vào bộ đệm đệm (double buffer) trong bộ nhớ rồi
+//! `BitBlt` một lần ra màn hình, không xóa/tô nền toàn cửa sổ trước khi vẽ
+//! hình (chỉ tô phần lề letterbox + thanh tiêu đề), `WM_ERASEBKGND` trả 1.
+//! Trước đây mỗi `WM_PAINT` tô nền tối + thanh tiêu đề xanh ngọc trực tiếp
+//! lên DC màn hình rồi mới `StretchDIBits` hình lên trên, nên mỗi nhịp giữ
+//! khung tĩnh (và mỗi khung 10 fps khi slide có con trỏ nhấp nháy) học sinh
+//! thấy chớp xanh/trắng liên tục dù chế độ Slide.
 
 use qlpm_common::jpeg::decode_jpeg_to_bgra_into;
 use qlpm_common::wire::{BROADCAST_MODE_LOCKED, BROADCAST_MODE_WINDOW};
@@ -26,6 +37,9 @@ pub struct BroadcastSnapshot {
     pub label: String,
     pub frames_decoded: u64,
     pub frames_dropped: u64,
+    /// Khung trùng hệt khung đang hiện (nhịp giữ khung tĩnh) đã bỏ qua
+    /// không giải mã/vẽ lại — chống chớp hình ở chế độ Slide.
+    pub frames_unchanged: u64,
     pub last_width: u16,
     pub last_height: u16,
 }
@@ -34,7 +48,19 @@ struct PendingJpeg {
     seq: u64,
     width: u16,
     height: u16,
+    jpeg_hash: u64,
     jpeg_bytes: Vec<u8>,
+}
+
+/// FNV-1a 64-bit trên toàn bộ JPEG (cùng cách máy giáo viên nhận diện
+/// khung tĩnh): đủ rẻ để bỏ qua khung nhịp giữ trùng hệt trước khi giải mã.
+fn jpeg_hash(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash ^ (bytes.len() as u64)
 }
 
 struct DecodedFrame {
@@ -50,6 +76,10 @@ struct ViewerState {
     last_seq: u64,
     frames_decoded: u64,
     frames_dropped: u64,
+    frames_unchanged: u64,
+    /// Hash JPEG của khung đang hiện; khung nhịp giữ trùng hash bị bỏ
+    /// qua ngay, không giải mã và không yêu cầu vẽ lại.
+    last_jpeg_hash: Option<u64>,
     last_width: u16,
     last_height: u16,
     on_emergency_stop: Option<EmergencyStopCallback>,
@@ -82,6 +112,8 @@ impl BroadcastViewer {
                     last_seq: 0,
                     frames_decoded: 0,
                     frames_dropped: 0,
+                    frames_unchanged: 0,
+                    last_jpeg_hash: None,
                     last_width: 0,
                     last_height: 0,
                     on_emergency_stop: None,
@@ -125,27 +157,39 @@ impl BroadcastViewer {
             crate::remote_input::release_all_inputs_if_held();
         }
 
-        {
+        // BroadcastStart trùng hoặc đổi chế độ giữa phiên: giữ nguyên
+        // khung cuối đang hiện cho tới khi khung mới tới, không xóa về
+        // màn hình "Đang chờ khung hình..." gây chớp trắng/xanh. Chỉ
+        // phiên mới thật (đang tắt -> bật) mới xóa khung cũ.
+        let was_active = {
             let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            let was_active = st.active;
             st.active = true;
             st.mode = mode;
             st.label = display_label;
             st.last_seq = 0;
-            st.frames_decoded = 0;
-            st.frames_dropped = 0;
-            st.last_width = 0;
-            st.last_height = 0;
+            if !was_active {
+                st.frames_decoded = 0;
+                st.frames_dropped = 0;
+                st.frames_unchanged = 0;
+                st.last_jpeg_hash = None;
+                st.last_width = 0;
+                st.last_height = 0;
+            }
             st.on_emergency_stop = on_emergency_stop;
-        }
-        {
-            let mut pend = self.inner.pending.lock().unwrap_or_else(|e| e.into_inner());
-            *pend = None;
-        }
-        {
-            let mut dec = self.inner.decoded.lock().unwrap_or_else(|e| e.into_inner());
-            dec.width = 0;
-            dec.height = 0;
-            dec.bgra.clear();
+            was_active
+        };
+        if !was_active {
+            {
+                let mut pend = self.inner.pending.lock().unwrap_or_else(|e| e.into_inner());
+                *pend = None;
+            }
+            {
+                let mut dec = self.inner.decoded.lock().unwrap_or_else(|e| e.into_inner());
+                dec.width = 0;
+                dec.height = 0;
+                dec.bgra.clear();
+            }
         }
 
         if self.inner.execute_os_actions.load(Ordering::SeqCst) {
@@ -160,12 +204,20 @@ impl BroadcastViewer {
         if jpeg_bytes.is_empty() || width == 0 || height == 0 {
             return;
         }
+        let hash = jpeg_hash(&jpeg_bytes);
         {
             let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
             if !st.active || (seq != 0 && seq <= st.last_seq) {
                 return;
             }
             st.last_seq = seq;
+            // Nhịp giữ khung tĩnh ~1 fps: JPEG trùng hệt khung đang hiện
+            // thì không giải mã, không vẽ lại (nguyên nhân chớp hình ở
+            // chế độ Slide). Khung đang hiện vẫn giữ nguyên trên màn hình.
+            if st.last_jpeg_hash == Some(hash) && st.last_width > 0 {
+                st.frames_unchanged = st.frames_unchanged.saturating_add(1);
+                return;
+            }
         }
 
         if self.inner.execute_os_actions.load(Ordering::SeqCst) {
@@ -176,6 +228,7 @@ impl BroadcastViewer {
                     seq,
                     width,
                     height,
+                    jpeg_hash: hash,
                     jpeg_bytes,
                 })
                 .is_some();
@@ -188,7 +241,7 @@ impl BroadcastViewer {
         } else {
             // Headless unit test mode: decode deterministically inline.
             let mut scratch = Vec::new();
-            Self::decode_and_store(&self.inner, &jpeg_bytes, &mut scratch);
+            Self::decode_and_store(&self.inner, &jpeg_bytes, hash, &mut scratch);
         }
     }
 
@@ -223,6 +276,7 @@ impl BroadcastViewer {
             label: st.label.clone(),
             frames_decoded: st.frames_decoded,
             frames_dropped: st.frames_dropped,
+            frames_unchanged: st.frames_unchanged,
             last_width: st.last_width,
             last_height: st.last_height,
         }
@@ -263,7 +317,12 @@ impl BroadcastViewer {
                             continue;
                         }
                         let _ = (pending.seq, pending.width, pending.height);
-                        Self::decode_and_store(&inner, &pending.jpeg_bytes, &mut scratch);
+                        Self::decode_and_store(
+                            &inner,
+                            &pending.jpeg_bytes,
+                            pending.jpeg_hash,
+                            &mut scratch,
+                        );
                     }
                 }
             });
@@ -272,7 +331,14 @@ impl BroadcastViewer {
         }
     }
 
-    fn decode_and_store(inner: &Arc<ViewerInner>, jpeg_bytes: &[u8], scratch: &mut Vec<u8>) {
+    fn decode_and_store(
+        inner: &Arc<ViewerInner>,
+        jpeg_bytes: &[u8],
+        hash: u64,
+        scratch: &mut Vec<u8>,
+    ) {
+        // Giải mã lỗi: giữ nguyên khung cuối đang hiện, không thay bằng
+        // khung rỗng/xanh và không vẽ lại.
         let Ok((w, h)) = decode_jpeg_to_bgra_into(jpeg_bytes, scratch) else {
             return;
         };
@@ -282,10 +348,18 @@ impl BroadcastViewer {
             if !st.active {
                 return;
             }
+            st.frames_decoded = st.frames_decoded.saturating_add(1);
+            st.last_jpeg_hash = Some(hash);
+            // JPEG khác byte nhưng pixel trùng hệt (vd nén lại cùng một
+            // slide): khung đang hiện đã đúng, bỏ qua vẽ lại. So sánh
+            // memcmp vài MB rẻ hơn nhiều so với vẽ lại toàn màn hình.
+            if dec.width == w && dec.height == h && dec.bgra.as_slice() == scratch.as_slice() {
+                st.frames_unchanged = st.frames_unchanged.saturating_add(1);
+                return;
+            }
             dec.width = w;
             dec.height = h;
             std::mem::swap(&mut dec.bgra, scratch);
-            st.frames_decoded = st.frames_decoded.saturating_add(1);
             st.last_width = w;
             st.last_height = h;
         }
@@ -319,7 +393,10 @@ mod win32 {
     type LRESULT = isize;
 
     const WM_DESTROY: u32 = 0x0002;
+    const WM_SIZE: u32 = 0x0005;
     const WM_CLOSE: u32 = 0x0010;
+    const CS_VREDRAW: u32 = 0x0001;
+    const CS_HREDRAW: u32 = 0x0002;
     const WM_PAINT: u32 = 0x000F;
     const WM_ERASEBKGND: u32 = 0x0014;
     const WM_COMMAND: u32 = 0x0111;
@@ -405,6 +482,7 @@ mod win32 {
     }
 
     #[repr(C)]
+    #[derive(Clone, Copy)]
     struct Rect {
         left: i32,
         top: i32,
@@ -565,6 +643,20 @@ mod win32 {
         fn SetTextColor(hdc: HDC, color: u32) -> u32;
         fn SetStretchBltMode(hdc: HDC, mode: i32) -> i32;
         fn SetBrushOrgEx(hdc: HDC, x: i32, y: i32, pt: *mut Point) -> i32;
+        fn CreateCompatibleDC(hdc: HDC) -> HDC;
+        fn CreateCompatibleBitmap(hdc: HDC, w: i32, h: i32) -> *mut c_void;
+        fn DeleteDC(hdc: HDC) -> i32;
+        fn BitBlt(
+            hdc_dest: HDC,
+            x: i32,
+            y: i32,
+            w: i32,
+            h: i32,
+            hdc_src: HDC,
+            x_src: i32,
+            y_src: i32,
+            rop: u32,
+        ) -> i32;
         fn StretchDIBits(
             hdc: HDC,
             x_dest: i32,
@@ -588,6 +680,13 @@ mod win32 {
         kbd_hook: isize,
         mouse_hook: isize,
         current_mode: u8,
+        /// Double buffer: DC + bitmap trong bộ nhớ, kích thước theo vùng
+        /// client hiện tại; chỉ luồng UI chạm vào (WM_PAINT/WM_DESTROY).
+        back_dc: isize,
+        back_bmp: isize,
+        back_old_obj: isize,
+        back_w: i32,
+        back_h: i32,
         verify_in_flight: bool,
         last_verify_ok: bool,
         last_verify_msg: String,
@@ -601,6 +700,11 @@ mod win32 {
     static MOD_CTRL: AtomicBool = AtomicBool::new(false);
     static MOD_ALT: AtomicBool = AtomicBool::new(false);
     static MOD_SHIFT: AtomicBool = AtomicBool::new(false);
+    /// Đã có một yêu cầu vẽ lại đang chờ WM_PAINT: khung mới tới tiếp
+    /// không xếp thêm WM_APP_NEW_FRAME nữa, WM_PAINT sắp chạy đọc khung
+    /// mới nhất. Xóa cờ ở đầu WM_PAINT (trước khi đọc khung) để khung
+    /// tới trong lúc đang vẽ vẫn kích hoạt lượt vẽ kế tiếp.
+    static PAINT_PENDING_ATOMIC: AtomicBool = AtomicBool::new(false);
     static VERIFY_OK_ATOMIC: AtomicBool = AtomicBool::new(false);
     static VERIFY_WAIT_SECS: AtomicIsize = AtomicIsize::new(0);
 
@@ -619,6 +723,11 @@ mod win32 {
                 kbd_hook: 0,
                 mouse_hook: 0,
                 current_mode: 0,
+                back_dc: 0,
+                back_bmp: 0,
+                back_old_obj: 0,
+                back_w: 0,
+                back_h: 0,
                 verify_in_flight: false,
                 last_verify_ok: false,
                 last_verify_msg: String::new(),
@@ -645,10 +754,17 @@ mod win32 {
 
     pub(super) fn notify_new_frame() {
         let hwnd = VIEWER_HWND_ATOMIC.load(Ordering::SeqCst);
-        if hwnd != 0 {
-            unsafe {
-                PostMessageW(hwnd as HWND, WM_APP_NEW_FRAME, 0, 0);
-            }
+        if hwnd == 0 {
+            return;
+        }
+        // Gộp nhiều khung liên tiếp thành một lượt vẽ: máy chậm không bị
+        // ngập hàng đợi thông điệp, lượt vẽ chờ sẵn luôn lấy khung mới nhất.
+        if PAINT_PENDING_ATOMIC.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let posted = unsafe { PostMessageW(hwnd as HWND, WM_APP_NEW_FRAME, 0, 0) };
+        if posted == 0 {
+            PAINT_PENDING_ATOMIC.store(false, Ordering::SeqCst);
         }
     }
 
@@ -656,7 +772,9 @@ mod win32 {
         let hinst = GetModuleHandleW(null());
         let viewer_cls = to_wide("QLPM_BroadcastViewerClass");
         let wc_viewer = WndClassW {
-            style: 0,
+            // Vẽ lại toàn bộ khi đổi kích thước (chế độ cửa sổ kéo giãn):
+            // không để vệt nền cũ/hình kéo lê; double buffer nên không chớp.
+            style: CS_HREDRAW | CS_VREDRAW,
             lpfn_wnd_proc: viewer_wnd_proc,
             cb_cls_extra: 0,
             cb_wnd_extra: 0,
@@ -1054,23 +1172,70 @@ mod win32 {
         }
     }
 
-    unsafe fn paint_viewer(hwnd: HWND) {
-        let mut ps: PaintStruct = std::mem::zeroed();
-        let hdc = BeginPaint(hwnd, &mut ps);
-        let mut rc = Rect {
-            left: 0,
-            top: 0,
-            right: 0,
-            bottom: 0,
+    /// Lấy (hoặc tạo lại khi đổi kích thước) double buffer trong bộ nhớ.
+    /// Trả `null` nếu GDI cấp phát lỗi — khi đó vẽ thẳng như cũ.
+    /// Chỉ gọi từ luồng UI (WM_PAINT/WM_DESTROY) nên không tranh chấp.
+    unsafe fn ensure_back_buffer(screen_dc: HDC, cw: i32, ch: i32) -> HDC {
+        let Some(cell) = UI_STATE.get() else {
+            return null_mut();
         };
-        GetClientRect(hwnd, &mut rc);
-        let cw = (rc.right - rc.left).max(1);
-        let ch = (rc.bottom - rc.top).max(1);
+        let mut g = cell.lock().unwrap_or_else(|e| e.into_inner());
+        if g.back_dc != 0 && g.back_bmp != 0 && g.back_w == cw && g.back_h == ch {
+            return g.back_dc as HDC;
+        }
+        release_back_buffer_locked(&mut g);
+        let mem_dc = CreateCompatibleDC(screen_dc);
+        if mem_dc.is_null() {
+            return null_mut();
+        }
+        let bmp = CreateCompatibleBitmap(screen_dc, cw, ch);
+        if bmp.is_null() {
+            DeleteDC(mem_dc);
+            return null_mut();
+        }
+        let old_obj = SelectObject(mem_dc, bmp);
+        if old_obj.is_null() {
+            DeleteObject(bmp);
+            DeleteDC(mem_dc);
+            return null_mut();
+        }
+        g.back_dc = mem_dc as isize;
+        g.back_bmp = bmp as isize;
+        g.back_old_obj = old_obj as isize;
+        g.back_w = cw;
+        g.back_h = ch;
+        mem_dc
+    }
 
-        let bg = CreateSolidBrush(0x002A_170F); // #0f172a BGR
-        FillRect(hdc, &rc, bg);
-        DeleteObject(bg);
+    unsafe fn release_back_buffer_locked(g: &mut UiGlobals) {
+        if g.back_dc != 0 {
+            if g.back_old_obj != 0 {
+                SelectObject(g.back_dc as HDC, g.back_old_obj as HGDIOBJ);
+            }
+            if g.back_bmp != 0 {
+                DeleteObject(g.back_bmp as HGDIOBJ);
+            }
+            DeleteDC(g.back_dc as HDC);
+        }
+        g.back_dc = 0;
+        g.back_bmp = 0;
+        g.back_old_obj = 0;
+        g.back_w = 0;
+        g.back_h = 0;
+    }
 
+    unsafe fn release_back_buffer() {
+        if let Some(cell) = UI_STATE.get() {
+            let mut g = cell.lock().unwrap_or_else(|e| e.into_inner());
+            release_back_buffer_locked(&mut g);
+        }
+    }
+
+    /// Vẽ toàn bộ cảnh (thanh tiêu đề + khung hình/lề letterbox) vào `hdc`.
+    /// Khi đã có khung hình chỉ tô phần lề quanh hình, không xóa/tô nền
+    /// toàn cửa sổ — kết hợp double buffer nên học sinh không thấy trạng
+    /// thái trung gian (nền tối/thanh xanh) chớp qua trước mỗi khung.
+    unsafe fn paint_scene(hdc: HDC, cw: i32, ch: i32) {
         let header_h = 30.min(ch);
         let header_rc = Rect {
             left: 0,
@@ -1082,12 +1247,12 @@ mod win32 {
         FillRect(hdc, &header_rc, hdr_brush);
         DeleteObject(hdr_brush);
 
-        let (label, mode) = UI_STATE
+        let (label, mode, inner) = UI_STATE
             .get()
             .and_then(|c| c.lock().ok())
             .map(|g| {
                 let st = g.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-                (st.label.clone(), st.mode)
+                (st.label.clone(), st.mode, Some(Arc::clone(&g.inner)))
             })
             .unwrap_or_default();
         let banner_text = if mode == BROADCAST_MODE_LOCKED {
@@ -1115,72 +1280,82 @@ mod win32 {
         );
 
         let frame_area_h = (ch - header_h).max(1);
-        let drawn = if let Some(cell) = UI_STATE.get() {
-            let inner = cell.lock().ok().map(|g| Arc::clone(&g.inner));
-            if let Some(inner) = inner {
-                let dec = inner.decoded.lock().unwrap_or_else(|e| e.into_inner());
-                if dec.width > 0 && dec.height > 0 && dec.bgra.len() >= dec.width as usize * dec.height as usize * 4 {
-                    let fw = dec.width as f64;
-                    let fh = dec.height as f64;
-                    let area_w = cw as f64;
-                    let area_h = frame_area_h as f64;
-                    let scale = (area_w / fw).min(area_h / fh);
-                    let dw = (fw * scale).round().max(1.0) as i32;
-                    let dh = (fh * scale).round().max(1.0) as i32;
-                    let dx = (cw - dw) / 2;
-                    let dy = header_h + (frame_area_h - dh) / 2;
+        let bg = CreateSolidBrush(0x002A_170F); // #0f172a BGR
+        let mut drawn = false;
+        if let Some(inner) = inner {
+            let dec = inner.decoded.lock().unwrap_or_else(|e| e.into_inner());
+            if dec.width > 0
+                && dec.height > 0
+                && dec.bgra.len() >= dec.width as usize * dec.height as usize * 4
+            {
+                let fw = dec.width as f64;
+                let fh = dec.height as f64;
+                let scale = (cw as f64 / fw).min(frame_area_h as f64 / fh);
+                let dw = ((fw * scale).round() as i32).clamp(1, cw);
+                let dh = ((fh * scale).round() as i32).clamp(1, frame_area_h);
+                let dx = (cw - dw) / 2;
+                let dy = header_h + (frame_area_h - dh) / 2;
 
-                    let bmi = BitmapInfo {
-                        bmi_header: BitmapInfoHeader {
-                            bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
-                            bi_width: dec.width as i32,
-                            bi_height: -(dec.height as i32), // top-down BGRA
-                            bi_planes: 1,
-                            bi_bit_count: 32,
-                            bi_compression: BI_RGB,
-                            bi_size_image: 0,
-                            bi_x_pels_per_meter: 0,
-                            bi_y_pels_per_meter: 0,
-                            bi_clr_used: 0,
-                            bi_clr_important: 0,
-                        },
-                        bmi_colors: [0],
-                    };
-                    SetStretchBltMode(hdc, HALFTONE);
-                    SetBrushOrgEx(hdc, 0, 0, null_mut());
-                    StretchDIBits(
-                        hdc,
-                        dx,
-                        dy,
-                        dw,
-                        dh,
-                        0,
-                        0,
-                        dec.width as i32,
-                        dec.height as i32,
-                        dec.bgra.as_ptr() as *const c_void,
-                        &bmi,
-                        DIB_RGB_COLORS,
-                        SRCCOPY,
-                    );
-                    true
-                } else {
-                    false
+                // Chỉ tô lề letterbox quanh hình, không đụng vùng hình.
+                let margins = [
+                    Rect { left: 0, top: header_h, right: dx, bottom: ch },
+                    Rect { left: dx + dw, top: header_h, right: cw, bottom: ch },
+                    Rect { left: dx, top: header_h, right: dx + dw, bottom: dy },
+                    Rect { left: dx, top: dy + dh, right: dx + dw, bottom: ch },
+                ];
+                for m in &margins {
+                    if m.right > m.left && m.bottom > m.top {
+                        FillRect(hdc, m, bg);
+                    }
                 }
-            } else {
-                false
+
+                let bmi = BitmapInfo {
+                    bmi_header: BitmapInfoHeader {
+                        bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
+                        bi_width: dec.width as i32,
+                        bi_height: -(dec.height as i32), // top-down BGRA
+                        bi_planes: 1,
+                        bi_bit_count: 32,
+                        bi_compression: BI_RGB,
+                        bi_size_image: 0,
+                        bi_x_pels_per_meter: 0,
+                        bi_y_pels_per_meter: 0,
+                        bi_clr_used: 0,
+                        bi_clr_important: 0,
+                    },
+                    bmi_colors: [0],
+                };
+                SetStretchBltMode(hdc, HALFTONE);
+                SetBrushOrgEx(hdc, 0, 0, null_mut());
+                StretchDIBits(
+                    hdc,
+                    dx,
+                    dy,
+                    dw,
+                    dh,
+                    0,
+                    0,
+                    dec.width as i32,
+                    dec.height as i32,
+                    dec.bgra.as_ptr() as *const c_void,
+                    &bmi,
+                    DIB_RGB_COLORS,
+                    SRCCOPY,
+                );
+                drawn = true;
             }
-        } else {
-            false
-        };
+        }
 
         if !drawn {
-            let mut wait_rc = Rect {
+            // Chưa có khung nào (đầu phiên): tô nền + chữ chờ như cũ.
+            let body_rc = Rect {
                 left: 0,
                 top: header_h,
                 right: cw,
                 bottom: ch,
             };
+            FillRect(hdc, &body_rc, bg);
+            let mut wait_rc = body_rc;
             SetTextColor(hdc, 0x00E5_D9A6);
             let wait_w = to_wide("Đang chờ khung hình từ máy giáo viên...");
             DrawTextW(
@@ -1191,10 +1366,35 @@ mod win32 {
                 0x0001 | DT_VCENTER | DT_SINGLELINE,
             );
         }
+        DeleteObject(bg);
 
         if !font.is_null() {
             SelectObject(hdc, old_font);
             DeleteObject(font);
+        }
+    }
+
+    unsafe fn paint_viewer(hwnd: HWND) {
+        let mut ps: PaintStruct = std::mem::zeroed();
+        let screen_dc = BeginPaint(hwnd, &mut ps);
+        let mut rc = Rect {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        GetClientRect(hwnd, &mut rc);
+        let cw = (rc.right - rc.left).max(1);
+        let ch = (rc.bottom - rc.top).max(1);
+
+        // Double buffering: vẽ trọn cảnh vào bộ nhớ rồi BitBlt một lần,
+        // màn hình không bao giờ hiện nền/thanh tiêu đề vẽ dở (chớp xanh).
+        let back_dc = ensure_back_buffer(screen_dc, cw, ch);
+        if !back_dc.is_null() {
+            paint_scene(back_dc, cw, ch);
+            BitBlt(screen_dc, 0, 0, cw, ch, back_dc, 0, 0, SRCCOPY);
+        } else {
+            paint_scene(screen_dc, cw, ch);
         }
         EndPaint(hwnd, &ps);
     }
@@ -1213,14 +1413,27 @@ mod win32 {
                     0
                 }
                 WM_APP_NEW_FRAME => {
+                    // erase = 0: không xóa nền trước khi vẽ (WM_ERASEBKGND
+                    // cũng đã trả 1), double buffer lo phần còn lại.
                     InvalidateRect(hwnd, null(), 0);
                     0
+                }
+                WM_SIZE => {
+                    InvalidateRect(hwnd, null(), 0);
+                    0
+                }
+                WM_DESTROY => {
+                    release_back_buffer();
+                    DefWindowProcW(hwnd, msg, w_param, l_param)
                 }
                 WM_APP_EMERGENCY => {
                     trigger_emergency_unlock(hwnd);
                     0
                 }
                 WM_PAINT => {
+                    // Xóa cờ TRƯỚC khi vẽ/đọc khung: khung tới trong lúc
+                    // vẽ vẫn đặt lại cờ và kích hoạt lượt vẽ kế tiếp.
+                    PAINT_PENDING_ATOMIC.store(false, Ordering::SeqCst);
                     paint_viewer(hwnd);
                     0
                 }
@@ -1412,8 +1625,33 @@ mod tests {
         assert_eq!(snap.last_height, 48);
 
         // Out-of-order / duplicate seq ignored
-        viewer.push_frame(1, w, h, jpeg);
+        viewer.push_frame(1, w, h, jpeg.clone());
         assert_eq!(viewer.snapshot().frames_decoded, 1);
+
+        // Nhịp giữ khung tĩnh ~1 fps: JPEG trùng hệt khung đang hiện bị
+        // bỏ qua, không giải mã/vẽ lại (chống chớp hình chế độ Slide).
+        viewer.push_frame(2, w, h, jpeg.clone());
+        let snap = viewer.snapshot();
+        assert_eq!(snap.frames_decoded, 1);
+        assert_eq!(snap.frames_unchanged, 1);
+        assert_eq!(snap.last_width, 64);
+
+        // Khung hỏng: giữ nguyên khung cuối, không thay khung rỗng/xanh.
+        viewer.push_frame(3, w, h, vec![0xFF, 0xD8, 0x00, 0x01, 0x02]);
+        let snap = viewer.snapshot();
+        assert_eq!(snap.frames_decoded, 1);
+        assert_eq!(snap.last_width, 64);
+        assert_eq!(snap.last_height, 48);
+
+        // BroadcastStart trùng giữa phiên: giữ khung đang hiện, không
+        // xóa về màn hình chờ gây chớp.
+        viewer
+            .start(BROADCAST_MODE_WINDOW, "Bài giảng Tin 8", 10, None)
+            .unwrap();
+        let snap = viewer.snapshot();
+        assert!(snap.active);
+        assert_eq!(snap.last_width, 64);
+        assert_eq!(snap.frames_decoded, 1);
 
         viewer.stop();
         assert!(!viewer.snapshot().active);

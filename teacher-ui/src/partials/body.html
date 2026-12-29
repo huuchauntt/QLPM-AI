@@ -148,9 +148,15 @@
     <div class="commandbar card-shadow" aria-label="Nhóm lệnh điều khiển phòng máy">
       <button onclick="applyAction('lock')" class="qbtn qbtn-lock" title="Khóa máy đã chọn (chưa chọn: cả phòng)"><svg class="ic " aria-hidden="true"><use href="#i-lock"></use></svg>Khóa</button>
       <button onclick="applyAction('unlock')" class="qbtn qbtn-unlock" title="Mở khóa máy đã chọn (chưa chọn: cả phòng)"><svg class="ic " aria-hidden="true"><use href="#i-unlock"></use></svg>Mở khóa</button>
-      <button onclick="openRemoteModal(inspectedUid, true)" class="qbtn qbtn-hd" title="Xem và điều khiển màn hình máy đang chọn"><svg class="ic " aria-hidden="true"><use href="#i-cursor"></use></svg>Điều khiển HD</button>
-      <button id="btn-broadcast-teacher" type="button" onclick="openBroadcastModal('teacher')" class="qbtn qbtn-broadcast" title="Chiếu màn hình giáo viên tới cả phòng hoặc các máy đã chọn"><svg class="ic " aria-hidden="true"><use href="#i-cast"></use></svg>Chiếu GV</button>
-      <button id="btn-broadcast-student" type="button" onclick="openBroadcastModal('student')" class="qbtn qbtn-exhibit" title="Chiếu bài mẫu từ 1 máy học sinh cho cả lớp xem"><svg class="ic " aria-hidden="true"><use href="#i-presentation"></use></svg>Chiếu bài bạn</button>
+      <button id="btn-remote-hd" type="button" onclick="openRemoteForSelected(true)" class="qbtn qbtn-hd" title="Xem và điều khiển màn hình máy đang chọn (chọn đúng 1 máy trên lưới trước)"><svg class="ic " aria-hidden="true"><use href="#i-cursor"></use></svg>Điều khiển HD</button>
+      <div class="menu-wrap">
+        <button id="btn-broadcast-menu" type="button" class="menu-btn qbtn-broadcast" data-menu-btn="menu-broadcast" aria-haspopup="true" aria-expanded="false" title="Trình chiếu: chiếu màn hình giáo viên hoặc chiếu bài của một học sinh cho cả lớp xem"><svg class="ic " aria-hidden="true"><use href="#i-cast"></use></svg><span id="btn-broadcast-menu-label">Trình chiếu</span><svg class="ic ic-sm" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
+        <div id="menu-broadcast" class="menu-panel hidden" role="menu" aria-label="Trình chiếu">
+          <button id="btn-broadcast-teacher" type="button" class="menu-item" onclick="openBroadcastModal('teacher')" title="Chiếu màn hình giáo viên tới cả phòng hoặc các máy đã chọn"><svg class="ic " aria-hidden="true"><use href="#i-cast"></use></svg>Chiếu GV</button>
+          <button id="btn-broadcast-student" type="button" class="menu-item" onclick="openBroadcastModal('student')" title="Chiếu bài mẫu từ 1 máy học sinh cho cả lớp xem"><svg class="ic " aria-hidden="true"><use href="#i-presentation"></use></svg>Chiếu bài bạn</button>
+          <div id="menu-broadcast-status" class="menu-note hidden" role="status"></div>
+        </div>
+      </div>
       <span class="cmd-sep"></span>
       <div class="menu-wrap">
         <button class="menu-btn" data-menu-btn="menu-monitor" aria-haspopup="true" aria-expanded="false" title="Nhóm lệnh Giám sát"><svg class="ic " aria-hidden="true"><use href="#i-monitor"></use></svg>Giám sát<svg class="ic ic-sm" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
