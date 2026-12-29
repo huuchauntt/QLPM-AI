@@ -567,6 +567,11 @@ pub fn shared_desired_locked() -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(windows)]
+pub fn existing_shared_controller() -> Option<Arc<ScreenLockController>> {
+    SHARED_CONTROLLER.get().map(Arc::clone)
+}
+
 pub fn shared_controller(password_hash: &str, enable_os_ui: bool) -> Arc<ScreenLockController> {
     let controller = SHARED_CONTROLLER.get_or_init(|| {
         Arc::new(ScreenLockController::new(

@@ -620,7 +620,7 @@ mod win32 {
             }));
             let spawned = std::thread::Builder::new()
                 .name("qlpm-broadcast-ui".to_string())
-                .spawn(run_ui_thread);
+                .spawn(|| unsafe { run_ui_thread() });
             if spawned.is_err() {
                 UI_STARTED.store(false, Ordering::SeqCst);
             }
@@ -893,7 +893,10 @@ mod win32 {
     }
 
     unsafe fn trigger_emergency_unlock(parent: HWND) {
-        let ctrl = crate::screen_lock::shared_controller();
+        let Some(ctrl) = crate::screen_lock::existing_shared_controller() else {
+            stop_and_notify();
+            return;
+        };
         if !ctrl.has_password_hash() {
             stop_and_notify();
             return;
@@ -1276,8 +1279,9 @@ mod win32 {
                         }
                         let dlg_addr = hwnd as isize;
                         std::thread::spawn(move || {
-                            let res = crate::screen_lock::shared_controller()
-                                .verify_emergency_password(&pwd);
+                            let res = crate::screen_lock::existing_shared_controller()
+                                .map(|ctrl| ctrl.verify_emergency_password(&pwd))
+                                .unwrap_or(Ok(false));
                             match res {
                                 Ok(true) => {
                                     VERIFY_OK_ATOMIC.store(true, Ordering::SeqCst);
