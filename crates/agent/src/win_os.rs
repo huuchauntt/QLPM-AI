@@ -646,6 +646,10 @@ mod win_telemetry {
     const INVALID_HANDLE_VALUE: HANDLE = (-1isize) as HANDLE;
     const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
     const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const PROCESS_VM_READ: u32 = 0x0010;
+    /// ProcessCommandLineInformation (Windows 8.1+): trả UNICODE_STRING
+    /// command line của tiến trình đích trong cùng buffer cấp phát.
+    const PROCESS_COMMAND_LINE_INFORMATION: u32 = 60;
 
     #[repr(C)]
     struct ProcessEntry32W {
@@ -690,6 +694,17 @@ mod win_telemetry {
         fn GlobalMemoryStatusEx(lp_buffer: *mut MemoryStatusEx) -> i32;
     }
 
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtQueryInformationProcess(
+            h_process: HANDLE,
+            info_class: u32,
+            buffer: *mut c_void,
+            buffer_len: u32,
+            return_len: *mut u32,
+        ) -> i32;
+    }
+
     #[link(name = "user32")]
     extern "system" {
         fn EnumWindows(
@@ -732,6 +747,93 @@ mod win_telemetry {
         1
     }
 
+    /// Đường dẫn exe thật của một PID; rỗng khi không mở/đọc được.
+    unsafe fn process_image_path(pid: u32) -> String {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return String::new();
+        }
+        let mut buf = [0u16; 1024];
+        let mut size = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut size);
+        CloseHandle(handle);
+        if ok == 0 || size == 0 {
+            return String::new();
+        }
+        String::from_utf16_lossy(&buf[..size as usize])
+    }
+
+    /// Command line của tiến trình đích qua
+    /// NtQueryInformationProcess(ProcessCommandLineInformation).
+    /// Mọi lỗi (thiếu quyền, Windows cũ, buffer lạ) đều trả rỗng để
+    /// SafeGuard fallback theo tiêu đề cửa sổ, không giết nhầm Java học tập.
+    unsafe fn process_command_line(pid: u32) -> String {
+        for access in [
+            PROCESS_QUERY_LIMITED_INFORMATION,
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ,
+        ] {
+            let handle = OpenProcess(access, 0, pid);
+            if handle.is_null() {
+                continue;
+            }
+            let mut needed: u32 = 0;
+            let status = NtQueryInformationProcess(
+                handle,
+                PROCESS_COMMAND_LINE_INFORMATION,
+                std::ptr::null_mut(),
+                0,
+                &mut needed,
+            );
+            // STATUS_INFO_LENGTH_MISMATCH (0xC0000004) kèm độ dài cần thiết
+            // là đường đi bình thường của lần gọi dò kích thước.
+            if needed == 0 || needed > 64 * 1024 {
+                CloseHandle(handle);
+                let _ = status;
+                continue;
+            }
+            let mut buffer = vec![0u8; needed as usize];
+            let mut returned: u32 = 0;
+            let status = NtQueryInformationProcess(
+                handle,
+                PROCESS_COMMAND_LINE_INFORMATION,
+                buffer.as_mut_ptr() as *mut c_void,
+                needed,
+                &mut returned,
+            );
+            CloseHandle(handle);
+            if status != 0 || (returned as usize) > buffer.len() || buffer.len() < 16 {
+                continue;
+            }
+            // UNICODE_STRING { Length: u16, MaximumLength: u16, (đệm),
+            // Buffer: *mut u16 } ở đầu buffer; chuỗi nằm trong cùng cấp phát.
+            let length = u16::from_ne_bytes([buffer[0], buffer[1]]) as usize;
+            let max_length = u16::from_ne_bytes([buffer[2], buffer[3]]) as usize;
+            let ptr_offset = std::mem::size_of::<usize>();
+            let mut ptr_bytes = [0u8; 8];
+            let copy_len = ptr_offset.min(8);
+            ptr_bytes[..copy_len]
+                .copy_from_slice(&buffer[ptr_offset..ptr_offset + copy_len]);
+            let str_ptr = usize::from_ne_bytes(ptr_bytes);
+            let base = buffer.as_ptr() as usize;
+            if length == 0
+                || length % 2 != 0
+                || length > max_length
+                || str_ptr < base
+                || str_ptr + length > base + buffer.len()
+            {
+                continue;
+            }
+            let units: Vec<u16> = (0..length / 2)
+                .map(|i| {
+                    let off = str_ptr - base + i * 2;
+                    u16::from_ne_bytes([buffer[off], buffer[off + 1]])
+                })
+                .collect();
+            return String::from_utf16_lossy(&units);
+        }
+        String::new()
+    }
+
     pub fn enumerate_processes() -> Vec<ProcessSnapshot> {
         let mut titles: HashMap<u32, String> = HashMap::new();
         unsafe {
@@ -757,10 +859,27 @@ mod win_telemetry {
                     let exe_name = String::from_utf16_lossy(&entry.sz_exe_file[..nul]);
                     let pid = entry.th32_process_id;
                     let window_title = titles.remove(&pid).unwrap_or_default();
+                    // Chỉ đọc đường dẫn cho ứng dụng học tập (phân biệt
+                    // exe đổi tên) và command line cho Java (Minecraft
+                    // qua javaw không hiện tên game ở exe).
+                    let exe_path = if crate::safeguard::is_learning_app(&exe_name) {
+                        process_image_path(pid)
+                    } else {
+                        String::new()
+                    };
+                    let command_line =
+                        if exe_name.eq_ignore_ascii_case("java.exe")
+                            || exe_name.eq_ignore_ascii_case("javaw.exe")
+                        {
+                            process_command_line(pid)
+                        } else {
+                            String::new()
+                        };
                     list.push(ProcessSnapshot {
                         pid,
                         exe_name,
-                        command_line: String::new(),
+                        exe_path,
+                        command_line,
                         window_title,
                     });
                     if Process32NextW(snap, &mut entry) == 0 {

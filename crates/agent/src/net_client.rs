@@ -29,7 +29,8 @@ use crate::coccoc_lock::{
     derive_lan_subnet_from_ip, rollback_firewall_lock, BrowserLockScope,
 };
 use crate::safeguard::{
-    ForgivenRules, GuardAction, SafeGuardEngine, SafeGuardRuleToggles, ViolationCooldowns,
+    safeguard_execution_decision, ForgivenRules, GuardAction, SafeGuardEngine,
+    SafeGuardRuleToggles, ViolationCooldowns,
 };
 use crate::screen_lock::{shared_controller, ScreenLockController};
 use crate::usb_lock;
@@ -39,7 +40,7 @@ use qlpm_common::crypto::{ct_eq, hex_encode, random_bytes};
 use qlpm_common::discovery::TeacherBeacon;
 use qlpm_common::protocol::{
     is_safe_path_component, read_frame, write_frame, ClearDesktopOptions, PowerAction,
-    ViolationCategory,
+    ViolationCategory, MAX_FRAME_BYTES,
 };
 use qlpm_common::wire::{
     agent_proof, teacher_proof, AgentPacket, SecureSession, TeacherPacket, PUSH_OPEN_FILE,
@@ -68,6 +69,13 @@ pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 pub const SESSION_READ_DEADLINE: Duration = Duration::from_secs(30);
 pub const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const WRITER_QUEUE_CAPACITY: usize = 64;
+/// Tệp thu bài lớn hơn ngưỡng này không gửi qua một khung TCP (giới hạn
+/// khung 16 MB, còn mã hóa + overhead): báo lỗi rõ trong ack thay vì
+/// làm writer chết và đứt phiên.
+pub const MAX_COLLECT_FILE_BYTES: u64 = 14 * 1024 * 1024;
+/// Thời gian chờ tối đa khi hàng đợi ghi đầy lúc gửi tệp thu bài
+/// (backpressure): >64 tệp không còn làm rớt kết nối.
+const COLLECT_SEND_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_LOG_LINES: usize = 500;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -814,40 +822,42 @@ pub fn start_always_on_safeguard(
                         {
                             continue;
                         }
-                        if !cooldowns.check_and_mark(&finding.rule_key, &finding.title_key, now)
-                        {
-                            continue;
-                        }
-                        if let Ok(mut recent) = state.recent_violations.lock() {
-                            recent.push((finding.rule_key.clone(), finding.title_key.clone()));
-                            if recent.len() > 32 {
-                                recent.remove(0);
+                        // Cooldown chỉ giới hạn cảnh báo/khóa màn hình:
+                        // tiến trình Block mở lại trong thời gian cooldown
+                        // vẫn bị kill ngay, chỉ không spam cảnh báo/khóa lại.
+                        let cooldown_allows_alert =
+                            cooldowns.check_and_mark(&finding.rule_key, &finding.title_key, now);
+                        let (should_kill, should_alert) =
+                            safeguard_execution_decision(finding.action, cooldown_allows_alert);
+                        if should_alert {
+                            if let Ok(mut recent) = state.recent_violations.lock() {
+                                recent.push((finding.rule_key.clone(), finding.title_key.clone()));
+                                if recent.len() > 32 {
+                                    recent.remove(0);
+                                }
                             }
                         }
                         let mut ev = finding.event;
-                        match finding.action {
-                            GuardAction::WarnOnly => {
-                                ev.auto_locked = false;
-                                ev.process_terminated = false;
-                            }
-                            GuardAction::Block => {
-                                ev.process_terminated =
-                                    win_os::kill_pid(proc_info.pid).is_ok();
-                                ev.auto_locked = if auto_lock_on_violation
-                                    && !screen_lock.desired_locked()
-                                {
-                                    screen_lock.set_locked(true, &ev.detail).is_ok()
-                                } else {
-                                    screen_lock.desired_locked()
-                                };
-                            }
+                        ev.process_terminated =
+                            should_kill && win_os::kill_pid(proc_info.pid).is_ok();
+                        ev.auto_locked = if should_alert
+                            && finding.action == GuardAction::Block
+                            && auto_lock_on_violation
+                            && !screen_lock.desired_locked()
+                        {
+                            screen_lock.set_locked(true, &ev.detail).is_ok()
+                        } else {
+                            finding.action == GuardAction::Block
+                                && screen_lock.desired_locked()
+                        };
+                        if should_alert {
+                            state.queue_violation(QueuedViolation {
+                                category_code: violation_code(&ev.category),
+                                matched_rule: ev.matched_rule,
+                                detail: ev.detail,
+                                auto_locked: ev.auto_locked,
+                            });
                         }
-                        state.queue_violation(QueuedViolation {
-                            category_code: violation_code(&ev.category),
-                            matched_rule: ev.matched_rule,
-                            detail: ev.detail,
-                            auto_locked: ev.auto_locked,
-                        });
                     }
                 }
                 thread::sleep(Duration::from_millis(1200));
@@ -982,16 +992,72 @@ struct SessionWriter {
 }
 
 impl SessionWriter {
-    fn write_packet(&self, packet: &AgentPacket) -> Result<(), String> {
-        let plaintext = packet.encode();
-        let guard = self
-            .inner
+    fn sender(&self) -> Result<mpsc::SyncSender<Vec<u8>>, String> {
+        self.inner
             .lock()
-            .map_err(|_| "Khóa luồng ghi TCP bị lỗi (poisoned)".to_string())?;
-        guard
+            .map(|guard| guard.clone())
+            .map_err(|_| "Khóa luồng ghi TCP bị lỗi (poisoned)".to_string())
+    }
+
+    fn encode_checked(packet: &AgentPacket) -> Result<Vec<u8>, String> {
+        let plaintext = packet.encode();
+        // Khung đã mã hóa = plaintext + 16 byte thẻ AEAD; vượt giới hạn
+        // khung thì từ chối ngay tại đây thay vì để writer chết giữa
+        // chừng và shutdown socket (đứt phiên không ack).
+        if plaintext.len() + 16 > MAX_FRAME_BYTES {
+            return Err(format!(
+                "Gói tin {} bytes vượt giới hạn khung {} bytes nên không gửi được",
+                plaintext.len(),
+                MAX_FRAME_BYTES
+            ));
+        }
+        Ok(plaintext)
+    }
+
+    fn write_packet(&self, packet: &AgentPacket) -> Result<(), String> {
+        let plaintext = Self::encode_checked(packet)?;
+        self.sender()?
             .try_send(plaintext)
             .map_err(|_| "Hàng đợi ghi TCP đầy hoặc đã đóng (mất phiên)".to_string())
     }
+
+    /// Gửi có backpressure: hàng đợi đầy thì chờ (có hạn) thay vì lỗi
+    /// ngay. Dùng cho FileCollected/ack thu bài để >64 tệp không rớt
+    /// kết nối. Không giữ mutex hàng đợi trong lúc chờ.
+    fn write_packet_blocking(
+        &self,
+        packet: &AgentPacket,
+        timeout: Duration,
+    ) -> Result<(), String> {
+        let mut plaintext = Self::encode_checked(packet)?;
+        let sender = self.sender()?;
+        let deadline = Instant::now() + timeout;
+        loop {
+            match sender.try_send(plaintext) {
+                Ok(()) => return Ok(()),
+                Err(mpsc::TrySendError::Full(returned)) => {
+                    plaintext = returned;
+                    if Instant::now() >= deadline {
+                        return Err(
+                            "Hàng đợi ghi TCP đầy quá lâu khi gửi tệp thu bài (mất phiên)"
+                                .to_string(),
+                        );
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(mpsc::TrySendError::Disconnected(_)) => {
+                    return Err("Hàng đợi ghi TCP đã đóng (mất phiên)".to_string());
+                }
+            }
+        }
+    }
+}
+
+fn write_packet_blocking(
+    writer: &Arc<SessionWriter>,
+    packet: &AgentPacket,
+) -> Result<(), String> {
+    writer.write_packet_blocking(packet, COLLECT_SEND_TIMEOUT)
 }
 
 /// Spawn the writer thread owning the write half of the socket. On write
@@ -1023,6 +1089,65 @@ fn spawn_writer(
     )
 }
 
+/// RAII dọn phiên: mọi đường thoát của `run_agent_session_with_options`
+/// (kể cả `?` khi ghi TCP lỗi giữa vòng lệnh) đều dừng luồng nền, gỡ
+/// callback điểm danh/bong bóng + mở khóa khẩn cấp, thả phím/chuột điều
+/// khiển từ xa và đóng writer — học sinh không bị kẹt cửa sổ/callback
+/// trỏ vào socket đã chết. Khai báo TRƯỚC `writer` để bản sao writer
+/// của hàm được thả trước khi guard join luồng writer.
+struct SessionCleanupGuard {
+    execute_os_actions: bool,
+    stop_bg: Option<Arc<AtomicBool>>,
+    bg_handle: Option<thread::JoinHandle<()>>,
+    screen_lock: Option<Arc<ScreenLockController>>,
+    writer: Option<Arc<SessionWriter>>,
+    writer_handle: Option<thread::JoinHandle<()>>,
+    read_stream: Option<TcpStream>,
+}
+
+impl SessionCleanupGuard {
+    fn new(execute_os_actions: bool) -> Self {
+        Self {
+            execute_os_actions,
+            stop_bg: None,
+            bg_handle: None,
+            screen_lock: None,
+            writer: None,
+            writer_handle: None,
+            read_stream: None,
+        }
+    }
+}
+
+impl Drop for SessionCleanupGuard {
+    fn drop(&mut self) {
+        if let Some(stop_bg) = &self.stop_bg {
+            stop_bg.store(true, Ordering::SeqCst);
+        }
+        if let Some(handle) = self.bg_handle.take() {
+            let _ = handle.join();
+        }
+        if let Some(screen_lock) = &self.screen_lock {
+            screen_lock.clear_on_emergency_unlock();
+        }
+        classroom_ui::clear_session_callbacks(self.execute_os_actions);
+        if self.execute_os_actions {
+            // Tránh kẹt phím bổ trợ/nút chuột nếu mất kết nối giữa tổ hợp phím.
+            remote_input::release_all_inputs();
+        }
+        if let Some(read_stream) = &self.read_stream {
+            let _ = read_stream.shutdown(std::net::Shutdown::Both);
+        }
+        // Thả bản sao writer của guard (callback đã gỡ, luồng nền đã
+        // join, bản sao của hàm đã thả trước guard) để hàng đợi đóng
+        // và luồng writer kết thúc.
+        drop(self.writer.take());
+        if let Some(handle) = self.writer_handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
 fn write_packet(writer: &Arc<SessionWriter>, packet: &AgentPacket) -> Result<(), String> {
     writer.write_packet(packet)
 }
@@ -1050,12 +1175,14 @@ fn submit_checkin(
     let shared = Arc::clone(shared);
     let shared_rules = Arc::clone(shared_rules);
     Arc::new(move |student_name: String, class_name: String| {
-        write_packet(
-            &writer,
+        // Chờ hàng đợi ghi có hạn: cửa sổ điểm danh chỉ đóng khi gói đã
+        // thật vào hàng đợi gửi, không tự tắt vì hàng đợi đầy nhất thời.
+        writer.write_packet_blocking(
             &AgentPacket::StudentCheckIn {
                 student_name: student_name.clone(),
                 class_name: class_name.clone(),
             },
+            Duration::from_secs(10),
         )?;
         if let Ok(mut st) = shared.lock() {
             st.student_name = format!("{student_name} ({class_name})");
@@ -1333,7 +1460,11 @@ pub fn run_agent_session_with_options(
     let write_stream = read_stream
         .try_clone()
         .map_err(|e| format!("Không sao chép được socket TCP: {e}"))?;
+    let mut cleanup_guard = SessionCleanupGuard::new(options.execute_os_actions);
+    cleanup_guard.read_stream = read_stream.try_clone().ok();
     let (writer, writer_handle) = spawn_writer(write_stream, session);
+    cleanup_guard.writer = Some(Arc::clone(&writer));
+    cleanup_guard.writer_handle = Some(writer_handle);
     read_stream
         .set_read_timeout(Some(SESSION_READ_DEADLINE))
         .map_err(|e| format!("Không đặt được read timeout phiên: {e}"))?;
@@ -1393,6 +1524,7 @@ pub fn run_agent_session_with_options(
         None => shared_controller(&options.password_hash, options.execute_os_actions),
     };
     screen_lock.sync_to_ui();
+    cleanup_guard.screen_lock = Some(Arc::clone(&screen_lock));
     // Process-wide rules state (default locks ON): desired/applied rules,
     // SafeGuard scanner, forgiven bookkeeping (C7) and queued violations
     // all survive reconnects; the worker also starts enforcement from
@@ -1630,6 +1762,9 @@ pub fn run_agent_session_with_options(
     } else {
         None
     };
+
+    cleanup_guard.stop_bg = Some(Arc::clone(&stop_bg));
+    cleanup_guard.bg_handle = bg_handle;
 
     // 7. Command loop: every frame is opened (authenticated + decrypted);
     //    a 30 s silence, EOF, or an unauthentic frame ends the session and
@@ -2455,19 +2590,43 @@ pub fn run_agent_session_with_options(
                         report.files.sort_by(|a, b| a.0.cmp(&b.0));
                         let mut sent_files = 0usize;
                         let mut sent_bytes = 0u64;
-                        let mut read_error: Option<String> = None;
+                        let mut problems: Vec<String> = Vec::new();
+                        if report.skipped_link_count > 0 {
+                            problems.push(format!(
+                                "bỏ qua {} liên kết/junction trong thư mục thu bài (không thu theo liên kết)",
+                                report.skipped_link_count
+                            ));
+                        }
 
-                        for (file_path, _sz) in &report.files {
+                        for (file_path, sz) in &report.files {
+                            let relative_path = file_path
+                                .strip_prefix(&src_path)
+                                .unwrap_or(file_path.as_path())
+                                .to_string_lossy()
+                                .replace('\\', "/");
+                            // Tệp quá lớn cho một khung TCP: bỏ qua tệp đó,
+                            // báo rõ trong ack, phiên vẫn sống để thu các
+                            // tệp còn lại (trước đây writer chết, đứt socket).
+                            if *sz > MAX_COLLECT_FILE_BYTES {
+                                problems.push(format!(
+                                    "tệp '{relative_path}' quá lớn ({sz} bytes, giới hạn gửi {MAX_COLLECT_FILE_BYTES} bytes/tệp) nên chưa thu được"
+                                ));
+                                continue;
+                            }
                             match fs::read(file_path) {
                                 Ok(bytes) => {
-                                    let relative_path = file_path
-                                        .strip_prefix(&src_path)
-                                        .unwrap_or(file_path.as_path())
-                                        .to_string_lossy()
-                                        .replace('\\', "/");
+                                    if bytes.len() as u64 > MAX_COLLECT_FILE_BYTES {
+                                        problems.push(format!(
+                                            "tệp '{relative_path}' quá lớn ({} bytes, giới hạn gửi {MAX_COLLECT_FILE_BYTES} bytes/tệp) nên chưa thu được",
+                                            bytes.len()
+                                        ));
+                                        continue;
+                                    }
                                     sent_bytes = sent_bytes.saturating_add(bytes.len() as u64);
                                     sent_files += 1;
-                                    write_packet(
+                                    // Backpressure: >64 tệp chờ hàng đợi
+                                    // thay vì try_send lỗi làm rớt phiên.
+                                    write_packet_blocking(
                                         &writer,
                                         &AgentPacket::FileCollected {
                                             request_id,
@@ -2477,53 +2636,56 @@ pub fn run_agent_session_with_options(
                                     )?;
                                 }
                                 Err(e) => {
-                                    read_error = Some(format!(
-                                        "Lỗi đọc tệp thu bài '{}': {e}",
-                                        file_path.display()
+                                    problems.push(format!(
+                                        "lỗi đọc tệp thu bài '{relative_path}': {e}"
                                     ));
-                                    break;
                                 }
                             }
                         }
 
-                        if let Some(err) = read_error {
-                            write_packet(
-                                &writer,
-                                &AgentPacket::ActionAck {
-                                    request_id,
-                                    ok: false,
-                                    summary: err.clone(),
-                                },
-                            )?;
-                            push_log(&mut log_lines, format!("[#{request_id}] CollectFiles FAILED -> {err}"));
-                        } else {
-                            let summary = format!(
-                                "Đã thu {} tệp ({} bytes) từ '{}'{}",
-                                sent_files,
-                                sent_bytes,
-                                src_path.display(),
-                                if report.truncated_by_500mb_cap {
-                                    " (một số tệp bị bỏ qua do vượt giới hạn dung lượng thu bài)"
-                                } else {
-                                    ""
-                                }
-                            );
-                            // Thu thiếu do vượt giới hạn dung lượng là
-                            // thất bại một phần (ok=false): máy giáo viên
-                            // không được coi là đã nhận đủ bài, nhất là
-                            // không xóa bài trên máy học sinh ở chế độ
-                            // kiểm tra.
-                            let collect_ok = !report.truncated_by_500mb_cap;
-                            write_packet(
-                                &writer,
-                                &AgentPacket::ActionAck {
-                                    request_id,
-                                    ok: collect_ok,
-                                    summary: summary.clone(),
-                                },
-                            )?;
-                            push_log(&mut log_lines, format!("[#{request_id}] CollectFiles{} -> {summary}", if collect_ok { "" } else { " PARTIAL" }));
+                        let collect_ok =
+                            !report.truncated_by_500mb_cap && problems.is_empty();
+                        let mut summary = format!(
+                            "Đã thu {} tệp ({} bytes) từ '{}'{}",
+                            sent_files,
+                            sent_bytes,
+                            src_path.display(),
+                            if report.truncated_by_500mb_cap {
+                                " (một số tệp bị bỏ qua do vượt giới hạn dung lượng thu bài)"
+                            } else {
+                                ""
+                            }
+                        );
+                        if !problems.is_empty() {
+                            summary.push_str(&format!(
+                                "; chưa thu đủ: {}",
+                                problems
+                                    .iter()
+                                    .take(5)
+                                    .cloned()
+                                    .collect::<Vec<_>>()
+                                    .join("; ")
+                            ));
+                            if problems.len() > 5 {
+                                summary.push_str(&format!(
+                                    "; và {} vấn đề nữa",
+                                    problems.len() - 5
+                                ));
+                            }
                         }
+                        // Thu thiếu (vượt giới hạn/tệp quá lớn/lỗi đọc) là
+                        // thất bại một phần (ok=false): máy giáo viên
+                        // không được coi là đã nhận đủ bài, nhất là
+                        // không xóa bài trên máy học sinh ở chế độ kiểm tra.
+                        write_packet_blocking(
+                            &writer,
+                            &AgentPacket::ActionAck {
+                                request_id,
+                                ok: collect_ok,
+                                summary: summary.clone(),
+                            },
+                        )?;
+                        push_log(&mut log_lines, format!("[#{request_id}] CollectFiles{} -> {summary}", if collect_ok { "" } else { " PARTIAL" }));
                     }
                     Err(err) => {
                         write_packet(
@@ -2817,6 +2979,7 @@ pub fn run_agent_session_with_options(
                 request_id,
                 source_dir,
                 relative_paths,
+                checks,
             } => {
                 // Pha 2 chế độ kiểm tra: máy giáo viên chỉ gửi gói này sau
                 // khi đã lưu + kiểm chứng đủ bài thu. Agent vẫn tự chặn:
@@ -2834,6 +2997,7 @@ pub fn run_agent_session_with_options(
                             let report = actions::delete_collected_files(
                                 &paths.nopbai,
                                 &relative_paths,
+                                &checks,
                             );
                             let total = relative_paths.len();
                             let mut summary = format!(
@@ -2885,24 +3049,10 @@ pub fn run_agent_session_with_options(
         }
     }
 
-    stop_bg.store(true, Ordering::SeqCst);
-    if let Some(h) = bg_handle {
-        let _ = h.join();
-    }
-    // Detach the emergency-unlock callback and close the writer queue so the
-    // writer thread exits; shutdown wakes it even mid-write (bounded by the
-    // 10 s write timeout regardless).
-    screen_lock.clear_on_emergency_unlock();
-    // Gỡ callback + ẩn cửa sổ điểm danh/bong bóng để học sinh không bị kẹt
-    // khi mất phiên; giáo viên kết nối lại sẽ gửi yêu cầu mới.
-    classroom_ui::clear_session_callbacks(options.execute_os_actions);
-    if options.execute_os_actions {
-        // Tránh kẹt phím bổ trợ/nút chuột nếu mất kết nối giữa tổ hợp phím.
-        remote_input::release_all_inputs();
-    }
-    let _ = read_stream.shutdown(std::net::Shutdown::Both);
+    // Dọn phiên qua RAII guard (cùng đường với mọi lỗi `?` ở trên):
+    // thả bản sao writer của hàm trước để guard join được luồng writer.
     drop(writer);
-    let _ = writer_handle.join();
+    drop(cleanup_guard);
 
     Ok(AgentSessionResult {
         commands_handled,
@@ -3472,6 +3622,13 @@ mod tests {
                 relative_paths: vec![
                     "bai_lam.py".to_string(),
                     "../Desktop/Word.lnk".to_string(),
+                ],
+                checks: vec![
+                    (
+                        b"print('xin chao')".len() as u64,
+                        hex_encode(&qlpm_common::crypto::sha256(b"print('xin chao')")),
+                    ),
+                    (0, hex_encode(&qlpm_common::crypto::sha256(b""))),
                 ],
             });
             match teacher.read() {

@@ -126,6 +126,12 @@ impl AgentConfig {
     /// Validate all fields; called on load and before save.
     pub fn validate(&self) -> Result<(), String> {
         validate_room_key(&self.room_key)?;
+        if !self.has_password() {
+            return Err(
+                "uninstall_password_hash rỗng: máy chưa được đặt mật khẩu giáo viên nên cấu hình không hợp lệ (fail-closed), hãy cài lại bằng bộ cài với mật khẩu giáo viên."
+                    .to_string(),
+            );
+        }
         validate_server_ip(&self.server_ip)?;
         if !self.last_teacher_ip.trim().is_empty() {
             validate_server_ip(self.last_teacher_ip.trim())?;
@@ -442,6 +448,7 @@ mod tests {
         let mut cfg = sample_cfg();
         cfg.uninstall_password_hash = String::new();
         assert!(!cfg.has_password());
+        assert!(cfg.validate().is_err(), "validate phải bắt hash rỗng");
         let err = cfg.authorize_uninstall("bat-ky").unwrap_err();
         assert!(err.contains("chưa được đặt mật khẩu"), "{err}");
     }

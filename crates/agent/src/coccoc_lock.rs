@@ -559,8 +559,53 @@ pub fn serialize_registry_backup(entries: &[RegistryBackupEntry]) -> String {
     out
 }
 
-pub fn parse_registry_backup(raw: &str) -> Result<Vec<RegistryBackupEntry>, String> {
-    let mut entries = Vec::new();
+/// Allowlist chặt cho tệp sao lưu policy trình duyệt: chỉ đúng các
+/// (hive_key, value_name) mà QLPM tự ghi mới được khôi phục. Tệp sao lưu
+/// bị sửa/thay (học sinh ghi được thư mục logs) chứa khóa ngoài danh
+/// sách — ví dụ `...\\CurrentVersion\\Run` — bị từ chối toàn bộ khi
+/// parse, không khôi phục một phần.
+pub fn is_allowed_browser_backup_entry(hive_key: &str, value_name: &str) -> bool {
+    const POLICY_VALUE_NAMES: &[&str] = &[
+        "BackgroundModeEnabled",
+        "DnsOverHttpsMode",
+        "QuicAllowed",
+        "NewTabPageLocation",
+        "ForceGoogleSafeSearch",
+        "ForceYouTubeRestrict",
+        "IncognitoModeAvailability",
+    ];
+    for root in CHROMIUM_POLICY_ROOTS {
+        if hive_key == *root {
+            return POLICY_VALUE_NAMES.contains(&value_name);
+        }
+        if hive_key == format!(r"{root}\URLBlocklist") {
+            // URLBlocklist đánh số 1, 2, 3... theo thứ tự domain chặn.
+            return !value_name.is_empty()
+                && value_name.len() <= 5
+                && value_name.bytes().all(|b| b.is_ascii_digit())
+                && !value_name.starts_with('0');
+        }
+    }
+    false
+}
+
+const ALLOWED_REGISTRY_VALUE_TYPES: &[&str] = &[
+    "REG_SZ",
+    "REG_EXPAND_SZ",
+    "REG_DWORD",
+    "REG_QWORD",
+    "REG_BINARY",
+    "REG_MULTI_SZ",
+];
+
+/// Parse tệp sao lưu với allowlist (hive_key, value_name) cho trước.
+/// Mọi mục ngoài allowlist, trùng lặp, kiểu giá trị lạ hoặc dữ liệu quá
+/// dài đều làm parse thất bại toàn bộ (fail-closed).
+pub fn parse_registry_backup_with(
+    raw: &str,
+    allow: impl Fn(&str, &str) -> bool,
+) -> Result<Vec<RegistryBackupEntry>, String> {
+    let mut entries: Vec<RegistryBackupEntry> = Vec::new();
     for line in raw.lines() {
         let line = line.trim_end_matches('\r');
         if line.is_empty() || line.starts_with('#') {
@@ -570,16 +615,63 @@ pub fn parse_registry_backup(raw: &str) -> Result<Vec<RegistryBackupEntry>, Stri
         if fields.len() != 4 {
             return Err(format!("Dòng sao lưu registry không hợp lệ: '{line}'"));
         }
+        let hive_key = unescape_field(fields[0]);
+        let value_name = unescape_field(fields[1]);
+        if !allow(&hive_key, &value_name) {
+            return Err(format!(
+                "Mục sao lưu registry ngoài danh sách cho phép: '{hive_key}\\{value_name}' — từ chối khôi phục"
+            ));
+        }
+        if entries
+            .iter()
+            .any(|e| e.hive_key == hive_key && e.value_name == value_name)
+        {
+            return Err(format!(
+                "Mục sao lưu registry bị trùng: '{hive_key}\\{value_name}'"
+            ));
+        }
         let ty = unescape_field(fields[2]);
         let data = unescape_field(fields[3]);
+        if ty != "-" && !ALLOWED_REGISTRY_VALUE_TYPES.contains(&ty.as_str()) {
+            return Err(format!(
+                "Kiểu giá trị registry không cho phép trong bản sao lưu: '{ty}'"
+            ));
+        }
+        if data.len() > 4096 {
+            return Err("Dữ liệu sao lưu registry quá dài".to_string());
+        }
         entries.push(RegistryBackupEntry {
-            hive_key: unescape_field(fields[0]),
-            value_name: unescape_field(fields[1]),
+            hive_key,
+            value_name,
             value_type: if ty == "-" { None } else { Some(ty) },
             value_data: if data == "-" { None } else { Some(data) },
         });
     }
     Ok(entries)
+}
+
+/// Parse tệp sao lưu policy trình duyệt (allowlist Chromium của QLPM).
+pub fn parse_registry_backup(raw: &str) -> Result<Vec<RegistryBackupEntry>, String> {
+    parse_registry_backup_with(raw, is_allowed_browser_backup_entry)
+}
+
+/// Ghi tệp nguyên tử: ghi tệp tạm cùng thư mục, fsync, rồi rename đè.
+/// Mất điện/tắt máy giữa chừng không để lại tệp sao lưu nửa vời.
+pub fn write_file_atomic(path: &Path, body: &str) -> Result<(), String> {
+    use std::io::Write;
+    let tmp = path.with_extension("tsv.tmp");
+    {
+        let mut file = std::fs::File::create(&tmp).map_err(|e| {
+            format!("Không ghi được tệp tạm '{}': {e}", tmp.display())
+        })?;
+        file.write_all(body.as_bytes()).map_err(|e| {
+            format!("Không ghi được tệp tạm '{}': {e}", tmp.display())
+        })?;
+        let _ = file.sync_all();
+    }
+    std::fs::rename(&tmp, path).map_err(|e| {
+        format!("Không lưu được tệp '{}': {e}", path.display())
+    })
 }
 
 /// Parse `reg query <key> /v <name>` output into `(type, data)`.
@@ -752,7 +844,10 @@ mod exec {
                 )
             })?;
             let entries = parse_registry_backup(&raw)?;
-            for entry in &entries {
+            for entry in entries
+                .iter()
+                .filter(|e| is_allowed_browser_backup_entry(&e.hive_key, &e.value_name))
+            {
                 let res = match (&entry.value_type, &entry.value_data) {
                     (Some(ty), Some(data)) => {
                         reg_add(&entry.hive_key, &entry.value_name, ty, data)
@@ -846,7 +941,7 @@ mod exec {
             }
         }
         if backup_changed {
-            std::fs::write(&backup_path, serialize_registry_backup(&entries)).map_err(|e| {
+            write_file_atomic(&backup_path, &serialize_registry_backup(&entries)).map_err(|e| {
                 format!(
                     "Không ghi được file sao lưu policy '{}': {e} — hủy áp dụng khóa để tránh ghi policy không khôi phục được.",
                     backup_path.display()
@@ -1226,6 +1321,29 @@ mod tests {
             Some(("REG_DWORD".to_string(), "0x0".to_string()))
         );
         assert_eq!(parse_reg_query_value(out, "KhongCo"), None);
+    }
+
+    #[test]
+    fn registry_backup_parse_rejects_keys_outside_allowlist() {
+        // Khóa Run (tự khởi động) bị chèn vào tệp sao lưu: từ chối toàn bộ.
+        let evil = "# QLPM-AI registry policy backup v1\nHKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\tEvil\tREG_SZ\tC:\\evil.exe\n";
+        assert!(parse_registry_backup(evil).is_err());
+        // Khóa USB không thuộc allowlist trình duyệt.
+        let usb = "HKCU\\Software\\Policies\\Microsoft\\Windows\\RemovableStorageDevices\\{53f5630d-b6bf-11d0-94f2-00a0c91efb8b}\tDeny_Read\tREG_DWORD\t0x0\n";
+        assert!(parse_registry_backup(usb).is_err());
+        // Tên giá trị lạ dưới đúng root policy cũng bị từ chối.
+        let strange = "HKLM\\SOFTWARE\\Policies\\Google\\Chrome\tHomepageLocation\tREG_SZ\thttps://evil.example\n";
+        assert!(parse_registry_backup(strange).is_err());
+        // URLBlocklist chỉ nhận tên số.
+        let bad_blocklist = "HKLM\\SOFTWARE\\Policies\\Google\\Chrome\\URLBlocklist\tEvil\tREG_SZ\tx\n";
+        assert!(parse_registry_backup(bad_blocklist).is_err());
+        let ok_blocklist = "HKLM\\SOFTWARE\\Policies\\Google\\Chrome\\URLBlocklist\t12\tREG_SZ\ttiktok.com\n";
+        assert_eq!(parse_registry_backup(ok_blocklist).unwrap().len(), 1);
+        // Trùng mục và kiểu giá trị lạ bị từ chối.
+        let dup = format!("{ok_blocklist}{ok_blocklist}");
+        assert!(parse_registry_backup(&dup).is_err());
+        let bad_type = "HKLM\\SOFTWARE\\Policies\\Google\\Chrome\tQuicAllowed\tREG_NONE\t0\n";
+        assert!(parse_registry_backup(bad_type).is_err());
     }
 
     #[test]

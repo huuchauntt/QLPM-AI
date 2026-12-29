@@ -36,7 +36,8 @@
 //! mọi tài khoản là `USBSTOR Start=4` khi agent có quyền quản trị.
 
 use crate::coccoc_lock::{
-    parse_registry_backup, serialize_registry_backup, RegistryBackupEntry,
+    parse_registry_backup_with, serialize_registry_backup, write_file_atomic,
+    RegistryBackupEntry,
 };
 #[cfg(windows)]
 use crate::coccoc_lock::parse_reg_query_value;
@@ -80,6 +81,15 @@ pub fn usb_lock_entries() -> Vec<UsbRegEntry> {
             required: false,
         },
     ]
+}
+
+/// Allowlist chặt cho tệp trạng thái/sao lưu USB: chỉ đúng ba mục
+/// (hive_key, value_name) QLPM tự ghi. Khóa ngoài danh sách trong tệp
+/// (bị sửa/thay) làm parse thất bại và không được khôi phục.
+pub fn is_allowed_usb_backup_entry(hive_key: &str, value_name: &str) -> bool {
+    usb_lock_entries()
+        .iter()
+        .any(|e| e.hive_key == hive_key && e.value_name == value_name)
 }
 
 /// Trạng thái bền vững: đang khóa hay không + giá trị gốc trước khi khóa.
@@ -151,7 +161,8 @@ pub fn parse_state(raw: &str) -> Result<UsbLockState, String> {
     let locked = locked.ok_or_else(|| {
         "File trạng thái USB thiếu dòng locked= (file hỏng hoặc của phiên bản khác)".to_string()
     })?;
-    let backup = parse_registry_backup(&backup_lines.join("\n"))?;
+    let backup =
+        parse_registry_backup_with(&backup_lines.join("\n"), is_allowed_usb_backup_entry)?;
     Ok(UsbLockState { locked, backup })
 }
 
@@ -182,14 +193,7 @@ fn save_state(path: &Path, state: &UsbLockState) -> Result<(), String> {
             })?;
         }
     }
-    let tmp = path.with_extension("tsv.tmp");
-    std::fs::write(&tmp, serialize_state(state)).map_err(|e| {
-        format!(
-            "Không ghi được file trạng thái khóa USB '{}': {e}",
-            tmp.display()
-        )
-    })?;
-    std::fs::rename(&tmp, path).map_err(|e| {
+    write_file_atomic(path, &serialize_state(state)).map_err(|e| {
         format!(
             "Không lưu được file trạng thái khóa USB '{}': {e}",
             path.display()
@@ -204,7 +208,11 @@ pub fn merge_backup(
     existing: &[RegistryBackupEntry],
     current: &[(String, String, Option<(String, String)>)],
 ) -> Vec<RegistryBackupEntry> {
-    let mut out: Vec<RegistryBackupEntry> = existing.to_vec();
+    let mut out: Vec<RegistryBackupEntry> = existing
+        .iter()
+        .filter(|e| is_allowed_usb_backup_entry(&e.hive_key, &e.value_name))
+        .cloned()
+        .collect();
     for (key, name, value) in current {
         let covered = out
             .iter()
@@ -252,6 +260,7 @@ pub fn restore_plan(backup: &[RegistryBackupEntry]) -> Vec<RestoreAction> {
     }
     backup
         .iter()
+        .filter(|e| is_allowed_usb_backup_entry(&e.hive_key, &e.value_name))
         .map(|e| match (&e.value_type, &e.value_data) {
             (Some(ty), Some(data)) => RestoreAction::Set {
                 hive_key: e.hive_key.clone(),
@@ -869,6 +878,23 @@ mod tests {
         std::fs::write(&path, "khong-phai-state\n").unwrap();
         assert!(load_state(&path).is_err());
         let _ = std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
+    }
+
+    #[test]
+    fn state_parse_rejects_backup_keys_outside_usb_allowlist() {
+        let evil = "# QLPM-AI USB lock state v1\nlocked=1\nHKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\tEvil\tREG_SZ\tC:\\evil.exe\n";
+        assert!(parse_state(evil).is_err());
+        // Khóa policy trình duyệt cũng không thuộc allowlist USB.
+        let browser = "locked=1\nHKLM\\SOFTWARE\\Policies\\Google\\Chrome\tQuicAllowed\tREG_DWORD\t0x1\n";
+        assert!(parse_state(browser).is_err());
+        // restore_plan lọc bỏ mục lạ kể cả khi dựng trực tiếp trong bộ nhớ.
+        let plan = restore_plan(&[RegistryBackupEntry {
+            hive_key: r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run".into(),
+            value_name: "Evil".into(),
+            value_type: Some("REG_SZ".into()),
+            value_data: Some("C:\\evil.exe".into()),
+        }]);
+        assert!(plan.is_empty(), "{plan:?}");
     }
 
     #[test]

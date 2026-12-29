@@ -4,9 +4,6 @@
 //! (RFC 2104), OS randomness, hex helpers, constant-time comparison and
 //! ChaCha20-Poly1305 AEAD (RFC 8439).
 
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
-
 const K: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
     0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -156,32 +153,13 @@ pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-static FALLBACK_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-fn random_bytes_fallback(n: usize) -> Vec<u8> {
-    // Last-resort entropy mixing; only used if the OS CSPRNG is unavailable.
-    let mut out = Vec::with_capacity(n);
-    let pid = std::process::id() as u64;
-    while out.len() < n {
-        let counter = FALLBACK_COUNTER.fetch_add(1, Ordering::SeqCst);
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let mut seed = Vec::with_capacity(64);
-        seed.extend_from_slice(b"qlpm-random-fallback");
-        seed.extend_from_slice(&nanos.to_be_bytes());
-        seed.extend_from_slice(&pid.to_be_bytes());
-        seed.extend_from_slice(&counter.to_be_bytes());
-        seed.extend_from_slice(&(out.as_ptr() as usize as u64).to_be_bytes());
-        out.extend_from_slice(&sha256(&seed));
-    }
-    out.truncate(n);
-    out
-}
-
 /// Return `n` cryptographically random bytes from the OS CSPRNG
 /// (`/dev/urandom` on Unix, `BCryptGenRandom` on Windows).
+///
+/// Fail-closed: if the OS CSPRNG is unavailable this panics instead of
+/// falling back to predictable time/PID-derived bytes. Callers use these
+/// bytes for room secrets, API tokens and protocol nonces, so silently
+/// returning weak randomness would be worse than crashing the process.
 pub fn random_bytes(n: usize) -> Vec<u8> {
     if n == 0 {
         return Vec::new();
@@ -225,7 +203,10 @@ pub fn random_bytes(n: usize) -> Vec<u8> {
             }
         }
     }
-    random_bytes_fallback(n)
+    panic!(
+        "OS CSPRNG unavailable: refusing to generate {n} predictable random bytes \
+         (fail-closed; check /dev/urandom on Unix or BCryptGenRandom on Windows)"
+    )
 }
 
 // ---------------------------------------------------------------------------

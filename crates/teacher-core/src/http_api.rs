@@ -17,7 +17,7 @@
 //! - `GET /api/attendance/export?date=..` -> CSV download (UTF-8 BOM) of that day's attendance
 //! - `GET /api/activity-log?date=..` -> `{date, entries:[...]}` saved per-lesson activity log (no routine screenshot/stream noise)
 //! - `GET /api/activity-log/export?date=..` -> CSV download (UTF-8 BOM) of that day's activity log
-//! - `GET /api/layout` -> saved `server_data/room_layout.json` (or `{}`)
+//! - `GET /api/layout` -> saved layout of the active room (`server_data/layouts/<phòng>-<hash>.json`, or `{}`)
 //! - `POST /api/layout` -> persist room layout JSON atomically on server
 //! - `GET /api/thumb/<machine_id>` -> raw `image/jpeg` or `image/bmp` thumbnail bytes (or 404)
 //! - `POST /api/action/close-all[?targets=...]` -> `TeacherPacket::CloseAllStudentApps`
@@ -714,13 +714,26 @@ fn handle_http_connection(
             }
         }
         ("POST", "/api/action/send-from-folder") => {
-            let filename = query
-                .and_then(|q| query_param(q, "filename"))
-                .unwrap_or_default();
-            let dest_subdir = query
-                .and_then(|q| query_param(q, "subdir"))
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| "BaiTap".to_string());
+            let filename = match validate_send_filename(
+                &query
+                    .and_then(|q| query_param(q, "filename"))
+                    .unwrap_or_default(),
+            ) {
+                Ok(filename) => filename,
+                Err(message) => {
+                    respond_bad_request(&mut stream, &message);
+                    return;
+                }
+            };
+            let dest_subdir = match validate_dest_subdir(
+                query.and_then(|q| query_param(q, "subdir")).as_deref(),
+            ) {
+                Ok(subdir) => subdir,
+                Err(message) => {
+                    respond_bad_request(&mut stream, &message);
+                    return;
+                }
+            };
             let open_mode = match parse_open_param(query) {
                 Ok(mode) => mode,
                 Err(message) => {
@@ -1110,10 +1123,17 @@ fn handle_http_connection(
                     return;
                 }
             };
-            let subnet = query
-                .and_then(|q| query_param(q, "subnet"))
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| "AUTO".to_string());
+            let subnet = match validate_lan_subnet(
+                query
+                    .and_then(|q| query_param(q, "subnet"))
+                    .as_deref(),
+            ) {
+                Ok(subnet) => subnet,
+                Err(message) => {
+                    respond_bad_request(&mut stream, &message);
+                    return;
+                }
+            };
             let req_id = next_req_id.fetch_add(1, Ordering::SeqCst);
             let packet = TeacherPacket::SetHardInternetLock {
                 request_id: req_id,
@@ -1325,10 +1345,17 @@ fn handle_http_connection(
             let macs_raw = query
                 .and_then(|q| query_param(q, "macs"))
                 .unwrap_or_default();
-            let broadcast = query
-                .and_then(|q| query_param(q, "broadcast"))
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| "255.255.255.255".to_string());
+            let broadcast = match validate_wol_broadcast(
+                query
+                    .and_then(|q| query_param(q, "broadcast"))
+                    .as_deref(),
+            ) {
+                Ok(broadcast) => broadcast,
+                Err(message) => {
+                    respond_bad_request(&mut stream, &message);
+                    return;
+                }
+            };
             let macs: Vec<&str> = macs_raw
                 .split(',')
                 .map(str::trim)
@@ -1340,6 +1367,25 @@ fn handle_http_connection(
                     "400 Bad Request",
                     "application/json; charset=utf-8",
                     br#"{"ok":false,"error":"Missing required query parameter: macs"}"#,
+                );
+                return;
+            }
+            // Kiểm tra toàn bộ đầu vào trước khi gửi gói UDP nào: một
+            // MAC sai hoặc danh sách quá dài không được gửi một phần.
+            if macs.len() > MAX_WOL_MACS {
+                respond_bad_request(
+                    &mut stream,
+                    &format!(
+                        "Danh sách MAC bật máy quá dài ({} máy, tối đa {MAX_WOL_MACS}).",
+                        macs.len()
+                    ),
+                );
+                return;
+            }
+            if let Some(invalid) = macs.iter().find(|mac| wol::parse_mac(mac).is_err()) {
+                respond_bad_request(
+                    &mut stream,
+                    &format!("Địa chỉ MAC không hợp lệ: '{invalid}'"),
                 );
                 return;
             }
@@ -1364,24 +1410,26 @@ fn handle_http_connection(
             respond_action_result(&mut stream, req_id, res);
         }
         ("POST", "/api/action/send-file") => {
-            let filename = query
-                .and_then(|q| query_param(q, "filename"))
-                .unwrap_or_default()
-                .trim()
-                .to_string();
-            if filename.is_empty() {
-                let _ = write_http_response(
-                    &mut stream,
-                    "400 Bad Request",
-                    "application/json; charset=utf-8",
-                    br#"{"ok":false,"error":"Missing required query parameter: filename"}"#,
-                );
-                return;
-            }
-            let dest_subdir = query
-                .and_then(|q| query_param(q, "subdir"))
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| "BaiTap".to_string());
+            let filename = match validate_send_filename(
+                &query
+                    .and_then(|q| query_param(q, "filename"))
+                    .unwrap_or_default(),
+            ) {
+                Ok(filename) => filename,
+                Err(message) => {
+                    respond_bad_request(&mut stream, &message);
+                    return;
+                }
+            };
+            let dest_subdir = match validate_dest_subdir(
+                query.and_then(|q| query_param(q, "subdir")).as_deref(),
+            ) {
+                Ok(subdir) => subdir,
+                Err(message) => {
+                    respond_bad_request(&mut stream, &message);
+                    return;
+                }
+            };
             let open_mode = match parse_open_param(query) {
                 Ok(mode) => mode,
                 Err(message) => {
@@ -1745,6 +1793,143 @@ fn build_message_packet(query: Option<&str>, request_id: u64) -> Result<TeacherP
     })
 }
 
+/// Trần số MAC trong một yêu cầu bật máy qua mạng (phòng máy tối đa
+/// 128 kết nối; 256 đủ cho cả phòng kể cả máy đang tắt).
+const MAX_WOL_MACS: usize = 256;
+
+/// Tên tệp gửi bài phải là một thành phần đường dẫn Windows an toàn
+/// thuần túy: không thư mục/traversal, không ký tự cấm, không tên
+/// thiết bị CON/NUL/COM1..., không chấm/khoảng trắng cuối tên.
+fn validate_send_filename(raw: &str) -> Result<String, String> {
+    // Không cắt khoảng trắng đầu/cuối lặng lẽ: tên gửi đi phải đúng
+    // tên giáo viên chọn, không thành một tệp khác.
+    let name = raw;
+    if name.trim().is_empty() {
+        return Err("Missing required query parameter: filename".to_string());
+    }
+    if name != name.trim() || !is_safe_path_component(name) {
+        return Err(format!(
+            "Tên tệp gửi bài không hợp lệ: '{raw}'. Thầy chọn tệp có tên thường (không chứa / \\ : * ? \" < > |, không trùng tên thiết bị Windows CON/NUL/COM1...) nhé."
+        ));
+    }
+    Ok(name.to_string())
+}
+
+/// Thư mục đích trên máy học sinh (`subdir`, mặc định `BaiTap`): 1-10
+/// thành phần tương đối an toàn, chuẩn hóa dấu phân cách thành `/`.
+/// Chặn `..`, đường dẫn tuyệt đối/ổ đĩa/UNC và tên thiết bị Windows
+/// ngay ở máy giáo viên thay vì trông chờ agent từ chối.
+fn validate_dest_subdir(raw: Option<&str>) -> Result<String, String> {
+    let raw = raw.map(str::trim).filter(|v| !v.is_empty());
+    let Some(raw) = raw else {
+        return Ok("BaiTap".to_string());
+    };
+    if raw.chars().count() > 512 {
+        return Err("Thư mục đích gửi bài quá dài (tối đa 512 ký tự).".to_string());
+    }
+    let segments: Vec<&str> = raw.split(['/', '\\']).collect();
+    if segments.is_empty() || segments.len() > 10 {
+        return Err(format!(
+            "Thư mục đích gửi bài không hợp lệ: '{raw}' (tối đa 10 cấp thư mục)."
+        ));
+    }
+    let mut cleaned = Vec::with_capacity(segments.len());
+    for segment in segments {
+        let segment = segment.trim();
+        if !is_safe_path_component(segment) {
+            return Err(format!(
+                "Thư mục đích gửi bài không hợp lệ: '{raw}'. Chỉ dùng thư mục tương đối an toàn, ví dụ BaiTap hoặc BaiTap/Nhom1."
+            ));
+        }
+        cleaned.push(segment.to_string());
+    }
+    Ok(cleaned.join("/"))
+}
+
+/// Phân tích IPv4 nghiêm ngặt: 4 octet thập phân, không số 0 dẫn đầu
+/// (tránh hiểu nhầm bát phân), không ký tự lạ.
+fn parse_strict_ipv4(raw: &str) -> Option<[u8; 4]> {
+    let parts: Vec<&str> = raw.trim().split('.').collect();
+    if parts.len() != 4 {
+        return None;
+    }
+    let mut octets = [0u8; 4];
+    for (i, part) in parts.iter().enumerate() {
+        if part.is_empty()
+            || part.len() > 3
+            || !part.chars().all(|c| c.is_ascii_digit())
+            || (part.len() > 1 && part.starts_with('0'))
+        {
+            return None;
+        }
+        octets[i] = part.parse().ok()?;
+    }
+    Some(octets)
+}
+
+/// Địa chỉ broadcast Wake-on-LAN: IPv4 thật trong mạng cục bộ/broadcast
+/// toàn mạng. Chặn hostname, cổng chèn thêm, loopback, multicast và
+/// 0.0.0.0 — gói WOL chỉ được phát trong LAN của phòng máy.
+fn validate_wol_broadcast(raw: Option<&str>) -> Result<String, String> {
+    let raw = raw.map(str::trim).filter(|v| !v.is_empty());
+    let Some(raw) = raw else {
+        return Ok("255.255.255.255".to_string());
+    };
+    let Some(octets) = parse_strict_ipv4(raw) else {
+        return Err(format!(
+            "Địa chỉ broadcast Wake-on-LAN không hợp lệ: '{raw}' (cần IPv4, ví dụ 255.255.255.255 hoặc 192.168.1.255)."
+        ));
+    };
+    if octets[0] == 0 || octets[0] == 127 || (224..=239).contains(&octets[0]) {
+        return Err(format!(
+            "Địa chỉ broadcast Wake-on-LAN không hợp lệ: '{raw}' (không dùng loopback/multicast/0.x)."
+        ));
+    }
+    Ok(format!(
+        "{}.{}.{}.{}",
+        octets[0], octets[1], octets[2], octets[3]
+    ))
+}
+
+/// Subnet LAN cho khóa Internet: `AUTO` (agent tự suy) hoặc CIDR IPv4
+/// nghiêm ngặt `a.b.c.d/prefix` với prefix 1..=32, chuẩn hóa về địa
+/// chỉ mạng. `/0` bị từ chối vì nghĩa là toàn bộ Internet — khóa sẽ
+/// vô hiệu. Chuỗi lạ không bao giờ được gửi xuống agent.
+fn validate_lan_subnet(raw: Option<&str>) -> Result<String, String> {
+    let raw = raw.map(str::trim).filter(|v| !v.is_empty());
+    let Some(raw) = raw else {
+        return Ok("AUTO".to_string());
+    };
+    if raw.eq_ignore_ascii_case("AUTO") {
+        return Ok("AUTO".to_string());
+    }
+    let invalid = || {
+        format!(
+            "Subnet khóa Internet không hợp lệ: '{raw}' (cần AUTO hoặc CIDR IPv4, ví dụ 192.168.1.0/24)."
+        )
+    };
+    let (ip_part, prefix_part) = raw.split_once('/').ok_or_else(invalid)?;
+    if prefix_part.is_empty()
+        || prefix_part.len() > 2
+        || !prefix_part.chars().all(|c| c.is_ascii_digit())
+        || (prefix_part.len() > 1 && prefix_part.starts_with('0'))
+    {
+        return Err(invalid());
+    }
+    let prefix: u32 = prefix_part.parse().map_err(|_| invalid())?;
+    if prefix == 0 || prefix > 32 {
+        return Err(invalid());
+    }
+    let octets = parse_strict_ipv4(ip_part).ok_or_else(invalid)?;
+    let ip = u32::from_be_bytes(octets);
+    let mask = u32::MAX << (32 - prefix);
+    let network = (ip & mask).to_be_bytes();
+    Ok(format!(
+        "{}.{}.{}.{}/{}",
+        network[0], network[1], network[2], network[3], prefix
+    ))
+}
+
 /// Liệt kê tệp thường (không thư mục con, không symlink) trong thư mục
 /// gửi bài giáo viên đã chọn, sắp xếp theo tên. Chưa chọn thư mục thì
 /// danh sách rỗng; thư mục đã chọn không còn tồn tại thì lỗi rõ.
@@ -1792,14 +1977,8 @@ fn read_send_file(send_dir: &str, filename: &str) -> Result<(String, Vec<u8>), S
                 .to_string(),
         );
     }
-    let name = filename.trim();
-    if name.is_empty()
-        || name == "."
-        || name == ".."
-        || name.contains(['/', '\\'])
-        || name.chars().any(|c| c.is_control())
-        || name.chars().count() > 255
-    {
+    let name = filename;
+    if name != name.trim() || !is_safe_path_component(name) {
         return Err(format!(
             "Tên tệp không hợp lệ (chỉ tên tệp thuần trong thư mục gửi, chặn path traversal): '{filename}'"
         ));
@@ -2772,6 +2951,93 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     const TEST_SECRET: &str = "test-room-secret-0123456789abcdef";
+
+    #[test]
+    fn send_file_and_subdir_validation_rejects_traversal_and_devices() {
+        assert_eq!(validate_send_filename("DeThi.docx").unwrap(), "DeThi.docx");
+        assert_eq!(validate_send_filename("Bài 1.pdf").unwrap(), "Bài 1.pdf");
+        for bad in [
+            "",
+            "../evil.exe",
+            "a/b.docx",
+            "a\\b.docx",
+            "CON",
+            "con.txt",
+            "NUL.docx",
+            "COM1",
+            "ten.",
+            "ten ",
+            " Bài 1.pdf ",
+            "a:b.docx",
+            "..",
+        ] {
+            assert!(validate_send_filename(bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(validate_dest_subdir(None).unwrap(), "BaiTap");
+        assert_eq!(validate_dest_subdir(Some("")).unwrap(), "BaiTap");
+        assert_eq!(validate_dest_subdir(Some("BaiTap")).unwrap(), "BaiTap");
+        assert_eq!(
+            validate_dest_subdir(Some("BaiTap\\Nhom1")).unwrap(),
+            "BaiTap/Nhom1"
+        );
+        for bad in [
+            "../NopBai",
+            "BaiTap/../NopBai",
+            "/BaiTap",
+            "C:/BaiTap",
+            "\\\\server\\share",
+            "CON",
+            "BaiTap/NUL",
+            "BaiTap//Nhom1",
+            ".",
+        ] {
+            assert!(validate_dest_subdir(Some(bad)).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn wol_broadcast_and_lan_subnet_validation() {
+        assert_eq!(validate_wol_broadcast(None).unwrap(), "255.255.255.255");
+        assert_eq!(
+            validate_wol_broadcast(Some("192.168.1.255")).unwrap(),
+            "192.168.1.255"
+        );
+        for bad in [
+            "evil.example.com",
+            "255.255.255.255:9",
+            "127.0.0.1",
+            "0.0.0.0",
+            "224.0.0.1",
+            "192.168.01.255",
+            "999.1.1.1",
+            "192.168.1",
+        ] {
+            assert!(validate_wol_broadcast(Some(bad)).is_err(), "{bad}");
+        }
+
+        assert_eq!(validate_lan_subnet(None).unwrap(), "AUTO");
+        assert_eq!(validate_lan_subnet(Some("auto")).unwrap(), "AUTO");
+        assert_eq!(
+            validate_lan_subnet(Some("192.168.1.10/24")).unwrap(),
+            "192.168.1.0/24"
+        );
+        assert_eq!(
+            validate_lan_subnet(Some("10.0.0.0/8")).unwrap(),
+            "10.0.0.0/8"
+        );
+        for bad in [
+            "0.0.0.0/0",
+            "192.168.1.0/33",
+            "192.168.1.0",
+            "192.168.1.0/024",
+            "192.168.01.0/24",
+            "evil;rm",
+            "192.168.1.0/24;evil",
+            "AUTO/24",
+        ] {
+            assert!(validate_lan_subnet(Some(bad)).is_err(), "{bad}");
+        }
+    }
 
     fn http_request(port: u16, raw_req: &[u8]) -> Vec<u8> {
         let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();

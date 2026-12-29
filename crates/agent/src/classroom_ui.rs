@@ -61,6 +61,15 @@ pub fn validate_checkin_input(
     if name.is_empty() {
         return Err("Em chưa nhập Họ và tên.".to_string());
     }
+    // Tên tối thiểu hợp lệ: ít nhất 2 từ (họ + tên) hoặc >= 3 ký tự chữ,
+    // và phải có chữ thật (không nhận "A", "An", "12 34").
+    let word_count = name.split_whitespace().count();
+    let alpha_count = name.chars().filter(|c| c.is_alphabetic()).count();
+    if alpha_count < 2 || (word_count < 2 && alpha_count < 3) {
+        return Err(
+            "Em nhập đầy đủ Họ và tên nhé (ví dụ: Nguyễn Minh Anh).".to_string(),
+        );
+    }
     if class.is_empty() {
         return Err("Em chưa nhập Lớp.".to_string());
     }
@@ -557,6 +566,7 @@ mod win32 {
     const SW_SHOW: i32 = 5;
     const SW_SHOWNOACTIVATE: i32 = 4;
     const HWND_TOPMOST: HWND = (-1isize) as HWND;
+    const HWND_NOTOPMOST: HWND = (-2isize) as HWND;
     const SWP_NOSIZE: u32 = 0x0001;
     const SWP_NOMOVE: u32 = 0x0002;
     const SWP_NOACTIVATE: u32 = 0x0010;
@@ -1060,6 +1070,15 @@ mod win32 {
         let h = hwnds();
         let (sw, sh) = primary_screen();
         let (vx, vy, vw, vh) = virtual_screen();
+        // Màn hình đang khóa: điểm danh/bong bóng/panel không đẩy
+        // topmost giành chỗ với overlay khóa (vẫn giữ trạng thái, mở
+        // khóa xong timer/đồng bộ sau sẽ đưa lên lại).
+        let screen_locked = crate::screen_lock::shared_desired_locked();
+        let insert_after = if screen_locked {
+            HWND_NOTOPMOST
+        } else {
+            HWND_TOPMOST
+        };
 
         // Điểm danh
         if h.checkin != 0 {
@@ -1080,7 +1099,7 @@ mod win32 {
                 let was_visible = IsWindowVisible(checkin) != 0;
                 SetWindowPos(
                     checkin,
-                    HWND_TOPMOST,
+                    insert_after,
                     (sw - CHECKIN_W) / 2,
                     (sh - CHECKIN_H) / 2,
                     CHECKIN_W,
@@ -1088,7 +1107,9 @@ mod win32 {
                     SWP_SHOWWINDOW,
                 );
                 ShowWindow(checkin, SW_SHOW);
-                SetForegroundWindow(checkin);
+                if !screen_locked {
+                    SetForegroundWindow(checkin);
+                }
                 if !was_visible || state.checkin_fresh {
                     SetFocus(GetDlgItem(checkin, ID_CHECKIN_NAME as i32));
                 }
@@ -1112,7 +1133,7 @@ mod win32 {
                 let (mut x, mut y) = bubble_pos.unwrap_or(((sw - w) / 2, 0));
                 x = x.clamp(vx, (vx + vw - w).max(vx));
                 y = y.clamp(vy, (vy + vh - BUBBLE_H).max(vy));
-                SetWindowPos(bubble, HWND_TOPMOST, x, y, w, BUBBLE_H, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                SetWindowPos(bubble, insert_after, x, y, w, BUBBLE_H, SWP_NOACTIVATE | SWP_SHOWWINDOW);
                 ShowWindow(bubble, SW_SHOWNOACTIVATE);
                 InvalidateRect(bubble, null(), 1);
                 bubble_rect = Rect { left: x, top: y, right: x + w, bottom: y + BUBBLE_H };
@@ -1169,9 +1190,9 @@ mod win32 {
                 } else {
                     ((sw - PANEL_W) / 2, 48)
                 };
-                SetWindowPos(panel, HWND_TOPMOST, px, py, PANEL_W, PANEL_H, SWP_SHOWWINDOW);
+                SetWindowPos(panel, insert_after, px, py, PANEL_W, PANEL_H, SWP_SHOWWINDOW);
                 ShowWindow(panel, SW_SHOW);
-                if state.panel_bring_front {
+                if state.panel_bring_front && !screen_locked {
                     SetForegroundWindow(panel);
                     SetFocus(GetDlgItem(panel, ID_PANEL_EDIT as i32));
                 }
@@ -1226,7 +1247,7 @@ mod win32 {
             WM_SYSCOMMAND if w_param & 0xFFF0 == SC_CLOSE => return 0,
             WM_TIMER => {
                 let open = with_inner(|inner| inner.state.checkin_open);
-                if open {
+                if open && !crate::screen_lock::shared_desired_locked() {
                     SetWindowPos(
                         hwnd,
                         HWND_TOPMOST,
@@ -1377,7 +1398,7 @@ mod win32 {
                 let (enabled, checkin_open) = with_inner(|inner| {
                     (inner.state.bubble_enabled, inner.state.checkin_open)
                 });
-                if enabled && !checkin_open {
+                if enabled && !checkin_open && !crate::screen_lock::shared_desired_locked() {
                     SetWindowPos(
                         hwnd,
                         HWND_TOPMOST,
@@ -1614,6 +1635,16 @@ mod tests {
             ("Nguyễn Minh Anh".to_string(), "7A9".to_string())
         );
         assert!(validate_checkin_input(&"a".repeat(81), "7A9").is_err());
+    }
+
+    #[test]
+    fn checkin_name_must_be_minimally_valid() {
+        assert!(validate_checkin_input("Nguyễn Minh Anh", "7A9").is_ok());
+        assert!(validate_checkin_input("Anh", "7A9").is_ok());
+        assert!(validate_checkin_input("A B", "7A9").is_ok());
+        for bad in ["A", "An", "12 34", "123", "---"] {
+            assert!(validate_checkin_input(bad, "7A9").is_err(), "{bad}");
+        }
     }
 
     #[test]

@@ -288,6 +288,11 @@ impl ScreenLockController {
             );
         }
         self.inner.locked.store(locked, Ordering::SeqCst);
+        if locked && self.inner.enable_os_ui.load(Ordering::SeqCst) {
+            // Thả mọi phím/chuột điều khiển từ xa đang giữ để học sinh
+            // không bị kẹt phím bổ trợ dưới overlay khóa.
+            crate::remote_input::release_all_inputs();
+        }
         if !message.trim().is_empty() {
             if let Ok(mut msg) = self.inner.message.lock() {
                 *msg = message.trim().to_string();
@@ -358,9 +363,20 @@ impl ScreenLockController {
 /// The single process-wide screen-lock controller (C6). The first call creates it;
 /// later calls refresh its password hash / UI flag and re-sync the overlay, so every
 /// network session drives the same overlay and hook.
+static SHARED_CONTROLLER: OnceLock<Arc<ScreenLockController>> = OnceLock::new();
+
+/// Trạng thái khóa mong muốn của controller dùng chung (không tạo mới,
+/// không đổi cấu hình): giao diện lớp học dùng để không đẩy cửa sổ
+/// điểm danh/bong bóng lên topmost khi màn hình đang khóa.
+pub fn shared_desired_locked() -> bool {
+    SHARED_CONTROLLER
+        .get()
+        .map(|controller| controller.desired_locked())
+        .unwrap_or(false)
+}
+
 pub fn shared_controller(password_hash: &str, enable_os_ui: bool) -> Arc<ScreenLockController> {
-    static SHARED: OnceLock<Arc<ScreenLockController>> = OnceLock::new();
-    let controller = SHARED.get_or_init(|| {
+    let controller = SHARED_CONTROLLER.get_or_init(|| {
         Arc::new(ScreenLockController::new(
             password_hash.to_string(),
             enable_os_ui,
@@ -399,6 +415,9 @@ mod win32 {
     const WM_APP: u32 = 0x8000;
     const WM_QLPM_SYNC_LOCK: u32 = WM_APP + 1;
     const WM_QLPM_SHOW_PROMPT: u32 = WM_APP + 2;
+    const WM_QLPM_UNLOCK_RESULT: u32 = WM_APP + 3;
+    const WM_DISPLAYCHANGE: u32 = 0x007E;
+    const WM_DPICHANGED: u32 = 0x02E0;
 
     const WS_OVERLAPPED: u32 = 0x0000_0000;
     const WS_POPUP: u32 = 0x8000_0000;
@@ -449,6 +468,7 @@ mod win32 {
     const ID_PWD_EDIT: usize = 1001;
     const ID_BTN_OK: usize = 1002;
     const ID_BTN_CANCEL: usize = 1003;
+    const ID_LBL_STATUS: usize = 1004;
 
     #[repr(C)]
     struct WndClassExW {
@@ -576,8 +596,8 @@ mod win32 {
         ) -> HHOOK;
         fn UnhookWindowsHookEx(hhk: HHOOK) -> i32;
         fn CallNextHookEx(hhk: HHOOK, n_code: i32, w_param: usize, l_param: isize) -> isize;
-        fn MessageBoxW(hwnd: HWND, text: *const u16, caption: *const u16, u_type: u32) -> i32;
         fn EnableWindow(hwnd: HWND, b_enable: i32) -> i32;
+        fn SetWindowTextW(hwnd: HWND, lp_string: *const u16) -> i32;
     }
 
     #[link(name = "gdi32")]
@@ -857,7 +877,7 @@ mod win32 {
             330,
             24,
             dlg,
-            null_mut(),
+            ID_LBL_STATUS as HMENU,
             hinst,
             null_mut(),
         );
@@ -941,43 +961,97 @@ mod win32 {
                     let Some(inner) = inner else {
                         return 0;
                     };
-                    match inner.attempt_emergency_unlock(&candidate) {
-                        UnlockOutcome::Unlocked(cb) => {
-                            // attempt_emergency_unlock already posted the overlay
-                            // sync; destroying the prompt sends WM_DESTROY
-                            // synchronously, which only clears prompt_hwnd.
-                            DestroyWindow(hwnd);
-                            if let Some(cb) = cb {
-                                cb();
+                    // PBKDF2 + callback mạng chạy trên luồng riêng: luồng
+                    // này cũng bơm message cho WH_KEYBOARD_LL, chặn nó
+                    // (verify chậm/MessageBox modal) khiến Windows gỡ
+                    // hook lặng lẽ. Vô hiệu ô nhập trong lúc chờ, kết quả
+                    // quay lại qua WM_QLPM_UNLOCK_RESULT.
+                    EnableWindow(edit, 0);
+                    EnableWindow(GetDlgItem(hwnd, ID_BTN_OK as i32), 0);
+                    let status = to_wide("Đang kiểm tra mật khẩu…");
+                    SetWindowTextW(GetDlgItem(hwnd, ID_LBL_STATUS as i32), status.as_ptr());
+                    let prompt_hwnd = hwnd as isize;
+                    let spawned = thread::Builder::new()
+                        .name("qlpm-unlock-verify".to_string())
+                        .spawn(move || {
+                            let (code, wait_secs) = match inner.attempt_emergency_unlock(&candidate) {
+                                UnlockOutcome::Unlocked(cb) => {
+                                    if let Some(cb) = cb {
+                                        cb();
+                                    }
+                                    (0usize, 0isize)
+                                }
+                                UnlockOutcome::WrongPassword { wait }
+                                | UnlockOutcome::Throttled { wait } => {
+                                    (1usize, wait.as_secs().max(1) as isize)
+                                }
+                                UnlockOutcome::NoPasswordConfigured => (2usize, 0isize),
+                            };
+                            unsafe {
+                                PostMessageW(
+                                    prompt_hwnd as HWND,
+                                    WM_QLPM_UNLOCK_RESULT,
+                                    code,
+                                    wait_secs,
+                                );
                             }
-                        }
-                        UnlockOutcome::WrongPassword { wait }
-                        | UnlockOutcome::Throttled { wait } => {
-                            let secs = wait.as_secs().max(1);
-                            if wait >= super::UNLOCK_LOCKOUT {
-                                // Lock the input box itself (C12); the throttle
-                                // state lives in LockInner, so closing and
-                                // reopening the prompt cannot bypass it.
-                                EnableWindow(edit, 0);
-                                let ok_btn = GetDlgItem(hwnd, ID_BTN_OK as i32);
-                                EnableWindow(ok_btn, 0);
-                            }
-                            let text = to_wide(&format!(
-                                "Mật khẩu giáo viên không đúng hoặc đang bị giới hạn thử. Vui lòng chờ {secs} giây rồi thử lại."
-                            ));
-                            let cap = to_wide("QLPM-AI v1.1");
-                            MessageBoxW(hwnd, text.as_ptr(), cap.as_ptr(), 0x10);
-                        }
-                        UnlockOutcome::NoPasswordConfigured => {
-                            let text = to_wide(
-                                "Máy trạm chưa cấu hình mật khẩu mở khóa khẩn cấp. Liên hệ giáo viên để mở khóa từ máy chủ.",
-                            );
-                            let cap = to_wide("QLPM-AI v1.1");
-                            MessageBoxW(hwnd, text.as_ptr(), cap.as_ptr(), 0x10);
-                        }
+                        });
+                    if spawned.is_err() {
+                        EnableWindow(edit, 1);
+                        EnableWindow(GetDlgItem(hwnd, ID_BTN_OK as i32), 1);
+                        let status =
+                            to_wide("Không kiểm tra được mật khẩu lúc này, thử lại nhé.");
+                        SetWindowTextW(
+                            GetDlgItem(hwnd, ID_LBL_STATUS as i32),
+                            status.as_ptr(),
+                        );
                     }
                     return 0;
                 }
+            }
+            WM_QLPM_UNLOCK_RESULT => {
+                match w_param {
+                    0 => {
+                        // attempt_emergency_unlock đã đồng bộ overlay và
+                        // chạy callback trên luồng verify.
+                        DestroyWindow(hwnd);
+                    }
+                    1 => {
+                        let secs = l_param.max(1);
+                        let edit = GetDlgItem(hwnd, ID_PWD_EDIT as i32);
+                        if secs >= super::UNLOCK_LOCKOUT.as_secs() as isize {
+                            // Khóa chính ô nhập (C12); trạng thái throttle
+                            // nằm trong LockInner nên đóng/mở lại prompt
+                            // không qua mặt được.
+                            EnableWindow(edit, 0);
+                            EnableWindow(GetDlgItem(hwnd, ID_BTN_OK as i32), 0);
+                        } else {
+                            EnableWindow(edit, 1);
+                            EnableWindow(GetDlgItem(hwnd, ID_BTN_OK as i32), 1);
+                            SetFocus(edit);
+                        }
+                        let text = to_wide(&format!(
+                            "Mật khẩu không đúng hoặc đang bị giới hạn thử. Chờ {secs} giây rồi thử lại."
+                        ));
+                        SetWindowTextW(
+                            GetDlgItem(hwnd, ID_LBL_STATUS as i32),
+                            text.as_ptr(),
+                        );
+                    }
+                    _ => {
+                        let edit = GetDlgItem(hwnd, ID_PWD_EDIT as i32);
+                        EnableWindow(edit, 1);
+                        EnableWindow(GetDlgItem(hwnd, ID_BTN_OK as i32), 1);
+                        let text = to_wide(
+                            "Máy chưa cấu hình mật khẩu mở khóa khẩn cấp. Liên hệ giáo viên để mở khóa từ máy chủ.",
+                        );
+                        SetWindowTextW(
+                            GetDlgItem(hwnd, ID_LBL_STATUS as i32),
+                            text.as_ptr(),
+                        );
+                    }
+                }
+                return 0;
             }
             WM_CLOSE | WM_DESTROY => {
                 if let Some(cell) = GLOBAL_UI.get() {
@@ -1055,6 +1129,27 @@ mod win32 {
             }
             WM_QLPM_SHOW_PROMPT => {
                 show_password_prompt(hwnd);
+                return 0;
+            }
+            WM_DISPLAYCHANGE | WM_DPICHANGED => {
+                // Đổi độ phân giải/màn hình/DPI khi đang khóa: overlay
+                // phải phủ lại toàn bộ màn hình ảo, không để lộ vùng
+                // desktop ngoài overlay.
+                let locked = GLOBAL_UI
+                    .get()
+                    .and_then(|cell| {
+                        cell.lock()
+                            .ok()
+                            .map(|state| state.inner.locked.load(Ordering::SeqCst))
+                    })
+                    .unwrap_or(false);
+                if locked {
+                    let (x, y, w, h) = virtual_screen_bounds();
+                    SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_SHOWWINDOW);
+                    ShowWindow(hwnd, SW_SHOW);
+                    InvalidateRect(hwnd, null(), 1);
+                    UpdateWindow(hwnd);
+                }
                 return 0;
             }
             WM_DESTROY => {

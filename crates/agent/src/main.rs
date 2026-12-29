@@ -20,9 +20,7 @@ pub mod tray;
 pub mod usb_lock;
 pub mod win_os;
 
-use coccoc_lock::{
-    apply_lock_plan, build_coccoc_lock_plan, derive_lan_subnet_from_ip, rollback_firewall_lock,
-};
+use coccoc_lock::{build_coccoc_lock_plan, derive_lan_subnet_from_ip};
 use config::AgentConfig;
 use net_client::{start_always_on_safeguard, AgentSessionOptions, SharedRulesState};
 use qlpm_common::agent_status::{write_agent_status, AgentStatus};
@@ -466,15 +464,37 @@ fn run_worker(args: &[String]) {
 }
 
 fn main() {
+    // Per-monitor DPI awareness V2 ngay đầu tiến trình, trước mọi cửa sổ
+    // (overlay khóa/điểm danh/bong bóng/tray): tọa độ/kích thước không
+    // bị Windows co giãn mờ trên màn hình DPI cao.
+    #[cfg(windows)]
+    unsafe {
+        #[link(name = "user32")]
+        extern "system" {
+            fn SetProcessDpiAwarenessContext(value: isize) -> i32;
+        }
+        // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
+        let _ = SetProcessDpiAwarenessContext(-4);
+    }
     let args: Vec<String> = std::env::args().collect();
 
     if args.iter().any(|a| a == "--selftest") {
+        // Selftest chỉ dựng kế hoạch và mô tả, TUYỆT ĐỐI không áp
+        // policy/firewall/kill thật lên máy đang chạy thử.
         let sg = SafeGuardEngine::default();
         let (msg, rb_msg) =
             match build_coccoc_lock_plan(&sg.blocked_domains, "192.168.1.0/24", true) {
                 Ok(plan) => (
-                    apply_lock_plan(&plan).unwrap_or_else(|e| e),
-                    rollback_firewall_lock(&plan).unwrap_or_else(|e| e),
+                    format!(
+                        "[Dry-run selftest] Kế hoạch khóa: {} policy registry, {} rule firewall, đóng trình duyệt: {} (chưa áp dụng thật)",
+                        plan.registry_policies.len(),
+                        plan.firewall_add_commands.len(),
+                        plan.kill_image_names.join(", ")
+                    ),
+                    format!(
+                        "[Dry-run selftest] Kế hoạch hoàn nguyên: {} lệnh xóa rule firewall + khôi phục policy từ bản sao lưu (chưa chạy thật)",
+                        plan.firewall_delete_commands.len()
+                    ),
                 ),
                 Err(e) => (e.clone(), e),
             };
@@ -487,8 +507,8 @@ fn main() {
             sg.emulator_processes.len(),
             sg.game_processes.len()
         );
-        println!("- Khóa Internet cứng (policy + firewall phần bù CIDR): {msg}");
-        println!("- Hoàn nguyên firewall + policy: {rb_msg}");
+        println!("- Khóa Internet cứng (chỉ kế hoạch, không áp thật): {msg}");
+        println!("- Hoàn nguyên firewall + policy (chỉ kế hoạch): {rb_msg}");
         println!("- Chụp ảnh màn hình BMP 160x90: {} bytes", bmp.len());
         println!("- Chụp ảnh màn hình JPEG 320x180: {} bytes", jpg.len());
         println!("- Định danh tự động: ID='{}' · MAC='{}'", win_os::detect_machine_id(), win_os::detect_mac_address());

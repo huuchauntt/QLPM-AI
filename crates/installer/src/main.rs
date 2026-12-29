@@ -1,4 +1,5 @@
-//! QLPM-AI Student Workstation Installer CLI (v1.1.1).
+//! QLPM-AI Student Workstation Installer CLI.
+//! Version comes from Cargo.toml (`CARGO_PKG_VERSION`), never hardcoded.
 //!
 //! Install / repair / upgrade:
 //!   CaiDat_QLPM_AI --install-student --params-file <file> [--dir <path>] [--quiet] [--dry-run] [--start-now]
@@ -126,7 +127,7 @@ fn parse_cli(args: &[String]) -> Result<Cli, String> {
 }
 
 fn print_help() {
-    println!("QLPM-AI Installer (v1.1.1) — bộ cài máy học sinh");
+    println!("QLPM-AI Installer (v{}) — bộ cài máy học sinh", env!("CARGO_PKG_VERSION"));
     println!("Nhấp đúp file này (không tham số) để mở cửa sổ cài đặt bằng chuột.");
     println!();
     println!("Cài mới / cập nhật ROOM-SERVER-PASSWORD (khuyến nghị dùng file tham số để bí mật không nằm trên dòng lệnh):");
@@ -512,7 +513,7 @@ fn run_install(cli: &Cli, dir: PathBuf) -> i32 {
     match execute_setup_plan(&spec, &plan, source.as_deref(), true) {
         Ok(logs) => {
             if !cli.quiet {
-                println!("[QLPM-AI v1.1.1 Installer] Hoàn tất cài đặt máy học sinh:");
+                println!("[QLPM-AI v{} Installer] Hoàn tất cài đặt máy học sinh:", env!("CARGO_PKG_VERSION"));
                 for line in logs {
                     println!("  - {line}");
                 }
@@ -616,12 +617,13 @@ fn run_uninstall(cli: &Cli, dir: PathBuf) -> i32 {
     match execute_uninstall_plan(&dir, &plan, true) {
         Ok(logs) => {
             if !cli.quiet {
-                println!("[QLPM-AI v1.1.1 Installer] Đã gỡ cài đặt & hoàn nguyên:");
+                println!("[QLPM-AI v{} Installer] Đã gỡ cài đặt & hoàn nguyên:", env!("CARGO_PKG_VERSION"));
                 for line in logs {
                     println!("  - {line}");
                 }
                 println!(
-                    "Lưu ý: nếu máy được cài bằng .msi, hãy gỡ nốt bản ghi MSI bằng lệnh quản trị: msiexec /x QLPM-AI-Student-v1.1.1.msi /qn QLPM_ADMIN_FORCE_UNINSTALL=1 (hoặc gỡ trực tiếp bằng msiexec kèm PASSWORD/PARAMSFILE ngay từ đầu)."
+                    "Lưu ý: nếu máy được cài bằng .msi, hãy gỡ nốt bản ghi MSI bằng lệnh quản trị: msiexec /x QLPM-AI-Student-v{}.msi /qn QLPM_ADMIN_FORCE_UNINSTALL=1 (hoặc gỡ trực tiếp bằng msiexec kèm PASSWORD/PARAMSFILE ngay từ đầu).",
+                    env!("CARGO_PKG_VERSION")
                 );
             }
             0

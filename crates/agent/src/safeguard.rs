@@ -67,6 +67,56 @@ pub fn is_learning_app(exe_name: &str) -> bool {
     LEARNING_APP_ALLOWLIST.iter().any(|a| *a == low)
 }
 
+/// Ứng dụng hệ thống Windows: chỉ coi là học tập khi chạy từ vị trí hệ
+/// thống thật. Một tệp game/độc đổi tên thành notepad.exe/calc.exe/
+/// mspaint.exe ở Desktop không được hưởng warn-only.
+const SYSTEM_LEARNING_APPS: &[&str] = &["notepad.exe", "calc.exe", "mspaint.exe", "explorer.exe"];
+
+/// Kiểm tra ứng dụng học tập theo cả tên lẫn đường dẫn exe thật.
+/// `exe_path` rỗng = không đọc được đường dẫn (ngoài Windows/test):
+/// giữ nguyên xét theo tên để tránh giết nhầm ứng dụng học tập thật.
+/// Đường dẫn đã biết mà nằm ở thư mục thả tệp (Desktop/Downloads/Temp)
+/// thì không phải bản cài đặt học tập, bất kể tên.
+pub fn is_learning_app_at(exe_name: &str, exe_path: &str) -> bool {
+    let low = exe_name.trim().to_ascii_lowercase();
+    if !LEARNING_APP_ALLOWLIST.iter().any(|a| *a == low) {
+        return false;
+    }
+    let path = exe_path.trim().replace('/', "\\").to_ascii_lowercase();
+    if path.is_empty() {
+        return true;
+    }
+    if SYSTEM_LEARNING_APPS.contains(&low.as_str()) {
+        return path.contains("\\windows\\system32\\")
+            || path.contains("\\windows\\syswow64\\")
+            || path.ends_with("\\windows\\explorer.exe")
+            || path.ends_with("\\windows\\notepad.exe")
+            || path.contains("\\windowsapps\\microsoft.");
+    }
+    for drop_dir in [
+        "\\desktop\\",
+        "\\downloads\\",
+        "\\appdata\\local\\temp\\",
+        "\\temp\\",
+    ] {
+        if path.contains(drop_dir) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Quyết định thực thi một finding theo cooldown: cooldown chỉ giới hạn
+/// cảnh báo/khóa màn hình, KHÔNG bao giờ bỏ qua kill tiến trình Block
+/// (học sinh mở lại game trong 180 giây vẫn bị đóng ngay).
+/// Trả `(kill, alert_and_maybe_lock)`.
+pub fn safeguard_execution_decision(action: GuardAction, cooldown_allows_alert: bool) -> (bool, bool) {
+    match action {
+        GuardAction::Block => (true, cooldown_allows_alert),
+        GuardAction::WarnOnly => (false, cooldown_allows_alert),
+    }
+}
+
 pub fn is_browser_app(exe_name: &str) -> bool {
     let low = exe_name.trim().to_ascii_lowercase();
     BROWSER_PROCESSES.iter().any(|a| *a == low)
@@ -181,6 +231,9 @@ impl Default for SafeGuardRuleToggles {
 pub struct ProcessSnapshot {
     pub pid: u32,
     pub exe_name: String,
+    /// Đường dẫn exe thật (QueryFullProcessImageNameW); rỗng khi không
+    /// đọc được. Dùng để phân biệt ứng dụng học tập thật với exe đổi tên.
+    pub exe_path: String,
     pub command_line: String,
     pub window_title: String,
 }
@@ -387,7 +440,7 @@ impl SafeGuardEngine {
             return None;
         }
         let exe_low = proc_info.exe_name.trim().to_ascii_lowercase();
-        let learning = is_learning_app(&exe_low);
+        let learning = is_learning_app_at(&exe_low, &proc_info.exe_path);
         let browser = is_browser_app(&exe_low);
         let cmd_norm = normalize_vn(&proc_info.command_line);
         let title_norm = normalize_vn(&proc_info.window_title);
@@ -660,6 +713,7 @@ mod tests {
             let snap = ProcessSnapshot {
                 pid: 4242,
                 exe_name: exe.to_string(),
+                exe_path: String::new(),
                 command_line: String::new(),
                 window_title: String::new(),
             };
@@ -675,6 +729,7 @@ mod tests {
         let mc = ProcessSnapshot {
             pid: 1001,
             exe_name: "javaw.exe".to_string(),
+            exe_path: String::new(),
             command_line: "javaw.exe -Xmx2G -jar TLauncher-Minecraft.jar".to_string(),
             window_title: "Minecraft 1.20.4".to_string(),
         };
@@ -683,6 +738,7 @@ mod tests {
         let homework = ProcessSnapshot {
             pid: 1002,
             exe_name: "javaw.exe".to_string(),
+            exe_path: String::new(),
             command_line: "javaw.exe -cp . BaiTapTinHoc".to_string(),
             window_title: "NetBeans IDE - BaiTapTinHoc.java".to_string(),
         };
@@ -726,9 +782,56 @@ mod tests {
         ProcessSnapshot {
             pid: 777,
             exe_name: exe.to_string(),
+            exe_path: format!(r"C:\Windows\System32\{exe}"),
             command_line: String::new(),
             window_title: title.to_string(),
         }
+    }
+
+    #[test]
+    fn renamed_exe_on_desktop_is_not_a_learning_app() {
+        // Notepad/Calc/Paint thật ở System32: warn-only.
+        for exe in ["notepad.exe", "calc.exe", "mspaint.exe"] {
+            assert!(is_learning_app_at(exe, &format!(r"C:\Windows\System32\{exe}")), "{exe}");
+            // Đổi tên exe khác thành notepad/calc/mspaint ở Desktop: không warn-only.
+            assert!(
+                !is_learning_app_at(exe, &format!(r"C:\Users\hocsinh\Desktop\{exe}")),
+                "{exe} ở Desktop không được hưởng warn-only"
+            );
+        }
+        assert!(is_learning_app_at("explorer.exe", r"C:\Windows\explorer.exe"));
+        assert!(!is_learning_app_at("explorer.exe", r"C:\Users\hocsinh\Downloads\explorer.exe"));
+        // Word đổi tên ở Desktop cũng không còn warn-only; bản cài thật thì có.
+        assert!(!is_learning_app_at("WINWORD.EXE", r"C:\Users\hocsinh\Desktop\WINWORD.EXE"));
+        assert!(is_learning_app_at(
+            "WINWORD.EXE",
+            r"C:\Program Files\Microsoft Office\root\Office16\WINWORD.EXE"
+        ));
+        // Không đọc được đường dẫn: xét theo tên (tránh giết nhầm).
+        assert!(is_learning_app_at("notepad.exe", ""));
+
+        // Finding thực tế: "notepad.exe" ở Desktop với tiêu đề Roblox bị Block,
+        // notepad thật chỉ WarnOnly.
+        let engine = SafeGuardEngine::default();
+        let mut fake = snap("notepad.exe", "Roblox");
+        fake.exe_path = r"C:\Users\hocsinh\Desktop\notepad.exe".to_string();
+        assert_eq!(
+            engine.inspect_process_classified(&fake, true, "M", "HS", "t").unwrap().action,
+            GuardAction::Block
+        );
+        let real = snap("notepad.exe", "Roblox");
+        assert_eq!(
+            engine.inspect_process_classified(&real, true, "M", "HS", "t").unwrap().action,
+            GuardAction::WarnOnly
+        );
+    }
+
+    #[test]
+    fn cooldown_never_skips_kill_for_block_findings() {
+        assert_eq!(safeguard_execution_decision(GuardAction::Block, false), (true, false));
+        assert_eq!(safeguard_execution_decision(GuardAction::Block, true), (true, true));
+        assert_eq!(safeguard_execution_decision(GuardAction::WarnOnly, false), (false, false));
+        assert_eq!(safeguard_execution_decision(GuardAction::WarnOnly, true), (false, true));
     }
 
     #[test]

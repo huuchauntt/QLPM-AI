@@ -28,6 +28,97 @@ pub fn run_tray(
 ) {
 }
 
+/// True only for the exact local app origin `http://127.0.0.1:<port>`
+/// (mặc định 8787) followed by end-of-URL, `/`, `?` or `#`. Phân tích
+/// chặt theo thành phần, không dùng tiền tố chuỗi: các dạng như
+/// `http://127.0.0.1:8787@evil.example` (userinfo),
+/// `http://127.0.0.1:87870`, `http://127.0.0.1:8787.evil.example`,
+/// dấu gạch chéo ngược hay khoảng trắng/ký tự điều khiển đều bị loại,
+/// nên trang lạ không thể giả danh giao diện cục bộ trong cửa sổ app.
+pub fn is_local_app_url(url: &str, http_port: u16) -> bool {
+    if url.chars().any(|c| c.is_control() || c == ' ' || c == '\\') {
+        return false;
+    }
+    let Some(rest) = strip_scheme(url, "http") else {
+        return false;
+    };
+    let authority = format!("127.0.0.1:{http_port}");
+    match rest.strip_prefix(&authority) {
+        Some("") => true,
+        Some(tail) => tail.starts_with(['/', '?', '#']),
+        None => false,
+    }
+}
+
+/// Bỏ tiền tố `<scheme>://` (không phân biệt hoa/thường); `None` nếu
+/// URL không bắt đầu đúng scheme đó.
+fn strip_scheme<'a>(url: &'a str, scheme: &str) -> Option<&'a str> {
+    let (head, rest) = url.split_once("://")?;
+    head.eq_ignore_ascii_case(scheme).then_some(rest)
+}
+
+/// True only for external `http://`/`https://` URLs that are safe to
+/// hand to the shell/browser: host thật (không rỗng, không userinfo
+/// `@`, cổng nếu có phải là số hợp lệ), không khoảng trắng/ký tự điều
+/// khiển/gạch chéo ngược. Mọi scheme khác (`file:`, `ms-msdt:`,
+/// `javascript:`, UNC `\\\\server\\share`, đường dẫn cục bộ...) đều bị
+/// chặn, không bao giờ đưa cho ShellExecute.
+pub fn is_safe_external_url(url: &str) -> bool {
+    if url.is_empty()
+        || url.starts_with("\\\\")
+        || url.chars().any(|c| c.is_control() || c == ' ' || c == '\\')
+    {
+        return false;
+    }
+    let Some(rest) = strip_scheme(url, "http").or_else(|| strip_scheme(url, "https")) else {
+        return false;
+    };
+    // Authority kết thúc ở /, ? hoặc # đầu tiên.
+    let authority_end = rest
+        .find(['/', '?', '#'])
+        .unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    // Tách cổng: [IPv6]:port hoặc host:port.
+    let (host, port) = if let Some(close) = authority.find(']') {
+        if !authority.starts_with('[') {
+            return false;
+        }
+        let (host, tail) = authority.split_at(close + 1);
+        match tail.strip_prefix(':') {
+            Some(port) => (host, Some(port)),
+            None if tail.is_empty() => (host, None),
+            None => return false,
+        }
+    } else {
+        match authority.rsplit_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (authority, None),
+        }
+    };
+    if let Some(port) = port {
+        if port.is_empty()
+            || !port.chars().all(|c| c.is_ascii_digit())
+            || port.parse::<u32>().map(|p| p == 0 || p > 65_535).unwrap_or(true)
+        {
+            return false;
+        }
+    }
+    let host_inner = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host);
+    !host_inner.is_empty()
+        && host_inner
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '.' | ':' | '_'))
+        && !host_inner.starts_with(['.', '-'])
+        && !host_inner.ends_with(['.', '-'])
+        && !host_inner.contains("..")
+}
+
 /// Title of the application window: app name + active room when known.
 pub fn app_window_title(room_name: &str) -> String {
     let room = room_name.trim();
@@ -846,6 +937,11 @@ mod win {
     }
 
     unsafe fn open_external_url(url: &str) {
+        // Chỉ http/https thật mới được đưa cho shell; file:/ms-msdt:/
+        // UNC/scheme lạ bị chặn tại đây dù handler nào gọi tới.
+        if !super::is_safe_external_url(url) {
+            return;
+        }
         ShellExecuteW(
             null_mut(),
             wide("open").as_ptr(),
@@ -971,24 +1067,31 @@ mod win {
             let _ = std::fs::create_dir_all(&webview_data);
             let mut web_context = wry::WebContext::new(Some(webview_data));
             let base_url = format!("http://127.0.0.1:{http_port}");
-            let nav_base = base_url.clone();
+            let nav_port = http_port;
             let webview = wry::WebViewBuilder::new_with_web_context(&mut web_context)
                 .with_url(format!("{base_url}/"))
                 .with_clipboard(true)
                 .with_hotkeys_zoom(true)
                 .with_visible(show_initially)
                 .with_navigation_handler(move |url| {
-                    // The app window only ever shows the local UI;
-                    // external links open in the teacher's browser.
-                    if url.starts_with(&nav_base) || url == "about:blank" {
+                    // The app window only ever shows the local UI
+                    // (exact origin, parsed strictly — never a string
+                    // prefix); safe external http/https links open in
+                    // the teacher's browser, everything else is dropped.
+                    if super::is_local_app_url(&url, nav_port) || url == "about:blank" {
                         true
                     } else {
                         open_external_url(&url);
                         false
                     }
                 })
-                .with_new_window_req_handler(|url, _features| {
-                    open_external_url(&url);
+                .with_new_window_req_handler(move |url, _features| {
+                    // Cửa sổ mới trỏ về giao diện cục bộ không mở ra
+                    // trình duyệt (tránh lộ phiên giao diện); liên kết
+                    // ngoài http/https an toàn mới mở trình duyệt.
+                    if !super::is_local_app_url(&url, nav_port) {
+                        open_external_url(&url);
+                    }
                     wry::NewWindowResponse::Deny
                 })
                 .build(&AppWindowHandle(hwnd as isize));
@@ -1041,7 +1144,78 @@ mod win {
 
 #[cfg(test)]
 mod tests {
-    use super::app_window_title;
+    use super::{app_window_title, is_local_app_url, is_safe_external_url};
+
+    #[test]
+    fn local_app_url_requires_exact_origin() {
+        for ok in [
+            "http://127.0.0.1:8787",
+            "http://127.0.0.1:8787/",
+            "http://127.0.0.1:8787/api/info",
+            "http://127.0.0.1:8787/?x=1",
+            "http://127.0.0.1:8787#top",
+            "HTTP://127.0.0.1:8787/",
+        ] {
+            assert!(is_local_app_url(ok, 8787), "{ok}");
+        }
+        for bad in [
+            // Giả danh bằng tiền tố chuỗi / userinfo / cổng dài hơn.
+            "http://127.0.0.1:8787@evil.example/",
+            "http://127.0.0.1:8787.evil.example/",
+            "http://127.0.0.1:87870/",
+            "http://127.0.0.1:878/",
+            "http://127.0.0.1/",
+            "http://localhost:8787/",
+            "https://127.0.0.1:8787/",
+            "http://127.0.0.1:8787\\@evil.example/",
+            "http://127.0.0.1:8787 /",
+            "http://user:pass@127.0.0.1:8787/",
+            "file:///C:/Windows/win.ini",
+            "about:blank",
+            "",
+        ] {
+            assert!(!is_local_app_url(bad, 8787), "{bad}");
+        }
+        // Cổng tùy chỉnh vẫn khớp đúng cổng của nó, không khớp 8787.
+        assert!(is_local_app_url("http://127.0.0.1:9090/", 9090));
+        assert!(!is_local_app_url("http://127.0.0.1:8787/", 9090));
+    }
+
+    #[test]
+    fn external_url_only_allows_http_https() {
+        for ok in [
+            "https://example.com/bai-hoc",
+            "http://example.com:8080/x?y=1",
+            "https://sub.example.co.uk",
+            "http://192.168.1.10:8787/",
+            "http://[::1]:8787/",
+            "HTTPS://EXAMPLE.COM/",
+            "https://trường-học.example/bai",
+        ] {
+            assert!(is_safe_external_url(ok), "{ok}");
+        }
+        for bad in [
+            "file:///C:/Windows/System32/calc.exe",
+            "ms-msdt:/id PCWDiagnostic",
+            "javascript:alert(1)",
+            "data:text/html,<script>alert(1)</script>",
+            "\\\\server\\share\\evil.exe",
+            "C:\\Windows\\System32\\calc.exe",
+            "/etc/passwd",
+            "https://",
+            "https:///path",
+            "https://user:pass@example.com/",
+            "https://example.com:99999/",
+            "https://example.com:abc/",
+            "https://exa mple.com/",
+            "https://example..com/",
+            "ftp://example.com/file",
+            "about:blank",
+            "",
+        ] {
+            assert!(!is_safe_external_url(bad), "{bad}");
+        }
+    }
 
     #[test]
     fn app_window_title_shows_room_name() {

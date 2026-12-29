@@ -276,6 +276,12 @@ pub enum TeacherPacket {
         request_id: u64,
         source_dir: String,
         relative_paths: Vec<String>,
+        /// Song song với `relative_paths`: `(size, sha256_hex)` của dữ liệu
+        /// máy giáo viên đã nhận ở pha thu. Agent chỉ xóa khi tệp hiện tại
+        /// khớp cả size lẫn SHA-256 (học sinh sửa bài sau khi thu thì tệp
+        /// mới không bị xóa). Gói cũ không có trường này decode thành
+        /// `checks` rỗng và agent từ chối xóa (fail-closed).
+        checks: Vec<(u64, String)>,
     },
 }
 
@@ -827,11 +833,17 @@ impl TeacherPacket {
                 request_id,
                 source_dir,
                 relative_paths,
+                checks,
             } => {
                 let mut e = Enc::new(120);
                 e.u64(*request_id);
                 e.str(source_dir);
                 e.vec_str(relative_paths);
+                e.u32(checks.len() as u32);
+                for (size, sha256_hex) in checks {
+                    e.u64(*size);
+                    e.str(sha256_hex);
+                }
                 e.finish()
             }
         }
@@ -1033,10 +1045,40 @@ impl TeacherPacket {
                         );
                     }
                 }
+                // Gói cũ (trước H3) kết thúc ngay sau relative_paths:
+                // checks rỗng, agent sẽ từ chối xóa vì không kiểm chứng
+                // được nội dung. Gói mới mang checks song song từng tệp.
+                let checks = if d.pos == d.buf.len() {
+                    Vec::new()
+                } else {
+                    let n = d.u32()? as usize;
+                    if n != relative_paths.len() {
+                        return Err(format!(
+                            "DeleteCollectedFiles.checks phải song song relative_paths ({} mục), nhận {n}",
+                            relative_paths.len()
+                        ));
+                    }
+                    let mut checks = Vec::with_capacity(n);
+                    for _ in 0..n {
+                        let size = d.u64()?;
+                        let sha256_hex = d.str()?;
+                        if sha256_hex.len() != 64
+                            || !sha256_hex.bytes().all(|b| b.is_ascii_hexdigit())
+                        {
+                            return Err(
+                                "DeleteCollectedFiles.checks chứa SHA-256 không hợp lệ (cần 64 ký tự hex)"
+                                    .to_string(),
+                            );
+                        }
+                        checks.push((size, sha256_hex.to_ascii_lowercase()));
+                    }
+                    checks
+                };
                 let packet = Self::DeleteCollectedFiles {
                     request_id,
                     source_dir,
                     relative_paths,
+                    checks,
                 };
                 d.finish("DeleteCollectedFiles")?;
                 Ok(packet)
@@ -1527,6 +1569,7 @@ mod tests {
             request_id: 1200,
             source_dir: "NopBai".into(),
             relative_paths: vec!["BaiLam.docx".into(), "Nhom1/Bai2.py".into()],
+            checks: vec![(3, "a".repeat(64)), (4, "0123456789abcdef".repeat(4))],
         };
         assert_eq!(delete.encode()[0], 120);
         assert_eq!(TeacherPacket::decode(&delete.encode()).unwrap(), delete);
@@ -1537,17 +1580,42 @@ mod tests {
             request_id: 1,
             source_dir: "NopBai".into(),
             relative_paths: vec![],
+            checks: vec![],
         };
         assert!(TeacherPacket::decode(&empty.encode()).is_err());
         let blank = TeacherPacket::DeleteCollectedFiles {
             request_id: 1,
             source_dir: "NopBai".into(),
             relative_paths: vec!["  ".into()],
+            checks: vec![(0, "b".repeat(64))],
         };
         assert!(TeacherPacket::decode(&blank.encode()).is_err());
         let mut trailing = delete.encode();
         trailing.push(0);
         assert!(TeacherPacket::decode(&trailing).is_err());
+        // checks lệch số lượng / SHA-256 sai định dạng: từ chối decode.
+        let mismatched = TeacherPacket::DeleteCollectedFiles {
+            request_id: 1,
+            source_dir: "NopBai".into(),
+            relative_paths: vec!["A.txt".into(), "B.txt".into()],
+            checks: vec![(1, "c".repeat(64))],
+        };
+        assert!(TeacherPacket::decode(&mismatched.encode()).is_err());
+        let bad_hash = TeacherPacket::DeleteCollectedFiles {
+            request_id: 1,
+            source_dir: "NopBai".into(),
+            relative_paths: vec!["A.txt".into()],
+            checks: vec![(1, "khong-phai-sha256".into())],
+        };
+        assert!(TeacherPacket::decode(&bad_hash.encode()).is_err());
+        // Gói cũ không có checks vẫn decode được (checks rỗng) để agent
+        // ack từ chối rõ ràng thay vì đứt phiên; agent không xóa gì cả.
+        let mut legacy = delete.encode();
+        legacy.truncate(legacy.len() - (4 + 2 * (8 + 4 + 64)));
+        match TeacherPacket::decode(&legacy).unwrap() {
+            TeacherPacket::DeleteCollectedFiles { checks, .. } => assert!(checks.is_empty()),
+            other => panic!("expected DeleteCollectedFiles, got {other:?}"),
+        }
     }
 
     #[test]

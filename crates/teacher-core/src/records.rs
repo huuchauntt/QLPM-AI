@@ -2,10 +2,13 @@
 //!
 //! Storage lives under the teacher data dir (`server_data/` next to the
 //! executable in tray/double-click mode), one TSV file per room per day:
-//! - `DiemDanh/<phòng>/<YYYY-MM-DD>.tsv` — one row per machine per day;
-//!   a repeated check-in from the same machine+room+date updates that row
-//!   in place (stable `id`) instead of duplicating it, and the teacher can
-//!   later correct a mistyped name/class in the same row.
+//! - `DiemDanh/<phòng>/<YYYY-MM-DD>.tsv` — one row per machine per
+//!   period (tiết suy từ giờ điểm danh): a repeated check-in from the
+//!   same machine+room+date+period updates that row in place (stable
+//!   `id`), while a later period the same day gets its own row instead
+//!   of overwriting the earlier lesson. Rows written by older builds
+//!   (one row per machine per day) keep their stored `id` and are
+//!   matched by their saved period, so they stay readable/editable.
 //! - `NhatKyHoatDong/<phòng>/<YYYY-MM-DD>.tsv` — append-only activity rows
 //!   (connect/disconnect, check-in, hand raise/lower, send/collect,
 //!   rule violations, teacher commands, chat open/close, lock/unlock,
@@ -259,10 +262,33 @@ pub fn period_for_time(hour: u32, minute: u32) -> String {
     String::new()
 }
 
-/// Stable attendance id for one machine+room+date (URL-safe hex).
-pub fn attendance_id(room: &str, date: &str, machine_id: &str) -> String {
-    let digest = sha256(format!("{room}\0{date}\0{machine_id}").as_bytes());
+/// Stable attendance id for one machine+room+date+period (URL-safe hex).
+/// The period is part of the key so two lessons on the same day at the
+/// same machine are two distinct rows. Rows saved by older builds keep
+/// the id already stored in their TSV line (read back verbatim), so
+/// teacher edits by id keep working for them.
+pub fn attendance_id(room: &str, date: &str, period: &str, machine_id: &str) -> String {
+    let digest = sha256(format!("{room}\0{date}\0{period}\0{machine_id}").as_bytes());
     hex_encode(&digest[..8])
+}
+
+/// True for Windows reserved device names (`CON`, `NUL`, `COM1`...),
+/// with or without an extension (`con.txt` is still the console).
+pub(crate) fn is_windows_reserved_name(component: &str) -> bool {
+    let stem = component
+        .trim()
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_uppercase();
+    matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+            | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7"
+            | "COM8" | "COM9" | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5"
+            | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+    )
 }
 
 fn escape_tsv_field(raw: &str) -> String {
@@ -307,10 +333,14 @@ fn room_dir_component(room: &str) -> String {
         out = out.replace("..", "_");
     }
     let cleaned = out.trim_matches(|c: char| c == '.' || c.is_whitespace()).to_string();
-    if cleaned.chars().any(char::is_alphanumeric) {
-        cleaned
-    } else {
+    if !cleaned.chars().any(char::is_alphanumeric) {
         "PhongTinHoc".to_string()
+    } else if is_windows_reserved_name(&cleaned) {
+        // A room literally named CON/NUL/COM1... must still get a real
+        // folder on Windows instead of addressing a device.
+        format!("_{cleaned}")
+    } else {
+        cleaned
     }
 }
 
@@ -358,10 +388,14 @@ impl RecordsStore {
             .join(format!("{date}.tsv"))
     }
 
-    /// Record (or update) one student's check-in. Same machine+room+date
-    /// updates the existing row: id, first `checked_at` and a non-empty
-    /// `period` are kept; name/class/machine number/user name refresh and
-    /// `updated_at` moves to now.
+    /// Record (or update) one student's check-in. Same
+    /// machine+room+date+period (period inferred from `now`) updates the
+    /// existing row: id and first `checked_at` are kept; name/class/
+    /// machine number/user name refresh and `updated_at` moves to now.
+    /// A check-in in a different period the same day creates a new row,
+    /// so the earlier lesson's attendance is never overwritten. Outside
+    /// lesson windows the period is "" and same-day check-ins outside
+    /// windows share that one row, as before.
     #[allow(clippy::too_many_arguments)]
     pub fn record_checkin(
         &self,
@@ -382,12 +416,15 @@ impl RecordsStore {
         if student_name.is_empty() {
             return Err("Tên học sinh điểm danh không được để trống.".to_string());
         }
+        let period = period_for_time(now.hour, now.minute);
         let path = self.attendance_path(&room, &now.date);
         let mut entries = read_attendance_file(&path);
-        let entry = match entries
-            .iter_mut()
-            .find(|e| e.room == room && e.date == now.date && e.machine_id == machine_id)
-        {
+        let entry = match entries.iter_mut().find(|e| {
+            e.room == room
+                && e.date == now.date
+                && e.machine_id == machine_id
+                && e.period == period
+        }) {
             Some(existing) => {
                 // A re-check-in that leaves class/number/user blank keeps
                 // the values already saved instead of wiping them; the
@@ -405,19 +442,16 @@ impl RecordsStore {
                 if !user_name.is_empty() {
                     existing.user_name = user_name;
                 }
-                if existing.period.is_empty() {
-                    existing.period = period_for_time(now.hour, now.minute);
-                }
                 existing.updated_at = now.iso.clone();
                 existing.clone()
             }
             None => {
                 let entry = AttendanceEntry {
-                    id: attendance_id(&room, &now.date, &machine_id),
+                    id: attendance_id(&room, &now.date, &period, &machine_id),
                     room: room.clone(),
                     class_name: clean_field(class_name, 128),
                     date: now.date.clone(),
-                    period: period_for_time(now.hour, now.minute),
+                    period,
                     machine_id,
                     machine_number: clean_field(machine_number, 20),
                     user_name: clean_field(user_name, 128),
@@ -901,7 +935,11 @@ fn activity_to_class_log(activity: Vec<ActivityEntry>) -> Vec<ClassLogEntry> {
 
 fn csv_escape(raw: &str) -> String {
     // Neutralize spreadsheet formula injection from student-typed text.
-    let guarded = if raw.trim_start().starts_with(['=', '+', '-', '@']) {
+    let guarded = if raw.starts_with(['\t', '\r'])
+        || raw
+            .trim_start_matches([' ', '\t'])
+            .starts_with(['=', '+', '-', '@', '\t', '\r'])
+    {
         format!("'{raw}")
     } else {
         raw.to_string()
@@ -1275,6 +1313,87 @@ mod tests {
         // Phòng khác không lẫn dòng.
         assert!(reopened.class_log_entries("Phòng khác", "2026-12-27").unwrap().is_empty());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn checkin_in_later_period_same_day_keeps_earlier_row() {
+        let dir = temp_dir("periods");
+        let store = RecordsStore::new(dir.clone());
+        // Tiết 3 sáng: học sinh A ngồi MAY01.
+        let first = store
+            .record_checkin("Phòng 1", "MAY01", "07", "HS07", "Nguyễn Văn A", "7A9", &at("2026-12-27", "08:58:00"))
+            .unwrap();
+        assert_eq!(first.period, "Tiết 3 (sáng)");
+        // Tiết 4 sáng cùng ngày, cùng máy, học sinh khác: dòng mới,
+        // không ghi đè điểm danh tiết trước.
+        let second = store
+            .record_checkin("Phòng 1", "MAY01", "07", "HS07", "Trần Thị B", "8A11", &at("2026-12-27", "09:50:00"))
+            .unwrap();
+        assert_eq!(second.period, "Tiết 4 (sáng)");
+        assert_ne!(second.id, first.id);
+        let rows = store.list_attendance("2026-12-27").unwrap();
+        assert_eq!(rows.len(), 2);
+        let kept = rows.iter().find(|e| e.id == first.id).unwrap();
+        assert_eq!(kept.student_name, "Nguyễn Văn A");
+        assert_eq!(kept.class_name, "7A9");
+        assert_eq!(kept.checked_at, "2026-12-27T08:58:00");
+        // Điểm danh lại trong cùng tiết 4 vẫn cập nhật dòng tiết 4.
+        let again = store
+            .record_checkin("Phòng 1", "MAY01", "07", "HS07", "Trần Thị Bích", "8A11", &at("2026-12-27", "09:55:00"))
+            .unwrap();
+        assert_eq!(again.id, second.id);
+        assert_eq!(store.list_attendance("2026-12-27").unwrap().len(), 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_attendance_file_stays_readable_and_editable() {
+        // File do bản cũ ghi: một dòng/máy/ngày, id cũ không gồm period.
+        let dir = temp_dir("legacy");
+        let room_dir = dir.join("DiemDanh").join("Phòng 1");
+        fs::create_dir_all(&room_dir).unwrap();
+        fs::write(
+            room_dir.join("2026-12-27.tsv"),
+            "# id\troom\tclass_name\tdate\tperiod\tmachine_id\tmachine_number\tuser_name\tstudent_name\tchecked_at\tupdated_at\n\
+             legacyid12345678\tPhòng 1\t7A9\t2026-12-27\tTiết 3 (sáng)\tMAY01\t07\tHS07\tNguyễn Văn A\t2026-12-27T08:58:00\t2026-12-27T08:58:00\n",
+        )
+        .unwrap();
+        let store = RecordsStore::new(dir.clone());
+        let rows = store.list_attendance("2026-12-27").unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "legacyid12345678");
+        // Điểm danh lại đúng tiết cũ: cập nhật dòng cũ, giữ nguyên id cũ.
+        let again = store
+            .record_checkin("Phòng 1", "MAY01", "07", "HS07", "Nguyễn Văn An", "7A9", &at("2026-12-27", "09:05:00"))
+            .unwrap();
+        assert_eq!(again.id, "legacyid12345678");
+        assert_eq!(again.checked_at, "2026-12-27T08:58:00");
+        // Giáo viên sửa theo id cũ vẫn được.
+        let fixed = store
+            .update_attendance("legacyid12345678", Some("Nguyễn Văn Anh"), None, &at("2026-12-27", "09:10:00"))
+            .unwrap();
+        assert_eq!(fixed.student_name, "Nguyễn Văn Anh");
+        // Tiết sau tạo dòng mới, dòng cũ còn nguyên.
+        store
+            .record_checkin("Phòng 1", "MAY01", "07", "HS07", "Trần Thị B", "8A11", &at("2026-12-27", "09:50:00"))
+            .unwrap();
+        assert_eq!(store.list_attendance("2026-12-27").unwrap().len(), 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn room_dir_component_avoids_windows_device_names() {
+        for room in ["CON", "con", "NUL", "COM1", "com9.txt", "LPT1", "AUX", "PRN"] {
+            let component = room_dir_component(room);
+            assert!(
+                component.starts_with('_'),
+                "phòng {room:?} -> {component:?} vẫn trùng tên thiết bị Windows"
+            );
+            assert!(!is_windows_reserved_name(&component));
+        }
+        assert_eq!(room_dir_component("Phòng Tin học 1"), "Phòng Tin học 1");
+        assert_eq!(room_dir_component("COM10"), "COM10");
+        assert_eq!(room_dir_component("Console"), "Console");
     }
 
     #[test]

@@ -38,7 +38,7 @@
       Nâng cấp/repair không truyền ROOM/PASSWORD sẽ giữ nguyên secret và
       mật khẩu cũ (SERVER mới vẫn áp dụng nếu được truyền).
     -->
-    <Property Id="ROOM" Secure="yes" />
+    <Property Id="ROOM" Hidden="yes" Secure="yes" />
     <Property Id="SERVER" Secure="yes" />
     <Property Id="PASSWORD" Hidden="yes" Secure="yes" />
     <Property Id="PARAMSFILE" Secure="yes" />
@@ -52,6 +52,15 @@
       Message="QLPM-AI: cài mới phải truyền PARAMSFILE (khuyến nghị) hoặc cả ROOM (secret phong >= 24 ky tu tu server giao vien) va PASSWORD (>= 10 ky tu). Khong co gia tri mac dinh."
       Condition="Installed OR WIX_UPGRADE_DETECTED OR PARAMSFILE OR (ROOM AND PASSWORD)" />
 
+    <!-- INSTALLFOLDER cố ý giữ ở CommonAppDataFolder (C:\ProgramData\QLPM-AI),
+         CHƯA chuyển sang ProgramFiles64Folder: agent/installer/GUI đều mặc
+         định đường dẫn C:\ProgramData\QLPM-AI, config/secret/log/Archive
+         nằm cùng thư mục với .exe và ACL hiện tại (Users đọc config, ghi
+         logs) được provisioning áp lên chính thư mục đó. Chuyển thư mục
+         cài đặt trong MSI mà không sửa đồng bộ agent + đường dẫn mặc định
+         + nâng cấp từ bản ProgramData cũ sẽ làm mất config/secret cũ và
+         agent có thể không ghi được log. Việc chuyển cần một đợt riêng
+         kèm kiểm thử nâng cấp trên Windows thật. -->
     <StandardDirectory Id="CommonAppDataFolder">
       <Directory Id="INSTALLFOLDER" Name="QLPM-AI">
         <Component Id="MayTramComponent" Guid="1A2B3C4D-5E6F-4A8B-9C0D-112233445501">
@@ -71,12 +80,16 @@
 
     <!-- Dừng agent đang chạy trước khi thay file (nâng cấp/repair, kể cả
          bản cài bằng .exe trước đó) để tránh file bị khóa và hai watchdog.
+         Execute=deferred + Impersonate=no: chạy trong script cài đặt với
+         quyền SYSTEM (không impersonate người dùng), đúng thứ tự ngay
+         trước InstallFiles; taskkill lấy theo [SystemFolder] tuyệt đối.
          Return=ignore vì "không có tiến trình" là trạng thái bình thường. -->
     <CustomAction
       Id="StopAgentBeforeInstallFiles"
       Directory="SystemFolder"
       ExeCommand='"[SystemFolder]taskkill.exe" /F /T /IM MayTram.exe'
-      Execute="immediate"
+      Execute="deferred"
+      Impersonate="no"
       HideTarget="yes"
       Return="ignore" />
 
@@ -122,36 +135,47 @@
 
     <!-- Gỡ cài đặt: xác thực mật khẩu + hoàn nguyên đầy đủ (task, Run key,
          firewall, policy, Fast Startup/hibernate/WOL từ bản sao lưu,
-         config/secret) TRƯỚC khi MSI xóa file. Không mật khẩu và không cờ
-         quản trị tường minh thì CustomAction cuối chạy và thất bại,
-         chặn gỡ qua Apps and Features. UPGRADINGPRODUCTCODE loại trừ
-         trường hợp gỡ bản cũ trong nâng cấp lớn. -->
+         config/secret) TRƯỚC khi MSI xóa file. Các CustomAction gỡ chạy
+         Execute=deferred + Impersonate=no (SYSTEM, trong script cài đặt)
+         và được xếp trước RemoveShortcuts — trước mọi thao tác gỡ chuẩn
+         của MSI — nên mật khẩu sai/không mật khẩu (và không cờ quản trị
+         tường minh) làm CustomAction thất bại, MSI rollback và file/agent
+         vẫn nguyên, chặn gỡ qua Apps and Features. UPGRADINGPRODUCTCODE
+         loại trừ trường hợp gỡ bản cũ trong nâng cấp lớn.
+         Lưu ý: ROOM/PASSWORD Hidden=yes chỉ giấu khỏi log MSI; truyền qua
+         dòng lệnh msiexec vẫn thấy trong danh sách tiến trình, nên
+         PARAMSFILE (file chỉ quản trị viên đọc được, bộ cài xóa sau khi
+         đọc) vẫn là cách khuyến nghị. -->
     <CustomAction
       Id="UninstallWithParamsFile"
       Directory="INSTALLFOLDER"
       ExeCommand='"[INSTALLFOLDER]CaiDat_QLPM_AI.exe" --uninstall --quiet --dir "[INSTALLFOLDER]." --purge-archive "[PURGEARCHIVE]" --params-file "[PARAMSFILE]"'
-      Execute="immediate"
+      Execute="deferred"
+      Impersonate="no"
       HideTarget="yes"
       Return="check" />
     <CustomAction
       Id="UninstallWithPassword"
       Directory="INSTALLFOLDER"
       ExeCommand='"[INSTALLFOLDER]CaiDat_QLPM_AI.exe" --uninstall --quiet --dir "[INSTALLFOLDER]." --purge-archive "[PURGEARCHIVE]" --password "[PASSWORD]"'
-      Execute="immediate"
+      Execute="deferred"
+      Impersonate="no"
       HideTarget="yes"
       Return="check" />
     <CustomAction
       Id="UninstallAdminForce"
       Directory="INSTALLFOLDER"
       ExeCommand='"[INSTALLFOLDER]CaiDat_QLPM_AI.exe" --uninstall --quiet --dir "[INSTALLFOLDER]." --purge-archive "[PURGEARCHIVE]" --admin-force-uninstall'
-      Execute="immediate"
+      Execute="deferred"
+      Impersonate="no"
       HideTarget="yes"
       Return="check" />
     <CustomAction
       Id="UninstallWithoutPasswordBlocked"
       Directory="INSTALLFOLDER"
       ExeCommand='"[INSTALLFOLDER]CaiDat_QLPM_AI.exe" --uninstall --quiet --dir "[INSTALLFOLDER]."'
-      Execute="immediate"
+      Execute="deferred"
+      Impersonate="no"
       HideTarget="yes"
       Return="check" />
 
@@ -166,13 +190,13 @@
               Condition="NOT (REMOVE=&quot;ALL&quot;) AND NOT PARAMSFILE AND NOT ROOM AND NOT PASSWORD" />
       <Custom Action="ProvisionPartialParamsRejected" After="InstallFiles"
               Condition="NOT (REMOVE=&quot;ALL&quot;) AND NOT PARAMSFILE AND ((ROOM AND NOT PASSWORD) OR (PASSWORD AND NOT ROOM))" />
-      <Custom Action="UninstallWithParamsFile" Before="RemoveFiles"
+      <Custom Action="UninstallWithParamsFile" Before="RemoveShortcuts"
               Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND PARAMSFILE" />
-      <Custom Action="UninstallWithPassword" Before="RemoveFiles"
+      <Custom Action="UninstallWithPassword" Before="RemoveShortcuts"
               Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND NOT PARAMSFILE AND PASSWORD" />
-      <Custom Action="UninstallAdminForce" Before="RemoveFiles"
+      <Custom Action="UninstallAdminForce" Before="RemoveShortcuts"
               Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND NOT PARAMSFILE AND NOT PASSWORD AND QLPM_ADMIN_FORCE_UNINSTALL=&quot;1&quot;" />
-      <Custom Action="UninstallWithoutPasswordBlocked" Before="RemoveFiles"
+      <Custom Action="UninstallWithoutPasswordBlocked" Before="RemoveShortcuts"
               Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND NOT PARAMSFILE AND NOT PASSWORD AND NOT (QLPM_ADMIN_FORCE_UNINSTALL=&quot;1&quot;)" />
     </InstallExecuteSequence>
   </Package>

@@ -32,7 +32,13 @@
 //!   removing legacy artifacts) log a warning instead.
 //! * All OS commands are executed as argument arrays, never via `cmd /C`
 //!   string interpolation, and install parameters are validated against
-//!   control characters / quoting break-out.
+//!   control characters / quoting break-out. OS tools are resolved to
+//!   absolute `%SystemRoot%\System32\...` paths from a fixed allow-list
+//!   (never through `PATH`/current directory, so a planted `reg.exe` or
+//!   `powershell.exe` next to the installer cannot be picked up), and
+//!   variable data reaches PowerShell through environment variables
+//!   (`$env:...`), never interpolated into the script text, so quotes or
+//!   Unicode in adapter names / shortcut paths cannot break out.
 
 use qlpm_common::agent_status::{active_console_session_id, read_agent_status, read_tray_ready, AgentStatus};
 #[cfg(windows)]
@@ -98,8 +104,14 @@ pub struct StudentInstallSpec {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OsCommand {
     pub description: String,
+    /// Bare allow-listed OS tool name (e.g. `reg.exe`); resolved to an
+    /// absolute System32 path at execution time, never via `PATH`.
     pub program: String,
     pub args: Vec<String>,
+    /// Environment variables for the child process. Variable data for
+    /// PowerShell scripts travels here and is read as `$env:NAME`, so it
+    /// is never interpolated into script text (quotes/Unicode safe).
+    pub env: Vec<(String, String)>,
     /// Required steps abort the install (with rollback on a fresh install)
     /// when they fail; optional steps only log a warning.
     pub required: bool,
@@ -111,14 +123,28 @@ impl OsCommand {
             description: description.to_string(),
             program: program.to_string(),
             args: args.iter().map(|a| a.to_string()).collect(),
+            env: Vec::new(),
             required,
         }
     }
 
+    /// Attach environment variables (see `env` field). Builder style so
+    /// fixed commands stay one-liners.
+    fn with_env(mut self, env: Vec<(String, String)>) -> Self {
+        self.env = env;
+        self
+    }
+
     /// Human-readable rendering for logs / dry-run. Contains no secrets:
-    /// room key and password are never part of any OS command.
+    /// room key and password are never part of any OS command, and env
+    /// *values* are not shown (only their names).
     pub fn display_line(&self) -> String {
-        let mut line = self.program.clone();
+        let mut line = String::new();
+        if !self.env.is_empty() {
+            let names: Vec<&str> = self.env.iter().map(|(k, _)| k.as_str()).collect();
+            line.push_str(&format!("[env: {}] ", names.join(", ")));
+        }
+        line.push_str(&system32_display_path(&self.program));
         for arg in &self.args {
             line.push(' ');
             if arg.is_empty() || arg.contains([' ', '"']) {
@@ -131,6 +157,68 @@ impl OsCommand {
         }
         line
     }
+}
+
+/// Relative path of an allow-listed OS tool under `%SystemRoot%`, or
+/// `None` for anything else. PowerShell lives in its own subfolder.
+/// Returning `None` (instead of falling back to a bare name) is the
+/// fail-closed half of the fix: an unknown tool is never searched for
+/// in `PATH` or the current directory.
+fn system32_relative_path(program: &str) -> Option<&'static str> {
+    match program.to_ascii_lowercase().as_str() {
+        "schtasks.exe" => Some(r"System32\schtasks.exe"),
+        "taskkill.exe" => Some(r"System32\taskkill.exe"),
+        "tasklist.exe" => Some(r"System32\tasklist.exe"),
+        "netsh.exe" => Some(r"System32\netsh.exe"),
+        "reg.exe" => Some(r"System32\reg.exe"),
+        "icacls.exe" => Some(r"System32\icacls.exe"),
+        "powercfg.exe" => Some(r"System32\powercfg.exe"),
+        "powershell.exe" => Some(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
+        _ => None,
+    }
+}
+
+/// `%SystemRoot%\System32\...` rendering for logs / dry-run.
+fn system32_display_path(program: &str) -> String {
+    match system32_relative_path(program) {
+        Some(rel) => format!(r"%SystemRoot%\{rel}"),
+        None => program.to_string(),
+    }
+}
+
+/// Absolute path of an allow-listed OS tool under the given Windows
+/// root. Pure string join with backslashes so it is testable on Linux.
+fn system32_program_path(system_root: &str, program: &str) -> Option<String> {
+    let rel = system32_relative_path(program)?;
+    let root = system_root.trim_end_matches(['\\', '/']);
+    if root.is_empty() {
+        return None;
+    }
+    Some(format!(r"{root}\{rel}"))
+}
+
+/// Resolve an OS tool to its absolute System32 path for execution.
+/// Fails closed when the tool is not allow-listed or `%SystemRoot%`
+/// is missing/not absolute — never falls back to `PATH` lookup.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn resolve_os_program(program: &str) -> Result<String, String> {
+    let root = std::env::var("SystemRoot")
+        .map_err(|_| "Không đọc được %SystemRoot% để xác định đường dẫn công cụ hệ thống.".to_string())?;
+    // Require a drive-absolute root (e.g. C:\Windows); a relative or
+    // UNC SystemRoot would reintroduce search-order ambiguity.
+    let bytes = root.as_bytes();
+    let drive_absolute = bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/');
+    if !drive_absolute {
+        return Err(format!(
+            "%SystemRoot% không phải đường dẫn tuyệt đối trên ổ đĩa: '{root}'"
+        ));
+    }
+    system32_program_path(&root, program).ok_or_else(|| {
+        format!("Công cụ hệ thống '{program}' không nằm trong danh sách cho phép System32.")
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -428,9 +516,17 @@ fn uninstall_commands() -> Vec<OsCommand> {
               "/v", "QLPM_MayTram", "/f"], false),
         OsCommand::new("Xóa mục QLPM-AI khỏi Apps & Features", "reg.exe",
             &["delete", r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\QLPM-AI", "/f"], false),
+        // Shortcut paths contain Unicode ("Máy học sinh"); they travel
+        // via $env: so no quoting/encoding issue can break the script.
         OsCommand::new("Xóa lối tắt QLPM-AI ở Start Menu và Desktop", "powershell.exe",
             &["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
-              "Remove-Item -Force -ErrorAction SilentlyContinue 'C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\QLPM-AI Máy học sinh.lnk','C:\\Users\\Public\\Desktop\\QLPM-AI Máy học sinh.lnk'"], false),
+              "Remove-Item -LiteralPath $env:QLPM_SHORTCUT_START_MENU,$env:QLPM_SHORTCUT_DESKTOP -Force -ErrorAction SilentlyContinue"], false)
+            .with_env(vec![
+                ("QLPM_SHORTCUT_START_MENU".to_string(),
+                 r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\QLPM-AI Máy học sinh.lnk".to_string()),
+                ("QLPM_SHORTCUT_DESKTOP".to_string(),
+                 r"C:\Users\Public\Desktop\QLPM-AI Máy học sinh.lnk".to_string()),
+            ]),
         OsCommand::new("Xóa rule Firewall UDP discovery", "netsh.exe",
             &["advfirewall", "firewall", "delete", "rule", "name=QLPM_Allow_LAN_UDP"], false),
         OsCommand::new("Xóa rule Firewall TCP inbound cũ", "netsh.exe",
@@ -714,14 +810,23 @@ fn run_command(cmd: &OsCommand) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let output = Command::new(&cmd.program)
+    let program_path = resolve_os_program(&cmd.program)?;
+    let mut command = Command::new(&program_path);
+    command
         .args(&cmd.args)
+        .envs(cmd.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .creation_flags(CREATE_NO_WINDOW)
+        .creation_flags(CREATE_NO_WINDOW);
+    // Run from System32 so the child's own DLL search never starts in a
+    // user-writable current directory.
+    if let Some(dir) = Path::new(&program_path).parent() {
+        command.current_dir(dir);
+    }
+    let output = command
         .output()
-        .map_err(|e| format!("Không chạy được {}: {e}", cmd.program))?;
+        .map_err(|e| format!("Không chạy được {program_path}: {e}"))?;
     if output.status.success() {
         Ok(())
     } else {
@@ -746,14 +851,18 @@ fn run_capture(program: &str, args: &[&str]) -> Option<String> {
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let output = Command::new(program)
+    let program_path = resolve_os_program(program).ok()?;
+    let mut command = Command::new(&program_path);
+    command
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .ok()?;
+        .creation_flags(CREATE_NO_WINDOW);
+    if let Some(dir) = Path::new(&program_path).parent() {
+        command.current_dir(dir);
+    }
+    let output = command.output().ok()?;
     if output.status.success() {
         Some(String::from_utf8_lossy(&output.stdout).into_owned())
     } else {
@@ -1154,9 +1263,11 @@ fn restore_commands(install_dir: &Path) -> Vec<OsCommand> {
         }
     }
 
-    // WOL NIC properties from backup. Values come from our own backup file
-    // but are still single-quote-escaped before entering the fixed script.
+    // WOL NIC properties from backup. Adapter names can contain quotes
+    // or Unicode, so every value travels via $env: and only the fixed
+    // statement shape (with the entry index) enters the script text.
     let mut wol_statements: Vec<String> = Vec::new();
+    let mut wol_env: Vec<(String, String)> = Vec::new();
     for (key, value) in &backup {
         if key != "wol_entry" {
             continue;
@@ -1172,21 +1283,24 @@ fn restore_commands(install_dir: &Path) -> Vec<OsCommand> {
         {
             continue;
         }
-        let esc = |s: &str| s.replace('\'', "''");
+        let idx = wol_statements.len();
+        wol_env.push((format!("QLPM_WOL_{idx}_ADAPTER"), adapter.to_string()));
+        wol_env.push((format!("QLPM_WOL_{idx}_KEYWORD"), keyword.to_string()));
+        wol_env.push((format!("QLPM_WOL_{idx}_VALUE"), reg_value.to_string()));
         wol_statements.push(format!(
-            "Set-NetAdapterAdvancedProperty -Name '{}' -RegistryKeyword '{}' -RegistryValue '{}' -ErrorAction SilentlyContinue",
-            esc(adapter),
-            esc(keyword),
-            esc(reg_value)
+            "Set-NetAdapterAdvancedProperty -Name $env:QLPM_WOL_{idx}_ADAPTER -RegistryKeyword $env:QLPM_WOL_{idx}_KEYWORD -RegistryValue $env:QLPM_WOL_{idx}_VALUE -ErrorAction SilentlyContinue"
         ));
     }
     if !wol_statements.is_empty() {
-        cmds.push(OsCommand::new(
-            "Hoàn nguyên thuộc tính Wake-on-LAN của card mạng",
-            "powershell.exe",
-            &["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &wol_statements.join("; ")],
-            false,
-        ));
+        cmds.push(
+            OsCommand::new(
+                "Hoàn nguyên thuộc tính Wake-on-LAN của card mạng",
+                "powershell.exe",
+                &["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &wol_statements.join("; ")],
+                false,
+            )
+            .with_env(wol_env),
+        );
     }
     cmds.extend(usb_restore_commands(install_dir));
     cmds
@@ -1312,13 +1426,19 @@ fn usb_restore_commands(install_dir: &Path) -> Vec<OsCommand> {
         )),
     }
 
-    // Chỉ số nguyên đã kiểm chứng mới được đưa vào script cố định.
+    // Giá trị DWORD đã kiểm chứng đi qua $env: như mọi dữ liệu biến
+    // khác; script chỉ chứa tên giá trị cố định (Deny_Read/Deny_Write).
     let mut statements: Vec<String> = Vec::new();
+    let mut usb_env: Vec<(String, String)> = Vec::new();
     for name in ["Deny_Read", "Deny_Write"] {
         match lookup(USB_REMOVABLE_KEY, name) {
-            Some(Some(value)) => statements.push(format!(
-                "New-Item -Path $k -Force | Out-Null; New-ItemProperty -Path $k -Name '{name}' -PropertyType DWord -Value {value} -Force | Out-Null"
-            )),
+            Some(Some(value)) => {
+                let env_name = format!("QLPM_USB_{}", name.to_ascii_uppercase());
+                usb_env.push((env_name.clone(), value.to_string()));
+                statements.push(format!(
+                    "New-Item -Path $k -Force | Out-Null; New-ItemProperty -Path $k -Name '{name}' -PropertyType DWord -Value ([int]$env:{env_name}) -Force | Out-Null"
+                ));
+            }
             Some(None) => statements.push(format!(
                 "Remove-ItemProperty -Path $k -Name '{name}' -ErrorAction SilentlyContinue"
             )),
@@ -1331,12 +1451,15 @@ fn usb_restore_commands(install_dir: &Path) -> Vec<OsCommand> {
         "Get-ChildItem 'Registry::HKEY_USERS' | Where-Object {{ $_.PSChildName -match '^S-1-5-21-' -and $_.PSChildName -notmatch '_Classes$' }} | ForEach-Object {{ $k = 'Registry::HKEY_USERS\\' + $_.PSChildName + '\\Software\\Policies\\Microsoft\\Windows\\RemovableStorageDevices\\{{53f5630d-b6bf-11d0-94f2-00a0c91efb8b}}'; {} }}",
         statements.join("; ")
     );
-    cmds.push(OsCommand::new(
-        "Hoàn nguyên khóa USB (Deny_Read/Deny_Write) trong các tài khoản đang đăng nhập",
-        "powershell.exe",
-        &["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script],
-        false,
-    ));
+    cmds.push(
+        OsCommand::new(
+            "Hoàn nguyên khóa USB (Deny_Read/Deny_Write) trong các tài khoản đang đăng nhập",
+            "powershell.exe",
+            &["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script],
+            false,
+        )
+        .with_env(usb_env),
+    );
     cmds
 }
 
@@ -1997,14 +2120,86 @@ mod tests {
                 && l.contains("/d 3")),
             "{lines:?}"
         );
-        // Deny_Read vốn không có -> xóa; Deny_Write gốc 1 -> ghi lại 1.
+        // Deny_Read vốn không có -> xóa; Deny_Write gốc 1 -> ghi lại 1,
+        // giá trị đi qua $env:QLPM_USB_DENY_WRITE chứ không nằm trong script.
         assert!(lines
             .iter()
             .any(|l| l.contains("Remove-ItemProperty") && l.contains("Deny_Read")));
         assert!(lines
             .iter()
-            .any(|l| l.contains("New-ItemProperty") && l.contains("Deny_Write") && l.contains("-Value 1")));
+            .any(|l| l.contains("New-ItemProperty") && l.contains("Deny_Write") && l.contains("$env:QLPM_USB_DENY_WRITE")));
+        assert!(cmds
+            .iter()
+            .any(|c| c.env.contains(&("QLPM_USB_DENY_WRITE".to_string(), "1".to_string()))));
         assert!(!lines.iter().any(|l| l.contains("Evil")));
+        let _ = fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn os_tools_resolve_to_absolute_system32_paths_only() {
+        assert_eq!(
+            system32_program_path(r"C:\Windows", "reg.exe").as_deref(),
+            Some(r"C:\Windows\System32\reg.exe")
+        );
+        assert_eq!(
+            system32_program_path(r"D:\WinNT\", "powershell.exe").as_deref(),
+            Some(r"D:\WinNT\System32\WindowsPowerShell\v1.0\powershell.exe")
+        );
+        for tool in [
+            "schtasks.exe", "taskkill.exe", "tasklist.exe", "netsh.exe",
+            "icacls.exe", "powercfg.exe",
+        ] {
+            let path = system32_program_path(r"C:\Windows", tool).unwrap();
+            assert!(path.starts_with(r"C:\Windows\System32\"), "{path}");
+            assert!(path.ends_with(tool), "{path}");
+        }
+        // Unknown / path-like programs fail closed instead of PATH lookup.
+        for bad in ["cmd.exe", "reg", r".\reg.exe", r"C:\Temp\reg.exe", ""] {
+            assert_eq!(system32_program_path(r"C:\Windows", bad), None, "{bad}");
+        }
+        assert_eq!(system32_program_path("", "reg.exe"), None);
+        // Dry-run rendering shows the System32 path, not a bare name.
+        let line = OsCommand::new("x", "icacls.exe", &["/grant:r"], true).display_line();
+        assert!(line.starts_with(r"%SystemRoot%\System32\icacls.exe"), "{line}");
+    }
+
+    #[test]
+    fn powershell_variable_data_travels_via_env_not_script_text() {
+        // Shortcut removal: Unicode paths are env values, script is fixed.
+        let cmds = uninstall_commands();
+        let shortcut = cmds
+            .iter()
+            .find(|c| c.program == "powershell.exe")
+            .expect("shortcut removal command");
+        let script = shortcut.args.last().unwrap();
+        assert!(script.contains("$env:QLPM_SHORTCUT_START_MENU"), "{script}");
+        assert!(!script.contains("Máy học sinh"), "{script}");
+        assert!(shortcut
+            .env
+            .iter()
+            .any(|(k, v)| k == "QLPM_SHORTCUT_DESKTOP" && v.contains("Máy học sinh")));
+        // display_line shows env names only, never values.
+        assert!(!shortcut.display_line().contains("Máy học sinh"));
+
+        // WOL restore: adapter name with a quote stays out of the script.
+        let dir = temp_dir("wolenv");
+        fs::create_dir_all(&dir).unwrap();
+        let paths = plan_paths(&dir);
+        fs::write(
+            &paths.backup_path,
+            "wol_entry=Wi-Fi 'lạ'|*WakeOnMagicPacket|1\n",
+        )
+        .unwrap();
+        let cmds = restore_commands(&dir);
+        let wol = cmds
+            .iter()
+            .find(|c| c.description.contains("Wake-on-LAN"))
+            .expect("wol restore command");
+        let script = wol.args.last().unwrap();
+        assert!(script.contains("$env:QLPM_WOL_0_ADAPTER"), "{script}");
+        assert!(!script.contains("Wi-Fi"), "{script}");
+        assert!(wol
+            .env
+            .contains(&("QLPM_WOL_0_ADAPTER".to_string(), "Wi-Fi 'lạ'".to_string())));
         let _ = fs::remove_dir_all(&dir);
     }
 }

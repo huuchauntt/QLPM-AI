@@ -215,6 +215,15 @@ pub(crate) fn netsh(args: &[&str]) -> bool {
 pub(crate) fn netsh_show_rule_verbose(name: &str) -> Option<String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    // Tên quy tắc đi vào dòng lệnh cmd /C: chỉ chấp nhận tên cố định
+    // dạng chữ/số/gạch dưới, không bao giờ nội suy chuỗi lạ vào shell.
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return None;
+    }
     let cmdline =
         format!("chcp 65001 >nul && netsh.exe advfirewall firewall show rule name={name} verbose");
     if let Ok(out) = std::process::Command::new("cmd.exe")
@@ -343,8 +352,83 @@ fn netsh_show_all_rules_verbose() -> Option<String> {
     None
 }
 
-#[cfg(windows)]
+/// TTL của cache trạng thái tường lửa: `/api/info` được giao diện gọi
+/// lặp lại, mỗi lần kiểm chứng thật phải chạy netsh vài lần (chậm,
+/// tốn CPU). 45 giây đủ tươi cho giáo viên, và sửa tường lửa xong thì
+/// cache bị xóa ngay (xem `invalidate_firewall_status_cache`).
+const FIREWALL_STATUS_TTL: std::time::Duration = std::time::Duration::from_secs(45);
+
+struct CachedFirewallStatus {
+    at: std::time::Instant,
+    tcp_port: u16,
+    udp_port: u16,
+    status: FirewallStatus,
+}
+
+static FIREWALL_STATUS_CACHE: std::sync::Mutex<Option<CachedFirewallStatus>> =
+    std::sync::Mutex::new(None);
+/// Tuần tự hóa lần kiểm chứng thật để nhiều yêu cầu `/api/info` cùng
+/// lúc chỉ chạy netsh một lần (single-flight), các yêu cầu sau dùng
+/// cache. Khóa này chỉ giữ trong lúc kiểm chứng tường lửa, không liên
+/// quan khóa máy trạm/giao diện khác.
+static FIREWALL_STATUS_COMPUTE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn cached_firewall_status(
+    tcp_port: u16,
+    udp_port: u16,
+    now: std::time::Instant,
+) -> Option<FirewallStatus> {
+    let guard = FIREWALL_STATUS_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    guard.as_ref().and_then(|cached| {
+        (cached.tcp_port == tcp_port
+            && cached.udp_port == udp_port
+            && now.duration_since(cached.at) < FIREWALL_STATUS_TTL)
+            .then(|| cached.status.clone())
+    })
+}
+
+fn store_firewall_status(tcp_port: u16, udp_port: u16, status: FirewallStatus) {
+    let mut guard = FIREWALL_STATUS_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    *guard = Some(CachedFirewallStatus {
+        at: std::time::Instant::now(),
+        tcp_port,
+        udp_port,
+        status,
+    });
+}
+
+/// Xóa cache sau khi sửa/tạo lại quy tắc để lần kiểm chứng kế tiếp là
+/// kết quả thật, không phải trạng thái cũ trước khi sửa.
+fn invalidate_firewall_status_cache() {
+    let mut guard = FIREWALL_STATUS_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    *guard = None;
+}
+
+/// Trạng thái tường lửa (có cache TTL 45 giây, xem trên).
 pub fn teacher_firewall_status(tcp_port: u16, udp_port: u16) -> FirewallStatus {
+    if let Some(status) = cached_firewall_status(tcp_port, udp_port, std::time::Instant::now()) {
+        return status;
+    }
+    let _compute = FIREWALL_STATUS_COMPUTE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    // Yêu cầu khác có thể đã kiểm chứng xong trong lúc chờ khóa.
+    if let Some(status) = cached_firewall_status(tcp_port, udp_port, std::time::Instant::now()) {
+        return status;
+    }
+    let status = teacher_firewall_status_uncached(tcp_port, udp_port);
+    store_firewall_status(tcp_port, udp_port, status.clone());
+    status
+}
+
+#[cfg(windows)]
+fn teacher_firewall_status_uncached(tcp_port: u16, udp_port: u16) -> FirewallStatus {
     let Ok(exe) = std::env::current_exe() else {
         return FirewallStatus { state: "unknown", message: "Chưa kiểm chứng được tường lửa (không xác định được đường dẫn chương trình). Thầy bấm Sửa tường lửa giúp em.".into() };
     };
@@ -365,7 +449,7 @@ pub fn teacher_firewall_status(tcp_port: u16, udp_port: u16) -> FirewallStatus {
 }
 
 #[cfg(not(windows))]
-pub fn teacher_firewall_status(_tcp_port: u16, _udp_port: u16) -> FirewallStatus {
+fn teacher_firewall_status_uncached(_tcp_port: u16, _udp_port: u16) -> FirewallStatus {
     FirewallStatus { state: "ok", message: "Không áp dụng tường lửa Windows trên hệ điều hành này.".into() }
 }
 
@@ -373,21 +457,29 @@ pub fn teacher_firewall_status(_tcp_port: u16, _udp_port: u16) -> FirewallStatus
 /// the QLPM ports). Requires elevation; PowerShell NetSecurity cmdlets are
 /// the only supported way to enumerate rules by program/port filter.
 /// Best-effort: failure is reported by the status re-check afterwards.
+/// PowerShell script (hằng số, không nội suy chuỗi): đường dẫn exe và
+/// cổng truyền qua biến môi trường `$env:QLPM_*`. Nội suy thẳng vào
+/// chuỗi đơn trong PowerShell không an toàn với dấu nháy Unicode
+/// (‘ ’ ‚ ‛ — PowerShell nhận cả dấu nháy cong làm dấu phân cách
+/// chuỗi) có thể xuất hiện trong tên thư mục của giáo viên; qua biến
+/// môi trường thì giá trị không bao giờ bị phân tích như mã lệnh.
+const REMOVE_BLOCK_RULES_SCRIPT: &str = "$ErrorActionPreference='SilentlyContinue'; \
+    $exe=$env:QLPM_FW_EXE; $tcp=$env:QLPM_FW_TCP_PORT; $udp=$env:QLPM_FW_UDP_PORT; \
+    Get-NetFirewallRule -Direction Inbound -Action Block -Enabled True | ForEach-Object { \
+      $r=$_; $app=$r|Get-NetFirewallApplicationFilter; $port=$r|Get-NetFirewallPortFilter; \
+      if (($app.Program -eq $exe) -or ($port.LocalPort -contains $tcp) -or ($port.LocalPort -contains $udp)) { \
+        $r|Remove-NetFirewallRule } }";
+
 #[cfg(windows)]
 fn remove_conflicting_block_rules(tcp_port: u16, udp_port: u16) {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let Ok(exe) = std::env::current_exe() else { return };
-    let exe = exe.to_string_lossy().replace('\'', "''");
-    let script = format!(
-        "$ErrorActionPreference='SilentlyContinue'; $exe='{exe}'; \
-         Get-NetFirewallRule -Direction Inbound -Action Block -Enabled True | ForEach-Object {{ \
-           $r=$_; $app=$r|Get-NetFirewallApplicationFilter; $port=$r|Get-NetFirewallPortFilter; \
-           if (($app.Program -eq $exe) -or ($port.LocalPort -contains '{tcp_port}') -or ($port.LocalPort -contains '{udp_port}')) {{ \
-             $r|Remove-NetFirewallRule }} }}"
-    );
     let _ = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &script])
+        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", REMOVE_BLOCK_RULES_SCRIPT])
+        .env("QLPM_FW_EXE", exe.as_os_str())
+        .env("QLPM_FW_TCP_PORT", tcp_port.to_string())
+        .env("QLPM_FW_UDP_PORT", udp_port.to_string())
         .creation_flags(CREATE_NO_WINDOW)
         .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
         .status();
@@ -397,6 +489,9 @@ fn remove_conflicting_block_rules(tcp_port: u16, udp_port: u16) {
 /// single UAC prompt, then verify again. Returns a teacher-facing message.
 #[cfg(windows)]
 pub fn repair_teacher_firewall(tcp_port: u16, udp_port: u16) -> Result<String, String> {
+    // Giáo viên bấm sửa tường minh: luôn kiểm chứng thật, không trả
+    // lời từ cache trạng thái của /api/info.
+    invalidate_firewall_status_cache();
     let before = teacher_firewall_status(tcp_port, udp_port);
     if before.is_ok() {
         return Ok(format!("{} Cổng điều khiển đang sẵn sàng, thầy không cần làm gì thêm.", before.message));
@@ -407,6 +502,7 @@ pub fn repair_teacher_firewall(tcp_port: u16, udp_port: u16) -> Result<String, S
     } else {
         relaunch_elevated_setup(tcp_port, udp_port)?;
     }
+    invalidate_firewall_status_cache();
     let after = teacher_firewall_status(tcp_port, udp_port);
     if after.is_ok() {
         Ok(format!("Đã sửa tường lửa xong. {}", after.message))
@@ -655,5 +751,43 @@ mod tests {
         assert!(block_rule_conflicts(&vi, EXE_NOW, 45450, 45451));
         let mixed = format!("{}\r\n{}", netsh_tcp_rule(EXE_NOW), block);
         assert!(block_rule_conflicts(&mixed, EXE_NOW, 45450, 45451));
+    }
+
+    #[test]
+    fn powershell_script_takes_values_from_environment_only() {
+        // Giá trị (đường dẫn exe có thể chứa dấu nháy Unicode) không bao
+        // giờ được nội suy vào mã PowerShell.
+        assert!(REMOVE_BLOCK_RULES_SCRIPT.contains("$env:QLPM_FW_EXE"));
+        assert!(REMOVE_BLOCK_RULES_SCRIPT.contains("$env:QLPM_FW_TCP_PORT"));
+        assert!(REMOVE_BLOCK_RULES_SCRIPT.contains("$env:QLPM_FW_UDP_PORT"));
+        assert!(!REMOVE_BLOCK_RULES_SCRIPT.contains("{exe}"));
+        assert!(!REMOVE_BLOCK_RULES_SCRIPT.contains("45450"));
+        assert!(!REMOVE_BLOCK_RULES_SCRIPT.contains("45451"));
+    }
+
+    #[test]
+    fn firewall_status_cache_expires_and_invalidates() {
+        invalidate_firewall_status_cache();
+        let status = FirewallStatus {
+            state: "ok",
+            message: "đã mở".to_string(),
+        };
+        store_firewall_status(45450, 45451, status);
+        let now = std::time::Instant::now();
+        assert_eq!(
+            cached_firewall_status(45450, 45451, now).map(|s| s.state),
+            Some("ok")
+        );
+        // Khác cổng thì không dùng cache của cổng cũ.
+        assert!(cached_firewall_status(45452, 45451, now).is_none());
+        // Quá TTL 45 giây thì hết hạn.
+        assert!(cached_firewall_status(
+            45450,
+            45451,
+            now + std::time::Duration::from_secs(46)
+        )
+        .is_none());
+        invalidate_firewall_status_cache();
+        assert!(cached_firewall_status(45450, 45451, now).is_none());
     }
 }

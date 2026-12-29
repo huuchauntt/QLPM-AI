@@ -5,6 +5,7 @@
 //! - Collect student homework files (enforces 500 MB safety cap)
 //! - Remote Shutdown / Restart / Cancel power control
 
+use qlpm_common::crypto::{hex_encode, sha256};
 use qlpm_common::protocol::{
     is_safe_path_component, ClearDesktopOptions, PowerAction, MAX_COLLECT_BYTES,
 };
@@ -24,6 +25,27 @@ pub struct CollectFilesReport {
     pub files: Vec<(PathBuf, u64)>,
     pub total_bytes: u64,
     pub truncated_by_500mb_cap: bool,
+    /// Số mục symlink/junction (reparse point) đã bỏ qua khi quét: không
+    /// bao giờ đi theo liên kết ra ngoài thư mục thu bài.
+    pub skipped_link_count: usize,
+}
+
+/// True khi metadata (symlink_metadata, không đi theo liên kết) là
+/// symlink hoặc Windows reparse point (junction). Junction trên Windows
+/// không phải lúc nào cũng báo `is_symlink`, nên kiểm thêm thuộc tính
+/// FILE_ATTRIBUTE_REPARSE_POINT (0x400).
+pub fn is_link_or_reparse(meta: &fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return true;
+        }
+    }
+    false
 }
 
 /// Safely clean a student Desktop directory:
@@ -166,12 +188,99 @@ pub fn safe_join_filename(dest_dir: &Path, filename: &str) -> Result<PathBuf, St
 /// `Desktop\BaiTap` pointing elsewhere must not redirect a teacher file
 /// send outside the allowed folder. Returns the canonical destination.
 pub fn ensure_dir_under(root: &Path, dest_dir: &Path) -> Result<PathBuf, String> {
+    // Gốc tự nó là junction/symlink thì canonical-check bên dưới vẫn "đạt"
+    // trong khi tệp thật ra nằm ngoài: từ chối ngay.
+    if let Ok(meta) = fs::symlink_metadata(root) {
+        if is_link_or_reparse(&meta) {
+            return Err(format!(
+                "Thư mục gốc '{}' là liên kết/junction nên không lưu tệp qua đó",
+                root.display()
+            ));
+        }
+        if !meta.is_dir() {
+            return Err(format!(
+                "Thư mục gốc '{}' không phải thư mục",
+                root.display()
+            ));
+        }
+    }
     fs::create_dir_all(root)
         .map_err(|e| format!("Không tạo được thư mục '{}': {e}", root.display()))?;
-    fs::create_dir_all(dest_dir)
-        .map_err(|e| format!("Không tạo được thư mục đích '{}': {e}", dest_dir.display()))?;
+    if let Ok(meta) = fs::symlink_metadata(root) {
+        if is_link_or_reparse(&meta) {
+            return Err(format!(
+                "Thư mục gốc '{}' là liên kết/junction nên không lưu tệp qua đó",
+                root.display()
+            ));
+        }
+    }
     let canon_root = fs::canonicalize(root)
         .map_err(|e| format!("Không xác định được thư mục gốc '{}': {e}", root.display()))?;
+
+    // Tạo từng cấp một và kiểm tra liên kết ở MỌI cấp trước khi đi xuống:
+    // create_dir_all(dest) một mạch sẽ tạo thư mục thật ở đích của một
+    // junction trung gian trước khi canonical-check kịp từ chối.
+    let rel = match dest_dir.strip_prefix(root) {
+        Ok(rel) => rel.to_path_buf(),
+        Err(_) => {
+            // Đích không nằm dưới gốc theo đường dẫn chữ: chỉ chấp nhận
+            // khi nó đã tồn tại và canonical thật sự nằm trong gốc
+            // (không tự tạo gì ở ngoài).
+            let canon_dest = fs::canonicalize(dest_dir).map_err(|e| {
+                format!(
+                    "Thư mục đích '{}' nằm ngoài thư mục cho phép '{}' nên không lưu tệp ({e})",
+                    dest_dir.display(),
+                    root.display()
+                )
+            })?;
+            if !canon_dest.starts_with(&canon_root) {
+                return Err(format!(
+                    "Thư mục đích '{}' nằm ngoài thư mục cho phép '{}' (có thể do liên kết/junction) nên không lưu tệp",
+                    dest_dir.display(),
+                    root.display()
+                ));
+            }
+            return Ok(canon_dest);
+        }
+    };
+    let mut cur = root.to_path_buf();
+    for comp in rel.components() {
+        let Component::Normal(seg) = comp else {
+            return Err(format!(
+                "Thư mục đích '{}' chứa thành phần đường dẫn không an toàn",
+                dest_dir.display()
+            ));
+        };
+        cur.push(seg);
+        match fs::symlink_metadata(&cur) {
+            Ok(meta) => {
+                if is_link_or_reparse(&meta) {
+                    return Err(format!(
+                        "Thư mục đích '{}' đi qua liên kết/junction '{}' nên không lưu tệp",
+                        dest_dir.display(),
+                        cur.display()
+                    ));
+                }
+                if !meta.is_dir() {
+                    return Err(format!(
+                        "Đường dẫn '{}' đã tồn tại nhưng không phải thư mục",
+                        cur.display()
+                    ));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir(&cur).map_err(|e| {
+                    format!("Không tạo được thư mục đích '{}': {e}", cur.display())
+                })?;
+            }
+            Err(e) => {
+                return Err(format!(
+                    "Không kiểm tra được thư mục đích '{}': {e}",
+                    cur.display()
+                ));
+            }
+        }
+    }
     let canon_dest = fs::canonicalize(dest_dir).map_err(|e| {
         format!("Không xác định được thư mục đích '{}': {e}", dest_dir.display())
     })?;
@@ -189,11 +298,19 @@ pub fn ensure_dir_under(root: &Path, dest_dir: &Path) -> Result<PathBuf, String>
 /// A pre-planted symlink at the target path is removed first so the write
 /// can never follow it outside `dest_dir`.
 pub fn receive_teacher_file(dest_dir: &Path, filename: &str, data: &[u8]) -> Result<PathBuf, String> {
+    if let Ok(meta) = fs::symlink_metadata(dest_dir) {
+        if is_link_or_reparse(&meta) {
+            return Err(format!(
+                "Thư mục đích '{}' là liên kết/junction nên không lưu tệp qua đó",
+                dest_dir.display()
+            ));
+        }
+    }
     fs::create_dir_all(dest_dir)
         .map_err(|e| format!("Không tạo được thư mục đích '{}': {e}", dest_dir.display()))?;
     let target = safe_join_filename(dest_dir, filename)?;
     if let Ok(meta) = fs::symlink_metadata(&target) {
-        if meta.file_type().is_symlink() {
+        if is_link_or_reparse(&meta) {
             // Junctions to directories need remove_dir on Windows.
             if fs::remove_file(&target).is_err() {
                 fs::remove_dir(&target).map_err(|e| {
@@ -218,13 +335,32 @@ pub fn receive_teacher_file(dest_dir: &Path, filename: &str, data: &[u8]) -> Res
 /// Recursively scan a student submission directory while strictly enforcing the 500 MB collection cap.
 pub fn collect_student_files(source_dir: &Path, max_bytes: u64) -> Result<CollectFilesReport, String> {
     let limit = max_bytes.min(MAX_COLLECT_BYTES);
-    if !source_dir.exists() {
-        return Err(format!("Thư mục thu bài không tồn tại: {}", source_dir.display()));
+    match fs::symlink_metadata(source_dir) {
+        Ok(meta) if is_link_or_reparse(&meta) => {
+            return Err(format!(
+                "Thư mục thu bài '{}' là liên kết/junction nên không thu qua đó",
+                source_dir.display()
+            ));
+        }
+        Ok(meta) if !meta.is_dir() => {
+            return Err(format!(
+                "Thư mục thu bài không tồn tại: {}",
+                source_dir.display()
+            ));
+        }
+        Ok(_) => {}
+        Err(_) => {
+            return Err(format!(
+                "Thư mục thu bài không tồn tại: {}",
+                source_dir.display()
+            ));
+        }
     }
 
     let mut files = Vec::new();
     let mut total_bytes = 0u64;
     let mut truncated = false;
+    let mut skipped_link_count = 0usize;
     let mut stack = vec![source_dir.to_path_buf()];
 
     while let Some(dir) = stack.pop() {
@@ -233,13 +369,21 @@ pub fn collect_student_files(source_dir: &Path, max_bytes: u64) -> Result<Collec
         for entry_res in entries {
             let entry = entry_res.map_err(|e| format!("Lỗi đọc mục trong thư mục thu bài: {e}"))?;
             let path = entry.path();
-            if path.is_dir() {
+            // symlink_metadata: không đi theo liên kết ở bất kỳ cấp nào.
+            // path.is_dir()/is_file() đi theo junction/symlink nên một
+            // junction trong NopBai trỏ ra ngoài sẽ thu cả tệp ngoài.
+            let meta = match fs::symlink_metadata(&path) {
+                Ok(meta) => meta,
+                Err(_) => continue,
+            };
+            if is_link_or_reparse(&meta) {
+                skipped_link_count += 1;
+                continue;
+            }
+            if meta.is_dir() {
                 stack.push(path);
-            } else if path.is_file() {
-                let sz = entry
-                    .metadata()
-                    .map_err(|e| format!("Lỗi đọc kích thước '{}': {e}", path.display()))?
-                    .len();
+            } else if meta.is_file() {
+                let sz = meta.len();
                 if total_bytes.saturating_add(sz) > limit {
                     truncated = true;
                     continue;
@@ -254,6 +398,7 @@ pub fn collect_student_files(source_dir: &Path, max_bytes: u64) -> Result<Collec
         files,
         total_bytes,
         truncated_by_500mb_cap: truncated,
+        skipped_link_count,
     })
 }
 
@@ -277,12 +422,37 @@ pub struct DeleteCollectedReport {
 pub fn delete_collected_files(
     source_dir: &Path,
     relative_paths: &[String],
+    checks: &[(u64, String)],
 ) -> DeleteCollectedReport {
     let mut report = DeleteCollectedReport {
         deleted: Vec::new(),
         failed: Vec::new(),
     };
-    for relative_path in relative_paths {
+    // Thiếu checks song song (gói giáo viên cũ) thì không xóa gì cả:
+    // không kiểm chứng được tệp hiện tại còn đúng bản đã thu hay không.
+    if checks.len() != relative_paths.len() {
+        for relative_path in relative_paths {
+            report.failed.push((
+                relative_path.clone(),
+                "thiếu thông tin kiểm chứng size/SHA-256 từ máy giáo viên nên không xóa (fail-closed)"
+                    .to_string(),
+            ));
+        }
+        return report;
+    }
+    if let Ok(meta) = fs::symlink_metadata(source_dir) {
+        if is_link_or_reparse(&meta) {
+            for relative_path in relative_paths {
+                report.failed.push((
+                    relative_path.clone(),
+                    "thư mục NopBai là liên kết/junction nên không xóa qua đó".to_string(),
+                ));
+            }
+            return report;
+        }
+    }
+    let canon_source = fs::canonicalize(source_dir).ok();
+    for (relative_path, (want_size, want_sha256)) in relative_paths.iter().zip(checks.iter()) {
         let rel = Path::new(relative_path.trim());
         let mut dest = source_dir.to_path_buf();
         let mut segments = 0usize;
@@ -309,25 +479,94 @@ pub fn delete_collected_files(
             ));
             continue;
         }
-        match fs::symlink_metadata(&dest) {
-            Ok(meta) if meta.file_type().is_symlink() => {
-                report.failed.push((
-                    relative_path.clone(),
-                    "là liên kết (symlink), không xóa theo liên kết".to_string(),
-                ));
+        // Kiểm tra liên kết ở MỌI cấp thư mục con, không chỉ tệp cuối:
+        // NopBai/Nhom1 là junction ra ngoài thì tệp cuối trông vẫn
+        // "thường" nhưng thật ra nằm ngoài NopBai.
+        let mut cur = source_dir.to_path_buf();
+        let mut link_at: Option<PathBuf> = None;
+        for comp in rel.components() {
+            if let Component::Normal(seg) = comp {
+                cur.push(seg);
+                if let Ok(meta) = fs::symlink_metadata(&cur) {
+                    if is_link_or_reparse(&meta) {
+                        link_at = Some(cur.clone());
+                        break;
+                    }
+                }
             }
+        }
+        if let Some(link) = link_at {
+            report.failed.push((
+                relative_path.clone(),
+                format!(
+                    "đi qua liên kết/junction '{}', không xóa theo liên kết",
+                    link.display()
+                ),
+            ));
+            continue;
+        }
+        match fs::symlink_metadata(&dest) {
             Ok(meta) if !meta.is_file() => {
                 report.failed.push((
                     relative_path.clone(),
                     "không phải tệp thường (không xóa thư mục)".to_string(),
                 ));
             }
-            Ok(_) => match fs::remove_file(&dest) {
-                Ok(()) => report.deleted.push(relative_path.clone()),
-                Err(e) => report
-                    .failed
-                    .push((relative_path.clone(), format!("không xóa được: {e}"))),
-            },
+            Ok(meta) => {
+                // Chỉ xóa đúng bản đã thu: size + SHA-256 phải khớp dữ
+                // liệu máy giáo viên đã nhận. Học sinh sửa/thay tệp sau
+                // khi thu thì bản mới được giữ lại và ack báo rõ.
+                if meta.len() != *want_size {
+                    report.failed.push((
+                        relative_path.clone(),
+                        format!(
+                            "tệp đã thay đổi sau khi thu (size hiện tại {} khác size đã thu {want_size}) nên không xóa",
+                            meta.len()
+                        ),
+                    ));
+                    continue;
+                }
+                if let (Some(canon_source), Ok(canon_dest)) =
+                    (&canon_source, fs::canonicalize(&dest))
+                {
+                    if !canon_dest.starts_with(canon_source) {
+                        report.failed.push((
+                            relative_path.clone(),
+                            "tệp nằm ngoài Desktop\\NopBai sau khi giải liên kết nên không xóa"
+                                .to_string(),
+                        ));
+                        continue;
+                    }
+                }
+                match fs::read(&dest) {
+                    Ok(bytes) => {
+                        let got = hex_encode(&sha256(&bytes));
+                        if bytes.len() as u64 != *want_size
+                            || !got.eq_ignore_ascii_case(want_sha256.trim())
+                        {
+                            report.failed.push((
+                                relative_path.clone(),
+                                "tệp đã thay đổi sau khi thu (SHA-256 không khớp bản đã thu) nên không xóa"
+                                    .to_string(),
+                            ));
+                            continue;
+                        }
+                    }
+                    Err(e) => {
+                        report.failed.push((
+                            relative_path.clone(),
+                            format!("không đọc được tệp để kiểm chứng SHA-256: {e}"),
+                        ));
+                        continue;
+                    }
+                }
+                match fs::remove_file(&dest) {
+                    Ok(()) => report.deleted.push(relative_path.clone()),
+                    Err(e) => report
+                        .failed
+                        .push((relative_path.clone(), format!("không xóa được: {e}"))),
+                }
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 report.failed.push((
                     relative_path.clone(),
@@ -764,6 +1003,31 @@ fn validate_launch_arg(arg: &str) -> Result<String, String> {
     Ok(a.to_string())
 }
 
+/// pythonw -c <code> là chạy mã tùy ý từ xa, không phải mở ứng dụng dạy
+/// học: từ chối mọi dạng -c (kể cả gộp cờ kiểu -Ic, -cCODE). -m idlelib
+/// (mở IDLE) vẫn được phép.
+fn reject_python_inline_code(exe_name: &str, args: &[String]) -> Result<(), String> {
+    if !exe_name.eq_ignore_ascii_case("pythonw.exe") {
+        return Ok(());
+    }
+    for arg in args {
+        let a = arg.trim();
+        let is_inline = a == "-c"
+            || (a.len() > 1
+                && a.starts_with('-')
+                && !a.starts_with("--")
+                && a[1..].chars().take_while(|c| c.is_ascii_alphabetic()).any(|c| c == 'c')
+                && a[1..].chars().next().is_some_and(|c| c.is_ascii_alphabetic()));
+        if is_inline {
+            return Err(
+                "Từ chối tham số -c cho pythonw (chạy mã inline từ xa không được phép)."
+                    .to_string(),
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Validate a LaunchApp request against the teaching-app allowlist (C8).
 /// Accepts: a known alias, a known exe name, or an absolute local path whose
 /// file name is a known exe. Rejects URLs, UNC paths, scripts/installers,
@@ -799,6 +1063,7 @@ pub fn validate_launch_request(
         let app = find_teaching_app(raw).ok_or_else(|| {
             format!("Ứng dụng '{program}' không nằm trong danh sách ứng dụng dạy học được phép mở từ xa.")
         })?;
+        reject_python_inline_code(app.exe_name, &clean_args)?;
         return Ok(LaunchSpec {
             exe_name: app.exe_name.to_string(),
             explicit_path: None,
@@ -827,6 +1092,19 @@ pub fn validate_launch_request(
             "Tệp '{file_name}' không khớp ứng dụng dạy học đã biết."
         ));
     }
+    // Tên exe đúng chưa đủ: một tệp độc đổi tên thành WINWORD.EXE nằm ở
+    // Desktop/Downloads/Temp không được chạy. Đường dẫn tường minh chỉ
+    // được chấp nhận khi resolve_launch_path đối chiếu khớp đúng vị trí
+    // cài đặt allowlist; ở đây chặn sớm các thư mục học sinh thả tệp.
+    let normalized = raw.replace('/', "\\").to_ascii_lowercase();
+    for drop_dir in ["\\desktop\\", "\\downloads\\", "\\appdata\\local\\temp\\", "\\temp\\", "\\documents\\"] {
+        if normalized.contains(drop_dir) {
+            return Err(format!(
+                "Từ chối chạy ứng dụng từ thư mục thả tệp của học sinh: '{program}' (chỉ chạy bản cài đặt ở vị trí hệ thống/allowlist)"
+            ));
+        }
+    }
+    reject_python_inline_code(app.exe_name, &clean_args)?;
     Ok(LaunchSpec {
         exe_name: app.exe_name.to_string(),
         explicit_path: Some(PathBuf::from(raw)),
@@ -855,35 +1133,65 @@ pub fn expand_env_vars(template: &str) -> Option<String> {
     Some(out)
 }
 
-/// Resolve a validated launch spec to an existing absolute executable path:
-/// explicit teacher path first, then known install locations, then PATH dirs
-/// (still requiring the exact allowlisted exe name to exist there).
+/// Resolve a validated launch spec to an existing absolute executable path
+/// at a known install location only (no PATH scan, no renamed exe).
 pub fn resolve_launch_path(spec: &LaunchSpec) -> Result<PathBuf, String> {
-    if let Some(path) = &spec.explicit_path {
-        if path.is_file() {
-            return Ok(path.clone());
-        }
-        return Err(format!(
-            "Không tìm thấy ứng dụng tại đường dẫn đã chỉ định: {}",
-            path.display()
-        ));
-    }
     let app = find_teaching_app(&spec.exe_name)
         .ok_or_else(|| format!("Ứng dụng '{}' không nằm trong danh sách cho phép.", spec.exe_name))?;
-    for template in app.candidate_paths {
-        if let Some(expanded) = expand_env_vars(template) {
-            let path = PathBuf::from(expanded);
-            if path.is_file() {
-                return Ok(path);
+    // Chỉ các vị trí cài đặt allowlist thật mới được chạy. Không còn
+    // fallback quét PATH (thư mục trong PATH có thể do học sinh kiểm
+    // soát) và đường dẫn tường minh phải khớp đúng một vị trí cài đặt
+    // allowlist sau khi mở rộng biến môi trường — exe đổi tên ở bất kỳ
+    // đâu khác đều bị từ chối dù tên khớp.
+    let normalize = |path: &Path| {
+        path.to_string_lossy()
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_ascii_lowercase()
+    };
+    let candidates: Vec<PathBuf> = app
+        .candidate_paths
+        .iter()
+        .filter_map(|template| expand_env_vars(template).map(PathBuf::from))
+        .collect();
+    if let Some(path) = &spec.explicit_path {
+        let wanted = normalize(path);
+        let matched = candidates.iter().find(|c| normalize(c) == wanted);
+        match matched {
+            Some(candidate) if candidate.is_file() => {
+                if let Ok(meta) = fs::symlink_metadata(candidate) {
+                    if is_link_or_reparse(&meta) {
+                        return Err(format!(
+                            "Từ chối chạy ứng dụng qua liên kết/junction: {}",
+                            candidate.display()
+                        ));
+                    }
+                }
+                return Ok(candidate.clone());
+            }
+            Some(candidate) => {
+                return Err(format!(
+                    "Không tìm thấy ứng dụng tại đường dẫn đã chỉ định: {}",
+                    candidate.display()
+                ));
+            }
+            None => {
+                return Err(format!(
+                    "Từ chối chạy '{}': không phải vị trí cài đặt hệ thống/allowlist của {} (exe đổi tên ngoài vị trí cài đặt không được chạy)",
+                    path.display(),
+                    app.exe_name
+                ));
             }
         }
     }
-    if let Some(path_var) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&path_var) {
-            let candidate = dir.join(&spec.exe_name);
-            if candidate.is_file() {
-                return Ok(candidate);
+    for candidate in candidates {
+        if candidate.is_file() {
+            if let Ok(meta) = fs::symlink_metadata(&candidate) {
+                if is_link_or_reparse(&meta) {
+                    continue;
+                }
             }
+            return Ok(candidate);
         }
     }
     Err(format!(
@@ -1009,6 +1317,7 @@ mod tests {
         fs::write(nopbai.join("ChuaThu.txt"), b"giu lai").unwrap();
         fs::write(root.join("ngoai.txt"), b"ngoai nopbai").unwrap();
 
+        let check = |data: &[u8]| (data.len() as u64, hex_encode(&sha256(data)));
         let report = delete_collected_files(
             &nopbai,
             &[
@@ -1018,6 +1327,14 @@ mod tests {
                 "/etc/passwd".to_string(),
                 "Nhom1".to_string(),
                 "KhongCo.txt".to_string(),
+            ],
+            &[
+                check(b"bai"),
+                check(b"code"),
+                check(b"ngoai nopbai"),
+                check(b""),
+                check(b""),
+                check(b""),
             ],
         );
         assert_eq!(report.deleted, vec!["BaiLam.docx", "Nhom1/Bai2.py"]);
@@ -1029,6 +1346,79 @@ mod tests {
         assert!(nopbai.join("Nhom1").is_dir());
         assert!(root.join("ngoai.txt").exists());
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn delete_collected_refuses_changed_files_and_missing_checks() {
+        let root = temp_test_dir("delete_hash");
+        let nopbai = root.join("NopBai");
+        fs::create_dir_all(&nopbai).unwrap();
+        fs::write(nopbai.join("SuaSau.txt"), b"ban moi dai hon").unwrap();
+        fs::write(nopbai.join("CungSize.txt"), b"XXXX").unwrap();
+        let check = |data: &[u8]| (data.len() as u64, hex_encode(&sha256(data)));
+        // Size lệch và cùng size nhưng hash lệch: giữ cả hai.
+        let report = delete_collected_files(
+            &nopbai,
+            &["SuaSau.txt".to_string(), "CungSize.txt".to_string()],
+            &[check(b"ban cu"), check(b"YYYY")],
+        );
+        assert!(report.deleted.is_empty(), "{report:?}");
+        assert_eq!(report.failed.len(), 2);
+        assert!(nopbai.join("SuaSau.txt").exists());
+        assert!(nopbai.join("CungSize.txt").exists());
+        // Thiếu checks (gói cũ): không xóa gì.
+        let report = delete_collected_files(&nopbai, &["CungSize.txt".to_string()], &[]);
+        assert!(report.deleted.is_empty());
+        assert!(nopbai.join("CungSize.txt").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn collect_and_delete_never_follow_symlinked_subdirs() {
+        let root = temp_test_dir("link_subdir");
+        let nopbai = root.join("NopBai");
+        let outside = root.join("ngoai");
+        fs::create_dir_all(&nopbai).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("bi_mat.txt"), b"ngoai").unwrap();
+        fs::write(nopbai.join("bai.txt"), b"bai").unwrap();
+        std::os::unix::fs::symlink(&outside, nopbai.join("Nhom1")).unwrap();
+
+        let col = collect_student_files(&nopbai, 1_000_000).unwrap();
+        assert_eq!(col.files.len(), 1, "chỉ thu tệp thật trong NopBai: {:?}", col.files);
+        assert_eq!(col.skipped_link_count, 1);
+
+        let check = |data: &[u8]| (data.len() as u64, hex_encode(&sha256(data)));
+        let report = delete_collected_files(
+            &nopbai,
+            &["Nhom1/bi_mat.txt".to_string()],
+            &[check(b"ngoai")],
+        );
+        assert!(report.deleted.is_empty(), "{report:?}");
+        assert!(outside.join("bi_mat.txt").exists(), "không xóa tệp ngoài qua junction/symlink trung gian");
+        // ensure_dir_under không tạo thư mục ở đích của liên kết trung gian.
+        assert!(ensure_dir_under(&nopbai, &nopbai.join("Nhom1").join("con")).is_err());
+        assert!(!outside.join("con").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn launch_app_rejects_python_inline_code_and_renamed_exe_paths() {
+        assert!(build_launch_app_command("python", &["-c".into(), "print(1)".into()], false).is_err());
+        assert!(build_launch_app_command("pythonw.exe", &["-Ic".into(), "print(1)".into()], false).is_err());
+        assert!(build_launch_app_command("python", &["-m".into(), "idlelib".into()], false).is_ok());
+        // Exe đổi tên ở Desktop: chặn ngay khi validate.
+        assert!(validate_launch_request(
+            r"C:\Users\hocsinh\Desktop\WINWORD.EXE",
+            &[],
+            false
+        )
+        .is_err());
+        // Đường dẫn tường minh ngoài vị trí cài đặt allowlist: resolve từ chối
+        // dù tên exe khớp.
+        let spec = validate_launch_request(r"D:\PhanMem\WINWORD.EXE", &[], false).unwrap();
+        assert!(resolve_launch_path(&spec).is_err());
     }
 
     #[test]
