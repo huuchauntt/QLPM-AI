@@ -243,7 +243,18 @@ pub(super) fn write_teacher_packet(
         ));
     }
     let sealed = guard.session.seal(&plaintext);
-    write_frame(&mut guard.stream, &sealed)?;
+    #[cfg(test)]
+    eprintln!(
+        "[tp] {:.30} sealed={}",
+        format!("{packet:?}"),
+        sealed.len()
+    );
+    let wres = write_frame(&mut guard.stream, &sealed);
+    #[cfg(test)]
+    if let Err(e) = &wres {
+        eprintln!("[tp] write ERR {e}");
+    }
+    wres?;
     guard
         .stream
         .flush()

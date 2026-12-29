@@ -494,6 +494,8 @@ pub(super) fn start_broadcast_internal(
                     |(_id, writer)| match writer.try_lock() {
                         Ok(mut guard) => {
                             let sealed = guard.session.seal(&plaintext);
+                            #[cfg(test)]
+                            eprintln!("[bc] frame sealed={}", sealed.len());
                             let res = write_frame(&mut guard.stream, &sealed);
                             if let Err(e) = &res {
                                 eprintln!("[broadcast-fanout] lỗi ghi {} byte: {e}", sealed.len());
