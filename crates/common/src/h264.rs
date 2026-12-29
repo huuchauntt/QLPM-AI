@@ -468,7 +468,6 @@ mod win_mf {
     #[link(name = "mfplat")]
     extern "system" {
         fn MFStartup(version: u32, flags: u32) -> HResult;
-        fn MFShutdown() -> HResult;
         fn MFCreateMediaType(media_type: *mut *mut c_void) -> HResult;
         fn MFCreateSample(sample: *mut *mut c_void) -> HResult;
         fn MFCreateMemoryBuffer(max_length: u32, buffer: *mut *mut c_void) -> HResult;
@@ -532,9 +531,12 @@ mod win_mf {
         format!("{context} (mã lỗi Windows 0x{:08X}).", hr as u32)
     }
 
-    /// COM + Media Foundation cho đúng luồng đang dùng bộ mã hóa/giải
-    /// mã; thả theo thứ tự ngược khi cấu trúc chứa nó bị hủy (trường
-    /// khai báo cuối cùng trong encoder/decoder).
+    /// COM cho đúng luồng đang dùng bộ mã hóa/giải mã. Media
+    /// Foundation khởi động một lần cho cả tiến trình và không
+    /// MFShutdown theo từng bộ mã hóa/giải mã: MFShutdown trong lúc
+    /// transform khác còn sống (dò khả năng, đổi cấu hình, nhiều
+    /// luồng) có thể làm hỏng các transform đó; hệ điều hành thu hồi
+    /// khi tiến trình kết thúc.
     struct MfSession {
         com_initialized: bool,
     }
@@ -548,15 +550,24 @@ mod win_mf {
                     return Err(hr_err("Không khởi tạo được COM cho Media Foundation", hr));
                 }
                 let com_initialized = hr >= 0;
-                let hr = MFStartup(MF_VERSION, 0);
-                if hr != S_OK {
+                static MF_STARTED: std::sync::OnceLock<Result<(), String>> =
+                    std::sync::OnceLock::new();
+                let started = MF_STARTED.get_or_init(|| {
+                    let hr = MFStartup(MF_VERSION, 0);
+                    if hr == S_OK {
+                        Ok(())
+                    } else {
+                        Err(hr_err(
+                            "Không khởi động được Media Foundation (Windows bản N cần cài Media Feature Pack)",
+                            hr,
+                        ))
+                    }
+                });
+                if let Err(err) = started {
                     if com_initialized {
                         CoUninitialize();
                     }
-                    return Err(hr_err(
-                        "Không khởi động được Media Foundation (Windows bản N cần cài Media Feature Pack)",
-                        hr,
-                    ));
+                    return Err(err.clone());
                 }
                 Ok(Self { com_initialized })
             }
@@ -564,11 +575,8 @@ mod win_mf {
     }
     impl Drop for MfSession {
         fn drop(&mut self) {
-            unsafe {
-                MFShutdown();
-                if self.com_initialized {
-                    CoUninitialize();
-                }
+            if self.com_initialized {
+                unsafe { CoUninitialize() };
             }
         }
     }
@@ -1673,6 +1681,58 @@ mod tests {
         assert!(H264Config { width: 1280, height: 720, fps: 31, bitrate_kbps: 3000 }
             .validate()
             .is_err());
+    }
+
+    /// Vòng tròn thật qua Media Foundation trên Windows (CI Windows
+    /// chạy test này): mã hóa khung BGRA tổng hợp, khung khóa phải
+    /// kèm SPS/PPS và giải mã lại đúng kích thước. Máy Windows không
+    /// có bộ mã hóa/giải mã thì bỏ qua (đường JPEG dự phòng đã có
+    /// test riêng), không coi là lỗi.
+    #[cfg(windows)]
+    #[test]
+    fn windows_media_foundation_encode_decode_roundtrip() {
+        if !h264_encoder_available() || !h264_decoder_available() {
+            return;
+        }
+        let config = H264Config { width: 640, height: 360, fps: 24, bitrate_kbps: 1200 };
+        let mut encoder = H264Encoder::new(config).expect("tạo bộ mã hóa H.264");
+        let mut keyframe = None;
+        for i in 0..60u64 {
+            let mut bgra = vec![0u8; 640 * 360 * 4];
+            for (idx, px) in bgra.chunks_exact_mut(4).enumerate() {
+                px[0] = ((idx / 640) % 256) as u8;
+                px[1] = ((idx % 640) % 256) as u8;
+                px[2] = ((i * 4) % 256) as u8;
+                px[3] = 255;
+            }
+            for frame in encoder.encode_bgra(&bgra, i * 42).expect("mã hóa H.264") {
+                if frame.keyframe {
+                    keyframe = Some(frame);
+                }
+            }
+            if keyframe.is_some() {
+                break;
+            }
+        }
+        let keyframe = keyframe.expect("bộ mã hóa phải trả khung khóa");
+        assert!(annexb_is_keyframe(&keyframe.data));
+        assert!(
+            !annexb_extract_sps_pps(&keyframe.data).is_empty(),
+            "khung khóa phải kèm SPS/PPS"
+        );
+        let mut decoder =
+            H264Decoder::new(config, &encoder.sequence_header()).expect("tạo bộ giải mã H.264");
+        let mut decoded = Vec::new();
+        for i in 0..10u64 {
+            decoded = decoder.decode(&keyframe.data, i * 42).expect("giải mã H.264");
+            if !decoded.is_empty() {
+                break;
+            }
+        }
+        assert!(!decoded.is_empty(), "bộ giải mã phải trả khung BGRA");
+        let (w, h, bgra) = &decoded[0];
+        assert_eq!((*w, *h), (640, 360));
+        assert_eq!(bgra.len(), 640 * 360 * 4);
     }
 
     #[cfg(not(windows))]
