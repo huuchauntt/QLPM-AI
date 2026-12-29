@@ -494,8 +494,14 @@ pub(super) fn start_broadcast_internal(
                     |(_id, writer)| match writer.try_lock() {
                         Ok(mut guard) => {
                             let sealed = guard.session.seal(&plaintext);
-                            write_frame(&mut guard.stream, &sealed).is_ok()
-                                && guard.stream.flush().is_ok()
+                            let ok = write_frame(&mut guard.stream, &sealed).is_ok()
+                                && guard.stream.flush().is_ok();
+                            if !ok {
+                                // Ghi dở/lỗi sau seal: bộ đếm AEAD và luồng TCP đã lệch,
+                                // đóng kết nối để trạm tự kết nối lại thay vì giữ phiên hỏng.
+                                let _ = guard.stream.shutdown(std::net::Shutdown::Both);
+                            }
+                            ok
                         }
                         Err(_) => false,
                     },

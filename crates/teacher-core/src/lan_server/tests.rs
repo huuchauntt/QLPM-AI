@@ -1820,15 +1820,17 @@
         assert!(!stopped.active);
 
         let mut got_stop = false;
-        for _ in 0..8 {
-            if let Ok(raw) = read_frame(&mut c_new) {
-                let pt = s_new.open(&raw).unwrap();
-                if let Ok(TeacherPacket::BroadcastStop { request_id: 11 }) =
-                    TeacherPacket::decode(&pt)
-                {
-                    got_stop = true;
-                    break;
-                }
+        // Đọc tuần tự mọi khung (bỏ qua BroadcastFrame) để không lệch bộ đếm AEAD.
+        for _ in 0..400 {
+            let Ok(raw) = read_frame(&mut c_new) else {
+                break;
+            };
+            let pt = s_new.open(&raw).unwrap();
+            if let Ok(TeacherPacket::BroadcastStop { request_id: 11 }) =
+                TeacherPacket::decode(&pt)
+            {
+                got_stop = true;
+                break;
             }
         }
         assert!(got_stop, "expected BroadcastStop on compatible agent");

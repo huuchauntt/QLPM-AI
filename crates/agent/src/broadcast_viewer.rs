@@ -296,6 +296,7 @@ pub fn shared_viewer() -> Arc<BroadcastViewer> {
 }
 
 #[cfg(windows)]
+#[allow(clashing_extern_declarations)]
 mod win32 {
     use super::*;
     use std::ffi::c_void;
@@ -502,8 +503,8 @@ mod win32 {
         fn DefWindowProcW(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT;
         fn GetMessageW(msg: *mut Msg, hwnd: HWND, min: u32, max: u32) -> i32;
         fn TranslateMessage(msg: *const Msg) -> i32;
-        fn DispatchMessageW(msg: *const Msg) -> LRESULT;
-        fn IsDialogMessageW(dlg: HWND, msg: *const Msg) -> i32;
+        fn DispatchMessageW(msg: *const Msg) -> isize;
+        fn IsDialogMessageW(dlg: HWND, msg: *mut Msg) -> i32;
         fn PostMessageW(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> i32;
         fn ShowWindow(hwnd: HWND, cmd: i32) -> i32;
         fn DestroyWindow(hwnd: HWND) -> i32;
@@ -706,7 +707,7 @@ mod win32 {
                 .get()
                 .and_then(|c| c.lock().ok().map(|g| g.prompt_hwnd))
                 .unwrap_or(0);
-            if prompt != 0 && IsDialogMessageW(prompt as HWND, &msg) != 0 {
+            if prompt != 0 && IsDialogMessageW(prompt as HWND, &mut msg) != 0 {
                 continue;
             }
             TranslateMessage(&msg);
