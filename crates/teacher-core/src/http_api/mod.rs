@@ -54,6 +54,10 @@
 //! - `POST /api/rooms/<id>/select` -> switch the running server to that room, no restart
 //! - `POST /api/rooms/<id>/edit` JSON `{name, code?}` -> edit (renaming requires re-entering the code)
 //! - `POST /api/rooms/<id>/delete` JSON `{confirm:true}` -> delete (UI confirms first)
+//! - `GET /api/room-schedule?room_id=&week_start=` -> lịch phòng T2-T7 sáng/chiều 5 tiết, chuỗi lặp học kỳ + buổi trong tuần
+//! - `POST /api/room-schedule` JSON -> tạo chuỗi lặp (chặn trùng lịch cùng phòng/tiết)
+//! - `POST /api/room-schedule/<id>/delete-occurrence` JSON `{date,confirm:true}` -> xóa một buổi trong chuỗi
+//! - `POST /api/room-schedule/<id>/delete` JSON `{confirm:true}` -> xóa cả chuỗi
 
 use crate::firewall::{mobile_firewall_status, repair_mobile_firewall};
 use crate::lan_server::{
@@ -103,6 +107,7 @@ mod actions;
 mod codec;
 mod files;
 mod rooms;
+mod schedule;
 mod serialize;
 #[cfg(test)]
 mod tests;
@@ -117,6 +122,7 @@ use self::actions::*;
 use self::codec::*;
 use self::files::*;
 use self::rooms::*;
+use self::schedule::*;
 use self::serialize::*;
 
 /// Embed the per-run API token into the UI HTML.
@@ -172,6 +178,10 @@ fn is_desktop_only_route(method: &str, path: &str) -> bool {
         return true;
     }
     if method == "POST" && path == "/api/rooms" {
+        return true;
+    }
+    // Lịch phòng: điện thoại chỉ xem, sửa lịch chỉ trên máy giáo viên.
+    if method == "POST" && (path == "/api/room-schedule" || path.starts_with("/api/room-schedule/")) {
         return true;
     }
     if method == "POST" && path.starts_with("/api/rooms/") {
@@ -1348,6 +1358,33 @@ fn handle_http_connection(
                         "404 Not Found",
                         "application/json; charset=utf-8",
                         br#"{"ok":false,"error":"Unknown rooms endpoint"}"#,
+                    );
+                }
+            }
+        }
+        ("GET", "/api/room-schedule") => {
+            respond_schedule_list(&mut stream, &server, &room_hooks, query);
+        }
+        ("POST", "/api/room-schedule") => {
+            respond_schedule_create(&mut stream, &server, &room_hooks, &body);
+        }
+        ("POST", p) if p.starts_with("/api/room-schedule/") => {
+            let rest = &p["/api/room-schedule/".len()..];
+            match rest.split_once('/') {
+                Some((id, "delete-occurrence")) => {
+                    let id = url_decode(id, false);
+                    respond_schedule_delete_occurrence(&mut stream, &server, &id, &body);
+                }
+                Some((id, "delete")) => {
+                    let id = url_decode(id, false);
+                    respond_schedule_delete_series(&mut stream, &server, &id, &body);
+                }
+                _ => {
+                    let _ = write_http_response(
+                        &mut stream,
+                        "404 Not Found",
+                        "application/json; charset=utf-8",
+                        br#"{"ok":false,"error":"Unknown room-schedule endpoint"}"#,
                     );
                 }
             }

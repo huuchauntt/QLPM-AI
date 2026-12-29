@@ -159,6 +159,8 @@ impl TeacherServer {
             paths_settings: Mutex::new(load_paths_settings(&data_dir)),
             folder_ack_info: Mutex::new(BTreeMap::new()),
             broadcast: Arc::new(BroadcastController::new()),
+            room_schedule: crate::room_schedule::RoomScheduleStore::new(&data_dir),
+            room_schedule_mutex: Mutex::new(()),
         });
 
         // Optional UDP discovery: periodic signed beacon broadcast plus a
@@ -476,6 +478,52 @@ impl TeacherServerHandle {
         self.shared
             .records
             .append_class_log(&self.room_name(), kind, &text, &now)
+    }
+
+
+    /// Lịch phòng máy (Mốc 3): chuỗi lặp theo học kỳ, lọc theo phòng.
+    pub fn room_schedule_list(
+        &self,
+        room_id: Option<&str>,
+        room_name: Option<&str>,
+    ) -> Result<Vec<crate::room_schedule::ScheduleEntry>, String> {
+        let _guard = self.shared.room_schedule_mutex.lock().unwrap_or_else(|e| e.into_inner());
+        self.shared.room_schedule.list(room_id, room_name)
+    }
+
+    pub fn room_schedule_week(
+        &self,
+        room_id: Option<&str>,
+        room_name: Option<&str>,
+        week_start: &str,
+    ) -> Result<Vec<crate::room_schedule::ScheduleOccurrence>, String> {
+        let _guard = self.shared.room_schedule_mutex.lock().unwrap_or_else(|e| e.into_inner());
+        self.shared.room_schedule.occurrences_in_week(room_id, room_name, week_start)
+    }
+
+    pub fn room_schedule_create(
+        &self,
+        entry: crate::room_schedule::ScheduleEntry,
+    ) -> Result<crate::room_schedule::ScheduleEntry, String> {
+        let _guard = self.shared.room_schedule_mutex.lock().unwrap_or_else(|e| e.into_inner());
+        self.shared.room_schedule.create(entry)
+    }
+
+    pub fn room_schedule_delete_occurrence(
+        &self,
+        id: &str,
+        date: &str,
+    ) -> Result<crate::room_schedule::ScheduleEntry, String> {
+        let _guard = self.shared.room_schedule_mutex.lock().unwrap_or_else(|e| e.into_inner());
+        self.shared.room_schedule.delete_occurrence(id, date)
+    }
+
+    pub fn room_schedule_delete_series(
+        &self,
+        id: &str,
+    ) -> Result<crate::room_schedule::ScheduleEntry, String> {
+        let _guard = self.shared.room_schedule_mutex.lock().unwrap_or_else(|e| e.into_inner());
+        self.shared.room_schedule.delete_series(id)
     }
 
     /// Teacher correction of a mistyped attendance name/class. When the

@@ -308,3 +308,20 @@
     .bc-mode-card input { margin-top: 3px; accent-color: #157a94; flex: 0 0 auto; }
     .bc-mode-card strong { display: block; font-size: 12.5px; color: #0f4c5c; }
     .bc-mode-card span { display: block; font-size: 11.5px; color: #475569; line-height: 1.4; margin-top: 2px; }
+
+    #schedule-panel.overlay-panel { width: min(1080px, 97vw); }
+    .schedule-scroll { overflow-x: auto; border: 1px solid #e2eef1; border-radius: 8px; }
+    .schedule-table { width: 100%; min-width: 760px; border-collapse: collapse; font-size: 12px; }
+    .schedule-table th, .schedule-table td { border-bottom: 1px solid #e2eef1; border-right: 1px solid #eef5f7; padding: 4px 6px; text-align: left; vertical-align: top; }
+    .schedule-table thead th { color: #136c82; background: #f3f7f9; white-space: nowrap; }
+    .schedule-table thead th span { color: #64748b; font-weight: 400; }
+    .schedule-table tbody th { color: #136c82; background: #f8fbfc; white-space: nowrap; }
+    .schedule-filled { background: #eef7fa; }
+    .schedule-sub { color: #64748b; font-size: 11px; }
+    .schedule-add-cell { width: 100%; min-height: 28px; border: 1px dashed #cde3e9; border-radius: 6px; background: #ffffff; color: #157a94; font-weight: 800; cursor: pointer; }
+    .schedule-add-cell:hover { background: #eef7fa; }
+    .schedule-cell-actions { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 4px; }
+    .schedule-cell-actions button { padding: 2px 6px; border-radius: 6px; background: #ffffff; border: 1px solid #cde3e9; color: #136c82; font-size: 11px; font-weight: 700; cursor: pointer; }
+    .schedule-form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: .55rem; }
+    .schedule-form-grid select, .schedule-form-grid input { width: 100%; border: 1px solid #cde3e9; border-radius: .55rem; background: #f8fbfc; padding: .48rem .6rem; color: #1e293b; font-weight: 400; }
+    .schedule-error { color: #b91c1c; font-weight: 700; }

@@ -1,0 +1,37 @@
+# QLPM-AI v1.2.0 — Ghi chú phát hành
+
+## Điểm mới
+
+### Lịch phòng máy (Mốc 3)
+- Bảng lịch **thứ 2 đến thứ 7**, mỗi ngày **sáng 5 tiết** và **chiều 5 tiết**, xem theo tuần (tuần trước/tuần sau hoặc chọn ngày bất kỳ).
+- **Lọc theo phòng** hoặc xem tất cả các phòng; xếp lịch cho từng hồ sơ phòng.
+- **Lặp theo học kỳ:** chọn ngày bắt đầu/kết thúc, lịch tự lặp hằng tuần.
+- **Chặn trùng lịch:** cùng phòng + thứ + buổi + tiết còn buổi học thật chung sẽ bị chặn, báo rõ lớp đang giữ chỗ và ngày trùng đầu tiên.
+- **Xóa một buổi trong chuỗi lặp:** chỉ buổi ngày đó bị xóa, các tuần còn lại giữ nguyên; tiết của đúng ngày đó xếp lịch khác được. Xóa cả chuỗi là thao tác riêng, có xác nhận.
+- Lưu bền vững tại `server_data\LichPhong\lich_phong.tsv` (ghi nguyên tử). Điện thoại chỉ xem lịch; xếp/xóa lịch trên máy giáo viên.
+
+### Chiếu màn hình giáo viên / chiếu bài bạn
+- Khung tối đa 1280×720, 8/10/12 fps, mã hóa một lần rồi phát cho các máy tương thích; máy cũ không hỗ trợ chiếu vẫn kết nối bình thường.
+- **Bỏ khung tĩnh:** màn hình không đổi chỉ gửi nhịp giữ khoảng 1 lần/giây thay vì gửi lại JPEG đầy đủ mỗi nhịp, tiết kiệm phần lớn băng thông giờ dạy slide.
+- **Máy chậm không kéo cả lớp:** máy ghi chậm hơn hai nhịp khung bị bỏ qua tạm thời 1 giây rồi tự nhận khung mới nhất; đổi nguồn chiếu giữa chừng không còn làm máy đứng hình vì khung cũ lọt sau gói bắt đầu mới.
+
+### Điều khiển bằng điện thoại
+- Bật thủ công trên máy giáo viên (mặc định tắt), quét QR và nhập PIN 6 số hiện trên máy giáo viên, điện thoại cùng mạng Wi-Fi/LAN.
+- Thao tác quản trị nhạy cảm vẫn chỉ làm trên máy giáo viên.
+
+## Băng thông chiếu nhiều máy (ước lượng)
+
+Khung JPEG khoảng 100 KB ở 10 fps khi hình thay đổi liên tục, chưa gồm khoảng 4% chi phí TCP:
+
+| Số máy | Băng thông đường xuống máy giáo viên |
+|---|---|
+| 30 | khoảng 240 Mbps |
+| 40 | khoảng 320 Mbps |
+| 50 | khoảng 400 Mbps |
+
+Slide đứng yên tốn ít hơn nhiều nhờ bỏ khung tĩnh. Hình động/video (khung khoảng 150 KB) ở 50 máy có thể tới khoảng 600 Mbps. Khuyến nghị mạng dây Gigabit cho cả phòng; switch/cổng 100 Mbps chỉ phù hợp khoảng 12–20 máy; máy giáo viên nối Wi-Fi không phù hợp để chiếu cả phòng. Mạng yếu: hạ 8 fps hoặc chiếu cho nhóm máy đã chọn.
+
+## Lưu ý khi cập nhật
+- Cập nhật cả máy giáo viên và máy học sinh cùng một bản để dùng chiếu màn hình và lịch phòng đầy đủ.
+- Thử trọn vòng trên **một máy học sinh cô lập** trước khi cài cả phòng: cài/nâng cấp, kết nối, khóa/mở, gửi/thu bài, chiếu, lịch phòng, gỡ đúng/sai mật khẩu, cài lại.
+- Gói tải: `QLPM-AI-v1.2.0-windows-x64` trong mục Artifacts của lần build Windows trên GitHub Actions. File chưa ký số có thể bị Chrome chặn; tải bằng Edge và chọn Keep/Keep anyway cho đúng gói đã đối chiếu.

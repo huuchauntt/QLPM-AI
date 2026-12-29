@@ -31,6 +31,7 @@ pub mod mobile_lan;
 pub mod paths_settings;
 pub mod records;
 pub mod room_layout;
+pub mod room_schedule;
 pub mod rooms;
 pub mod screen_capture;
 pub mod violation_log;

@@ -2307,3 +2307,134 @@ fn broadcast_and_monitors_http_endpoints() {
     server.shutdown();
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn room_schedule_api_create_conflict_delete_occurrence_and_series() {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("qlpm_http_schedule_{nanos}"));
+    fs::create_dir_all(&dir).unwrap();
+    let html_path = dir.join("index.html");
+    fs::write(
+        &html_path,
+        "<html><head></head><body><script>const T=\"__QLPM_TOKEN__\";</script></body></html>",
+    )
+    .unwrap();
+    let server = TeacherServer::start_with_room_name(
+        "127.0.0.1",
+        0,
+        0,
+        TEST_SECRET.into(),
+        "Phòng Tin học 1".into(),
+        dir.clone(),
+    )
+    .unwrap();
+    let (http_port, http_shutdown) =
+        start_http_bridge("127.0.0.1:0", server.clone(), html_path, None, None).unwrap();
+    let index = String::from_utf8_lossy(&http_request(
+        http_port,
+        format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{http_port}\r\nConnection: close\r\n\r\n")
+            .as_bytes(),
+    ))
+    .into_owned();
+    let token = index
+        .split("const T=\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .unwrap()
+        .to_string();
+
+    // Thứ 3 tiết 3 sáng, lặp học kỳ 07/09/2026-19/12/2026.
+    let body = r#"{"weekday":3,"session":"morning","period":3,"class_name":"7A9","subject":"Tin học","teacher":"Trần Hữu Châu","semester_start":"2026-09-07","semester_end":"2026-12-19"}"#;
+    let created = authed_request(http_port, &token, "POST", "/api/room-schedule", body.as_bytes());
+    assert!(created.starts_with("HTTP/1.1 200 OK"), "{created}");
+    assert!(created.contains("7A9"), "{created}");
+    let entry_id = created
+        .split("\"entry\":{\"id\":\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .unwrap()
+        .to_string();
+    assert!(!entry_id.is_empty());
+
+    // Trùng cùng phòng/thứ/buổi/tiết -> 409 kèm lớp đang giữ chỗ.
+    let conflict = authed_request(http_port, &token, "POST", "/api/room-schedule", body.as_bytes());
+    assert!(conflict.starts_with("HTTP/1.1 409"), "{conflict}");
+    assert!(conflict.contains("Trùng lịch"), "{conflict}");
+
+    // Xem tuần đầu: có buổi 2026-09-08.
+    let week = authed_request(
+        http_port,
+        &token,
+        "GET",
+        "/api/room-schedule?week_start=2026-09-07",
+        b"",
+    );
+    assert!(week.contains("\"date\":\"2026-09-08\""), "{week}");
+    assert!(week.contains("\"week_start\":\"2026-09-07\""), "{week}");
+
+    // Xóa một buổi: tuần đó trống, tuần sau còn.
+    let del_occ = authed_request(
+        http_port,
+        &token,
+        "POST",
+        &format!("/api/room-schedule/{entry_id}/delete-occurrence"),
+        br#"{"date":"2026-09-08","confirm":true}"#,
+    );
+    assert!(del_occ.starts_with("HTTP/1.1 200 OK"), "{del_occ}");
+    let week_after = authed_request(
+        http_port,
+        &token,
+        "GET",
+        "/api/room-schedule?week_start=2026-09-07",
+        b"",
+    );
+    assert!(!week_after.contains("\"date\":\"2026-09-08\""), "{week_after}");
+    let next_week = authed_request(
+        http_port,
+        &token,
+        "GET",
+        "/api/room-schedule?week_start=2026-09-14",
+        b"",
+    );
+    assert!(next_week.contains("\"date\":\"2026-09-15\""), "{next_week}");
+
+    // Lọc phòng khác tên -> lỗi rõ; xóa cả chuỗi cần confirm.
+    let bad_room = authed_request(
+        http_port,
+        &token,
+        "GET",
+        "/api/room-schedule?room_name=Ph%C3%B2ng%20kh%C3%A1c",
+        b"",
+    );
+    assert!(bad_room.starts_with("HTTP/1.1 400") || bad_room.contains("Phòng Tin học 1"), "{bad_room}");
+    let unconfirmed = authed_request(
+        http_port,
+        &token,
+        "POST",
+        &format!("/api/room-schedule/{entry_id}/delete"),
+        b"{}",
+    );
+    assert!(unconfirmed.starts_with("HTTP/1.1 400"), "{unconfirmed}");
+    let deleted = authed_request(
+        http_port,
+        &token,
+        "POST",
+        &format!("/api/room-schedule/{entry_id}/delete"),
+        br#"{"confirm":true}"#,
+    );
+    assert!(deleted.starts_with("HTTP/1.1 200 OK"), "{deleted}");
+    let empty = authed_request(http_port, &token, "GET", "/api/room-schedule", b"");
+    assert!(empty.contains("\"entries\":[]"), "{empty}");
+
+    // Sửa lịch là desktop-only (điện thoại chỉ xem).
+    assert!(is_desktop_only_route("POST", "/api/room-schedule"));
+    assert!(is_desktop_only_route("POST", "/api/room-schedule/abc/delete"));
+    assert!(!is_desktop_only_route("GET", "/api/room-schedule"));
+
+    http_shutdown.store(true, Ordering::SeqCst);
+    server.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+}

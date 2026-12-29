@@ -3,7 +3,9 @@
 //! - Teacher Broadcast: captures the chosen monitor ONCE via `TeacherScreenCapturer`
 //!   at ~8–12 fps, encodes JPEG once, places it in a 1-slot `Condvar` mailbox
 //!   (dropping stale frames), and fans out using bounded parallel threads with
-//!   non-blocking `writer.try_lock()` so a slow student never stalls the room.
+//!   non-blocking `writer.try_lock()`. Khung tĩnh (slide đứng yên) chỉ gửi nhịp
+//!   giữ ~1 fps thay vì gửi lại JPEG đầy đủ mỗi nhịp; máy ghi chậm bị bỏ qua
+//!   tạm thời (backoff) để không kéo nhịp khung của cả lớp.
 //! - Exhibit Student: asks the source student for HD JPEG stream and relays the
 //!   raw JPEG `Arc<Vec<u8>>` bytes directly to target stations with ZERO re-encoding.
 //! - Only sends broadcast packets to agents advertising `AGENT_CAP_BROADCAST_VIEWER`
@@ -117,6 +119,22 @@ pub(super) struct BroadcastController {
     active: Mutex<Option<ActiveBroadcast>>,
     frame_slot: Mutex<Option<PendingBroadcastFrame>>,
     frame_cv: Condvar,
+    /// Hash + thời điểm khung gần nhất đã đưa vào mailbox: khung tĩnh
+    /// trùng hệt chỉ gửi lại nhịp giữ 1 lần/giây (máy mới vào vẫn nhận
+    /// hình trong tối đa 1 giây), tiết kiệm 80-95% băng thông khi dạy
+    /// slide đứng yên. Đặt lại khi bắt đầu/dừng chiếu.
+    last_frame: Mutex<Option<(u64, Instant)>>,
+}
+
+/// FNV-1a 64-bit trên toàn bộ JPEG: rẻ hơn nhiều so với gửi mạng +
+/// seal AEAD cho từng máy, và đủ để nhận diện khung tĩnh trùng hệt.
+fn frame_hash(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash ^ (bytes.len() as u64)
 }
 
 impl BroadcastController {
@@ -125,6 +143,7 @@ impl BroadcastController {
             active: Mutex::new(None),
             frame_slot: Mutex::new(None),
             frame_cv: Condvar::new(),
+            last_frame: Mutex::new(None),
         }
     }
 
@@ -140,6 +159,20 @@ impl BroadcastController {
             };
             Arc::clone(&a.frames_dropped)
         };
+        // Bỏ khung tĩnh trùng hệt, chỉ giữ nhịp 1 fps: phần lớn giờ
+        // dạy là slide đứng yên, gửi lại 10 lần/giây là lãng phí lớn
+        // nhất (50 máy x 100 KB x 10 fps = 400 Mbps cho hình không đổi).
+        {
+            let hash = frame_hash(payload.as_slice());
+            let mut last = self.last_frame.lock().unwrap_or_else(|e| e.into_inner());
+            let now = Instant::now();
+            if let Some((prev_hash, prev_at)) = *last {
+                if prev_hash == hash && now.duration_since(prev_at) < Duration::from_millis(900) {
+                    return;
+                }
+            }
+            *last = Some((hash, now));
+        }
         let mut slot = self.frame_slot.lock().unwrap_or_else(|e| e.into_inner());
         let replaced = slot
             .replace(PendingBroadcastFrame {
@@ -433,6 +466,14 @@ pub(super) fn start_broadcast_internal(
         *slot = None;
     }
     {
+        let mut last = shared
+            .broadcast
+            .last_frame
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *last = None;
+    }
+    {
         let mut active = shared
             .broadcast
             .active
@@ -463,9 +504,16 @@ pub(super) fn start_broadcast_internal(
     let fanout_targets = target_set.clone();
     let fanout_exclude = source_machine_id.clone();
     let fanout_gen = room.generation;
+    let fanout_fps = fps;
     thread::Builder::new()
         .name("qlpm-broadcast-fanout".to_string())
         .spawn(move || {
+            // Máy ghi chậm (mạng yếu/treo) bị bỏ qua tạm thời: fan-out
+            // join chờ worker chậm nhất mỗi khung, nên một máy ghi
+            // 500 ms sẽ kéo cả lớp xuống 2 fps nếu cứ gửi đủ mọi khung.
+            let mut slow_until: std::collections::HashMap<String, Instant> =
+                std::collections::HashMap::new();
+            let frame_budget = Duration::from_millis((1000u64 / u64::from(fanout_fps.max(1))) * 2);
             while !fanout_stop.load(Ordering::SeqCst)
                 && !fanout_shared.shutdown.load(Ordering::SeqCst)
             {
@@ -505,16 +553,34 @@ pub(super) fn start_broadcast_internal(
                     fanout_dropped.fetch_add(1, Ordering::Relaxed);
                     continue;
                 }
-                let (targets, _) = collect_broadcast_targets(
+                let (all_targets, _) = collect_broadcast_targets(
                     &fanout_shared,
                     fanout_gen,
                     fanout_targets.as_ref(),
                     fanout_exclude.as_deref(),
                 );
+                let now = Instant::now();
+                slow_until.retain(|_, until| *until > now);
+                let targets: Vec<_> = all_targets
+                    .into_iter()
+                    .filter(|(id, _)| !slow_until.contains_key(id))
+                    .collect();
+                let fanout_stop_worker = Arc::clone(&fanout_stop);
                 let outcomes =
-                    parallel_map_bounded(targets, BROADCAST_FANOUT_WORKERS, |(_id, writer)| {
+                    parallel_map_bounded(targets, BROADCAST_FANOUT_WORKERS, |(id, writer)| {
+                        let id = id.clone();
                         match writer.try_lock() {
                             Ok(mut guard) => {
+                                // Kiểm tra lại stop SAU khi lấy khóa ghi:
+                                // đổi nguồn chiếu giữa chừng, gói Start mới
+                                // ghi qua cùng khóa này; khung cũ lọt sau
+                                // Start có seq lớn làm viewer loại mọi khung
+                                // phiên mới (seq đếm lại từ 1) và máy đứng
+                                // hình nhiều phút.
+                                if fanout_stop_worker.load(Ordering::SeqCst) {
+                                    return (id, true, Duration::ZERO);
+                                }
+                                let started = Instant::now();
                                 let sealed = guard.session.seal(&plaintext);
                                 let res = write_frame(&mut guard.stream, &sealed);
                                 let ok = res.is_ok() && guard.stream.flush().is_ok();
@@ -523,18 +589,24 @@ pub(super) fn start_broadcast_internal(
                                     // đóng kết nối để trạm tự kết nối lại thay vì giữ phiên hỏng.
                                     let _ = guard.stream.shutdown(std::net::Shutdown::Both);
                                 }
-                                ok
+                                (id, ok, started.elapsed())
                             }
-                            Err(_) => false,
+                            Err(_) => (id, false, Duration::ZERO),
                         }
                     });
                 let mut sent_any = false;
                 let mut dropped_this_frame = 0u64;
-                for ok in outcomes {
+                for (id, ok, elapsed) in outcomes {
                     if ok {
                         sent_any = true;
                     } else {
                         dropped_this_frame += 1;
+                    }
+                    if elapsed > frame_budget {
+                        // Ghi chậm hơn 2 nhịp khung: bỏ qua máy này
+                        // 1 giây (nó tự nhận khung mới nhất sau đó nhờ
+                        // mailbox 1-slot) thay vì kéo cả lớp chậm theo.
+                        slow_until.insert(id, Instant::now() + Duration::from_secs(1));
                     }
                 }
                 if sent_any {
@@ -608,6 +680,14 @@ pub(super) fn stop_broadcast_internal(
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         *slot = None;
+    }
+    {
+        let mut last = shared
+            .broadcast
+            .last_frame
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *last = None;
     }
     shared.broadcast.frame_cv.notify_all();
 

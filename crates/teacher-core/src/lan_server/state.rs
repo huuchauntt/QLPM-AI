@@ -289,6 +289,10 @@ pub(super) struct ServerShared {
     /// folder) are logged, enriched with the folder name/total.
     pub(super) folder_ack_info: Mutex<BTreeMap<u64, FolderAckInfo>>,
     pub(super) broadcast: Arc<BroadcastController>,
+    /// Lịch phòng máy (Mốc 3) lưu trong data_dir/LichPhong; khóa
+    /// riêng để thao tác lịch không chờ điểm danh/nhật ký.
+    pub(super) room_schedule: crate::room_schedule::RoomScheduleStore,
+    pub(super) room_schedule_mutex: Mutex<()>,
 }
 
 #[derive(Debug, Clone)]

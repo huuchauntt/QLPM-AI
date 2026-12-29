@@ -72,6 +72,77 @@
       <p id="rooms-status" role="status"></p>
     </section>
 
+
+    <!-- Lịch phòng máy (Mốc 3): T2-T7, sáng/chiều 5 tiết, lặp học kỳ -->
+    <section id="schedule-panel" class="teacher-panel overlay-panel hidden" aria-label="Lịch phòng máy">
+      <div class="overlay-head">
+        <strong><svg class="ic" aria-hidden="true"><use href="#i-calendar"></use></svg>Lịch phòng máy</strong>
+        <span id="schedule-week-title" class="panel-note"></span>
+        <span style="flex:1"></span>
+        <button class="overlay-close" onclick="toggleSchedulePanel()" title="Đóng bảng lịch phòng"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-x"></use></svg>Đóng</button>
+      </div>
+      <div class="panel-actions" style="margin-top:0">
+        <label style="flex-direction:row;align-items:center;gap:.4rem">Phòng
+          <select id="schedule-room-filter" onchange="loadRoomSchedule()" title="Lọc lịch theo phòng" style="border:1px solid #cde3e9;border-radius:.55rem;background:#f8fbfc;padding:.4rem .55rem"></select>
+        </label>
+        <button class="panel-btn" onclick="scheduleShiftWeek(-7)" title="Xem lịch tuần trước">Tuần trước</button>
+        <label style="flex-direction:row;align-items:center;gap:.4rem">Tuần
+          <input id="schedule-week" type="date" onchange="loadRoomSchedule()" title="Chọn ngày bất kỳ trong tuần cần xem, chương trình tự quy về thứ 2" style="border:1px solid #cde3e9;border-radius:.55rem;background:#f8fbfc;padding:.4rem .55rem" />
+        </label>
+        <button class="panel-btn" onclick="scheduleShiftWeek(7)" title="Xem lịch tuần sau">Tuần sau</button>
+        <button class="panel-btn panel-btn-primary" onclick="loadRoomSchedule()" title="Tải lại lịch phòng"><svg class="ic" aria-hidden="true"><use href="#i-refresh"></use></svg>Làm mới</button>
+      </div>
+      <div id="schedule-status" class="panel-status" role="status" aria-live="polite"></div>
+      <div id="schedule-grid" class="schedule-scroll">Chưa tải dữ liệu.</div>
+      <div id="schedule-form">
+        <h2 style="margin-top:.7rem">Xếp lịch lặp theo học kỳ</h2>
+        <div class="schedule-form-grid">
+          <label>Phòng
+            <select id="schedule-form-room" title="Phòng được xếp lịch"></select>
+          </label>
+          <label>Thứ
+            <select id="schedule-weekday" title="Thứ trong tuần, từ thứ 2 đến thứ 7">
+              <option value="2">Thứ 2</option><option value="3">Thứ 3</option><option value="4">Thứ 4</option>
+              <option value="5">Thứ 5</option><option value="6">Thứ 6</option><option value="7">Thứ 7</option>
+            </select>
+          </label>
+          <label>Buổi
+            <select id="schedule-session" title="Buổi sáng hoặc buổi chiều">
+              <option value="morning">Sáng</option><option value="afternoon">Chiều</option>
+            </select>
+          </label>
+          <label>Tiết
+            <select id="schedule-period" title="Tiết 1 đến tiết 5 trong buổi">
+              <option value="1">Tiết 1</option><option value="2">Tiết 2</option><option value="3">Tiết 3</option>
+              <option value="4">Tiết 4</option><option value="5">Tiết 5</option>
+            </select>
+          </label>
+          <label>Lớp
+            <input id="schedule-class" type="text" maxlength="40" placeholder="Ví dụ: 7A9" autocomplete="off" />
+          </label>
+          <label>Môn
+            <input id="schedule-subject" type="text" maxlength="80" placeholder="Ví dụ: Tin học" autocomplete="off" />
+          </label>
+          <label>Giáo viên
+            <input id="schedule-teacher" type="text" maxlength="80" placeholder="Tên giáo viên dạy" autocomplete="off" />
+          </label>
+          <label>Ghi chú
+            <input id="schedule-note" type="text" maxlength="200" placeholder="Không bắt buộc" autocomplete="off" />
+          </label>
+          <label>Học kỳ bắt đầu
+            <input id="schedule-semester-start" type="date" title="Ngày bắt đầu khoảng lặp hằng tuần" />
+          </label>
+          <label>Học kỳ kết thúc
+            <input id="schedule-semester-end" type="date" title="Ngày kết thúc khoảng lặp hằng tuần" />
+          </label>
+        </div>
+        <div class="panel-actions">
+          <button class="panel-btn panel-btn-primary" onclick="createRoomSchedule()" title="Xếp lịch lặp hằng tuần trong học kỳ, chương trình tự chặn trùng lịch cùng phòng và tiết"><svg class="ic" aria-hidden="true"><use href="#i-plus"></use></svg>Xếp lịch</button>
+          <span class="panel-note">Trùng phòng + thứ + buổi + tiết trong học kỳ sẽ bị chặn và báo lớp đang giữ chỗ. Nghỉ một tuần thì bấm Xóa buổi này trong ô lịch.</span>
+        </div>
+      </div>
+    </section>
+
     <!-- 2. One-row command bar: quick actions + grouped dropdown menus.
          Scope: click card = 1 machine, checkbox/Ctrl = many, no selection = whole room. -->
     <div class="commandbar card-shadow" aria-label="Nhóm lệnh điều khiển phòng máy">
