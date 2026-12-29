@@ -2,19 +2,82 @@
   <Package
     Name="QLPM-AI Student Agent"
     Manufacturer="QLPM-AI"
-    Version="1.1.0.0"
+    Version="1.1.1.0"
     UpgradeCode="B7C2A9E4-4D1F-4B8E-9C3A-2E7F5A1C8D01"
     Scope="perMachine"
     Language="1033">
 
-    <MajorUpgrade DowngradeErrorMessage="A newer version of QLPM-AI Student Agent is already installed." />
+    <!-- Schedule=afterInstallInitialize: RemoveExistingProducts chạy
+         ngay sau InstallInitialize, trước InstallFiles trong script
+         cài đặt. Lịch mặc định (afterInstallFinalize) gỡ bản cũ sau
+         khi file mới đã cài, có thể xóa/ghi đè file của bản mới và
+         để hai thế hệ file trộn lẫn. StopAgentBeforeInstallFiles xếp
+         TRƯỚC RemoveExistingProducts (xem InstallExecuteSequence):
+         agent đang chạy phải dừng trước khi bản cũ bị gỡ/thay file,
+         nếu không file .exe đang chạy bị khóa và hai watchdog cùng
+         sống trong lúc nâng cấp. -->
+    <MajorUpgrade Schedule="afterInstallInitialize"
+                  DowngradeErrorMessage="A newer version of QLPM-AI Student Agent is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
-    <!-- Tham số cài im lặng qua msiexec: ROOM=phongmay SERVER=AUTO PASSWORD=... -->
-    <Property Id="ROOM" Value="phongmay" Secure="yes" />
-    <Property Id="SERVER" Value="AUTO" Secure="yes" />
-    <Property Id="PASSWORD" Value="QLPM@2026" Hidden="yes" Secure="yes" />
+    <!-- Icon QLPM-AI cho MSI / Apps and Features. Build script cua cac
+         crate sinh assets/qlpm-ai.ico tu ban base64 trong repo truoc khi
+         dong goi MSI; duong dan tinh tu thu muc goc repo (noi chay
+         wix build trong workflow). -->
+    <Icon Id="QlpmAiIcon" SourceFile="assets\qlpm-ai.ico" />
+    <Property Id="ARPPRODUCTICON" Value="QlpmAiIcon" />
 
+    <!--
+      Tham số cài đặt. KHÔNG có giá trị mặc định cho ROOM/PASSWORD:
+      - ROOM: secret phòng dài >= 24 ký tự do server giáo viên sinh.
+      - PASSWORD: mật khẩu giáo viên >= 10 ký tự.
+      Cách khuyến nghị (bí mật không nằm trên dòng lệnh msiexec hay bộ cài):
+        1) Script triển khai ghi file tham số key=value (room/server/password)
+           vào thư mục chỉ quản trị viên đọc được.
+        2) msiexec /i QLPM-AI-Student-v1.1.1.msi /qn PARAMSFILE=C:\DuongDan\params.txt
+        Bộ cài đọc rồi xóa file tham số ngay.
+      KHÔNG còn cách truyền thẳng ROOM=/PASSWORD= trên dòng lệnh msiexec:
+      giá trị được nội suy vào ExeCommand của CustomAction nên mật khẩu
+      chứa dấu nháy kép (") hoặc kết thúc bằng dấu gạch chéo ngược (\)
+      làm vỡ cách phân tích tham số, và bí mật còn lộ trong danh sách
+      tiến trình. Truyền ROOM/PASSWORD sẽ bị Launch chặn kèm hướng dẫn
+      dùng PARAMSFILE (file tham số giữ nguyên mật khẩu chứa " và \).
+      Hai Property ROOM/PASSWORD vẫn khai Hidden+Secure để giá trị lỡ
+      truyền không lọt vào log MSI trước khi bị chặn.
+      Gỡ cài đặt:
+        msiexec /x QLPM-AI-Student-v1.1.1.msi /qn PARAMSFILE=<file chứa password>
+        hoặc chạy CaiDat_QLPM_AI.exe -uninstall (hỏi mật khẩu) trước.
+      Gỡ không mật khẩu bị chặn, trừ cờ quản trị tường minh
+      QLPM_ADMIN_FORCE_UNINSTALL=1. PURGEARCHIVE=1 xóa cả thư mục Archive.
+      Nâng cấp/repair không truyền ROOM/PASSWORD sẽ giữ nguyên secret và
+      mật khẩu cũ (SERVER mới vẫn áp dụng nếu được truyền).
+    -->
+    <Property Id="ROOM" Hidden="yes" Secure="yes" />
+    <Property Id="SERVER" Secure="yes" />
+    <Property Id="PASSWORD" Hidden="yes" Secure="yes" />
+    <Property Id="PARAMSFILE" Secure="yes" />
+    <Property Id="PURGEARCHIVE" Secure="yes" />
+    <Property Id="QLPM_ADMIN_FORCE_UNINSTALL" Secure="yes" />
+
+    <!-- Cài mới bắt buộc có PARAMSFILE; nâng cấp/repair/gỡ không cần
+         (giữ cấu hình cũ, gỡ dùng PARAMSFILE hoặc cờ quản trị).
+         ROOM/PASSWORD truyền thẳng luôn bị chặn (xem chú thích trên):
+         bí mật chỉ đi qua PARAMSFILE, không nội suy vào ExeCommand.
+         Kiểm tra độ dài/độ mạnh do CustomAction của bộ cài thực thi và
+         làm cài đặt thất bại nếu room < 24 hoặc password < 10 ký tự. -->
+    <Launch
+      Message="QLPM-AI: cai moi phai truyen PARAMSFILE (file tham so chua room >= 24 ky tu va password >= 10 ky tu). Khong truyen thang ROOM/PASSWORD tren dong lenh msiexec; hay ghi chung vao file tham so chi quan tri vien doc duoc roi truyen PARAMSFILE."
+      Condition="(Installed OR WIX_UPGRADE_DETECTED OR PARAMSFILE) AND NOT ROOM AND NOT PASSWORD" />
+
+    <!-- INSTALLFOLDER cố ý giữ ở CommonAppDataFolder (C:\ProgramData\QLPM-AI),
+         CHƯA chuyển sang ProgramFiles64Folder: agent/installer/GUI đều mặc
+         định đường dẫn C:\ProgramData\QLPM-AI, config/secret/log/Archive
+         nằm cùng thư mục với .exe và ACL hiện tại (Users đọc config, ghi
+         logs) được provisioning áp lên chính thư mục đó. Chuyển thư mục
+         cài đặt trong MSI mà không sửa đồng bộ agent + đường dẫn mặc định
+         + nâng cấp từ bản ProgramData cũ sẽ làm mất config/secret cũ và
+         agent có thể không ghi được log. Việc chuyển cần một đợt riêng
+         kèm kiểm thử nâng cấp trên Windows thật. -->
     <StandardDirectory Id="CommonAppDataFolder">
       <Directory Id="INSTALLFOLDER" Name="QLPM-AI">
         <Component Id="MayTramComponent" Guid="1A2B3C4D-5E6F-4A8B-9C0D-112233445501">
@@ -22,6 +85,7 @@
         </Component>
         <Component Id="CaiDatComponent" Guid="1A2B3C4D-5E6F-4A8B-9C0D-112233445502">
           <File Id="CaiDatExe" Source="$(var.BinDir)\CaiDat_QLPM_AI.exe" KeyPath="yes" />
+          <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
         </Component>
       </Directory>
     </StandardDirectory>
@@ -31,17 +95,117 @@
       <ComponentRef Id="CaiDatComponent" />
     </Feature>
 
+    <!-- Dừng agent đang chạy theo 2 lớp trước khi gỡ bản cũ/thay file:
+         1) StopAgentImmediate (immediate, Before=InstallValidate): ở cài/
+            nâng cấp im lặng có sẵn quyền Admin, taskkill chạy NGAY trong
+            pha immediate để dừng MayTram.exe trước cả InstallValidate
+            (tránh cảnh báo FilesInUse) và trước RemoveExistingProducts
+            (khi MajorUpgrade Schedule=afterInstallInitialize chạy gỡ bản cũ).
+         2) StopAgentBeforeInstallFiles (deferred, Impersonate=no,
+            Before=InstallFiles): nằm sau RemoveExistingProducts (đúng quy
+            tắc Windows Installer cho Schedule=afterInstallInitialize), chạy
+            dưới quyền SYSTEM trước lúc chép file mới để vẫn dừng được agent
+            trong trường hợp người dùng gọi MSI không nâng quyền sẵn (nhờ UAC).
+         Gói 64-bit (wix build -arch x64) nên dùng [System64Folder]
+         (System32 thật), không dùng [SystemFolder] (SysWOW64). Return=ignore
+         vì không có tiến trình MayTram.exe đang chạy là trạng thái bình thường. -->
     <CustomAction
-      Id="ProvisionStudentAgent"
+      Id="StopAgentImmediate"
+      Directory="System64Folder"
+      ExeCommand='"[System64Folder]taskkill.exe" /F /T /IM MayTram.exe'
+      Execute="immediate"
+      Return="ignore" />
+    <CustomAction
+      Id="StopAgentBeforeInstallFiles"
+      Directory="System64Folder"
+      ExeCommand='"[System64Folder]taskkill.exe" /F /T /IM MayTram.exe'
+      Execute="deferred"
+      Impersonate="no"
+      HideTarget="yes"
+      Return="ignore" />
+
+    <!-- Provisioning sau InstallFiles, chạy SYSTEM (deferred, không
+         impersonate). Hai biến thể loại trừ lẫn nhau: có PARAMSFILE
+         (bí mật trong file, bộ cài đọc rồi xóa) hoặc không (repair/
+         nâng cấp giữ cấu hình cũ). Không biến thể nào nội suy
+         [ROOM]/[PASSWORD] vào ExeCommand. Return=check để tham số
+         yếu/thiếu hoặc bước bắt buộc thất bại làm cả MSI thất bại và
+         rollback. -->
+    <CustomAction
+      Id="ProvisionWithParamsFile"
       FileRef="CaiDatExe"
-      ExeCommand='--install-student --quiet --dir "[INSTALLFOLDER]." --room "[ROOM]" --server "[SERVER]" --password "[PASSWORD]"'
+      ExeCommand='--install-student --quiet --dir "[INSTALLFOLDER]." --server "[SERVER]" --params-file "[PARAMSFILE]"'
+      Execute="deferred"
+      Impersonate="no"
+      HideTarget="yes"
+      Return="check" />
+    <CustomAction
+      Id="ProvisionRepairKeepExisting"
+      FileRef="CaiDatExe"
+      ExeCommand='--install-student --quiet --dir "[INSTALLFOLDER]." --server "[SERVER]"'
+      Execute="deferred"
+      Impersonate="no"
+      HideTarget="yes"
+      Return="check" />
+
+
+    <!-- Gỡ cài đặt: xác thực mật khẩu + hoàn nguyên đầy đủ (task, Run key,
+         firewall, policy, Fast Startup/hibernate/WOL từ bản sao lưu,
+         config/secret) TRƯỚC khi MSI xóa file. Các CustomAction gỡ chạy
+         Execute=deferred + Impersonate=no (SYSTEM, trong script cài đặt)
+         và được xếp trước RemoveShortcuts — trước mọi thao tác gỡ chuẩn
+         của MSI — nên mật khẩu sai/không mật khẩu (và không cờ quản trị
+         tường minh) làm CustomAction thất bại, MSI rollback và file/agent
+         vẫn nguyên, chặn gỡ qua Apps and Features. UPGRADINGPRODUCTCODE
+         loại trừ trường hợp gỡ bản cũ trong nâng cấp lớn.
+         Mật khẩu gỡ chỉ qua PARAMSFILE (file chỉ quản trị viên đọc được,
+         bộ cài xóa sau khi đọc); [PASSWORD] không còn nội suy vào
+         ExeCommand nên mật khẩu chứa " hoặc \ cuối không vỡ tham số. -->
+    <CustomAction
+      Id="UninstallWithParamsFile"
+      Directory="INSTALLFOLDER"
+      ExeCommand='"[INSTALLFOLDER]CaiDat_QLPM_AI.exe" --uninstall --quiet --dir "[INSTALLFOLDER]." --purge-archive "[PURGEARCHIVE]" --params-file "[PARAMSFILE]"'
+      Execute="deferred"
+      Impersonate="no"
+      HideTarget="yes"
+      Return="check" />
+    <CustomAction
+      Id="UninstallAdminForce"
+      Directory="INSTALLFOLDER"
+      ExeCommand='"[INSTALLFOLDER]CaiDat_QLPM_AI.exe" --uninstall --quiet --dir "[INSTALLFOLDER]." --purge-archive "[PURGEARCHIVE]" --admin-force-uninstall'
+      Execute="deferred"
+      Impersonate="no"
+      HideTarget="yes"
+      Return="check" />
+    <CustomAction
+      Id="UninstallWithoutPasswordBlocked"
+      Directory="INSTALLFOLDER"
+      ExeCommand='"[INSTALLFOLDER]CaiDat_QLPM_AI.exe" --uninstall --quiet --dir "[INSTALLFOLDER]."'
       Execute="deferred"
       Impersonate="no"
       HideTarget="yes"
       Return="check" />
 
     <InstallExecuteSequence>
-      <Custom Action="ProvisionStudentAgent" After="InstallFiles" Condition="NOT Installed" />
+      <!-- Hai lớp dừng agent: StopAgentImmediate (immediate) chạy trước
+           InstallValidate để tránh FilesInUse và dừng bản cũ trước khi
+           RemoveExistingProducts chạy; StopAgentBeforeInstallFiles (deferred,
+           SYSTEM) chạy sau RemoveExistingProducts và trước InstallFiles để
+           xử lý cả trường hợp người dùng gọi MSI không nâng quyền sẵn (UAC). -->
+      <Custom Action="StopAgentImmediate" Before="InstallValidate"
+              Condition="NOT (REMOVE=&quot;ALL&quot;)" />
+      <Custom Action="StopAgentBeforeInstallFiles" Before="InstallFiles"
+              Condition="NOT (REMOVE=&quot;ALL&quot;)" />
+      <Custom Action="ProvisionWithParamsFile" After="InstallFiles"
+              Condition="NOT (REMOVE=&quot;ALL&quot;) AND PARAMSFILE" />
+      <Custom Action="ProvisionRepairKeepExisting" After="InstallFiles"
+              Condition="NOT (REMOVE=&quot;ALL&quot;) AND NOT PARAMSFILE" />
+      <Custom Action="UninstallWithParamsFile" Before="RemoveShortcuts"
+              Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND PARAMSFILE" />
+      <Custom Action="UninstallAdminForce" Before="RemoveShortcuts"
+              Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND NOT PARAMSFILE AND QLPM_ADMIN_FORCE_UNINSTALL=&quot;1&quot;" />
+      <Custom Action="UninstallWithoutPasswordBlocked" Before="RemoveShortcuts"
+              Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND NOT PARAMSFILE AND NOT (QLPM_ADMIN_FORCE_UNINSTALL=&quot;1&quot;)" />
     </InstallExecuteSequence>
   </Package>
 </Wix>

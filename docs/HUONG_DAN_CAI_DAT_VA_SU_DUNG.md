@@ -1,9 +1,9 @@
-# Hướng dẫn Cài đặt & Sử dụng **QLPM-AI v1.1**
+# Hướng dẫn Cài đặt & Sử dụng **QLPM-AI v1.1.1**
 
-Tài liệu dành cho **giáo viên Tin học** và **kỹ thuật viên quản lý phòng máy** sử dụng **QLPM-AI v1.1** trên Windows 10/11 (phù hợp phòng **30–50 máy**, kể cả khi máy học sinh có quyền **Admin** và phòng **không có Internet**).
+Tài liệu dành cho **giáo viên Tin học** và **kỹ thuật viên quản lý phòng máy** sử dụng **QLPM-AI v1.1.1** trên Windows 10/11 (phù hợp phòng **30–50 máy**, phòng **không có Internet**). Lưu ý: học sinh có quyền **Admin** cục bộ vẫn can thiệp sâu được vào hệ thống; các biện pháp chống gỡ/chống tắt chỉ làm tăng chi phí can thiệp và để lại cảnh báo, không chống được quản trị viên cục bộ.
 
 > [!NOTE]
-> Phiên bản **v1.1** bổ sung **lõi Windows thật** (chụp màn hình GDI → JPEG 320×180 & HD 1280×720 theo yêu cầu, thực thi lệnh OS ẩn console, khóa màn hình Win32 `WH_KEYBOARD_LL`, Watchdog + cảnh báo `TamperAttempt`, thư mục thật `Desktop\BaiTap`/`Desktop\NopBai`/`Archive`, điểm danh học sinh, lưu sơ đồ trên server, giao diện **100% offline không CDN**, và bộ cài im lặng **`.msi`**). Khuyến nghị **smoke-test thực tế trên 1 máy GV + 1–2 máy HS Windows 10/11** trước khi triển khai toàn phòng. Các mục nâng cao (trình chiếu màn hình GV, chiếu bài bạn, điều khiển chuột/phím từ xa, khóa USB, Tauri 1-click app, tạo câu hỏi AI, Game 3D, sổ điểm vnEdu/SMAS) dự kiến ở **v1.2**.
+> Phiên bản **v1.1.1** siết bảo mật cài đặt (không bí mật mặc định, secret phòng >= 24 ký tự từ server giáo viên, mật khẩu >= 10 ký tự, PBKDF2 600.000 vòng, gỡ có xác thực + hoàn nguyên, MSI chỉ nhận `PARAMSFILE`), mã hóa LAN **ChaCha20-Poly1305 AEAD**, cửa sổ chương trình Windows nhúng **WebView2** (`wry`), lõi Windows thật (chụp màn hình GDI → JPEG 320×180 & HD 1280×720 kèm điều khiển chuột/phím từ xa, thực thi lệnh OS ẩn console, khóa màn hình Win32 `WH_KEYBOARD_LL` scale DPI, Watchdog + cảnh báo `TamperAttempt`, thư mục thật `Desktop\BaiTap`/`Desktop\NopBai`/`Archive`, điểm danh theo tiết, giơ tay, lưu sơ đồ riêng từng phòng, gửi bài 3 chế độ + gửi cả thư mục, thu bài kiểm tra kiểm chứng SHA-256, khóa USB thật, giao diện **100% offline không CDN**, và bộ cài im lặng **`.msi`**). Bắt buộc **thử trọn vòng cài → đăng nhập lại → nâng cấp/repair → gỡ sai mật khẩu → gỡ đúng mật khẩu → cài lại trên 1 máy HS cô lập** trước khi triển khai toàn phòng. Các mục nâng cao còn lại (trình chiếu màn hình GV, chiếu bài bạn, che màn, điều khiển từ điện thoại QR/PIN, lịch đặt phòng, tạo câu hỏi AI, Game 3D, sổ điểm vnEdu/SMAS) dự kiến ở **v1.2+**.
 
 ---
 
@@ -14,72 +14,96 @@ Tài liệu dành cho **giáo viên Tin học** và **kỹ thuật viên quản 
 | Hệ điều hành | Windows 10 / 11 (64-bit) | Windows 10 / 11 (64-bit) |
 | Quyền chạy | Tài khoản thường hoặc Admin | **Administrator** (bắt buộc khi cài đặt) |
 | Mạng | Cùng mạng LAN (không cần Internet) | Cùng mạng LAN với máy giáo viên |
-| Trình duyệt | Edge / Chrome / Firefox hiện đại | — |
+| Trình duyệt | Edge WebView2 Runtime (hoặc trình duyệt hiện đại khi dự phòng) | — |
 | Phần cứng bổ sung | — | Card mạng hỗ trợ **Wake-on-LAN (WOL)** nếu muốn bật máy từ xa |
 
-### Các tệp trong gói `QLPM-AI-v1.1-windows-x64.zip`
+### Các tệp trong gói `QLPM-AI-v1.1.1-windows-x64.zip`
 
 | Tệp / Thư mục | Đặt ở đâu | Vai trò |
 |---|---|---|
-| `QLPM_AI_Server.exe` | Máy giáo viên | Máy chủ LAN (TCP/UDP) + cầu nối HTTP API cho giao diện |
-| `teacher-ui\` | Máy giáo viên | Giao diện web giám sát **100% offline** (không CDN, chứa `index.html`) |
-| `QLPM-AI-Student-v1.1.msi` | Máy học sinh | Gói cài đặt im lặng (WiX v5) cho triển khai hàng loạt |
+| `QLPM_AI_Server.exe` | Máy giáo viên | Máy chủ LAN (TCP/UDP) + HTTP API + cửa sổ WebView2 |
+| `teacher-ui\` | Máy giáo viên | Giao diện giám sát **100% offline** (không CDN, chứa `index.html`) |
+| `QLPM-AI-Student-v1.1.1.msi` | Máy học sinh | Gói cài đặt im lặng (WiX v5) tự chạy `CaiDat_QLPM_AI.exe` |
 | `CaiDat_QLPM_AI.exe` | Máy học sinh | Bộ cài thật: mật khẩu gỡ, Watchdog, ACL, Firewall & WOL |
-| `MayTram.exe` | Máy học sinh | Agent chạy ngầm: GDI JPEG/HD, SafeGuard, khóa Win32 & khóa Cốc Cốc |
+| `MayTram.exe` | Máy học sinh | Agent chạy ngầm: GDI JPEG/HD, SafeGuard, khóa Win32, khóa USB & khóa Cốc Cốc |
 | `docs\`, `BUILD_WINDOWS.md` | Tham khảo | Tài liệu hướng dẫn & tự biên dịch từ mã nguồn |
 
 > [!TIP]
-> **Tải gói v1.1 mới nhất:** Vào kho GitHub `huuchauntt/QLPM-AI` → tab **Actions** → chọn lần chạy xanh ✓ mới nhất của **Windows build (.exe + .msi)** → mục **Artifacts** → tải **`QLPM-AI-v1.1-windows-x64.zip`**.
+> **Tải gói v1.1.1 mới nhất:** Vào kho GitHub `huuchauntt/QLPM-AI` → tab **Actions** → chọn lần chạy xanh ✓ mới nhất của **Windows build (.exe + .msi)** → mục **Artifacts** → tải **`QLPM-AI-v1.1.1-windows-x64.zip`**.
 
 ### Bảng cổng mạng (Firewall / LAN)
 
 | Cổng | Giao thức | Mục đích |
 |---|---|---|
-| `45450` | TCP | Kênh điều khiển, ảnh JPEG 320×180 / HD 1280×720, gửi/thu bài, điểm danh & cảnh báo |
+| `45450` | TCP | Kênh điều khiển mã hóa AEAD, ảnh JPEG 320×180 / HD 1280×720, gửi/thu bài, điểm danh & cảnh báo |
 | `45451` | UDP | Phát sóng tự động dò tìm máy chủ giáo viên trong LAN (Beacon) |
-| `8787` | TCP (nội bộ `127.0.0.1`) | Cổng mở giao diện giáo viên trên trình duyệt |
+| `8787` | TCP (nội bộ `127.0.0.1`) | Cổng nội bộ cho cửa sổ WebView2 (có `X-QLPM-Token` 32 byte) |
 | `9` và `7` | UDP Broadcast | Gửi gói Magic Packet **Wake-on-LAN (102 byte)** |
 
 ---
+
+## 1.5. Cài đặt nhanh chỉ bằng nhấp chuột (khuyến nghị)
+
+1. **Máy giáo viên:** giải nén gói, nhấp đúp **`QLPM_AI_Server.exe`**. Lần đầu, cửa sổ thiết lập hiện ra: thầy đặt **Tên phòng** (ví dụ Phòng Tin học 1) và **Mã phòng do thầy tự chọn** (ít nhất 8 ký tự, ví dụ phongtin1-2026), nhập lại mã để xác nhận rồi bấm **Lưu và mở giao diện giám sát**. Nếu Windows hỏi quyền tường lửa, bấm **Yes** một lần. **Cửa sổ chương trình QLPM-AI** tự mở (tiêu đề kèm tên phòng, có biểu tượng QLPM-AI) — **không mở trình duyệt**. Đóng cửa sổ chỉ ẩn xuống khay hệ thống, máy chủ vẫn chạy nền; **nhấp biểu tượng QLPM-AI ở khay** (góc dưới phải màn hình) hoặc nhấp đúp lại chương trình/lối tắt để hiện lại cửa sổ, **bấm chuột phải** vào biểu tượng để mở menu **Mở giao diện giám sát**, **Tự khởi động khi đăng nhập Windows**, **Sửa tường lửa / Kiểm tra cổng điều khiển** hoặc **Thoát** (chỉ **Thoát** mới dừng hẳn máy chủ). Sau lần chạy đầu tiên, chương trình tự đăng ký **tự khởi động khi thầy đăng nhập Windows** (không cần quyền quản trị, chỉ chạy khay, không bật cửa sổ) và tạo lối tắt **QLPM-AI Máy giáo viên** trên Desktop + Start Menu. Cửa sổ chương trình cần **Microsoft Edge WebView2 Runtime** (có sẵn trên Windows 11 và hầu hết Windows 10 đã cập nhật); máy chưa có, chương trình báo rõ và tạm mở giao diện bằng trình duyệt, máy chủ vẫn chạy ở khay. Giao diện giám sát cũng có nút **Sửa tường lửa** và hiện trạng thái tường lửa; nếu máy học sinh quét thấy phòng nhưng không hiện trong lưới, thầy bấm nút này rồi bấm **Yes** khi Windows hỏi quyền. Nếu một bản QLPM-AI cũ vẫn đang chạy ở khay hệ thống, nhấp đúp bản mới sẽ hỏi thầy có muốn dừng bản cũ và khởi động lại bằng bản mới không, thầy chọn **Yes**. Đóng cửa sổ chương trình không dừng máy chủ; không còn cửa sổ đen phải giữ mở.
+2. **Máy học sinh:** sao chép cả thư mục gói sang máy học sinh (cùng mạng LAN), nhấp đúp **`CaiDat_QLPM_AI.exe`**, bấm **Yes** khi Windows hỏi quyền quản trị.
+3. Bấm **Quét phòng**, nhấp chọn đúng **Tên phòng** trong danh sách, nhập **Mã phòng** thầy đã đặt, nhập mật khẩu giáo viên (từ 10 ký tự, hiện dấu *) hai lần. Phím **Tab** chuyển ô, **Enter** bấm nút chính.
+4. Bấm **Kiểm tra kết nối** để xem chẩn đoán từng bước bằng tiếng Việt, hoặc bấm **Cài đặt** luôn. Bước 1-3 là kết nối chẩn đoán của bộ cài, chưa phải agent thật; bộ cài chỉ báo **Cài đặt thành công và kết nối tốt** ở Bước 4 khi agent MayTram thật đã xác thực, hiện biểu tượng QLPM-AI ở khay hệ thống máy học sinh và máy phải hiện trong lưới máy giáo viên. Địa chỉ máy giáo viên đã chọn được lưu làm dự phòng nếu lần sau dò phòng qua UDP không được.
+5. Quay lại máy giáo viên kiểm tra máy học sinh đã hiện trong lưới màn hình.
+6. **Gỡ cài đặt:** nhấp đúp `CaiDat_QLPM_AI.exe`, nhập mật khẩu giáo viên, bấm **Gỡ cài đặt**.
+7. **Đổi mã phòng:** nếu máy giáo viên đặt mã phòng mới, máy học sinh đã cài bằng mã cũ sẽ không kết nối nữa và phải cài lại bằng mã mới; cửa sổ cài đặt và nút Kiểm tra kết nối sẽ báo rõ điều này.
+
+
+### Máy giáo viên: tự khởi động, lối tắt và nhiều phòng
+
+- **Tự khởi động khi đăng nhập:** sau lần thiết lập/chạy đầu tiên, QLPM-AI tự đăng ký khởi động cùng tài khoản Windows của thầy (chỉ khay hệ thống, không bật cửa sổ, **không cần quyền quản trị** mỗi lần đăng nhập; quyền quản trị chỉ cần một lần lúc thiết lập tường lửa). Từ tiết sau thầy đăng nhập Windows là máy chủ đã chạy nền, máy học sinh tự kết nối; thầy nhấp biểu tượng khay để mở cửa sổ giám sát.
+- **Lối tắt:** chương trình tạo lối tắt **QLPM-AI Máy giáo viên** trên **Desktop** và trong **Start Menu**; nhấp đúp lối tắt để mở cửa sổ giám sát (nếu máy chủ đang chạy nền, lối tắt hiện lại cửa sổ của bản đang chạy, không chạy bản thứ hai).
+- **Bật/tắt tự khởi động:** bấm chuột phải vào biểu tượng QLPM-AI ở khay hệ thống máy giáo viên để mở menu, chọn **Tự khởi động khi đăng nhập Windows** (có dấu ✓ khi đang bật). Nhấp chuột trái vào biểu tượng là hiện lại cửa sổ giám sát. Tắt rồi thì chương trình không tự bật lại sau các lần chạy tay; muốn dùng lại chỉ cần chọn lại mục này trong menu. Lưu ý quy tắc này chỉ ở máy giáo viên: ở máy học sinh vẫn phải **Ctrl + Shift + nhấp chuột** vào biểu tượng khay mới mở trạng thái/menu, nhấp thường không mở gì để học sinh không tự tắt/gỡ.
+- **Dạy nhiều phòng (hồ sơ phòng):** trong giao diện giám sát bấm **🏫 Hồ sơ phòng**, tạo hồ sơ cho từng phòng (tên phòng + mã phòng riêng, nhập mã hai lần). Phòng hiện tại (ví dụ Phòng Tin học 1) tự thành hồ sơ đầu tiên. Khi sang phòng khác, thầy chỉ cần **bấm tên phòng** trong danh sách và xác nhận: chương trình chuyển phòng ngay, **không cần khởi động lại**; máy học sinh của phòng cũ ngắt kết nối, máy học sinh của phòng mới (đã cài đúng tên phòng + mã phòng đó) tự dò thấy phòng và kết nối. Bộ cài máy học sinh khi **Quét phòng** chỉ thấy phòng đang được chọn. Mã phòng không lưu dạng gốc và không hiện lại; đổi tên phòng thì nhập lại mã phòng kèm xác nhận, xóa phòng có hộp xác nhận trước khi xóa.
+- Hồ sơ phòng lưu trong `teacher_rooms.conf` cạnh `QLPM_AI_Server.exe` (chỉ chứa tên phòng + khóa dẫn xuất từ mã phòng). Thầy sao lưu/di chuyển thư mục chương trình thì mang theo tệp này để giữ các phòng.
+- **Gửi bài cho máy học sinh:** có 3 lựa chọn **chỉ gửi** / **gửi + mở thư mục chứa file** / **gửi + mở file** (file mở bằng ứng dụng mặc định trên máy học sinh; chương trình/script/lối tắt không tự chạy vì an toàn, file vẫn được lưu và nhật ký ghi rõ). **Gửi cả thư mục** gửi đệ quy toàn bộ thư mục gửi đã chọn, giữ cấu trúc thư mục con dưới `Desktop\BaiTap\<tên thư mục gốc>\...` (giới hạn 500 file, tổng 64 MB, mỗi file 15 MB; liên kết symlink/junction bị bỏ qua; chọn mở file với cả thư mục thì máy học sinh mở thư mục gốc đã gửi). Cần cập nhật máy giáo viên và máy học sinh cùng một bản build.
+- **Nhật ký lớp:** lưu bền vững trong `server_data\NhatKyLop\<phòng>\<ngày>.tsv`, tải lại giao diện (reload) vẫn còn, hiển thị tối đa 500 dòng cuối của hôm nay.
+
+PowerShell/dòng lệnh và MSI im lặng chỉ dành cho triển khai hàng loạt nâng cao, xem hướng dẫn cài đặt.
+
 
 ## 2. Hướng dẫn Cài đặt
 
 ### 2.1. Cài đặt trên **Máy Giáo viên**
 
-1. Tạo thư mục `C:\QLPM-AI\` và giải nén `QLPM-AI-v1.1-windows-x64.zip`, giữ **`QLPM_AI_Server.exe`** và thư mục **`teacher-ui\`** nằm cạnh nhau:
+1. Tạo thư mục `C:\QLPM-AI\` và giải nén `QLPM-AI-v1.1.1-windows-x64.zip`, giữ **`QLPM_AI_Server.exe`** và thư mục **`teacher-ui\`** nằm cạnh nhau:
    ```text
    C:\QLPM-AI\
    ├── QLPM_AI_Server.exe
+   ├── teacher_rooms.conf     (hồ sơ các phòng học)
    ├── teacher-ui\
    │   └── index.html
    └── server_data\           (tự động tạo khi chạy)
-       ├── room_layout.json   (sơ đồ dãy & số máy lưu bền vững)
-       ├── ThuBai\            (bài học sinh nộp về theo từng máy)
-       └── logs\              (nhật ký vi phạm CSV UTF-8 BOM)
+       ├── teacher_paths.conf (thư mục gửi/thu bài đã nhớ)
+       ├── layouts\           (sơ đồ dãy & số máy riêng từng phòng)
+       ├── BaiDaThu\          (bài học sinh nộp về theo phòng/ngày/giờ_máy)
+       ├── DiemDanh\          (danh sách điểm danh theo ngày & tiết)
+       ├── NhatKyHoatDong\    (nhật ký hoạt động tiết)
+       ├── NhatKyLop\         (nhật ký lớp học bền vững)
+       └── logs\              (violations_YYYY-MM-DD.csv, UTF-8 BOM)
    ```
-2. Cho phép **Windows Defender Firewall** (Inbound, *Private networks*): **TCP `45450`** và **UDP `45451`**.
+2. Cho phép **Windows Defender Firewall** trên máy giáo viên (Inbound): **TCP `45450`** (nhận kết nối từ máy học sinh) và **UDP `45451`** (beacon discovery). Máy học sinh không cần mở TCP inbound.
 3. Khởi chạy máy chủ bằng PowerShell tại `C:\QLPM-AI\`:
    ```powershell
-   .\QLPM_AI_Server.exe --serve --room phongmay --http-port 8787
+   .\QLPM_AI_Server.exe --serve --http-port 8787
    ```
    Các tham số tùy chọn:
    | Tham số | Mặc định | Ý nghĩa |
    |---|---|---|
-   | `--room` | `phongmay` | Mã phòng học (máy học sinh phải nhập **trùng khớp**) |
+   | Secret phòng | Do server sinh | Chuỗi **>= 24 ký tự** dùng khi cài máy học sinh (`room=` trong file tham số); không còn mã phòng mặc định công khai |
    | `--tcp-port` | `45450` | Cổng TCP nhận kết nối máy học sinh |
    | `--udp-port` | `45451` | Cổng UDP phát dò tìm (`0` để tắt) |
-   | `--http-port` | `8787` | Cổng mở giao diện web trên máy giáo viên |
-   | `--data-dir` | `.\server_data` | Thư mục lưu `room_layout.json`, bài thu & nhật ký CSV |
+   | `--http-port` | `8787` | Cổng nội bộ cửa sổ chương trình QLPM-AI tải giao diện giám sát (kỹ thuật viên dùng `--serve --open` mới mở bằng trình duyệt) |
+   | `--data-dir` | `.\server_data` | Thư mục lưu `layouts\`, `BaiDaThu\`, `DiemDanh\`, `NhatKy*\` & nhật ký CSV |
    | `--ui-html` | Tự tìm `teacher-ui\dist\index.html` / `teacher-ui\index.html` | Đường dẫn tệp giao diện |
-4. Mở trình duyệt tại **`http://127.0.0.1:8787`**. Khi hiện huy hiệu **`🟢 Live Server · Phòng phongmay`** là sẵn sàng (chạy được hoàn toàn không cần Internet).
+4. Cách dùng chính: nhấp đúp **`QLPM_AI_Server.exe`** để mở **cửa sổ chương trình QLPM-AI** (không mở trình duyệt). Khi hiện huy hiệu **Live Server** là sẵn sàng (chạy được hoàn toàn không cần Internet). Chỉ kỹ thuật viên mới dùng `--serve --open` để mở giao diện bằng trình duyệt tại `http://127.0.0.1:8787`.
 
 > [!TIP]
-> Có thể tạo `KhoiChay_GV.bat` đặt cạnh `QLPM_AI_Server.exe` để mỗi tiết chỉ cần nhấp đúp:
-> ```bat
-> @echo off
-> start "" "http://127.0.0.1:8787"
-> "%~dp0QLPM_AI_Server.exe" --serve --room phongmay --http-port 8787
-> ```
+> Mỗi tiết thầy chỉ cần nhấp đúp `QLPM_AI_Server.exe` (hoặc lối tắt **QLPM-AI Máy giáo viên** trên Desktop/Start Menu) để mở cửa sổ chương trình; đóng cửa sổ vẫn chạy nền ở khay hệ thống, nhấp biểu tượng khay để mở lại, chỉ **Thoát** trong menu khay mới dừng hẳn. Tự khởi động khi đăng nhập Windows chỉ chạy khay, không bật cửa sổ. Cửa sổ chương trình cần Microsoft Edge WebView2 Runtime (có sẵn trên Windows 11 và hầu hết Windows 10 đã cập nhật); máy chưa có, chương trình báo rõ và tạm mở giao diện bằng trình duyệt.
 
 ---
 
@@ -88,68 +112,80 @@ Tài liệu dành cho **giáo viên Tin học** và **kỹ thuật viên quản 
 > [!IMPORTANT]
 > Bắt buộc mở PowerShell / Command Prompt bằng **Run as administrator**.
 
+#### Chuẩn bị file tham số (khuyến nghị)
+Bí mật không nên nằm trên dòng lệnh. Script triển khai ghi file `params.txt` vào thư mục chỉ quản trị viên đọc được; bộ cài đọc rồi **xóa file ngay**:
+```text
+room=<secret phòng >= 24 ký tự lấy từ server giáo viên>
+server=AUTO
+password=<mật khẩu giáo viên >= 10 ký tự>
+```
+Cài mới thiếu file tham số và thiếu `ROOM`/`PASSWORD`, hoặc `ROOM` < 24 ký tự, hoặc mật khẩu < 10 ký tự đều **thất bại** — không có giá trị mặc định nào được tự dùng.
+
 #### Cách A — Cài im lặng hàng loạt bằng `.msi` (Khuyến nghị cho 30–50 máy)
 ```powershell
-msiexec /i QLPM-AI-Student-v1.1.msi /qn ROOM=phongmay PASSWORD=<MAT_KHAU_GV> SERVER=AUTO
+msiexec /i QLPM-AI-Student-v1.1.1.msi /qn PARAMSFILE=C:\QLPM-Setup\params.txt
 ```
-- Thay `<MAT_KHAU_GV>` bằng mật khẩu quản trị riêng của giáo viên (tối thiểu 4 ký tự; **không dùng mật khẩu mặc định mẫu trong `.wxs`** cho môi trường thật).
-- Nếu mạng phòng máy chặn UDP broadcast hoặc chia nhiều VLAN, thay `SERVER=AUTO` bằng IP cố định của máy giáo viên (VD: `SERVER=192.168.1.100`).
-- Bộ cài `.msi` tự giải nén `MayTram.exe` + `CaiDat_QLPM_AI.exe` vào `C:\ProgramData\QLPM-AI\`, gọi `--install-student --quiet` và tự khởi động **Watchdog** ngay lập tức (không cần khởi động lại máy).
+- Đổi `server=AUTO` trong file tham số thành IP cố định của máy giáo viên nếu mạng chặn UDP broadcast hoặc chia nhiều VLAN.
+- **MSI chỉ chấp nhận `PARAMSFILE`** (truyền thẳng `ROOM=`/`PASSWORD=` trên dòng lệnh `msiexec` bị `<Launch>` chặn để tránh lộ mật khẩu và lỗi ký tự `"`/`\`).
+- Bộ cài `.msi` giải nén `MayTram.exe` + `CaiDat_QLPM_AI.exe` vào `C:\ProgramData\QLPM-AI\` và chạy provisioning. Agent tự khởi động ở **lần đăng nhập tiếp theo** của học sinh qua Scheduled Task `QLPM_MayTram_AutoStart` (kèm HKLM Run dự phòng).
 
 #### Cách B — Cài trực tiếp bằng `CaiDat_QLPM_AI.exe`
 ```powershell
-cd C:\ProgramData\QLPM-AI
-.\CaiDat_QLPM_AI.exe --install-student --room phongmay --password <MAT_KHAU_GV> --server AUTO
+.\CaiDat_QLPM_AI.exe --install-student --params-file C:\QLPM-Setup\params.txt
 ```
 Cờ tùy chọn hữu ích:
 - `--quiet` / `-q`: Chạy im lặng không in log.
-- `--dry-run`: Chỉ ghi `agent_config.conf` và mô phỏng để kiểm thử, không sửa Registry/Firewall/`schtasks`.
-- `--maytram-src <path>`: Chỉ định nguồn sao chép `MayTram.exe` nếu đặt khác thư mục.
+- `--dry-run`: Chỉ in kế hoạch; **tuyệt đối không ghi/xóa file hay sửa hệ thống** (kể cả file tham số).
+- `--maytram-src <path>`: Chỉ định nguồn sao chép `MayTram.exe` nếu đặt khác thư mục. Thiếu `MayTram.exe` nguồn và đích đều chưa có thì cài đặt **báo lỗi**, không báo thành công giả.
+- `--start-now`: Yêu cầu Scheduled Task chạy agent ngay sau khi cài tay.
+- Chạy tương tác không tham số trên máy chưa cài: bộ cài hỏi secret phòng + mật khẩu. Trên máy đã cài, chạy không `PARAMSFILE` là **repair/nâng cấp giữ nguyên** secret + mật khẩu cũ (truyền `--server` mới vẫn áp dụng).
 
 #### Những gì bộ cài tự động thiết lập:
-1. Ghi `agent_config.conf` chứa mã phòng, IP/AUTO, cổng và **mã băm SHA-256 có muối** của mật khẩu GV (không lưu mật khẩu thô).
-2. Đăng ký Task tự khởi động `QLPM_MayTram_AutoStart` (`schtasks`) + khóa `HKLM\...\Run` gọi **`MayTram.exe --watchdog --config "<cfg>"`**.
-3. Phân quyền `icacls` bảo vệ `C:\ProgramData\QLPM-AI`.
-4. Mở Firewall LAN cho TCP `45450` và UDP `45451`.
-5. Bật **Wake-on-LAN** trên card mạng (`WakeOnMagicPacket`, `ShutdownWakeOnLan`) và tắt **Fast Startup** (`HiberbootEnabled=0`, `powercfg /h off`).
-6. Tự khởi động tiến trình Watchdog ở chế độ ẩn console.
+1. Sao lưu trạng thái hệ thống trước khi đổi (Fast Startup, hibernate, thuộc tính WOL card mạng, policy trình duyệt/URLBlocklist) vào `system_backup.conf` + `backup\*.reg` để hoàn nguyên khi gỡ; bản sao lưu gốc không bị ghi đè khi repair/nâng cấp.
+2. Ghi `agent_config.conf` (không bí mật: server/cổng/cờ) và `agent_secret.conf` (secret phòng + **hash PBKDF2-HMAC-SHA256 600.000 vòng**, muối ngẫu nhiên 16 byte; không lưu mật khẩu thô). ACL: `SYSTEM`/`Administrators` toàn quyền, `Users` chỉ đọc — học sinh standard user không sửa/xóa được, nhưng vẫn đọc được file secret vì agent chạy trong phiên đăng nhập của học sinh (tồn dư đã biết; xem README).
+3. Đăng ký Scheduled Task `QLPM_MayTram_AutoStart` (ONLOGON, nhóm `Users`, quyền cao nhất khả dụng) kèm HKLM Run dự phòng, gọi **`MayTram.exe --watchdog --config "<cfg>"`**, chống chạy trùng bằng mutex theo phiên.
+4. Firewall máy học sinh: chỉ **UDP discovery từ mạng con cục bộ** (`remoteip=LocalSubnet`, `profile=any`); không mở TCP inbound vì agent tự kết nối ra máy giáo viên.
+5. Bật **Wake-on-LAN** trên card mạng (`WakeOnMagicPacket`, `ShutdownWakeOnLan`) và tắt **Fast Startup** (`HiberbootEnabled=0`, `powercfg /h off`) — các bước tùy chọn này lỗi chỉ ghi cảnh báo vào `provisioning.log`.
+6. Bước bắt buộc (chép file, ghi config, ACL, Scheduled Task, Firewall UDP) lỗi thì bộ cài thoát mã lỗi, ghi `provisioning.log` và hoàn nguyên phần vừa tạo ở cài mới.
 
 > [!NOTE]
-> `MayTram.exe` tự động đọc **`%COMPUTERNAME%`** làm mã máy và tự dò **địa chỉ MAC thật** phục vụ WOL. Khi cần thử nhanh thủ công hoặc kiểm tra chẩn đoán, vẫn có thể chạy:
-> ```powershell
-> .\MayTram.exe --selftest
-> .\MayTram.exe --connect 192.168.1.100:45450 --room phongmay --id MAY01 --student "Nguyễn Minh Anh"
-> ```
-> Thư mục chuẩn trên máy học sinh: **`%USERPROFILE%\Desktop`**, **`Desktop\BaiTap`** (nhận bài), **`Desktop\NopBai`** (nộp bài), và **`%LOCALAPPDATA%\QLPM-AI\Archive\clear_<ts>\`** (nơi lưu tệp khi Clear Desktop).
+> `MayTram.exe` tự động đọc **`%COMPUTERNAME%`** làm mã máy và tự dò **địa chỉ MAC thật** phục vụ WOL. Thư mục chuẩn trên máy học sinh: **`%USERPROFILE%\Desktop`**, **`Desktop\BaiTap`** (nhận bài), **`Desktop\NopBai`** (nộp bài), và **`%LOCALAPPDATA%\QLPM-AI\Archive\`** (nơi lưu tệp khi Clear Desktop).
 
 *(Tùy chọn 1 lần/máy)* Vào BIOS/UEFI → *Power Management* → bật **Wake on LAN / Power On By PCI-E** để bật máy từ trạng thái tắt nguồn.
 
 ### 2.3. Bảo vệ chống tắt & Mở khóa khẩn cấp (Máy HS có quyền Admin)
-- **Watchdog (không khóa Task Manager):** QLPM-AI v1.1 **không chỉnh `DisableTaskMgr`**. Nếu học sinh mở Task Manager tắt `MayTram.exe`, tiến trình **Watchdog** tự khởi động lại sau **1 giây** và gửi ngay cảnh báo đỏ **`TamperAttempt` (`watchdog_restart`)** về màn hình giáo viên kèm ghi vào `violations_live.csv`.
-- **Mở khóa màn hình khẩn cấp cục bộ:** Khi máy đang bị khóa màn hình Win32 mà mất kết nối LAN, giáo viên nhấn **`Ctrl+Alt+Shift+U`** trên bàn phím máy học sinh và nhập mật khẩu giáo viên (kiểm tra theo mã băm SHA-256) để mở khóa an toàn.
+- **Watchdog (không khóa Task Manager):** QLPM-AI **không chỉnh `DisableTaskMgr`**. Nếu học sinh mở Task Manager tắt `MayTram.exe`, tiến trình **Watchdog** tự khởi động lại sau **1 giây** và gửi ngay cảnh báo đỏ **`TamperAttempt` (`watchdog_restart`)** về màn hình giáo viên kèm ghi vào `logs\violations_YYYY-MM-DD.csv`.
+- **Mở khóa màn hình khẩn cấp cục bộ:** Khi máy đang bị khóa màn hình Win32 mà mất kết nối LAN, giáo viên nhấn **`Ctrl+Alt+Shift+U`** trên bàn phím máy học sinh và nhập mật khẩu giáo viên (kiểm tra theo hash PBKDF2) để mở khóa an toàn. Nếu máy chưa đặt mật khẩu (hash rỗng) thì không có đường mở khóa tại chỗ — vì vậy bộ cài bắt buộc đặt mật khẩu >= 10 ký tự.
 
 ### 2.4. Gỡ cài đặt trên Máy Học sinh (Yêu cầu mật khẩu GV)
 ```powershell
-C:\ProgramData\QLPM-AI\CaiDat_QLPM_AI.exe --uninstall --password <MAT_KHAU_GV>
+# Cách 1: bộ gỡ hỏi mật khẩu (không hiện trên dòng lệnh), rồi gỡ nốt bản ghi MSI
+C:\ProgramData\QLPM-AI\CaiDat_QLPM_AI.exe --uninstall
+msiexec /x QLPM-AI-Student-v1.1.1.msi /qn QLPM_ADMIN_FORCE_UNINSTALL=1
+
+# Cách 2: gỡ thẳng bằng MSI kèm file tham số chứa password
+msiexec /x QLPM-AI-Student-v1.1.1.msi /qn PARAMSFILE=C:\QLPM-Setup\params.txt
 ```
-Nhập đúng mật khẩu, bộ gỡ sẽ kết thúc `MayTram.exe`, xóa `schtasks`/Run key, xóa toàn bộ rule Firewall (`QLPM_Allow_LAN_*`, `QLPM_Block_Browser_*`) và xóa sạch các Policy Registry của Cốc Cốc / Chrome / Edge. Nếu sai mật khẩu, bộ gỡ **từ chối thực thi**.
+- Sai/thiếu mật khẩu: bộ gỡ **từ chối** và gỡ qua **Apps and Features** không mật khẩu cũng bị chặn. Chỉ quản trị viên mới gỡ không mật khẩu được bằng cờ tường minh `--admin-force-uninstall` / `QLPM_ADMIN_FORCE_UNINSTALL=1`.
+- Thêm `--purge-archive` (exe) hoặc `PURGEARCHIVE=1` (MSI) để xóa cả thư mục `Archive`; mặc định giữ nguyên dữ liệu Clear Desktop. Archive trong profile từng học sinh (`%LOCALAPPDATA%`) chỉ xóa được của tài khoản đang chạy bộ gỡ; các profile khác giáo viên tự xóa nếu cần.
+- Khi gỡ đúng mật khẩu: dừng agent/watchdog, xóa Scheduled Task + Run key, rule Firewall (`QLPM_Allow_LAN_UDP`, rule TCP cũ, `QLPM_Block_Browser_*`), config/secret/backup/`MayTram.exe`, và **hoàn nguyên** policy trình duyệt, Fast Startup, hibernate, WOL theo bản sao lưu lúc cài (máy cài từ bản cũ không có sao lưu sẽ xóa các giá trị QLPM-AI đã đặt và bật lại hibernate).
 
 ---
 
 ## 3. Hướng dẫn Sử dụng Hàng ngày (Dành cho Giáo viên)
 
 ### 3.1. Trạng thái kết nối & Điểm danh học sinh
-- **`🟢 Live Server · Phòng phongmay`**: Đang kết nối thật tới `QLPM_AI_Server.exe` (tự cập nhật danh sách máy, ảnh JPEG và vi phạm).
+- **`🟢 Live Server`**: Đang kết nối thật tới `QLPM_AI_Server.exe` (tự cập nhật danh sách máy, ảnh JPEG và vi phạm).
 - **`🟡 Chế độ Demo · Kết nối lại`**: Chưa thấy server chạy. Bấm để dò lại.
-- **`🪪 Điểm danh HS`**: Bấm nút trên thanh công cụ để đẩy hộp thoại WinForms xuống máy học sinh (cả phòng hoặc máy đã chọn) cho học sinh tự điền **Họ tên / Lớp**; tên máy tự cập nhật tức thì trên lưới giáo viên.
+- **`🪪 Điểm danh HS`**: Bấm nút để đẩy bảng điểm danh bắt buộc xuống máy học sinh (cả phòng hoặc máy đã chọn). Bảng luôn trên cùng, không đóng/thu nhỏ được; học sinh phải nhập đủ **Họ tên + Lớp** và gửi thành công mới đóng. Giáo viên bấm **Hủy điểm danh** để đóng từ xa. Dữ liệu lưu riêng theo từng tiết học tại `server_data\DiemDanh\`.
 
-### 3.2. Sắp xếp dãy máy & đánh số thứ tự (Lưu trên Server)
+### 3.2. Sắp xếp dãy máy & đánh số thứ tự (Lưu riêng từng phòng trên Server)
 1. Bấm **`✏️ Sắp xếp dãy & số máy`**.
 2. Thêm / đổi tên / xóa dãy máy; kéo-thả hoặc bấm `◀` `▶` để xếp lại vị trí; sửa số máy; hoặc dùng **`🔢 Đánh số lại`** (tự chia **Đề Lẻ / Đề Chẵn**).
-3. Bấm **`💾 Lưu sơ đồ`** → **`✔ Xong`**. Sơ đồ được lưu bền vững trong **`server_data\room_layout.json`** (không bị mất khi xóa bộ nhớ trình duyệt).
+3. Bấm **`💾 Lưu sơ đồ`** → **`✔ Xong`**. Sơ đồ được lưu bền vững theo từng phòng trong **`server_data\layouts\<phòng>-<hash>.json`** (không bị mất khi xóa bộ nhớ trình duyệt).
 
 ### 3.3. Giám sát tối ưu 30–50 máy (JPEG gọn → HD theo yêu cầu)
-- Bấm **`👁️ Tập trung giám sát`** để ẩn menu trái & bảng phải, chọn `3–6 cột`, xem `Theo từng dãy` hoặc `Lưới liền mạch`.
+- Bấm **`👁️ Tập trung giám sát`** để ẩn menu trái & bảng phải, chọn **`3–10 cột`** (hoặc nút **`Vừa 40 máy 4×10`** không cuộn), xem `Theo từng dãy` hoặc `Lưới liền mạch`.
 - Trên lưới, mỗi máy truyền ảnh **JPEG ~320×180** (mỗi 2–3 giây, huy hiệu **`LIVE JPEG`**) giúp nhẹ mạng LAN.
 - **Nhấp đúp** vào bất kỳ máy nào (hoặc bấm `🔍`): server tự yêu cầu riêng máy đó chuyển sang **HD JPEG ~1280×720** (~700–800 ms/khung). Khi **đóng cửa sổ xem lớn**, máy đó tự hạ về `320×180` để tiết kiệm băng thông.
 - Trong cửa sổ xem lớn có nút **`🔄 Làm mới ảnh`** và **`📸 Chụp ảnh`** (lưu đúng định dạng `.jpg` hoặc `.bmp`).
@@ -160,19 +196,33 @@ Không tích chọn máy → áp dụng cho **toàn bộ máy online** (trừ **
 | Thao tác | Cách làm | Kết quả |
 |---|---|---|
 | Khóa / Mở khóa máy | **`🔒 Khóa`** / **`🔓 Mở khóa`** | Khóa/mở bằng màn hình Win32 topmost + hook `WH_KEYBOARD_LL` (không tắt Task Manager) |
-| Che màn hình nghe giảng | **`🖥️ Che màn`** | Hiển thị thông báo chú ý nghe giảng |
-| Điểm danh học sinh | **`🪪 Điểm danh HS`** | Hiện hộp thoại nhập Họ tên/Lớp trên máy HS |
+| Che màn hình nghe giảng | **`🖥️ Che màn`** | **Chưa dùng được** (chưa có lõi phía máy học sinh); tạm dùng **Khóa máy** |
+| Điểm danh học sinh | **`🪪 Điểm danh HS`** | Bảng bắt buộc nhập Họ tên + Lớp; chỉ đóng khi gửi thành công hoặc giáo viên hủy |
 | Tắt hết ứng dụng HS | **`⛔ Tắt hết App (Cả phòng)`** | Đóng mọi ứng dụng học sinh, giữ nguyên Windows & `MayTram.exe` |
 | Mở 1 ứng dụng cả phòng | **`🚀 Mở 1 App (Cả phòng)`** | Mở đồng loạt Word/Excel/PowerPoint/Python IDLE/Scratch 3/Paint hoặc đường dẫn `.exe`/URL |
 | Dọn sạch Desktop | **`🧹 Clear Desktop`** | Giữ `.lnk`, `.url`, `BaiTap`, `NopBai`; chuyển tệp rác vào `%LOCALAPPDATA%\QLPM-AI\Archive\clear_<ts>\` |
-| Gửi bài tập | **`📤 Gửi bài`** | Đẩy tệp nhị phân vào **`%USERPROFILE%\Desktop\BaiTap\`** |
-| Thu bài làm | **`📥 Thu bài`** | Thu tệp trong **`%USERPROFILE%\Desktop\NopBai\`** (tối đa 500 MB) về `server_data\ThuBai\<MayTram>\` |
+| Gửi bài tập | **`📤 Gửi bài`** | **3 chế độ** (chỉ gửi / gửi + mở thư mục / gửi + mở file); gửi 1 tệp (≤16 MB) hoặc **cả thư mục đệ quy** (≤500 tệp, ≤64 MB, ≤15 MB/tệp) vào **`Desktop\BaiTap`** |
+| Thu bài làm | **`📥 Thu bài`** | Thu tệp trong **`Desktop\NopBai`** (≤500 MB) về `<thư mục thu đã chọn>\<phòng>\<ngày>\<giờ>_<máy>\` (mặc định `server_data\BaiDaThu\...`); nút **Mở thư mục bài đã thu** mở đúng phiên thu của phòng hiện tại |
+| Thu bài kiểm tra | **Thu bài** + bật **Chế độ kiểm tra** | Thu như trên; chỉ khi máy giáo viên đã lưu và kiểm chứng đủ số tệp + dung lượng + **SHA-256** mới xóa đúng các tệp đã thu trong `Desktop\NopBai`. Thu rỗng/lỗi/thiếu thì **không xóa** |
+| Khóa / Mở USB | Tab **`Web, Ứng dụng & USB`** → **Khóa USB / Mở USB** | Khóa USB lưu trữ thật trên máy học sinh đã chọn/cả phòng; trạng thái trên thẻ máy do agent kiểm chứng và báo về |
 | Bật máy từ xa | **`⚡ Bật máy (WOL)`** | Phát Magic Packet 102 byte tới MAC thật của các máy đang tắt |
 | Tắt máy từ xa | Tích chọn máy → **`⏻ Tắt máy`** | Gửi lệnh tắt máy có đếm ngược 10 giây |
-| Khóa cứng Internet / Cốc Cốc | Tab **`Web, Ứng dụng & USB`** → **`🌐 Bật Khóa Internet Cứng`** | Áp dụng khóa 4 lớp (tự suy ra subnet LAN `AUTO`); tắt khóa sẽ hoàn nguyên firewall sạch |
+| Khóa cứng Internet / Cốc Cốc | Menu **`Khóa`** → **`🌐 Khóa Internet`** | Áp dụng khóa 4 lớp (tự suy ra subnet LAN `AUTO`); tắt khóa sẽ hoàn nguyên firewall sạch |
 
 ### 3.5. Nhật ký vi phạm tự động
-Mọi vi phạm **SafeGuard** (từ khóa nhạy cảm/18+/bạo lực, giả lập, Roblox, Garena, Mini World, Minecraft, Cốc Cốc) và cảnh báo **`TamperAttempt` (`watchdog_restart`)** đều hiển thị trực tiếp qua `/api/violations` và tự động ghi vào **`server_data\logs\violations_live.csv`** (UTF-8 BOM, mở đúng tiếng Việt trên Excel).
+Mọi vi phạm **SafeGuard** (từ khóa nhạy cảm/18+/bạo lực, giả lập, Roblox, Garena, Mini World, Minecraft, Cốc Cốc) và cảnh báo **`TamperAttempt` (`watchdog_restart`)** đều hiển thị trực tiếp qua `/api/violations` và tự động ghi vào **`server_data\logs\violations_YYYY-MM-DD.csv`** (theo từng ngày, UTF-8 BOM, chống CSV Formula Injection khi mở trên Excel).
+
+### 3.6. Bong bóng số máy, giơ tay và giao tiếp có kiểm soát
+- Giáo viên đặt/sửa **số máy** trên từng thẻ máy; số được lưu theo máy/phòng và hiện lớn trên lưới giáo viên.
+- Bong bóng nhỏ ở giữa mép trên màn hình học sinh chỉ hiện **số máy** và nút **Giơ tay/Hạ tay**. Mặc định học sinh **không nhắn tin tự do** để tránh phá giờ thực hành.
+- Chỉ khi giáo viên bấm **Mở giao tiếp** cho máy đã chọn/cả phòng, học sinh mới có ô nhắn tin; bấm **Đóng giao tiếp** là khóa nhắn tin ngay. Giáo viên thấy giơ tay/tin nhắn trên lưới và bấm **Hạ tay / Đã xử lý**.
+- Giáo viên bật/tắt và khóa bong bóng bằng nhấp chuột; khi khóa, học sinh không tắt hẳn được.
+
+### 3.7. Xem & điều khiển HD
+Nhấp đúp máy hoặc bấm **Xem & Điều khiển HD** để mở màn hình lớn. Chọn **Chỉ xem** hoặc **Điều khiển**; ở chế độ Điều khiển, chuột và bàn phím giáo viên điều khiển máy học sinh trong LAN. Bấm **Thoát** để đóng và trả ảnh lưới về chế độ gọn. Nhật ký lớp học chỉ ghi kết nối/ngắt, lệnh, lỗi, cảnh báo, điểm danh, gửi/thu bài và giơ tay; không ghi từng lần chụp ảnh bình thường.
+
+### 3.8. Quy tắc lớp học
+Giáo viên bật/tắt từng quy tắc bằng nhấp chuột cho máy đã chọn/cả phòng: **Khóa Internet**, **Khóa phần mềm/ứng dụng**, **Từ khóa nhạy cảm**, **Khóa nền/trình duyệt Cốc Cốc**. Ứng dụng học tập chỉ cảnh báo để tránh giết nhầm bài đang làm; chỉ tiến trình cấm rõ ràng mới bị chặn khi quy tắc tương ứng bật. Vi phạm hiện trên lưới/nhật ký và ghi CSV. Cần thử trên máy Windows thật với Word/Excel/Scratch/trình duyệt học tập trước khi áp dụng cả phòng, nhất là khóa Internet/Cốc Cốc vì liên quan firewall/policy và IPv6.
 
 ---
 
@@ -180,9 +230,46 @@ Mọi vi phạm **SafeGuard** (từ khóa nhạy cảm/18+/bạo lực, giả l�
 
 | Hiện tượng | Nguyên nhân thường gặp | Cách khắc phục |
 |---|---|---|
-| Trình duyệt hiện `Chế độ Demo` dù đã bật server | Mở trực tiếp `index.html` thay vì `http://127.0.0.1:8787` | Truy cập đúng `http://127.0.0.1:8787`; hoặc đổi `--http-port 8788` |
-| Máy học sinh không tự dò thấy máy giáo viên | Khác `--room`, khác VLAN, hoặc Firewall chặn UDP `45451` | Kiểm tra trùng `ROOM`; mở UDP `45451` & TCP `45450`; hoặc cài với `SERVER=<IP_GV>` |
+| Giao diện hiện `Chế độ Demo` dù đã bật server | Mở trực tiếp `index.html` thay vì mở chương trình QLPM-AI | Nhấp đúp `QLPM_AI_Server.exe` để mở cửa sổ chương trình (kỹ thuật viên: `--serve --open` rồi vào `http://127.0.0.1:8787`); hoặc đổi `--http-port 8788` |
+| Máy học sinh không tự dò thấy máy giáo viên | Secret phòng không khớp server, khác VLAN, hoặc Firewall chặn UDP `45451` | Cài lại với đúng secret phòng từ server; kiểm tra UDP `45451` từ mạng con cục bộ; hoặc cài với `server=<IP_GV>` trong file tham số |
 | Báo *`TamperAttempt` / `watchdog_restart`* màu đỏ | Học sinh đã tắt `MayTram.exe` bằng Task Manager | Watchdog đã tự bật lại sau 1 giây; kiểm tra nhật ký CSV để nhắc nhở học sinh |
 | Mất mạng khi máy đang bị khóa mà cần mở ngay | Máy GV mất kết nối | Nhấn **`Ctrl+Alt+Shift+U`** trên máy HS rồi nhập mật khẩu giáo viên |
 | Không thấy tệp khi Thu bài | Học sinh chưa lưu vào `Desktop\NopBai` | Nhắc học sinh lưu bài vào đúng **`Desktop\NopBai`** |
-| Không gỡ được phần mềm trên máy HS | Sai mật khẩu GV | Nhập đúng mật khẩu đã đặt lúc cài đặt (`PASSWORD=...`) |
+| Không gỡ được phần mềm trên máy HS | Sai/thiếu mật khẩu GV (gỡ không mật khẩu bị chặn theo thiết kế) | Chạy `CaiDat_QLPM_AI.exe --uninstall` và nhập đúng mật khẩu đã đặt lúc cài; quản trị viên dùng cờ tường minh `QLPM_ADMIN_FORCE_UNINSTALL=1` khi thật cần |
+
+
+## Kiểm tra máy học sinh đã cài QLPM-AI bằng nhấp chuột
+
+- Nhìn **khay hệ thống** góc dưới phải màn hình: biểu tượng QLPM-AI hiện trạng thái đã kết nối/chưa kết nối máy giáo viên. Chỉ **Ctrl + Shift + nhấp chuột** vào biểu tượng mới mở xem trạng thái/menu; nhấp chuột thường không mở gì. Menu gồm Trạng thái kết nối, Kiểm tra kết nối, Mở nhật ký, Gỡ cài đặt (cần mật khẩu giáo viên). Học sinh không tự tắt/gỡ được nếu không có mật khẩu.
+- Mở **Start Menu** hoặc **Desktop**, nhấp lối tắt **QLPM-AI Máy học sinh** để xem trạng thái.
+- Mở **Settings > Apps > Installed apps** (Apps & Features), tìm **QLPM-AI — Quản lý phòng máy (máy học sinh)** để kiểm tra đã cài hoặc gỡ cài đặt bằng chuột.
+
+### 3.9. Chọn nhiều máy, điểm danh và nhật ký tiết (bản sửa 27/12/2026)
+- Kéo chuột trên lưới để khoanh chọn nhiều khung máy học sinh (Ctrl+kéo để cộng thêm); bấm từng máy hoặc nút **Chọn dãy** vẫn dùng được. Mọi nút lệnh có mô tả khi đưa chuột vào.
+- Nút mũi tên ở mép trái mở/ẩn menu bộ lọc; khi mở, vùng giám sát được đẩy sang phải, không bị che.
+- **Điểm danh & Nhật ký tiết**: xem danh sách điểm danh theo ngày, sửa họ tên/lớp khi học sinh gõ sai, xuất CSV; xem và xuất nhật ký hoạt động trong tiết. Dữ liệu lưu tại `server_data\DiemDanh\` và `server_data\NhatKyHoatDong\` cạnh chương trình giáo viên.
+- SafeGuard chạy nền, từ khóa nhạy cảm, chặn giả lập/game và khóa Cốc Cốc mặc định luôn khóa, không hỏi; giáo viên tắt được từng quy tắc trong panel Quy tắc khi cần. **Khóa Internet / Mở Internet** nằm ngay trong menu **Khóa**. Lưu ý giới hạn: khóa Internet/Cốc Cốc chỉ bao phủ trình duyệt đã biết qua IPv4; Cốc Cốc đang mở từ trước không bị đóng ngay khi agent khởi động để tránh mất bài chưa lưu, kết nối mới ngoài LAN bị chặn.
+
+### 3.10. Khóa USB, thư mục gửi/thu bài và thu bài kiểm tra
+
+**Chọn thư mục gửi/thu bài (chỉ nhấp chuột):**
+1. Bấm nút chọn **thư mục gửi bài**; hộp thoại chọn thư mục của Windows mở ra, thầy chọn thư mục chứa đề/bài tập (ví dụ `D:\DeThi`) rồi bấm **OK**. Bấm **Cancel** thì lựa chọn cũ giữ nguyên.
+2. Bấm nút chọn **thư mục lưu bài đã thu** và chọn nơi lưu (ví dụ `D:\BaiKiemTra`); chương trình tạo thư mục ngay để kiểm chứng ghi được.
+3. Lựa chọn được nhớ trong `server_data\teacher_paths.conf` cạnh chương trình giáo viên, lần sau mở lại vẫn còn. Chưa chọn thì bài thu lưu mặc định vào `server_data\BaiDaThu`.
+4. Bài thu luôn lưu theo `<thư mục thu>\<phòng>\<ngày>\<giờ>_<máy>\`; nếu thư mục thầy chọn đã kết thúc bằng `BaiDaThu` thì không lồng thêm `BaiDaThu` nữa. Nút **Mở thư mục bài đã thu** mở đúng phiên thu gần nhất trong thư mục đã chọn.
+5. Danh sách gửi bài chỉ hiện **tệp thường nằm thẳng trong thư mục gửi** (không hiện thư mục con), mỗi tệp tối đa **16 MB** như gửi bài thông thường.
+
+**Khóa/mở USB lưu trữ:**
+- Bấm **Khóa USB** cho máy đã chọn/cả phòng: agent trên máy học sinh đặt chính sách Windows `RemovableStorageDevices` (`Deny_Read`/`Deny_Write`) cho đĩa tháo rời trong tài khoản học sinh đang đăng nhập, đồng thời thử đặt dịch vụ `USBSTOR` về `Start=4` nếu có quyền quản trị. Agent đọc lại registry để kiểm chứng rồi mới báo trạng thái; ghi không được sẽ báo lỗi thật kèm lý do, không báo thành công giả.
+- **USB đã cắm từ trước có thể vẫn đọc được cho tới khi rút ra cắm lại** — hãy khóa USB trước khi học sinh cắm USB, hoặc yêu cầu rút/cắm lại sau khi khóa.
+- Trạng thái khóa được lưu bền vững trên máy học sinh: agent khởi động lại, học sinh đăng nhập lại thì tự áp lại và báo trạng thái về lưới máy giáo viên.
+- Bấm **Mở USB** để hoàn nguyên đúng giá trị gốc trước khi khóa (agent sao lưu trước khi sửa). Nếu trường vốn đã có chính sách cấm USB sẵn (`Deny_Read`/`Deny_Write = 1` từ trước), mở khóa sẽ trả về chính sách gốc đó nên USB vẫn bị cấm theo chính sách của trường — chương trình báo rõ trường hợp này.
+- Giới hạn thật: lớp chính sách theo tài khoản học sinh có thể bị học sinh biết sửa registry của chính mình gỡ bỏ; lớp `USBSTOR` áp dụng mọi tài khoản nhưng cần quyền quản trị trên máy học sinh, thiếu quyền sẽ có cảnh báo trong nhật ký. Đây là khóa USB lưu trữ (ổ đĩa tháo rời), không khóa chuột/phím USB.
+- Gỡ cài đặt QLPM-AI cũng hoàn nguyên khóa USB theo bản sao lưu. Nên **mở khóa USB trước khi gỡ** hoặc gỡ khi học sinh đang đăng nhập, vì hồ sơ học sinh chưa đăng nhập (hive chưa nạp) bộ cài không xử lý được phần chính sách theo tài khoản.
+
+**Thu bài kiểm tra (thu xong tự xóa bài trên máy học sinh):**
+1. Chỉ bật **Chế độ kiểm tra** khi thật sự muốn xóa bài trong `Desktop\NopBai` sau khi thu.
+2. Quy trình hai pha: máy học sinh gửi bài → máy giáo viên lưu và **kiểm chứng số tệp + dung lượng đã ghi khớp** với xác nhận thu → chỉ khi khớp hoàn toàn, máy giáo viên mới gửi lệnh xóa **đúng các tệp đã thu đó** trong `Desktop\NopBai`. Tệp khác, thư mục con không liên quan không bị đụng tới.
+3. Thu rỗng, thu lỗi, thiếu tệp, lệch dung lượng hoặc lưu trên máy giáo viên lỗi thì **tuyệt đối không xóa** và nhật ký ghi rõ lý do.
+4. Nhật ký lớp học/nhật ký tiết ghi rõ từng máy: đã thu, đã gửi lệnh xóa, máy học sinh xác nhận đã xóa bao nhiêu tệp hoặc lỗi gì.
+5. Lần đầu hãy thử với **một máy** và một tệp mẫu trước khi dùng cho cả phòng trong tiết kiểm tra thật.

@@ -1,17 +1,97 @@
 //! Binary-safe, zero-dependency wire codec for Teacher <-> Student LAN TCP communication.
 //! Supports real binary file transfer, real screen thumbnail bytes, remote control, and SafeGuard alerts.
 
+use crate::crypto::{aead_open, aead_seal, hex_encode, hmac_sha256};
 use crate::protocol::{read_frame, write_frame};
 use std::io::{Read, Write};
+
+pub use crate::protocol::validate_machine_id;
+
+/// Giới hạn văn bản cho các gói tương tác lớp học (StudentEvent / RemoteInput
+/// text / SetBubble / ShowMessage). Kiểm tra ở cả encode phía gửi (agent tự
+/// cắt/kiểm tra trước) lẫn decode: gói vượt giới hạn bị từ chối, không cắt cụt
+/// âm thầm.
+pub const MAX_STUDENT_EVENT_TEXT_CHARS: usize = 500;
+pub const MAX_REMOTE_INPUT_TEXT_CHARS: usize = 500;
+pub const MAX_MACHINE_NUMBER_CHARS: usize = 20;
+pub const MAX_SHOW_MESSAGE_TITLE_CHARS: usize = 120;
+pub const MAX_SHOW_MESSAGE_TEXT_CHARS: usize = 1000;
+pub const MAX_USB_LOCK_ERROR_CHARS: usize = 512;
+/// Giới hạn danh sách tệp xóa sau thu bài kiểm tra (pha 2): số tệp và độ
+/// dài từng đường dẫn tương đối. Vượt giới hạn thì gói bị từ chối khi
+/// decode, agent không xóa gì cả.
+pub const MAX_DELETE_COLLECTED_FILES: usize = 10_000;
+pub const MAX_DELETE_RELATIVE_PATH_CHARS: usize = 1024;
+
+/// Cờ khả năng agent quảng bá ở cuối khung `Hello` (u32 big-endian nối
+/// sau trường `proof`, xem `encode_hello_with_capabilities`). Agent cũ
+/// không có 4 byte này nên teacher mới coi khả năng = 0; teacher cũ bỏ
+/// qua byte thừa sau `proof` (decode Hello không kiểm tra byte thừa)
+/// nên agent mới vẫn kết nối được với teacher cũ. Cờ không nằm trong
+/// proof để giữ tương thích hai chiều đó: kẻ sửa khung Hello trên LAN
+/// chỉ có thể làm phiên xóa bài xuống cấp/ngắt (agent mới từ chối xóa
+/// khi thiếu checks, agent cũ báo lỗi decode), không giả mạo được danh
+/// tính vì proof vẫn bắt buộc đúng bí mật phòng.
+/// Agent hiểu trường `checks` của `DeleteCollectedFiles` (tag 120).
+/// Teacher chỉ gửi `checks` cho agent quảng bá cờ này; agent cũ nhận
+/// gói dạng cũ (kết thúc ngay sau `relative_paths`, xóa theo đường dẫn
+/// như trước) thay vì byte thừa làm decode lỗi và ngắt phiên.
+pub const AGENT_CAP_DELETE_COLLECTED_CHECKS: u32 = 1 << 0;
+/// Mọi khả năng bản agent hiện tại quảng bá trong Hello.
+pub const AGENT_CAPABILITIES_CURRENT: u32 = AGENT_CAP_DELETE_COLLECTED_CHECKS;
+/// Độ dài thẻ xác thực AEAD nối sau ciphertext khi `SecureSession::seal`.
+pub const AEAD_TAG_BYTES: usize = 16;
+
+/// StudentEvent.kind
+pub const STUDENT_EVENT_RAISE_HAND: u8 = 1;
+pub const STUDENT_EVENT_DONE: u8 = 2;
+pub const STUDENT_EVENT_NEED_HELP: u8 = 3;
+pub const STUDENT_EVENT_MESSAGE: u8 = 4;
+pub const STUDENT_EVENT_CLEAR: u8 = 5;
+
+/// PushFile.open_mode: what the student agent does after saving the file.
+/// `NONE` = save silently (also used for every file of a folder send
+/// except the last one, so a folder never pops up dozens of windows);
+/// `FOLDER` = open the containing folder with the file selected (or, when
+/// `open_subdir` is set, open that folder — the root of a sent folder);
+/// `FILE` = open the file itself with its default application.
+pub const PUSH_OPEN_NONE: u8 = 0;
+pub const PUSH_OPEN_FOLDER: u8 = 1;
+pub const PUSH_OPEN_FILE: u8 = 2;
+
+/// Giới hạn độ dài đường dẫn tương đối trong PushFile (dest_subdir /
+/// open_subdir lồng nhau khi gửi cả thư mục) và tên tệp một thành phần.
+pub const MAX_PUSH_SUBDIR_CHARS: usize = 512;
+pub const MAX_PUSH_FILENAME_CHARS: usize = 255;
+
+/// RemoteInput.kind
+pub const REMOTE_INPUT_MOVE: u8 = 1;
+pub const REMOTE_INPUT_BUTTON_DOWN: u8 = 2;
+pub const REMOTE_INPUT_BUTTON_UP: u8 = 3;
+pub const REMOTE_INPUT_WHEEL: u8 = 4;
+pub const REMOTE_INPUT_KEY_DOWN: u8 = 5;
+pub const REMOTE_INPUT_KEY_UP: u8 = 6;
+pub const REMOTE_INPUT_TEXT: u8 = 7;
+
+fn validate_text_limit(field: &str, text: &str, max_chars: usize) -> Result<(), String> {
+    if text.chars().count() > max_chars {
+        return Err(format!(
+            "Trường {field} vượt quá giới hạn {max_chars} ký tự ({} ký tự)",
+            text.chars().count()
+        ));
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentPacket {
     Hello {
-        room_key: String,
         machine_id: String,
         hostname: String,
         student_name: String,
         mac_address: String,
+        agent_nonce: String,
+        proof: String,
     },
     Heartbeat {
         active_app: String,
@@ -47,14 +127,34 @@ pub enum AgentPacket {
         student_name: String,
         class_name: String,
     },
+    /// Học sinh báo trạng thái qua bong bóng giao tiếp.
+    /// kind: 1=giơ tay, 2=đã xong, 3=cần hỗ trợ, 4=tin nhắn, 5=xóa trạng thái.
+    StudentEvent {
+        kind: u8,
+        text: String,
+    },
+    /// Trạng thái khóa USB lưu trữ thật trên máy học sinh (tag 9, gói mới).
+    /// Agent gửi khi kết nối, sau mỗi lệnh SetUsbLock và khi áp lại trạng
+    /// thái đã lưu lúc khởi động. `error` rỗng khi áp dụng/đọc lại đạt;
+    /// có nội dung khi thiếu quyền hoặc kiểm chứng registry thất bại —
+    /// khi đó `locked` là trạng thái thật đã kiểm chứng, không phải mong muốn.
+    UsbLockStatus {
+        locked: bool,
+        error: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TeacherPacket {
+    Challenge {
+        server_nonce: String,
+    },
     Welcome {
         accepted: bool,
         message: String,
         thumb_interval_ms: u32,
+        server_nonce: String,
+        proof: String,
     },
     RequestThumb {
         request_id: u64,
@@ -82,9 +182,19 @@ pub enum TeacherPacket {
     },
     PushFile {
         request_id: u64,
+        /// Thư mục đích tương đối dưới Desktop máy học sinh; có thể lồng
+        /// nhau (`BaiTap/<thư mục gốc>/<thư mục con>`) khi gửi cả thư mục.
+        /// Agent chặn `..`/đường dẫn tuyệt đối và symlink thoát thư mục.
         dest_subdir: String,
+        /// Tên tệp thuần một thành phần (không chứa dấu phân cách).
         filename: String,
         data: Vec<u8>,
+        /// `PUSH_OPEN_*`: chỉ lưu / mở thư mục chứa / mở chính tệp.
+        open_mode: u8,
+        /// Khi gửi cả thư mục, gói cuối mang `open_mode=FOLDER` và
+        /// `open_subdir=BaiTap/<thư mục gốc>` để mở thư mục gốc đã gửi
+        /// đúng một lần. Rỗng = mở theo chính tệp vừa lưu.
+        open_subdir: String,
     },
     CollectFiles {
         request_id: u64,
@@ -119,6 +229,79 @@ pub enum TeacherPacket {
         request_id: u64,
         prompt: String,
     },
+    /// Giáo viên hủy/đóng hộp điểm danh đang mở trên máy học sinh.
+    CancelCheckIn {
+        request_id: u64,
+    },
+    /// Điều khiển chuột/bàn phím từ xa.
+    /// kind: 1=move, 2=button down, 3=button up, 4=wheel, 5=key down,
+    /// 6=key up, 7=text (Unicode). x/y là permille 0..=1000 trên màn hình ảo
+    /// (virtual screen). button: 0=trái, 1=phải, 2=giữa.
+    /// key_code là Windows virtual-key code; modifiers bit0=Shift, bit1=Ctrl,
+    /// bit2=Alt, bit3=Win. Move dùng request_id=0 và agent không ack.
+    RemoteInput {
+        request_id: u64,
+        kind: u8,
+        x: u16,
+        y: u16,
+        button: u8,
+        wheel: i16,
+        key_code: u16,
+        modifiers: u8,
+        text: String,
+    },
+    /// Bật/tắt bong bóng giao tiếp trên máy học sinh. Bong bóng chỉ hiện số
+    /// máy do giáo viên đặt + nút Giơ tay/Hạ tay. chat_enabled=true mới mở ô
+    /// nhắn tin trong panel (mặc định đóng; đóng lại là khóa nhắn tin ngay).
+    /// locked=true: học sinh không thu gọn/tắt hẳn được (chỉ giáo viên tắt
+    /// bằng enabled=false).
+    SetBubble {
+        request_id: u64,
+        enabled: bool,
+        locked: bool,
+        machine_number: String,
+        chat_enabled: bool,
+    },
+    /// Hiện thông báo/panel trả lời của giáo viên trên máy học sinh.
+    ShowMessage {
+        request_id: u64,
+        title: String,
+        text: String,
+    },
+    /// Đồng bộ đủ bốn quy tắc lớp học cho một máy học sinh. Teacher-core
+    /// luôn gửi trạng thái đầy đủ (không phải partial update) theo đúng
+    /// thứ tự trường này; agent tự phân biệt trạng thái mong muốn với
+    /// trạng thái đã áp dụng thật để có thể thử lại khi firewall/policy lỗi.
+    SetRules {
+        request_id: u64,
+        internet_lock: bool,
+        app_lock: bool,
+        sensitive_keywords: bool,
+        coccoc_lock: bool,
+    },
+    /// Khóa/mở USB lưu trữ thật (tag 119, gói mới). Agent ghi policy
+    /// RemovableStorageDevices (HKCU) + thử USBSTOR (HKLM), sao lưu giá trị
+    /// cũ, đọc lại kiểm chứng rồi mới ack; lỗi/thiếu quyền ack ok=false.
+    SetUsbLock {
+        request_id: u64,
+        locked: bool,
+    },
+    /// Pha 2 của thu bài chế độ kiểm tra (tag 120, gói mới): chỉ gửi sau
+    /// khi máy giáo viên đã lưu và kiểm chứng đủ số tệp/dung lượng của pha
+    /// thu. Agent chỉ xóa đúng các `relative_paths` đã liệt kê trong
+    /// `Desktop\NopBai` (source_dir phải là NopBai), chống path traversal,
+    /// không xóa thư mục hay tệp ngoài danh sách, rồi ack kết quả từng máy.
+    DeleteCollectedFiles {
+        request_id: u64,
+        source_dir: String,
+        relative_paths: Vec<String>,
+        /// Song song với `relative_paths`: `(size, sha256_hex)` của dữ liệu
+        /// máy giáo viên đã nhận ở pha thu. Agent chỉ xóa khi tệp hiện tại
+        /// khớp cả size lẫn SHA-256 (học sinh sửa bài sau khi thu thì tệp
+        /// mới không bị xóa). Gói cũ không có trường này decode thành
+        /// `checks` rỗng và agent từ chối xóa (fail-closed).
+        checks: Vec<(u64, String)>,
+    },
 }
 
 struct Enc(Vec<u8>);
@@ -139,6 +322,9 @@ impl Enc {
         self.0.extend_from_slice(&v.to_be_bytes());
     }
     fn u64(&mut self, v: u64) {
+        self.0.extend_from_slice(&v.to_be_bytes());
+    }
+    fn i16(&mut self, v: i16) {
         self.0.extend_from_slice(&v.to_be_bytes());
     }
     fn bytes(&mut self, b: &[u8]) {
@@ -181,6 +367,24 @@ impl<'a> Dec<'a> {
     fn bool(&mut self) -> Result<bool, String> {
         Ok(self.u8()? != 0)
     }
+    fn bool_strict(&mut self, field: &str) -> Result<bool, String> {
+        match self.u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            other => Err(format!(
+                "Trường {field} phải là bool 0 hoặc 1, nhận {other}"
+            )),
+        }
+    }
+    fn finish(&self, packet: &str) -> Result<(), String> {
+        if self.pos != self.buf.len() {
+            return Err(format!(
+                "Gói {packet} có {} byte thừa ở cuối",
+                self.buf.len() - self.pos
+            ));
+        }
+        Ok(())
+    }
     fn u16(&mut self) -> Result<u16, String> {
         let b = self.take(2)?;
         Ok(u16::from_be_bytes([b[0], b[1]]))
@@ -192,6 +396,15 @@ impl<'a> Dec<'a> {
     fn u64(&mut self) -> Result<u64, String> {
         let b = self.take(8)?;
         Ok(u64::from_be_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]))
+    }
+    fn i16(&mut self) -> Result<i16, String> {
+        let b = self.take(2)?;
+        Ok(i16::from_be_bytes([b[0], b[1]]))
+    }
+    fn str_limit(&mut self, field: &str, max_chars: usize) -> Result<String, String> {
+        let text = self.str()?;
+        validate_text_limit(field, &text, max_chars)?;
+        Ok(text)
     }
     fn bytes(&mut self) -> Result<Vec<u8>, String> {
         let len = self.u32()? as usize;
@@ -218,18 +431,20 @@ impl AgentPacket {
     pub fn encode(&self) -> Vec<u8> {
         match self {
             Self::Hello {
-                room_key,
                 machine_id,
                 hostname,
                 student_name,
                 mac_address,
+                agent_nonce,
+                proof,
             } => {
                 let mut e = Enc::new(1);
-                e.str(room_key);
                 e.str(machine_id);
                 e.str(hostname);
                 e.str(student_name);
                 e.str(mac_address);
+                e.str(agent_nonce);
+                e.str(proof);
                 e.finish()
             }
             Self::Heartbeat {
@@ -306,6 +521,18 @@ impl AgentPacket {
                 e.str(class_name);
                 e.finish()
             }
+            Self::StudentEvent { kind, text } => {
+                let mut e = Enc::new(8);
+                e.u8(*kind);
+                e.str(text);
+                e.finish()
+            }
+            Self::UsbLockStatus { locked, error } => {
+                let mut e = Enc::new(9);
+                e.bool(*locked);
+                e.str(error);
+                e.finish()
+            }
         }
     }
 
@@ -313,11 +540,12 @@ impl AgentPacket {
         let mut d = Dec::new(bytes);
         match d.u8()? {
             1 => Ok(Self::Hello {
-                room_key: d.str()?,
                 machine_id: d.str()?,
                 hostname: d.str()?,
                 student_name: d.str()?,
                 mac_address: d.str()?,
+                agent_nonce: d.str()?,
+                proof: d.str()?,
             }),
             2 => Ok(Self::Heartbeat {
                 active_app: d.str()?,
@@ -353,6 +581,24 @@ impl AgentPacket {
                 student_name: d.str()?,
                 class_name: d.str()?,
             }),
+            8 => {
+                let kind = d.u8()?;
+                if !(STUDENT_EVENT_RAISE_HAND..=STUDENT_EVENT_CLEAR).contains(&kind) {
+                    return Err(format!("StudentEvent.kind không hợp lệ: {kind}"));
+                }
+                Ok(Self::StudentEvent {
+                    kind,
+                    text: d.str_limit("StudentEvent.text", MAX_STUDENT_EVENT_TEXT_CHARS)?,
+                })
+            }
+            9 => {
+                let packet = Self::UsbLockStatus {
+                    locked: d.bool_strict("UsbLockStatus.locked")?,
+                    error: d.str_limit("UsbLockStatus.error", MAX_USB_LOCK_ERROR_CHARS)?,
+                };
+                d.finish("UsbLockStatus")?;
+                Ok(packet)
+            }
             tag => Err(format!("Mã gói AgentPacket không hợp lệ: {tag}")),
         }
     }
@@ -367,18 +613,55 @@ impl AgentPacket {
     }
 }
 
+/// Mã hóa `Hello` kèm cờ khả năng nối cuối khung (xem
+/// `AGENT_CAP_DELETE_COLLECTED_CHECKS`). Trả `None` nếu gói không phải
+/// Hello. Agent mới gửi khung này thay cho `Hello::encode`/`write_to`;
+/// proof giữ nguyên công thức cũ để teacher cũ vẫn xác thực được.
+pub fn encode_hello_with_capabilities(packet: &AgentPacket, capabilities: u32) -> Option<Vec<u8>> {
+    if !matches!(packet, AgentPacket::Hello { .. }) {
+        return None;
+    }
+    let mut frame = packet.encode();
+    frame.extend_from_slice(&capabilities.to_be_bytes());
+    Some(frame)
+}
+
+/// Đọc cờ khả năng từ khung Hello thô. Khung cũ (không có 4 byte cuối),
+/// khung không phải Hello hoặc byte thừa không đúng 4 byte đều cho 0
+/// (coi như agent cũ) thay vì lỗi, để teacher mới vẫn phục vụ được
+/// agent cũ và chỉ xuống cấp gói xóa bài về dạng cũ.
+pub fn hello_capabilities(frame: &[u8]) -> u32 {
+    let Ok(packet @ AgentPacket::Hello { .. }) = AgentPacket::decode(frame) else {
+        return 0;
+    };
+    let base_len = packet.encode().len();
+    match frame.get(base_len..) {
+        Some([a, b, c, d]) => u32::from_be_bytes([*a, *b, *c, *d]),
+        _ => 0,
+    }
+}
+
 impl TeacherPacket {
     pub fn encode(&self) -> Vec<u8> {
         match self {
+            Self::Challenge { server_nonce } => {
+                let mut e = Enc::new(100);
+                e.str(server_nonce);
+                e.finish()
+            }
             Self::Welcome {
                 accepted,
                 message,
                 thumb_interval_ms,
+                server_nonce,
+                proof,
             } => {
                 let mut e = Enc::new(101);
                 e.bool(*accepted);
                 e.str(message);
                 e.u32(*thumb_interval_ms);
+                e.str(server_nonce);
+                e.str(proof);
                 e.finish()
             }
             Self::RequestThumb { request_id } => {
@@ -437,12 +720,16 @@ impl TeacherPacket {
                 dest_subdir,
                 filename,
                 data,
+                open_mode,
+                open_subdir,
             } => {
                 let mut e = Enc::new(107);
                 e.u64(*request_id);
                 e.str(dest_subdir);
                 e.str(filename);
                 e.bytes(data);
+                e.u8(*open_mode);
+                e.str(open_subdir);
                 e.finish()
             }
             Self::CollectFiles {
@@ -514,16 +801,121 @@ impl TeacherPacket {
                 e.str(prompt);
                 e.finish()
             }
+            Self::CancelCheckIn { request_id } => {
+                let mut e = Enc::new(114);
+                e.u64(*request_id);
+                e.finish()
+            }
+            Self::RemoteInput {
+                request_id,
+                kind,
+                x,
+                y,
+                button,
+                wheel,
+                key_code,
+                modifiers,
+                text,
+            } => {
+                let mut e = Enc::new(115);
+                e.u64(*request_id);
+                e.u8(*kind);
+                e.u16(*x);
+                e.u16(*y);
+                e.u8(*button);
+                e.i16(*wheel);
+                e.u16(*key_code);
+                e.u8(*modifiers);
+                e.str(text);
+                e.finish()
+            }
+            Self::SetBubble {
+                request_id,
+                enabled,
+                locked,
+                machine_number,
+                chat_enabled,
+            } => {
+                let mut e = Enc::new(116);
+                e.u64(*request_id);
+                e.bool(*enabled);
+                e.bool(*locked);
+                e.str(machine_number);
+                e.bool(*chat_enabled);
+                e.finish()
+            }
+            Self::ShowMessage {
+                request_id,
+                title,
+                text,
+            } => {
+                let mut e = Enc::new(117);
+                e.u64(*request_id);
+                e.str(title);
+                e.str(text);
+                e.finish()
+            }
+            Self::SetRules {
+                request_id,
+                internet_lock,
+                app_lock,
+                sensitive_keywords,
+                coccoc_lock,
+            } => {
+                let mut e = Enc::new(118);
+                e.u64(*request_id);
+                e.bool(*internet_lock);
+                e.bool(*app_lock);
+                e.bool(*sensitive_keywords);
+                e.bool(*coccoc_lock);
+                e.finish()
+            }
+            Self::SetUsbLock { request_id, locked } => {
+                let mut e = Enc::new(119);
+                e.u64(*request_id);
+                e.bool(*locked);
+                e.finish()
+            }
+            Self::DeleteCollectedFiles {
+                request_id,
+                source_dir,
+                relative_paths,
+                checks,
+            } => {
+                let mut e = Enc::new(120);
+                e.u64(*request_id);
+                e.str(source_dir);
+                e.vec_str(relative_paths);
+                // checks rỗng = gói dạng cũ cho agent chưa quảng bá
+                // AGENT_CAP_DELETE_COLLECTED_CHECKS: kết thúc ngay sau
+                // relative_paths, KHÔNG ghi cả số lượng 0. Agent cũ
+                // kiểm tra byte thừa sẽ ngắt phiên nếu còn 4 byte đó;
+                // agent mới decode checks rỗng và từ chối xóa
+                // (fail-closed) thay vì xóa theo đường dẫn.
+                if !checks.is_empty() {
+                    e.u32(checks.len() as u32);
+                    for (size, sha256_hex) in checks {
+                        e.u64(*size);
+                        e.str(sha256_hex);
+                    }
+                }
+                e.finish()
+            }
         }
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
         let mut d = Dec::new(bytes);
         match d.u8()? {
+            100 => Ok(Self::Challenge {
+                server_nonce: d.str()?,
+            }),
             101 => Ok(Self::Welcome {
                 accepted: d.bool()?,
                 message: d.str()?,
                 thumb_interval_ms: d.u32()?,
+                server_nonce: d.str()?,
+                proof: d.str()?,
             }),
             102 => Ok(Self::RequestThumb {
                 request_id: d.u64()?,
@@ -549,12 +941,35 @@ impl TeacherPacket {
                 archive_first: d.bool()?,
                 preserve_shortcuts: d.bool()?,
             }),
-            107 => Ok(Self::PushFile {
-                request_id: d.u64()?,
-                dest_subdir: d.str()?,
-                filename: d.str()?,
-                data: d.bytes()?,
-            }),
+            107 => {
+                let request_id = d.u64()?;
+                let dest_subdir = d.str_limit("PushFile.dest_subdir", MAX_PUSH_SUBDIR_CHARS)?;
+                let filename = d.str_limit("PushFile.filename", MAX_PUSH_FILENAME_CHARS)?;
+                let data = d.bytes()?;
+                let open_mode = d.u8()?;
+                if open_mode > PUSH_OPEN_FILE {
+                    return Err(format!("PushFile.open_mode không hợp lệ: {open_mode}"));
+                }
+                let open_subdir = d.str_limit("PushFile.open_subdir", MAX_PUSH_SUBDIR_CHARS)?;
+                if dest_subdir.chars().any(|c| c.is_control())
+                    || filename.chars().any(|c| c.is_control())
+                    || open_subdir.chars().any(|c| c.is_control())
+                {
+                    return Err(
+                        "PushFile chứa ký tự điều khiển trong đường dẫn/tên tệp".to_string()
+                    );
+                }
+                let packet = Self::PushFile {
+                    request_id,
+                    dest_subdir,
+                    filename,
+                    data,
+                    open_mode,
+                    open_subdir,
+                };
+                d.finish("PushFile")?;
+                Ok(packet)
+            }
             108 => Ok(Self::CollectFiles {
                 request_id: d.u64()?,
                 source_dir: d.str()?,
@@ -588,6 +1003,141 @@ impl TeacherPacket {
                 request_id: d.u64()?,
                 prompt: d.str()?,
             }),
+            114 => Ok(Self::CancelCheckIn {
+                request_id: d.u64()?,
+            }),
+            115 => {
+                let request_id = d.u64()?;
+                let kind = d.u8()?;
+                if !(REMOTE_INPUT_MOVE..=REMOTE_INPUT_TEXT).contains(&kind) {
+                    return Err(format!("RemoteInput.kind không hợp lệ: {kind}"));
+                }
+                let x = d.u16()?;
+                let y = d.u16()?;
+                if x > 1000 || y > 1000 {
+                    return Err(format!(
+                        "RemoteInput tọa độ permille ngoài 0..=1000: x={x}, y={y}"
+                    ));
+                }
+                let button = d.u8()?;
+                if button > 2 {
+                    return Err(format!("RemoteInput.button không hợp lệ: {button}"));
+                }
+                let wheel = d.i16()?;
+                let key_code = d.u16()?;
+                let modifiers = d.u8()?;
+                if modifiers & !0x0F != 0 {
+                    return Err(format!(
+                        "RemoteInput.modifiers có bit không hợp lệ: {modifiers:#04x}"
+                    ));
+                }
+                Ok(Self::RemoteInput {
+                    request_id,
+                    kind,
+                    x,
+                    y,
+                    button,
+                    wheel,
+                    key_code,
+                    modifiers,
+                    text: d.str_limit("RemoteInput.text", MAX_REMOTE_INPUT_TEXT_CHARS)?,
+                })
+            }
+            116 => Ok(Self::SetBubble {
+                request_id: d.u64()?,
+                enabled: d.bool()?,
+                locked: d.bool()?,
+                machine_number: d
+                    .str_limit("SetBubble.machine_number", MAX_MACHINE_NUMBER_CHARS)?,
+                chat_enabled: d.bool()?,
+            }),
+            117 => Ok(Self::ShowMessage {
+                request_id: d.u64()?,
+                title: d.str_limit("ShowMessage.title", MAX_SHOW_MESSAGE_TITLE_CHARS)?,
+                text: d.str_limit("ShowMessage.text", MAX_SHOW_MESSAGE_TEXT_CHARS)?,
+            }),
+            118 => {
+                let packet = Self::SetRules {
+                    request_id: d.u64()?,
+                    internet_lock: d.bool_strict("SetRules.internet_lock")?,
+                    app_lock: d.bool_strict("SetRules.app_lock")?,
+                    sensitive_keywords: d.bool_strict("SetRules.sensitive_keywords")?,
+                    coccoc_lock: d.bool_strict("SetRules.coccoc_lock")?,
+                };
+                d.finish("SetRules")?;
+                Ok(packet)
+            }
+            119 => {
+                let packet = Self::SetUsbLock {
+                    request_id: d.u64()?,
+                    locked: d.bool_strict("SetUsbLock.locked")?,
+                };
+                d.finish("SetUsbLock")?;
+                Ok(packet)
+            }
+            120 => {
+                let request_id = d.u64()?;
+                let source_dir = d.str_limit("DeleteCollectedFiles.source_dir", 256)?;
+                let relative_paths = d.vec_str()?;
+                if relative_paths.is_empty()
+                    || relative_paths.len() > MAX_DELETE_COLLECTED_FILES
+                {
+                    return Err(format!(
+                        "DeleteCollectedFiles.relative_paths phải có 1..={MAX_DELETE_COLLECTED_FILES} tệp, nhận {}",
+                        relative_paths.len()
+                    ));
+                }
+                for path in &relative_paths {
+                    validate_text_limit(
+                        "DeleteCollectedFiles.relative_paths[]",
+                        path,
+                        MAX_DELETE_RELATIVE_PATH_CHARS,
+                    )?;
+                    if path.trim().is_empty() || path.chars().any(|c| c.is_control()) {
+                        return Err(
+                            "DeleteCollectedFiles.relative_paths chứa đường dẫn rỗng/ký tự điều khiển"
+                                .to_string(),
+                        );
+                    }
+                }
+                // Gói cũ (trước H3) kết thúc ngay sau relative_paths:
+                // checks rỗng, agent sẽ từ chối xóa vì không kiểm chứng
+                // được nội dung. Gói mới mang checks song song từng tệp.
+                let checks = if d.pos == d.buf.len() {
+                    Vec::new()
+                } else {
+                    let n = d.u32()? as usize;
+                    if n != relative_paths.len() {
+                        return Err(format!(
+                            "DeleteCollectedFiles.checks phải song song relative_paths ({} mục), nhận {n}",
+                            relative_paths.len()
+                        ));
+                    }
+                    let mut checks = Vec::with_capacity(n);
+                    for _ in 0..n {
+                        let size = d.u64()?;
+                        let sha256_hex = d.str()?;
+                        if sha256_hex.len() != 64
+                            || !sha256_hex.bytes().all(|b| b.is_ascii_hexdigit())
+                        {
+                            return Err(
+                                "DeleteCollectedFiles.checks chứa SHA-256 không hợp lệ (cần 64 ký tự hex)"
+                                    .to_string(),
+                            );
+                        }
+                        checks.push((size, sha256_hex.to_ascii_lowercase()));
+                    }
+                    checks
+                };
+                let packet = Self::DeleteCollectedFiles {
+                    request_id,
+                    source_dir,
+                    relative_paths,
+                    checks,
+                };
+                d.finish("DeleteCollectedFiles")?;
+                Ok(packet)
+            }
             tag => Err(format!("Mã gói TeacherPacket không hợp lệ: {tag}")),
         }
     }
@@ -599,6 +1149,140 @@ impl TeacherPacket {
     pub fn read_from<R: Read>(r: &mut R) -> Result<Self, String> {
         let raw = read_frame(r)?;
         Self::decode(&raw)
+    }
+}
+
+
+// ---------------------------------------------------------------------------
+// Challenge-response proofs and the encrypted session (C1/C3)
+// ---------------------------------------------------------------------------
+
+fn proof_with_label(
+    label: &str,
+    secret: &str,
+    agent_nonce: &str,
+    server_nonce: &str,
+    machine_id: &str,
+) -> String {
+    let msg = format!("{label}|{agent_nonce}|{server_nonce}|{machine_id}");
+    hex_encode(&hmac_sha256(secret.as_bytes(), msg.as_bytes()))
+}
+
+/// Proof an agent sends in `Hello` to show it knows the room secret, bound to
+/// both nonces and its machine_id (anti-replay, anti-impersonation).
+pub fn agent_proof(
+    secret: &str,
+    agent_nonce: &str,
+    server_nonce: &str,
+    machine_id: &str,
+) -> String {
+    proof_with_label("qlpm-agent-proof", secret, agent_nonce, server_nonce, machine_id)
+}
+
+/// Proof the teacher sends in `Welcome` so the agent can verify it is talking
+/// to the real teacher (distinct label from the agent proof).
+pub fn teacher_proof(
+    secret: &str,
+    agent_nonce: &str,
+    server_nonce: &str,
+    machine_id: &str,
+) -> String {
+    proof_with_label(
+        "qlpm-teacher-proof",
+        secret,
+        agent_nonce,
+        server_nonce,
+        machine_id,
+    )
+}
+
+fn derive_direction_key(
+    secret: &str,
+    label: &str,
+    agent_nonce: &str,
+    server_nonce: &str,
+) -> [u8; 32] {
+    let msg = format!("{label}|{agent_nonce}|{server_nonce}");
+    hmac_sha256(secret.as_bytes(), msg.as_bytes())
+}
+
+/// Encrypted, authenticated session after the handshake. Every frame after
+/// `Welcome` is sealed with ChaCha20-Poly1305 under a per-direction key
+/// derived from the room secret and both handshake nonces. The AEAD nonce is
+/// `direction(4 bytes) || counter(u64 BE)`; `open` only accepts the exact next
+/// counter, so replayed or reordered frames are rejected.
+///
+/// Clone the session to split read/write threads: use one clone only for
+/// sealing and the other only for opening (each direction has its own key and
+/// counter, so the two clones never reuse a nonce).
+#[derive(Debug, Clone)]
+pub struct SecureSession {
+    send_key: [u8; 32],
+    recv_key: [u8; 32],
+    send_dir: [u8; 4],
+    recv_dir: [u8; 4],
+    send_counter: u64,
+    recv_counter: u64,
+}
+
+impl SecureSession {
+    pub fn new(secret: &str, agent_nonce: &str, server_nonce: &str, is_teacher: bool) -> Self {
+        let t2a = derive_direction_key(secret, "qlpm-key-t2a", agent_nonce, server_nonce);
+        let a2t = derive_direction_key(secret, "qlpm-key-a2t", agent_nonce, server_nonce);
+        if is_teacher {
+            Self {
+                send_key: t2a,
+                recv_key: a2t,
+                send_dir: *b"T2A\0",
+                recv_dir: *b"A2T\0",
+                send_counter: 0,
+                recv_counter: 0,
+            }
+        } else {
+            Self {
+                send_key: a2t,
+                recv_key: t2a,
+                send_dir: *b"A2T\0",
+                recv_dir: *b"T2A\0",
+                send_counter: 0,
+                recv_counter: 0,
+            }
+        }
+    }
+
+    fn nonce_and_aad(dir: &[u8; 4], counter: u64) -> ([u8; 12], Vec<u8>) {
+        let mut nonce = [0u8; 12];
+        nonce[..4].copy_from_slice(dir);
+        nonce[4..].copy_from_slice(&counter.to_be_bytes());
+        let mut aad = Vec::with_capacity(24);
+        aad.extend_from_slice(b"qlpm-session-v1|");
+        aad.extend_from_slice(dir);
+        aad.extend_from_slice(&counter.to_be_bytes());
+        (nonce, aad)
+    }
+
+    /// Seal one plaintext frame. Returns `ciphertext || tag`.
+    pub fn seal(&mut self, pt: &[u8]) -> Vec<u8> {
+        let counter = self.send_counter;
+        self.send_counter = counter
+            .checked_add(1)
+            .expect("SecureSession send counter overflow: reconnect required");
+        let (nonce, aad) = Self::nonce_and_aad(&self.send_dir, counter);
+        aead_seal(&self.send_key, &nonce, &aad, pt)
+    }
+
+    /// Open one sealed frame. Only the exact next expected counter is
+    /// accepted, which rejects replays and out-of-order frames. On failure the
+    /// expected counter is left unchanged.
+    pub fn open(&mut self, ct: &[u8]) -> Result<Vec<u8>, String> {
+        let (nonce, aad) = Self::nonce_and_aad(&self.recv_dir, self.recv_counter);
+        let pt = aead_open(&self.recv_key, &nonce, &aad, ct)
+            .ok_or_else(|| "Khung mã hóa không xác thực được (sai khóa/phát lại)".to_string())?;
+        self.recv_counter = self
+            .recv_counter
+            .checked_add(1)
+            .ok_or_else(|| "SecureSession receive counter overflow".to_string())?;
+        Ok(pt)
     }
 }
 
@@ -628,16 +1312,41 @@ mod tests {
         ci.write_to(&mut cbuf).unwrap();
         assert_eq!(AgentPacket::read_from(&mut Cursor::new(cbuf)).unwrap(), ci);
 
+        // Gửi cả thư mục: dest_subdir lồng nhau + gói cuối mở thư mục gốc.
         let tp = TeacherPacket::PushFile {
             request_id: 99,
-            dest_subdir: "BaiTap".into(),
+            dest_subdir: "BaiTap/BaiTapTin7/HinhAnh".into(),
             filename: "Đề_Lẻ_Tin7.docx".into(),
             data: vec![0x50, 0x4B, 0x03, 0x04, 0x99],
+            open_mode: PUSH_OPEN_FOLDER,
+            open_subdir: "BaiTap/BaiTapTin7".into(),
         };
         let mut tbuf = Vec::new();
         tp.write_to(&mut tbuf).unwrap();
         let tdec = TeacherPacket::read_from(&mut Cursor::new(tbuf)).unwrap();
         assert_eq!(tdec, tp);
+
+        for mode in [PUSH_OPEN_NONE, PUSH_OPEN_FOLDER, PUSH_OPEN_FILE] {
+            let pkt = TeacherPacket::PushFile {
+                request_id: 100,
+                dest_subdir: "BaiTap".into(),
+                filename: "De.txt".into(),
+                data: b"de".to_vec(),
+                open_mode: mode,
+                open_subdir: String::new(),
+            };
+            assert_eq!(TeacherPacket::decode(&pkt.encode()).unwrap(), pkt);
+        }
+        // open_mode lạ bị từ chối khi decode, không đoán mò.
+        let bad = TeacherPacket::PushFile {
+            request_id: 101,
+            dest_subdir: "BaiTap".into(),
+            filename: "De.txt".into(),
+            data: b"de".to_vec(),
+            open_mode: 9,
+            open_subdir: String::new(),
+        };
+        assert!(TeacherPacket::decode(&bad.encode()).is_err());
 
         let sm = TeacherPacket::SetStreamMode {
             request_id: 100,
@@ -658,5 +1367,380 @@ mod tests {
         let mut rbuf = Vec::new();
         rc.write_to(&mut rbuf).unwrap();
         assert_eq!(TeacherPacket::read_from(&mut Cursor::new(rbuf)).unwrap(), rc);
+    }
+
+    #[test]
+    fn hello_challenge_welcome_roundtrip() {
+        let hello = AgentPacket::Hello {
+            machine_id: "MAY01".into(),
+            hostname: "PC-01".into(),
+            student_name: "Nguyễn Văn A".into(),
+            mac_address: "AA:BB:CC:DD:EE:01".into(),
+            agent_nonce: "00112233445566778899aabbccddeeff".into(),
+            proof: "ab".repeat(32),
+        };
+        assert_eq!(AgentPacket::decode(&hello.encode()).unwrap(), hello);
+
+        let challenge = TeacherPacket::Challenge {
+            server_nonce: "ffeeddccbbaa99887766554433221100".into(),
+        };
+        assert_eq!(TeacherPacket::decode(&challenge.encode()).unwrap(), challenge);
+
+        let welcome = TeacherPacket::Welcome {
+            accepted: true,
+            message: "OK".into(),
+            thumb_interval_ms: 2500,
+            server_nonce: "ffeeddccbbaa99887766554433221100".into(),
+            proof: "cd".repeat(32),
+        };
+        assert_eq!(TeacherPacket::decode(&welcome.encode()).unwrap(), welcome);
+    }
+
+    #[test]
+    fn proofs_are_label_separated_and_bound() {
+        let secret = "test-room-secret-0123456789abcdef";
+        let a = agent_proof(secret, "aa", "bb", "MAY01");
+        let t = teacher_proof(secret, "aa", "bb", "MAY01");
+        assert_ne!(a, t);
+        assert_eq!(a.len(), 64);
+        // Bound to machine_id and both nonces.
+        assert_ne!(a, agent_proof(secret, "aa", "bb", "MAY02"));
+        assert_ne!(a, agent_proof(secret, "aa", "cc", "MAY01"));
+        assert_ne!(a, agent_proof(secret, "dd", "bb", "MAY01"));
+        assert_ne!(a, agent_proof("other-secret-0123456789abcdef00", "aa", "bb", "MAY01"));
+    }
+
+    #[test]
+    fn secure_session_roundtrip_replay_and_tamper() {
+        let secret = "test-room-secret-0123456789abcdef";
+        let mut teacher = SecureSession::new(secret, "agentnonce", "servernonce", true);
+        let mut agent = SecureSession::new(secret, "agentnonce", "servernonce", false);
+
+        // Teacher -> agent, two frames in order.
+        let c1 = teacher.seal(b"lock");
+        let c2 = teacher.seal(b"unlock");
+        // Out-of-order frame must be rejected, then in-order still works.
+        assert!(agent.open(&c2).is_err());
+        assert_eq!(agent.open(&c1).unwrap(), b"lock");
+        // Replay of an already-opened frame must be rejected.
+        assert!(agent.open(&c1).is_err());
+        assert_eq!(agent.open(&c2).unwrap(), b"unlock");
+
+        // Agent -> teacher.
+        let h1 = agent.seal(b"heartbeat");
+        assert_eq!(teacher.open(&h1).unwrap(), b"heartbeat");
+        assert!(teacher.open(&h1).is_err());
+
+        // Tampered frame and wrong-secret session must fail.
+        let c3 = teacher.seal(b"power");
+        let mut bad = c3.clone();
+        bad[0] ^= 1;
+        assert!(agent.open(&bad).is_err());
+        assert_eq!(agent.open(&c3).unwrap(), b"power");
+
+        let mut impostor = SecureSession::new("wrong-secret-0123456789abcdef00", "agentnonce", "servernonce", true);
+        let forged = impostor.seal(b"lock");
+        let mut agent2 = SecureSession::new(secret, "agentnonce", "servernonce", false);
+        assert!(agent2.open(&forged).is_err());
+    }
+
+    #[test]
+    fn classroom_interaction_packets_roundtrip_and_tags() {
+        for kind in 1..=5u8 {
+            let p = AgentPacket::StudentEvent {
+                kind,
+                text: if kind == 4 { "Thầy ơi, em chưa hiểu bài 2 ạ".into() } else { String::new() },
+            };
+            assert_eq!(p.encode()[0], 8);
+            assert_eq!(AgentPacket::decode(&p.encode()).unwrap(), p);
+        }
+        let cancel = TeacherPacket::CancelCheckIn { request_id: 201 };
+        assert_eq!(cancel.encode()[0], 114);
+        assert_eq!(TeacherPacket::decode(&cancel.encode()).unwrap(), cancel);
+
+        for kind in 1..=7u8 {
+            let p = TeacherPacket::RemoteInput {
+                request_id: if kind == 1 { 0 } else { 202 },
+                kind,
+                x: 1000,
+                y: 0,
+                button: 2,
+                wheel: -120,
+                key_code: 0x0D,
+                modifiers: 0x03,
+                text: if kind == 7 { "Xin chào thầy!".into() } else { String::new() },
+            };
+            assert_eq!(p.encode()[0], 115);
+            assert_eq!(TeacherPacket::decode(&p.encode()).unwrap(), p);
+        }
+        let bubble = TeacherPacket::SetBubble {
+            request_id: 203,
+            enabled: true,
+            locked: true,
+            machine_number: "07".into(),
+            chat_enabled: false,
+        };
+        assert_eq!(bubble.encode()[0], 116);
+        assert_eq!(TeacherPacket::decode(&bubble.encode()).unwrap(), bubble);
+
+        let msg = TeacherPacket::ShowMessage {
+            request_id: 204,
+            title: "Thầy trả lời".into(),
+            text: "Em xem lại bước 2 rồi thử lại nhé.".into(),
+        };
+        assert_eq!(msg.encode()[0], 117);
+        assert_eq!(TeacherPacket::decode(&msg.encode()).unwrap(), msg);
+    }
+
+    #[test]
+    fn classroom_interaction_packets_reject_invalid_kind_coords_and_long_text() {
+        let bad_event = AgentPacket::StudentEvent { kind: 9, text: String::new() };
+        assert!(AgentPacket::decode(&bad_event.encode()).is_err());
+        let long_event = AgentPacket::StudentEvent {
+            kind: 4,
+            text: "a".repeat(MAX_STUDENT_EVENT_TEXT_CHARS + 1),
+        };
+        assert!(AgentPacket::decode(&long_event.encode()).is_err());
+        // Exactly at the limit (counted in chars, not bytes) is accepted.
+        let at_limit = AgentPacket::StudentEvent {
+            kind: 4,
+            text: "ế".repeat(MAX_STUDENT_EVENT_TEXT_CHARS),
+        };
+        assert_eq!(AgentPacket::decode(&at_limit.encode()).unwrap(), at_limit);
+
+        let bad_coord = TeacherPacket::RemoteInput {
+            request_id: 1, kind: 1, x: 1001, y: 0, button: 0,
+            wheel: 0, key_code: 0, modifiers: 0, text: String::new(),
+        };
+        assert!(TeacherPacket::decode(&bad_coord.encode()).is_err());
+        let bad_button = TeacherPacket::RemoteInput {
+            request_id: 1, kind: 2, x: 0, y: 0, button: 3,
+            wheel: 0, key_code: 0, modifiers: 0, text: String::new(),
+        };
+        assert!(TeacherPacket::decode(&bad_button.encode()).is_err());
+        let bad_mod = TeacherPacket::RemoteInput {
+            request_id: 1, kind: 5, x: 0, y: 0, button: 0,
+            wheel: 0, key_code: 65, modifiers: 0x10, text: String::new(),
+        };
+        assert!(TeacherPacket::decode(&bad_mod.encode()).is_err());
+        let long_bubble = TeacherPacket::SetBubble {
+            request_id: 1, enabled: true, locked: false,
+            machine_number: "x".repeat(MAX_MACHINE_NUMBER_CHARS + 1),
+            chat_enabled: true,
+        };
+        assert!(TeacherPacket::decode(&long_bubble.encode()).is_err());
+        let long_msg = TeacherPacket::ShowMessage {
+            request_id: 1, title: "t".into(),
+            text: "x".repeat(MAX_SHOW_MESSAGE_TEXT_CHARS + 1),
+        };
+        assert!(TeacherPacket::decode(&long_msg.encode()).is_err());
+    }
+
+    #[test]
+    fn set_rules_tag_118_roundtrips_every_toggle_combination() {
+        for bits in 0..16u8 {
+            let packet = TeacherPacket::SetRules {
+                request_id: 0x0102_0304_0506_0708,
+                internet_lock: bits & 0b0001 != 0,
+                app_lock: bits & 0b0010 != 0,
+                sensitive_keywords: bits & 0b0100 != 0,
+                coccoc_lock: bits & 0b1000 != 0,
+            };
+            let encoded = packet.encode();
+            assert_eq!(encoded.len(), 13, "tag + u64 request_id + 4 bool");
+            assert_eq!(encoded[0], 118);
+            assert_eq!(&encoded[1..9], &0x0102_0304_0506_0708u64.to_be_bytes());
+            assert_eq!(
+                &encoded[9..],
+                &[
+                    u8::from(bits & 0b0001 != 0),
+                    u8::from(bits & 0b0010 != 0),
+                    u8::from(bits & 0b0100 != 0),
+                    u8::from(bits & 0b1000 != 0),
+                ],
+                "field order must match teacher-core SetRules"
+            );
+            assert_eq!(TeacherPacket::decode(&encoded).unwrap(), packet);
+
+            let mut framed = Vec::new();
+            packet.write_to(&mut framed).unwrap();
+            assert_eq!(
+                TeacherPacket::read_from(&mut Cursor::new(framed)).unwrap(),
+                packet
+            );
+        }
+    }
+
+    #[test]
+    fn set_rules_rejects_non_bool_truncated_and_trailing_bytes() {
+        let packet = TeacherPacket::SetRules {
+            request_id: 42,
+            internet_lock: false,
+            app_lock: true,
+            sensitive_keywords: true,
+            coccoc_lock: true,
+        };
+        let encoded = packet.encode();
+        for idx in 9..13 {
+            let mut bad = encoded.clone();
+            bad[idx] = 2;
+            let err = TeacherPacket::decode(&bad).unwrap_err();
+            assert!(err.contains("bool 0 hoặc 1"), "byte {idx}: {err}");
+        }
+        assert!(TeacherPacket::decode(&encoded[..12]).is_err());
+        let mut trailing = encoded;
+        trailing.push(0);
+        assert!(TeacherPacket::decode(&trailing)
+            .unwrap_err()
+            .contains("byte thừa"));
+    }
+
+    #[test]
+    fn usb_lock_and_delete_collected_packets_roundtrip_and_validate() {
+        let status = AgentPacket::UsbLockStatus {
+            locked: true,
+            error: String::new(),
+        };
+        assert_eq!(status.encode()[0], 9);
+        assert_eq!(AgentPacket::decode(&status.encode()).unwrap(), status);
+        let mut bad_bool = status.encode();
+        bad_bool[1] = 2;
+        assert!(AgentPacket::decode(&bad_bool).is_err());
+        let long_error = AgentPacket::UsbLockStatus {
+            locked: false,
+            error: "x".repeat(MAX_USB_LOCK_ERROR_CHARS + 1),
+        };
+        assert!(AgentPacket::decode(&long_error.encode()).is_err());
+
+        for locked in [true, false] {
+            let packet = TeacherPacket::SetUsbLock {
+                request_id: 1190,
+                locked,
+            };
+            assert_eq!(packet.encode()[0], 119);
+            assert_eq!(TeacherPacket::decode(&packet.encode()).unwrap(), packet);
+        }
+        let delete = TeacherPacket::DeleteCollectedFiles {
+            request_id: 1200,
+            source_dir: "NopBai".into(),
+            relative_paths: vec!["BaiLam.docx".into(), "Nhom1/Bai2.py".into()],
+            checks: vec![(3, "a".repeat(64)), (4, "0123456789abcdef".repeat(4))],
+        };
+        assert_eq!(delete.encode()[0], 120);
+        assert_eq!(TeacherPacket::decode(&delete.encode()).unwrap(), delete);
+
+        // Empty list, blank path and trailing bytes are all refused: the
+        // agent must never guess what to delete.
+        let empty = TeacherPacket::DeleteCollectedFiles {
+            request_id: 1,
+            source_dir: "NopBai".into(),
+            relative_paths: vec![],
+            checks: vec![],
+        };
+        assert!(TeacherPacket::decode(&empty.encode()).is_err());
+        let blank = TeacherPacket::DeleteCollectedFiles {
+            request_id: 1,
+            source_dir: "NopBai".into(),
+            relative_paths: vec!["  ".into()],
+            checks: vec![(0, "b".repeat(64))],
+        };
+        assert!(TeacherPacket::decode(&blank.encode()).is_err());
+        let mut trailing = delete.encode();
+        trailing.push(0);
+        assert!(TeacherPacket::decode(&trailing).is_err());
+        // checks lệch số lượng / SHA-256 sai định dạng: từ chối decode.
+        let mismatched = TeacherPacket::DeleteCollectedFiles {
+            request_id: 1,
+            source_dir: "NopBai".into(),
+            relative_paths: vec!["A.txt".into(), "B.txt".into()],
+            checks: vec![(1, "c".repeat(64))],
+        };
+        assert!(TeacherPacket::decode(&mismatched.encode()).is_err());
+        let bad_hash = TeacherPacket::DeleteCollectedFiles {
+            request_id: 1,
+            source_dir: "NopBai".into(),
+            relative_paths: vec!["A.txt".into()],
+            checks: vec![(1, "khong-phai-sha256".into())],
+        };
+        assert!(TeacherPacket::decode(&bad_hash.encode()).is_err());
+        // Gói cũ không có checks vẫn decode được (checks rỗng) để agent
+        // ack từ chối rõ ràng thay vì đứt phiên; agent không xóa gì cả.
+        let mut legacy = delete.encode();
+        legacy.truncate(legacy.len() - (4 + 2 * (8 + 4 + 64)));
+        match TeacherPacket::decode(&legacy).unwrap() {
+            TeacherPacket::DeleteCollectedFiles { checks, .. } => assert!(checks.is_empty()),
+            other => panic!("expected DeleteCollectedFiles, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn delete_collected_without_checks_encodes_legacy_frame_for_old_agents() {
+        // Teacher mới gửi cho agent cũ: khung phải kết thúc ngay sau
+        // relative_paths (không cả số lượng checks = 0), đúng dạng
+        // agent cũ decode được và xóa theo đường dẫn như trước.
+        let legacy_packet = TeacherPacket::DeleteCollectedFiles {
+            request_id: 7,
+            source_dir: "NopBai".into(),
+            relative_paths: vec!["A.txt".into()],
+            checks: vec![],
+        };
+        let with_checks = TeacherPacket::DeleteCollectedFiles {
+            request_id: 7,
+            source_dir: "NopBai".into(),
+            relative_paths: vec!["A.txt".into()],
+            checks: vec![(1, "a".repeat(64))],
+        };
+        let mut expected_legacy = with_checks.encode();
+        expected_legacy.truncate(expected_legacy.len() - (4 + 8 + 4 + 64));
+        assert_eq!(legacy_packet.encode(), expected_legacy);
+        assert_eq!(
+            TeacherPacket::decode(&legacy_packet.encode()).unwrap(),
+            legacy_packet
+        );
+    }
+
+    #[test]
+    fn hello_capabilities_negotiation_is_backward_compatible() {
+        let hello = AgentPacket::Hello {
+            machine_id: "MAY01".into(),
+            hostname: "PC-MAY01".into(),
+            student_name: "HS".into(),
+            mac_address: "AA:BB:CC:DD:EE:01".into(),
+            agent_nonce: "0123456789abcdef".into(),
+            proof: "proof".into(),
+        };
+        // Agent cũ: không có cờ.
+        assert_eq!(hello_capabilities(&hello.encode()), 0);
+        // Agent mới: cờ đọc được, và decode Hello kiểu cũ vẫn nhận khung
+        // (teacher cũ bỏ qua 4 byte cuối, proof không đổi).
+        let frame =
+            encode_hello_with_capabilities(&hello, AGENT_CAPABILITIES_CURRENT).unwrap();
+        assert_eq!(hello_capabilities(&frame), AGENT_CAP_DELETE_COLLECTED_CHECKS);
+        assert_eq!(AgentPacket::decode(&frame).unwrap(), hello);
+        // Byte thừa lạ / gói khác: coi như agent cũ, không lỗi.
+        let mut garbage = hello.encode();
+        garbage.extend_from_slice(&[1, 2, 3]);
+        assert_eq!(hello_capabilities(&garbage), 0);
+        assert_eq!(hello_capabilities(&AgentPacket::StudentEvent {
+            kind: STUDENT_EVENT_CLEAR,
+            text: String::new(),
+        }.encode()), 0);
+        assert!(encode_hello_with_capabilities(
+            &AgentPacket::StudentEvent { kind: STUDENT_EVENT_CLEAR, text: String::new() },
+            AGENT_CAPABILITIES_CURRENT,
+        ).is_none());
+    }
+
+    #[test]
+    fn secure_session_clone_split_directions() {
+        let secret = "test-room-secret-0123456789abcdef";
+        let teacher = SecureSession::new(secret, "an", "sn", true);
+        let mut teacher_write = teacher.clone();
+        let mut teacher_read = teacher;
+        let mut agent = SecureSession::new(secret, "an", "sn", false);
+        let cmd = teacher_write.seal(b"cmd1");
+        assert_eq!(agent.open(&cmd).unwrap(), b"cmd1");
+        let ack = agent.seal(b"ack1");
+        assert_eq!(teacher_read.open(&ack).unwrap(), b"ack1");
     }
 }

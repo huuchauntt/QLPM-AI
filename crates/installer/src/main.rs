@@ -1,26 +1,362 @@
-//! QLPM-AI v1.1 — Student Workstation Installer CLI (supports silent install & WiX MSI CustomAction).
-//! Supports:
-//!   --install-student --room <room> --password <pass> [--server <ip|AUTO>] [--dir <path>] [--quiet] [--dry-run]
-//!   --uninstall --password <pass> [--dir <path>] [--quiet] [--dry-run]
+//! QLPM-AI Student Workstation Installer CLI.
+//! Version comes from Cargo.toml (`CARGO_PKG_VERSION`), never hardcoded.
+//!
+//! Install / repair / upgrade:
+//!   CaiDat_QLPM_AI --install-student --params-file <file> [--dir <path>] [--quiet] [--dry-run] [--start-now]
+//!   CaiDat_QLPM_AI --install-student --room <room_secret> --password <pass> [--server <ip|AUTO>] ...
+//!   CaiDat_QLPM_AI --install-student [--server <ip|AUTO>]   (repair/upgrade: keep existing secret+password)
+//!
+//! Uninstall (asks for the teacher password when interactive):
+//!   CaiDat_QLPM_AI --uninstall [--params-file <file> | --password <pass>] [--purge-archive] [--quiet] [--dry-run]
+//!   CaiDat_QLPM_AI --uninstall --admin-force-uninstall   (explicit admin override, no password)
+//!
+//! There are no default ROOM/PASSWORD values. The preferred secret channel
+//! is `--params-file`: a key=value file in an admin-only folder that the
+//! installer deletes after reading, so secrets never appear on a command
+//! line. `--room`/`--password` remain for compatibility but are visible in
+//! the process list while the installer runs.
+//!
+//! Exit codes: 0 success, 1 execution failure, 2 usage/validation error,
+//! 3 uninstall authentication failure.
 
+pub mod diagnostics;
+pub mod gui;
 pub mod provisioning;
 
 use provisioning::{
-    build_student_provisioning_plan, execute_setup_plan, execute_uninstall_plan,
-    verify_uninstall_request, write_student_config, StudentInstallSpec,
+    acquire_installer_mutex, build_reprovision_plan, build_student_provisioning_plan,
+    build_uninstall_plan, dry_run_install_report, dry_run_uninstall_report,
+    ensure_agent_connected, execute_setup_plan, execute_uninstall_plan, read_params_file,
+    verify_uninstall_request, ParamsFile, StudentInstallSpec,
 };
+use std::io::{BufRead, Write};
 use std::path::PathBuf;
 
-fn arg_value(args: &[String], flag: &str) -> Option<String> {
-    args.windows(2).find_map(|w| if w[0] == flag { Some(w[1].clone()) } else { None })
+#[derive(Default)]
+struct Cli {
+    gui: bool,
+    install: bool,
+    uninstall: bool,
+    quiet: bool,
+    dry_run: bool,
+    start_now: bool,
+    admin_force_uninstall: bool,
+    purge_archive: bool,
+    room: Option<String>,
+    room_name: Option<String>,
+    check_connection: bool,
+    server: Option<String>,
+    last_teacher_ip: Option<String>,
+    password: Option<String>,
+    params_file: Option<PathBuf>,
+    maytram_src: Option<PathBuf>,
+    dir: Option<PathBuf>,
 }
 
-fn find_adjacent_maytram(args: &[String]) -> Option<PathBuf> {
-    if let Some(p) = arg_value(args, "--maytram-src") {
-        let pb = PathBuf::from(p);
-        if pb.exists() {
-            return Some(pb);
+fn parse_bool_value(value: &str) -> Option<bool> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" => Some(true),
+        "0" | "false" | "no" | "" => Some(false),
+        _ => None,
+    }
+}
+
+fn parse_cli(args: &[String]) -> Result<Cli, String> {
+    let mut cli = Cli::default();
+    let mut i = 1;
+    while i < args.len() {
+        let arg = &args[i];
+        let (flag, inline_value) = match arg.split_once('=') {
+            Some((f, v)) if f.starts_with("--") => (f.to_string(), Some(v.to_string())),
+            _ => (arg.clone(), None),
+        };
+        let mut take_value = |cli_name: &str| -> Result<String, String> {
+            if let Some(v) = &inline_value {
+                return Ok(v.clone());
+            }
+            i += 1;
+            args.get(i)
+                .cloned()
+                .ok_or_else(|| format!("Thiếu giá trị cho {cli_name}."))
+        };
+        match flag.as_str() {
+            "--gui" => cli.gui = true,
+            "--install-student" => cli.install = true,
+            "--uninstall" => cli.uninstall = true,
+            "--quiet" | "-q" => cli.quiet = true,
+            "--dry-run" => cli.dry_run = true,
+            "--start-now" => cli.start_now = true,
+            "--admin-force-uninstall" => cli.admin_force_uninstall = true,
+            "--purge-archive" => {
+                // WiX passes --purge-archive "[PURGEARCHIVE]" where the
+                // property may be empty; accept an optional boolean value.
+                if let Some(v) = &inline_value {
+                    cli.purge_archive = parse_bool_value(v)
+                        .ok_or_else(|| format!("Giá trị --purge-archive không hợp lệ: '{v}'."))?;
+                } else if let Some(next) = args.get(i + 1) {
+                    if let Some(parsed) = parse_bool_value(next) {
+                        cli.purge_archive = parsed;
+                        i += 1;
+                    } else {
+                        cli.purge_archive = true;
+                    }
+                } else {
+                    cli.purge_archive = true;
+                }
+            }
+            "--room" => cli.room = Some(take_value("--room")?),
+            "--room-name" => cli.room_name = Some(take_value("--room-name")?),
+            "--check-connection" => cli.check_connection = true,
+            "--server" => cli.server = Some(take_value("--server")?),
+            "--password" => cli.password = Some(take_value("--password")?),
+            "--params-file" => cli.params_file = Some(PathBuf::from(take_value("--params-file")?)),
+            "--maytram-src" => cli.maytram_src = Some(PathBuf::from(take_value("--maytram-src")?)),
+            "--dir" => cli.dir = Some(PathBuf::from(take_value("--dir")?)),
+            "--help" | "-h" => {
+                print_help();
+                std::process::exit(0);
+            }
+            other => return Err(format!("Tham số không nhận diện được: '{other}'. Dùng --help để xem cách dùng.")),
         }
+        i += 1;
+    }
+    if cli.install && cli.uninstall {
+        return Err("Không dùng đồng thời --install-student và --uninstall.".to_string());
+    }
+    Ok(cli)
+}
+
+fn print_help() {
+    println!("QLPM-AI Installer (v{}) — bộ cài máy học sinh", env!("CARGO_PKG_VERSION"));
+    println!("Nhấp đúp file này (không tham số) để mở cửa sổ cài đặt bằng chuột.");
+    println!();
+    println!("Cài mới / cập nhật ROOM-SERVER-PASSWORD (khuyến nghị dùng file tham số để bí mật không nằm trên dòng lệnh):");
+    println!("  CaiDat_QLPM_AI --install-student --params-file <file> [--dir <path>] [--quiet] [--dry-run] [--start-now]");
+    println!("  CaiDat_QLPM_AI --install-student --room <secret_phong_24+> --password <mk_10+> [--server AUTO|<ip>]");
+    println!("Sửa chữa/nâng cấp giữ nguyên secret + mật khẩu cũ (chỉ áp SERVER mới nếu truyền):");
+    println!("  CaiDat_QLPM_AI --install-student [--server AUTO|<ip>] [--quiet]");
+    println!("Gỡ cài đặt (hỏi mật khẩu giáo viên khi chạy tương tác):");
+    println!("  CaiDat_QLPM_AI --uninstall [--params-file <file> | --password <mk>] [--purge-archive] [--quiet] [--dry-run]");
+    println!("  CaiDat_QLPM_AI --uninstall --admin-force-uninstall   (quản trị viên ghi đè tường minh, không mật khẩu)");
+    println!();
+    println!("File tham số (key=value, bộ cài xóa file sau khi đọc):");
+    println!("  room=<secret phòng >= 24 ký tự lấy từ server giáo viên>");
+    println!("  server=AUTO");
+    println!("  password=<mật khẩu giáo viên >= 10 ký tự>");
+    println!();
+    println!("--dry-run chỉ in kế hoạch, tuyệt đối không ghi/xóa file hay sửa hệ thống.");
+}
+
+fn normalize_dir(raw: &str) -> PathBuf {
+    let mut s = raw.trim().to_string();
+    while s.ends_with("\\.") || s.ends_with("/.") {
+        s.truncate(s.len() - 2);
+    }
+    while s.len() > 3 && (s.ends_with('\\') || s.ends_with('/')) {
+        s.pop();
+    }
+    PathBuf::from(s)
+}
+
+fn is_interactive() -> bool {
+    #[cfg(windows)]
+    {
+        extern "system" {
+            fn GetStdHandle(n_std_handle: i32) -> *mut core::ffi::c_void;
+            fn GetConsoleMode(
+                h_console_handle: *mut core::ffi::c_void,
+                lp_mode: *mut u32,
+            ) -> i32;
+        }
+        const STD_INPUT_HANDLE: i32 = -10;
+        // SAFETY: querying the console mode of stdin only.
+        unsafe {
+            let handle = GetStdHandle(STD_INPUT_HANDLE);
+            let mut mode = 0u32;
+            !handle.is_null() && GetConsoleMode(handle, &mut mode) != 0
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        extern "C" {
+            fn isatty(fd: i32) -> i32;
+        }
+        // SAFETY: isatty on stdin fd.
+        unsafe { isatty(0) == 1 }
+    }
+}
+
+/// One keystroke applied to a masked password buffer. Pure logic so the
+/// '*' feedback behaviour is unit-testable without a console.
+#[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+enum MaskKey {
+    Push(char),
+    Backspace,
+    Submit,
+    Cancel,
+    Ignore,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn classify_mask_key(ch: char) -> MaskKey {
+    match ch {
+        '\r' | '\n' => MaskKey::Submit,
+        '\u{3}' => MaskKey::Cancel, // Ctrl+C
+        '\u{8}' | '\u{7f}' => MaskKey::Backspace,
+        c if c.is_control() => MaskKey::Ignore,
+        c => MaskKey::Push(c),
+    }
+}
+
+/// Prompt on the console. Password prompts echo one '*' per typed
+/// character (teacher feedback 26/12/2026: fully hidden input made it
+/// look like the keyboard was not working).
+fn prompt(label: &str, secret: bool) -> Option<String> {
+    print!("{label}");
+    let _ = std::io::stdout().flush();
+    if secret {
+        #[cfg(windows)]
+        {
+            if let Some(v) = prompt_masked_windows() {
+                return v;
+            }
+        }
+    }
+    let mut line = String::new();
+    match std::io::stdin().lock().read_line(&mut line) {
+        Ok(0) | Err(_) => None,
+        Ok(_) => Some(line.trim_end_matches(['\r', '\n']).to_string()),
+    }
+}
+
+/// Windows masked read: raw console mode (no echo, no line input),
+/// ReadConsoleW one UTF-16 unit at a time, print '*' per character and
+/// erase on Backspace. Returns None outer when the console is not
+/// usable (caller falls back to line input); Some(None) on cancel/EOF.
+#[cfg(windows)]
+fn prompt_masked_windows() -> Option<Option<String>> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetStdHandle(n_std_handle: i32) -> *mut core::ffi::c_void;
+        fn GetConsoleMode(h: *mut core::ffi::c_void, lp_mode: *mut u32) -> i32;
+        fn SetConsoleMode(h: *mut core::ffi::c_void, dw_mode: u32) -> i32;
+        fn ReadConsoleW(
+            h: *mut core::ffi::c_void,
+            lp_buffer: *mut u16,
+            n_number_of_chars_to_read: u32,
+            lp_number_of_chars_read: *mut u32,
+            lp_input_control: *mut core::ffi::c_void,
+        ) -> i32;
+    }
+    const STD_INPUT_HANDLE: i32 = -10;
+    const ENABLE_PROCESSED_INPUT: u32 = 0x0001;
+    const ENABLE_LINE_INPUT: u32 = 0x0002;
+    const ENABLE_ECHO_INPUT: u32 = 0x0004;
+    // SAFETY: console mode toggled on stdin and always restored below.
+    unsafe {
+        let handle = GetStdHandle(STD_INPUT_HANDLE);
+        let mut mode = 0u32;
+        if handle.is_null() || GetConsoleMode(handle, &mut mode) == 0 {
+            return None;
+        }
+        if SetConsoleMode(
+            handle,
+            mode & !(ENABLE_ECHO_INPUT | ENABLE_LINE_INPUT | ENABLE_PROCESSED_INPUT),
+        ) == 0
+        {
+            return None;
+        }
+        let mut value = String::new();
+        let mut result: Option<String> = None;
+        loop {
+            let mut unit: u16 = 0;
+            let mut read: u32 = 0;
+            if ReadConsoleW(handle, &mut unit, 1, &mut read, core::ptr::null_mut()) == 0
+                || read == 0
+            {
+                break;
+            }
+            // Decode a single UTF-16 unit; surrogate pairs arrive as two
+            // units and are reassembled by collecting then lossy-decoding
+            // only complete chars is overkill for passwords — collect
+            // units and decode at submit.
+            let ch = char::from_u32(unit as u32).unwrap_or('\u{fffd}');
+            match classify_mask_key(ch) {
+                MaskKey::Submit => {
+                    result = Some(value.clone());
+                    break;
+                }
+                MaskKey::Cancel => break,
+                MaskKey::Backspace => {
+                    if value.pop().is_some() {
+                        print!("\u{8} \u{8}");
+                        let _ = std::io::stdout().flush();
+                    }
+                }
+                MaskKey::Push(c) => {
+                    value.push(c);
+                    print!("*");
+                    let _ = std::io::stdout().flush();
+                }
+                MaskKey::Ignore => {}
+            }
+        }
+        SetConsoleMode(handle, mode);
+        println!();
+        Some(result)
+    }
+}
+
+#[cfg(windows)]
+fn is_elevated() -> bool {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> *mut core::ffi::c_void;
+        fn CloseHandle(h_object: *mut core::ffi::c_void) -> i32;
+    }
+    // OpenProcessToken/GetTokenInformation live in advapi32, which the
+    // MSVC linker does not pull in by default (LNK2019 without this).
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn OpenProcessToken(
+            process_handle: *mut core::ffi::c_void,
+            desired_access: u32,
+            token_handle: *mut *mut core::ffi::c_void,
+        ) -> i32;
+        fn GetTokenInformation(
+            token_handle: *mut core::ffi::c_void,
+            token_information_class: u32,
+            token_information: *mut core::ffi::c_void,
+            token_information_length: u32,
+            return_length: *mut u32,
+        ) -> i32;
+    }
+    const TOKEN_QUERY: u32 = 0x0008;
+    const TOKEN_ELEVATION_CLASS: u32 = 20;
+    // SAFETY: standard token elevation query; handle closed before return.
+    unsafe {
+        let mut token: *mut core::ffi::c_void = core::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return false;
+        }
+        let mut elevation: u32 = 0;
+        let mut returned: u32 = 0;
+        let ok = GetTokenInformation(
+            token,
+            TOKEN_ELEVATION_CLASS,
+            &mut elevation as *mut u32 as *mut core::ffi::c_void,
+            4,
+            &mut returned,
+        ) != 0;
+        CloseHandle(token);
+        ok && elevation != 0
+    }
+}
+
+fn find_adjacent_maytram(cli: &Cli) -> Option<PathBuf> {
+    if let Some(p) = &cli.maytram_src {
+        return Some(p.clone());
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(parent) = exe.parent() {
@@ -33,132 +369,323 @@ fn find_adjacent_maytram(args: &[String]) -> Option<PathBuf> {
     None
 }
 
+fn load_params(cli: &Cli) -> Result<ParamsFile, String> {
+    match &cli.params_file {
+        // Dry-run must not modify anything, including the params file.
+        Some(path) => read_params_file(path, !cli.dry_run),
+        None => Ok(ParamsFile::default()),
+    }
+}
+
+fn require_elevation(cli: &Cli, action: &str) -> Result<(), i32> {
+    #[cfg(windows)]
+    if !cli.dry_run && !is_elevated() {
+        if !cli.quiet {
+            eprintln!(
+                "[CẦN QUYỀN QUẢN TRỊ] {action} cần quyền quản trị viên. Hãy đóng cửa sổ này, bấm chuột phải vào CaiDat_QLPM_AI.exe và chọn 'Run as administrator' (hoặc nhấp đúp để mở cửa sổ cài đặt, chương trình sẽ tự xin quyền). Chưa có thay đổi nào được thực hiện."
+            );
+        }
+        return Err(3);
+    }
+    #[cfg(not(windows))]
+    let _ = (cli, action);
+    Ok(())
+}
+
+fn run_install(cli: &Cli, dir: PathBuf) -> i32 {
+    // Check elevation BEFORE prompting for secrets or consuming a params
+    // file (teacher feedback: Access is denied only surfaced after typing
+    // the room secret and password, leaving a half-written config).
+    if let Err(code) = require_elevation(cli, "Cài đặt máy học sinh") {
+        return code;
+    }
+    let params = match load_params(cli) {
+        Ok(p) => p,
+        Err(e) => {
+            if !cli.quiet {
+                eprintln!("Lỗi: {e}");
+            }
+            return 2;
+        }
+    };
+    // Explicit CLI values win over the params file.
+    // Empty strings (e.g. an unset MSI property formatted into the command
+    // line) mean "not supplied".
+    let non_empty = |v: Option<String>| v.filter(|s| !s.is_empty());
+    let mut room = non_empty(cli.room.clone()).or(params.room);
+    let mut password = non_empty(cli.password.clone()).or(params.password);
+    let server = non_empty(cli.server.clone()).or(params.server);
+
+    // Interactive fallback: ask instead of failing when a teacher runs the
+    // installer by hand without parameters and there is no existing config
+    // to repair. Silent/MSI runs never prompt.
+    if room.is_none() && password.is_none() && !cli.quiet && is_interactive() {
+        if provisioning::read_existing_install(&dir).is_none() {
+            room = prompt("Secret phòng (ROOM, >= 24 ký tự, lấy từ server giáo viên): ", false)
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| s.trim().to_string());
+            if room.is_some() {
+                password = prompt("Mật khẩu giáo viên (>= 10 ký tự): ", true)
+                    .filter(|s| !s.is_empty());
+            }
+        }
+    }
+
+    let (spec, plan) = match (room, password) {
+        (Some(room_key), Some(teacher_password)) => {
+            let spec = StudentInstallSpec {
+                install_dir: dir.clone(),
+                room_key,
+                server_ip: server.clone().unwrap_or_else(|| "AUTO".to_string()),
+                last_teacher_ip: cli.last_teacher_ip.clone().unwrap_or_else(|| {
+                    // A fixed --server is also the best fallback address.
+                    server.clone().filter(|v| !v.eq_ignore_ascii_case("AUTO")).unwrap_or_default()
+                }),
+                teacher_password,
+                enable_remote_power_wol: true,
+            };
+            match build_student_provisioning_plan(&spec) {
+                Ok(plan) => (spec, plan),
+                Err(e) => {
+                    if !cli.quiet {
+                        eprintln!("Lỗi cài đặt: {e}");
+                    }
+                    return 2;
+                }
+            }
+        }
+        (None, None) => {
+            // Repair/upgrade: keep existing secret + password hash, apply a
+            // new SERVER only when one was supplied.
+            if !cli.quiet {
+                println!(
+                    "Máy này đã có cấu hình QLPM-AI: đang sửa chữa/nâng cấp, GIỮ NGUYÊN mã bí mật phòng và mật khẩu giáo viên cũ (không hỏi lại). Muốn đặt lại mật khẩu, hãy nhấp đúp CaiDat_QLPM_AI.exe để mở cửa sổ cài đặt và nhập mật khẩu mới, hoặc dùng --params-file."
+                );
+            }
+            match build_reprovision_plan(&dir, server.as_deref(), true) {
+                Ok(pair) => pair,
+                Err(e) => {
+                    if !cli.quiet {
+                        eprintln!("Lỗi cài đặt: {e}");
+                    }
+                    return 2;
+                }
+            }
+        }
+        _ => {
+            if !cli.quiet {
+                eprintln!(
+                    "Lỗi cài đặt: phải truyền cả ROOM và PASSWORD khi cài mới/đổi thông tin, hoặc không truyền cả hai để sửa chữa giữ nguyên cấu hình cũ."
+                );
+            }
+            return 2;
+        }
+    };
+
+    if cli.dry_run {
+        if !cli.quiet {
+            for line in dry_run_install_report(&spec, &plan) {
+                println!("{line}");
+            }
+            match find_adjacent_maytram(cli) {
+                Some(src) if src.exists() => {
+                    println!("MayTram.exe nguồn: {}", src.display());
+                }
+                _ => println!(
+                    "Cảnh báo: chưa thấy MayTram.exe nguồn cạnh bộ cài; khi cài thật sẽ báo lỗi nếu thư mục đích cũng chưa có MayTram.exe."
+                ),
+            }
+        }
+        return 0;
+    }
+
+    let _mutex = match acquire_installer_mutex() {
+        Ok(m) => m,
+        Err(e) => {
+            if !cli.quiet {
+                eprintln!("Lỗi cài đặt: {e}");
+            }
+            return 1;
+        }
+    };
+    let source = find_adjacent_maytram(cli);
+    let install_started_at = qlpm_common::agent_status::now_secs().saturating_sub(1);
+    match execute_setup_plan(&spec, &plan, source.as_deref(), true) {
+        Ok(logs) => {
+            if !cli.quiet {
+                println!("[QLPM-AI v{} Installer] Hoàn tất cài đặt máy học sinh:", env!("CARGO_PKG_VERSION"));
+                for line in logs {
+                    println!("  - {line}");
+                }
+            }
+            if cli.start_now {
+                match ensure_agent_connected(&dir, install_started_at) {
+                    Ok(st) => {
+                        if !cli.quiet {
+                            println!("  - Agent thật ({}) đã kết nối tới máy giáo viên {}.", st.machine_id, st.teacher_addr);
+                        }
+                    }
+                    Err(e) => {
+                        if !cli.quiet {
+                            eprintln!("Cài đặt chưa hoàn tất: agent thật chưa kết nối tới máy giáo viên: {e}");
+                        }
+                        return 1;
+                    }
+                }
+            }
+            0
+        }
+        Err(e) => {
+            if !cli.quiet {
+                eprintln!("Lỗi cài đặt: {e}");
+            }
+            1
+        }
+    }
+}
+
+fn run_uninstall(cli: &Cli, dir: PathBuf) -> i32 {
+    if let Err(code) = require_elevation(cli, "Gỡ cài đặt máy học sinh") {
+        return code;
+    }
+    let params = match load_params(cli) {
+        Ok(p) => p,
+        Err(e) => {
+            if !cli.quiet {
+                eprintln!("Lỗi: {e}");
+            }
+            return 2;
+        }
+    };
+    let purge_archive = cli.purge_archive || params.purge_archive;
+    let plan = match build_uninstall_plan(&dir, purge_archive) {
+        Ok(plan) => plan,
+        Err(e) => {
+            if !cli.quiet {
+                eprintln!("Lỗi gỡ cài đặt: {e}");
+            }
+            return 2;
+        }
+    };
+
+    if cli.admin_force_uninstall {
+        #[cfg(windows)]
+        if !is_elevated() {
+            if !cli.quiet {
+                eprintln!(
+                    "[TỪ CHỐI GỠ CÀI ĐẶT] --admin-force-uninstall chỉ dùng khi chạy bằng quyền quản trị viên (Run as administrator)."
+                );
+            }
+            return 3;
+        }
+        if !cli.quiet {
+            println!("Gỡ cài đặt theo cờ quản trị viên tường minh (không xác thực mật khẩu).");
+        }
+    } else {
+        let mut password = cli.password.clone().filter(|s| !s.is_empty()).or(params.password);
+        if password.is_none() && !cli.quiet && is_interactive() {
+            password = prompt("Nhập mật khẩu giáo viên để gỡ cài đặt: ", true);
+        }
+        let cfg_path = dir.join(provisioning::CONFIG_FILE_NAME);
+        if let Err(e) = verify_uninstall_request(&cfg_path, password.as_deref().unwrap_or("")) {
+            if !cli.quiet {
+                eprintln!("[TỪ CHỐI GỠ CÀI ĐẶT] {e}");
+            }
+            return 3;
+        }
+    }
+
+    if cli.dry_run {
+        if !cli.quiet {
+            println!("[Dry-run] Xác thực mật khẩu thành công (chỉ đọc, không sửa gì).");
+            for line in dry_run_uninstall_report(&plan) {
+                println!("{line}");
+            }
+        }
+        return 0;
+    }
+
+    let _mutex = match acquire_installer_mutex() {
+        Ok(m) => m,
+        Err(e) => {
+            if !cli.quiet {
+                eprintln!("Lỗi gỡ cài đặt: {e}");
+            }
+            return 1;
+        }
+    };
+    match execute_uninstall_plan(&dir, &plan, true) {
+        Ok(logs) => {
+            if !cli.quiet {
+                println!("[QLPM-AI v{} Installer] Đã gỡ cài đặt & hoàn nguyên:", env!("CARGO_PKG_VERSION"));
+                for line in logs {
+                    println!("  - {line}");
+                }
+                println!(
+                    "Lưu ý: nếu máy được cài bằng .msi, hãy gỡ nốt bản ghi MSI bằng lệnh quản trị: msiexec /x QLPM-AI-Student-v{}.msi /qn QLPM_ADMIN_FORCE_UNINSTALL=1 (hoặc gỡ trực tiếp bằng msiexec kèm PASSWORD/PARAMSFILE ngay từ đầu).",
+                    env!("CARGO_PKG_VERSION")
+                );
+            }
+            0
+        }
+        Err(e) => {
+            if !cli.quiet {
+                eprintln!("Lỗi gỡ cài đặt: {e}");
+            }
+            1
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let quiet = args.iter().any(|a| a == "--quiet" || a == "-q");
-    let dry_run = args.iter().any(|a| a == "--dry-run");
-    let dir = arg_value(&args, "--dir")
-        .map(|raw| {
-            let mut s = raw.trim().to_string();
-            while s.ends_with("\\.") || s.ends_with("/.") {
-                s.truncate(s.len() - 2);
-            }
-            while s.len() > 3 && (s.ends_with('\\') || s.ends_with('/')) {
-                s.pop();
-            }
-            PathBuf::from(s)
-        })
+    let cli = match parse_cli(&args) {
+        Ok(cli) => cli,
+        Err(e) => {
+            eprintln!("Lỗi: {e}");
+            std::process::exit(2);
+        }
+    };
+    let dir = cli
+        .dir
+        .as_ref()
+        .map(|p| normalize_dir(&p.to_string_lossy()))
         .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData\QLPM-AI"));
 
-    if args.iter().any(|a| a == "--install-student") {
-        let room = arg_value(&args, "--room").unwrap_or_else(|| "phongmay".to_string());
-        let server = arg_value(&args, "--server").unwrap_or_else(|| "AUTO".to_string());
-        let Some(password) = arg_value(&args, "--password") else {
-            if !quiet {
-                eprintln!("Lỗi: Cần truyền --password <mat_khau_giao_vien> để chống học sinh gỡ cài đặt.");
-            }
-            std::process::exit(2);
-        };
+    // Double-click (no arguments) or explicit --gui: click-only window.
+    // CLI modes below remain for bulk/MSI deployment.
+    let code = if cli.check_connection {
+        let name = cli.room_name.clone().unwrap_or_else(|| "Phòng Tin học".to_string());
+        let code_input = cli.room.clone().unwrap_or_default();
+        let (ok, lines) = diagnostics::check_connection(&name, &code_input);
+        for line in lines { println!("{line}"); }
+        if ok { 0 } else { 1 }
+    } else if cli.gui || (!cli.install && !cli.uninstall && args.len() <= 1) {
+        gui::run_gui(dir)
+    } else if cli.install {
+        run_install(&cli, dir)
+    } else if cli.uninstall {
+        run_uninstall(&cli, dir)
+    } else {
+        print_help();
+        0
+    };
+    std::process::exit(code);
+}
 
-        let spec = StudentInstallSpec {
-            install_dir: dir,
-            room_key: room,
-            server_ip: server,
-            teacher_password: password,
-            enable_remote_power_wol: true,
-        };
-        match build_student_provisioning_plan(&spec) {
-            Ok(plan) => {
-                if dry_run {
-                    if let Err(e) = write_student_config(&spec, &plan) {
-                        if !quiet {
-                            eprintln!("Lỗi ghi cấu hình: {e}");
-                        }
-                        std::process::exit(1);
-                    }
-                    if !quiet {
-                        println!("[QLPM-AI Installer Dry-Run] Đã tạo cấu hình tại: {}", plan.config_path.display());
-                        println!("[QLPM-AI Installer Dry-Run] {} bước thiết lập sẵn sàng.", plan.windows_setup_commands.len());
-                    }
-                    return;
-                }
-                let src = find_adjacent_maytram(&args);
-                match execute_setup_plan(&spec, &plan, src.as_deref(), true) {
-                    Ok(logs) => {
-                        if !quiet {
-                            println!("[QLPM-AI v1.1 Installer] Hoàn tất cài đặt máy học sinh:");
-                            for line in logs {
-                                println!("  - {line}");
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        if !quiet {
-                            eprintln!("Lỗi cài đặt: {e}");
-                        }
-                        std::process::exit(1);
-                    }
-                }
-            }
-            Err(e) => {
-                if !quiet {
-                    eprintln!("Lỗi cài đặt: {e}");
-                }
-                std::process::exit(1);
-            }
-        }
-        return;
+#[cfg(test)]
+mod prompt_tests {
+    use super::*;
+
+    #[test]
+    fn masked_prompt_key_classification() {
+        assert_eq!(classify_mask_key('a'), MaskKey::Push('a'));
+        assert_eq!(classify_mask_key('1'), MaskKey::Push('1'));
+        assert_eq!(classify_mask_key('\r'), MaskKey::Submit);
+        assert_eq!(classify_mask_key('\n'), MaskKey::Submit);
+        assert_eq!(classify_mask_key('\u{8}'), MaskKey::Backspace);
+        assert_eq!(classify_mask_key('\u{7f}'), MaskKey::Backspace);
+        assert_eq!(classify_mask_key('\u{3}'), MaskKey::Cancel);
+        assert_eq!(classify_mask_key('\u{1b}'), MaskKey::Ignore);
     }
-
-    if args.iter().any(|a| a == "--uninstall") {
-        let password = arg_value(&args, "--password").unwrap_or_default();
-        let cfg_path = dir.join("agent_config.conf");
-        match verify_uninstall_request(&cfg_path, &password) {
-            Ok(()) => {
-                if dry_run {
-                    if !quiet {
-                        println!("[QLPM-AI Installer Dry-Run] Xác thực mật khẩu giáo viên thành công.");
-                    }
-                    return;
-                }
-                let spec = StudentInstallSpec {
-                    install_dir: dir.clone(),
-                    room_key: "uninstall".to_string(),
-                    server_ip: "AUTO".to_string(),
-                    teacher_password: password,
-                    enable_remote_power_wol: false,
-                };
-                match build_student_provisioning_plan(&spec)
-                    .and_then(|plan| execute_uninstall_plan(&dir, &plan, true))
-                {
-                    Ok(logs) => {
-                        if !quiet {
-                            println!("[QLPM-AI v1.1 Installer] Đã gỡ cài đặt & hoàn nguyên sạch:");
-                            for line in logs {
-                                println!("  - {line}");
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        if !quiet {
-                            eprintln!("Lỗi gỡ cài đặt: {e}");
-                        }
-                        std::process::exit(1);
-                    }
-                }
-            }
-            Err(e) => {
-                if !quiet {
-                    eprintln!("[TỪ CHỐI GỠ CÀI ĐẶT] {e}");
-                }
-                std::process::exit(3);
-            }
-        }
-        return;
-    }
-
-    println!("QLPM-AI Installer (v1.1)");
-    println!("Cách dùng:");
-    println!("  CaiDat_QLPM_AI --install-student --room phongmay --password <MK> [--server AUTO] [--dir <path>] [--quiet] [--dry-run]");
-    println!("  CaiDat_QLPM_AI --uninstall --password <MK> [--dir <path>] [--quiet] [--dry-run]");
 }
