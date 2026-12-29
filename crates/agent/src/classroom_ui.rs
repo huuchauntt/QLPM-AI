@@ -317,6 +317,80 @@ impl ClassroomState {
     }
 }
 
+/// Chuyển trạng thái khóa màn hình mà giao diện lớp học quan sát được.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScreenLockTransition {
+    None,
+    JustLocked,
+    JustUnlocked,
+}
+
+/// Theo dõi khóa/mở để khôi phục topmost/focus đúng một lần khi mở
+/// khóa, thay vì cướp focus mỗi vòng timer.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ScreenLockTracker {
+    locked: bool,
+}
+
+impl ScreenLockTracker {
+    pub fn observe(&mut self, locked: bool) -> ScreenLockTransition {
+        let transition = match (self.locked, locked) {
+            (false, true) => ScreenLockTransition::JustLocked,
+            (true, false) => ScreenLockTransition::JustUnlocked,
+            _ => ScreenLockTransition::None,
+        };
+        self.locked = locked;
+        transition
+    }
+}
+
+/// Kế hoạch topmost/foreground/focus cho cửa sổ lớp học theo trạng
+/// thái khóa màn hình (logic thuần).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ClassroomZOrderPlan {
+    /// Hạ mọi cửa sổ lớp học xuống dưới overlay khóa, không cướp focus.
+    pub demote_all: bool,
+    pub checkin_topmost: bool,
+    pub checkin_foreground: bool,
+    pub checkin_focus: bool,
+    pub bubble_topmost: bool,
+    pub panel_topmost: bool,
+    pub panel_foreground: bool,
+    pub panel_focus: bool,
+}
+
+pub fn classroom_zorder_plan(
+    transition: ScreenLockTransition,
+    screen_locked: bool,
+    checkin_open: bool,
+    bubble_enabled: bool,
+    panel_open: bool,
+    chat_enabled: bool,
+) -> ClassroomZOrderPlan {
+    if screen_locked {
+        // Đang khóa: overlay khóa/prompt mật khẩu giữ topmost+focus;
+        // điểm danh/bong bóng/panel chỉ hạ xuống, không giành chỗ.
+        return ClassroomZOrderPlan {
+            demote_all: true,
+            ..Default::default()
+        };
+    }
+    let just_unlocked = transition == ScreenLockTransition::JustUnlocked;
+    ClassroomZOrderPlan {
+        demote_all: false,
+        checkin_topmost: checkin_open,
+        // Điểm danh bắt buộc: đưa lên trước định kỳ; focus chỉ khôi
+        // phục khi vừa mở khóa (timer còn kiểm tra focus ngoài cửa sổ
+        // điểm danh thì mới đặt lại, tránh nhảy con trỏ khi đang gõ).
+        checkin_foreground: checkin_open,
+        checkin_focus: checkin_open && just_unlocked,
+        bubble_topmost: bubble_enabled,
+        panel_topmost: panel_open && !checkin_open,
+        panel_foreground: panel_open && !checkin_open && just_unlocked,
+        panel_focus: panel_open && !checkin_open && just_unlocked && chat_enabled,
+    }
+}
+
 /// Vùng bấm trên bong bóng (logic thuần để test hit-test).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BubbleHit {
@@ -357,6 +431,15 @@ pub fn bubble_hit(x: i32, chat_enabled: bool, collapsed: bool) -> BubbleHit {
 
 struct Inner {
     state: ClassroomState,
+    // Mỗi nơi quan sát (apply_sync, timer điểm danh, timer bong
+    // bóng/panel) có tracker riêng để chuyển JustUnlocked không bị
+    // nơi chạy trước tiêu thụ mất của nơi còn lại.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    lock_tracker_sync: ScreenLockTracker,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    lock_tracker_checkin: ScreenLockTracker,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    lock_tracker_bubble: ScreenLockTracker,
     submit: Option<SubmitCheckIn>,
     event_sender: Option<EventSender>,
     #[cfg(windows)]
@@ -372,6 +455,9 @@ fn global() -> &'static Mutex<Inner> {
     GLOBAL.get_or_init(|| {
         Mutex::new(Inner {
             state: ClassroomState::default(),
+            lock_tracker_sync: ScreenLockTracker::default(),
+            lock_tracker_checkin: ScreenLockTracker::default(),
+            lock_tracker_bubble: ScreenLockTracker::default(),
             submit: None,
             event_sender: None,
             #[cfg(windows)]
@@ -514,9 +600,9 @@ pub fn clear_session_callbacks(execute_os: bool) {
 #[cfg(windows)]
 mod win32 {
     use super::{
-        bubble_hit, bubble_width, student_event_label, validate_checkin_input,
-        validate_student_event, with_inner, BubbleHit, BUBBLE_CHAT_W, BUBBLE_HAND_W,
-        BUBBLE_MACHINE_W,
+        bubble_hit, bubble_width, classroom_zorder_plan, student_event_label,
+        validate_checkin_input, validate_student_event, with_inner, BubbleHit,
+        ScreenLockTransition, BUBBLE_CHAT_W, BUBBLE_HAND_W, BUBBLE_MACHINE_W,
     };
     use qlpm_common::wire::STUDENT_EVENT_MESSAGE;
     use std::ffi::c_void;
@@ -709,6 +795,8 @@ mod win32 {
         ) -> i32;
         fn SetForegroundWindow(hwnd: HWND) -> i32;
         fn SetFocus(hwnd: HWND) -> HWND;
+        fn GetFocus() -> HWND;
+        fn IsChild(hwnd_parent: HWND, hwnd: HWND) -> i32;
         fn GetMessageW(lp_msg: *mut Msg, hwnd: HWND, min: u32, max: u32) -> i32;
         fn TranslateMessage(lp_msg: *const Msg) -> i32;
         fn DispatchMessageW(lp_msg: *const Msg) -> isize;
@@ -1103,6 +1191,15 @@ mod win32 {
         // topmost giành chỗ với overlay khóa (vẫn giữ trạng thái, mở
         // khóa xong timer/đồng bộ sau sẽ đưa lên lại).
         let screen_locked = crate::screen_lock::shared_desired_locked();
+        let transition = with_inner(|inner| inner.lock_tracker_sync.observe(screen_locked));
+        let plan = classroom_zorder_plan(
+            transition,
+            screen_locked,
+            state.checkin_open,
+            state.bubble_enabled,
+            state.panel_open,
+            state.chat_enabled,
+        );
         let insert_after = if screen_locked {
             HWND_NOTOPMOST
         } else {
@@ -1126,6 +1223,13 @@ mod win32 {
                     &state.checkin_prompt,
                 );
                 let was_visible = IsWindowVisible(checkin) != 0;
+                // Đang khóa: hiện dưới overlay mà không kích hoạt/
+                // cướp focus của prompt mật khẩu.
+                let flags = if screen_locked {
+                    SWP_SHOWWINDOW | SWP_NOACTIVATE
+                } else {
+                    SWP_SHOWWINDOW
+                };
                 SetWindowPos(
                     checkin,
                     insert_after,
@@ -1133,13 +1237,22 @@ mod win32 {
                     (sh - CHECKIN_H) / 2,
                     CHECKIN_W,
                     CHECKIN_H,
-                    SWP_SHOWWINDOW,
+                    flags,
                 );
-                ShowWindow(checkin, SW_SHOW);
-                if !screen_locked {
+                ShowWindow(
+                    checkin,
+                    if screen_locked {
+                        SW_SHOWNOACTIVATE
+                    } else {
+                        SW_SHOW
+                    },
+                );
+                if plan.checkin_foreground {
                     SetForegroundWindow(checkin);
                 }
-                if !screen_locked && (!was_visible || state.checkin_fresh) {
+                if !screen_locked
+                    && (!was_visible || state.checkin_fresh || plan.checkin_focus)
+                {
                     SetFocus(GetDlgItem(checkin, ID_CHECKIN_NAME as i32));
                 }
             } else {
@@ -1219,11 +1332,29 @@ mod win32 {
                 } else {
                     ((sw - PANEL_W) / 2, 48)
                 };
-                SetWindowPos(panel, insert_after, px, py, PANEL_W, PANEL_H, SWP_SHOWWINDOW);
-                ShowWindow(panel, SW_SHOW);
-                if state.panel_bring_front && !screen_locked {
+                let panel_flags = if screen_locked {
+                    SWP_SHOWWINDOW | SWP_NOACTIVATE
+                } else {
+                    SWP_SHOWWINDOW
+                };
+                SetWindowPos(panel, insert_after, px, py, PANEL_W, PANEL_H, panel_flags);
+                ShowWindow(
+                    panel,
+                    if screen_locked {
+                        SW_SHOWNOACTIVATE
+                    } else {
+                        SW_SHOW
+                    },
+                );
+                if !screen_locked
+                    && (state.panel_bring_front || plan.panel_foreground)
+                {
                     SetForegroundWindow(panel);
-                    SetFocus(GetDlgItem(panel, ID_PANEL_EDIT as i32));
+                    if state.chat_enabled
+                        && (state.panel_bring_front || plan.panel_focus)
+                    {
+                        SetFocus(GetDlgItem(panel, ID_PANEL_EDIT as i32));
+                    }
                 }
             } else {
                 ShowWindow(panel, SW_HIDE);
@@ -1275,12 +1406,30 @@ mod win32 {
             WM_CLOSE => return 0, // Alt+F4 / đóng: chặn, điểm danh là bắt buộc
             WM_SYSCOMMAND if w_param & 0xFFF0 == SC_CLOSE => return 0,
             WM_TIMER => {
-                if crate::screen_lock::shared_desired_locked() {
+                let screen_locked = crate::screen_lock::shared_desired_locked();
+                let (transition, open, bubble_enabled, panel_open, chat_enabled) =
+                    with_inner(|inner| {
+                        (
+                            inner.lock_tracker_checkin.observe(screen_locked),
+                            inner.state.checkin_open,
+                            inner.state.bubble_enabled,
+                            inner.state.panel_open,
+                            inner.state.chat_enabled,
+                        )
+                    });
+                if screen_locked {
                     demote_below_lock_overlay();
                     return 0;
                 }
-                let open = with_inner(|inner| inner.state.checkin_open);
-                if open {
+                let plan = classroom_zorder_plan(
+                    transition,
+                    false,
+                    open,
+                    bubble_enabled,
+                    panel_open,
+                    chat_enabled,
+                );
+                if plan.checkin_topmost {
                     SetWindowPos(
                         hwnd,
                         HWND_TOPMOST,
@@ -1290,7 +1439,24 @@ mod win32 {
                         0,
                         SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
                     );
-                    SetForegroundWindow(hwnd);
+                    if plan.checkin_foreground {
+                        SetForegroundWindow(hwnd);
+                    }
+                    // Vừa mở khóa, hoặc focus đang nằm ngoài cửa sổ
+                    // điểm danh (overlay khóa vừa ẩn): đặt focus vào
+                    // ô chưa nhập để học sinh gõ tiếp được ngay. Đang
+                    // gõ trong điểm danh thì không đụng con trỏ.
+                    let focus = GetFocus();
+                    if plan.checkin_focus || focus.is_null() || IsChild(hwnd, focus) == 0 {
+                        let name_edit = GetDlgItem(hwnd, ID_CHECKIN_NAME as i32);
+                        let class_edit = GetDlgItem(hwnd, ID_CHECKIN_CLASS as i32);
+                        let target = if get_text(name_edit).trim().is_empty() {
+                            name_edit
+                        } else {
+                            class_edit
+                        };
+                        SetFocus(target);
+                    }
                 }
                 return 0;
             }
@@ -1428,14 +1594,33 @@ mod win32 {
             WM_CLOSE => return 0,
             WM_SYSCOMMAND if w_param & 0xFFF0 == SC_CLOSE => return 0,
             WM_TIMER => {
-                if crate::screen_lock::shared_desired_locked() {
+                let screen_locked = crate::screen_lock::shared_desired_locked();
+                let (transition, enabled, checkin_open, panel_open, chat_enabled) =
+                    with_inner(|inner| {
+                        (
+                            inner.lock_tracker_bubble.observe(screen_locked),
+                            inner.state.bubble_enabled,
+                            inner.state.checkin_open,
+                            inner.state.panel_open,
+                            inner.state.chat_enabled,
+                        )
+                    });
+                if screen_locked {
                     demote_below_lock_overlay();
                     return 0;
                 }
-                let (enabled, checkin_open) = with_inner(|inner| {
-                    (inner.state.bubble_enabled, inner.state.checkin_open)
-                });
-                if enabled && !checkin_open {
+                let plan = classroom_zorder_plan(
+                    transition,
+                    false,
+                    checkin_open,
+                    enabled,
+                    panel_open,
+                    chat_enabled,
+                );
+                if plan.bubble_topmost {
+                    // Bong bóng luôn topmost khi bật (không kích hoạt);
+                    // điểm danh/panel được timer/apply_sync đưa lên
+                    // trên bong bóng theo thứ tự ưu tiên của chúng.
                     SetWindowPos(
                         hwnd,
                         HWND_TOPMOST,
@@ -1445,6 +1630,31 @@ mod win32 {
                         0,
                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
                     );
+                }
+                // Panel không có timer riêng: khôi phục topmost (và
+                // foreground/focus đúng một lần khi vừa mở khóa) tại
+                // đây, nếu không panel kẹt NOTOPMOST sau khóa màn hình.
+                if plan.panel_topmost {
+                    let panel = hwnds().panel;
+                    if panel != 0 && IsWindowVisible(panel as HWND) != 0 {
+                        SetWindowPos(
+                            panel as HWND,
+                            HWND_TOPMOST,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                        );
+                        if transition == ScreenLockTransition::JustUnlocked {
+                            if plan.panel_foreground {
+                                SetForegroundWindow(panel as HWND);
+                            }
+                            if plan.panel_focus {
+                                SetFocus(GetDlgItem(panel as HWND, ID_PANEL_EDIT as i32));
+                            }
+                        }
+                    }
                 }
                 return 0;
             }
@@ -1809,4 +2019,61 @@ mod tests {
         st.reset_for_disconnect();
         assert!(!st.checkin_open && !st.bubble_enabled && !st.panel_open);
     }
+
+    #[test]
+    fn zorder_plan_lock_demotes_and_unlock_restores_focus() {
+        let mut tracker = ScreenLockTracker::default();
+        assert_eq!(tracker.observe(false), ScreenLockTransition::None);
+        // Vừa khóa: hạ mọi cửa sổ, không topmost/focus giành overlay.
+        assert_eq!(tracker.observe(true), ScreenLockTransition::JustLocked);
+        let plan = classroom_zorder_plan(
+            ScreenLockTransition::JustLocked,
+            true,
+            true,
+            true,
+            true,
+            true,
+        );
+        assert!(plan.demote_all);
+        assert!(!plan.checkin_topmost && !plan.checkin_focus);
+        assert!(!plan.bubble_topmost && !plan.panel_topmost && !plan.panel_focus);
+        // Vừa mở khóa, điểm danh đang mở: khôi phục topmost+focus điểm
+        // danh, bong bóng topmost, panel không giành focus.
+        assert_eq!(tracker.observe(false), ScreenLockTransition::JustUnlocked);
+        let plan = classroom_zorder_plan(
+            ScreenLockTransition::JustUnlocked,
+            false,
+            true,
+            true,
+            true,
+            true,
+        );
+        assert!(plan.checkin_topmost && plan.checkin_foreground && plan.checkin_focus);
+        assert!(plan.bubble_topmost);
+        assert!(!plan.panel_topmost && !plan.panel_focus);
+        // Vừa mở khóa, không điểm danh, panel chat đang mở: panel
+        // topmost+foreground+focus ô nhắn.
+        let plan = classroom_zorder_plan(
+            ScreenLockTransition::JustUnlocked,
+            false,
+            false,
+            true,
+            true,
+            true,
+        );
+        assert!(plan.panel_topmost && plan.panel_foreground && plan.panel_focus);
+        assert!(plan.bubble_topmost);
+        // Định kỳ sau đó: giữ topmost nhưng không cướp focus lại.
+        let plan = classroom_zorder_plan(
+            ScreenLockTransition::None,
+            false,
+            false,
+            true,
+            true,
+            true,
+        );
+        assert!(plan.panel_topmost && !plan.panel_foreground && !plan.panel_focus);
+        assert_eq!(tracker.observe(false), ScreenLockTransition::None);
+    }
+
 }

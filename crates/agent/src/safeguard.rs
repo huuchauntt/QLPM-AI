@@ -90,7 +90,8 @@ pub fn is_learning_app_at(exe_name: &str, exe_path: &str) -> bool {
         // Neo tại gốc ổ đĩa: `Desktop\windows\system32\notepad.exe`
         // giả mạo không còn khớp chuỗi con như trước.
         return crate::actions::is_anchored_system_path(&path)
-            || is_anchored_windowsapps_path(&path);
+            || is_anchored_windowsapps_path(&path)
+            || crate::actions::is_anchored_profile_windowsapps_path(&path);
     }
     // Ứng dụng học tập cài đặt thật nằm ngoài hồ sơ người dùng (Program
     // Files, ổ đĩa phần mềm của trường...) hoặc ở vị trí cài theo người
@@ -100,16 +101,16 @@ pub fn is_learning_app_at(exe_name: &str, exe_path: &str) -> bool {
     !crate::actions::is_user_drop_path(&path)
 }
 
-/// `C:\Program Files\WindowsApps\Microsoft.*` (ứng dụng MSIX của
-/// Microsoft như Notepad/Calculator mới), neo tại gốc ổ đĩa.
+/// `<ổ hệ thống>:\Program Files\WindowsApps\Microsoft.*` (ứng dụng
+/// MSIX của Microsoft như Notepad/Calculator mới), neo đúng ổ của
+/// `%SystemRoot%`: `D:\Program Files\WindowsApps\Microsoft...` giả
+/// mạo trên máy hệ thống ở C: không khớp.
 fn is_anchored_windowsapps_path(normalized_path: &str) -> bool {
-    let bytes = normalized_path.as_bytes();
-    if bytes.len() < 3 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' || bytes[2] != b'\\' {
-        return false;
-    }
-    let rest = &normalized_path[3..];
-    rest.starts_with("program files\\windowsapps\\microsoft.")
-        || rest.starts_with("program files (x86)\\windowsapps\\microsoft.")
+    let root = crate::actions::system_root_normalized();
+    let drive = &root[..2];
+    normalized_path.starts_with(&format!(r"{drive}\program files\windowsapps\microsoft."))
+        || normalized_path
+            .starts_with(&format!(r"{drive}\program files (x86)\windowsapps\microsoft."))
 }
 
 /// Quyết định thực thi một finding theo cooldown: cooldown chỉ giới hạn
@@ -1008,6 +1009,37 @@ mod tests {
         assert!(is_learning_app_at(
             "notepad.exe",
             r"C:\Windows\System32\notepad.exe"
+        ));
+    }
+
+
+    #[test]
+    fn learning_app_drop_and_fake_paths_not_warn_only() {
+        for (exe, path) in [
+            ("WINWORD.EXE", r"C:\Temp\WINWORD.EXE"),
+            ("WINWORD.EXE", r"D:\Downloads\WINWORD.EXE"),
+            ("WINWORD.EXE", r"D:\Program Files\Microsoft Office\root\Office16\WINWORD.EXE"),
+            ("Code.exe", r"C:\Temp\Users\hocsinh\AppData\Local\Programs\Microsoft VS Code\Code.exe"),
+            ("Code.exe", r"C:\Users\hocsinh\Downloads\appdata\local\programs\Microsoft VS Code\Code.exe"),
+            ("notepad.exe", r"D:\Windows\System32\notepad.exe"),
+            ("notepad.exe", r"C:\Windows\Temp\notepad.exe"),
+            ("notepad.exe", r"D:\Program Files\WindowsApps\Microsoft.WindowsNotepad_11.0\Notepad\Notepad.exe"),
+            ("explorer.exe", r"C:\Windows\evil\explorer.exe"),
+        ] {
+            assert!(!is_learning_app_at(exe, path), "{path} không được warn-only");
+        }
+        // Vị trí thật vẫn warn-only, kể cả alias MSIX trong hồ sơ.
+        assert!(is_learning_app_at(
+            "notepad.exe",
+            r"C:\Users\hocsinh\AppData\Local\Microsoft\WindowsApps\notepad.exe"
+        ));
+        assert!(is_learning_app_at(
+            "Code.exe",
+            r"C:\Users\hocsinh\AppData\Local\Programs\Microsoft VS Code\Code.exe"
+        ));
+        assert!(is_learning_app_at(
+            "Scratch 3.exe",
+            r"D:\PhanMem\Scratch 3\Scratch 3.exe"
         ));
     }
 

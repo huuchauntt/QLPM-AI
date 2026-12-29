@@ -111,6 +111,34 @@ impl HeldInputs {
     }
 }
 
+/// Danh sách VK cần nhả khi thả mọi phím đang giữ: phím thường đang
+/// giữ trước, rồi phím bổ trợ cả trái lẫn phải (RShift/RCtrl/RAlt/
+/// RWin) và dạng chung. Chỉ nhả dạng chung/trái như trước không thả
+/// được phím phải giáo viên đã nhấn qua key_code (0xA1/0xA3/0xA5/
+/// 0x5C), học sinh bị kẹt Ctrl/Alt phải dưới overlay khóa.
+pub fn release_key_vks(held: &HeldInputs) -> Vec<u16> {
+    const MODIFIER_VKS: [u16; 11] = [
+        0xA1, // VK_RSHIFT
+        0xA0, // VK_LSHIFT
+        0x10, // VK_SHIFT
+        0xA3, // VK_RCONTROL
+        0xA2, // VK_LCONTROL
+        0x11, // VK_CONTROL
+        0xA5, // VK_RMENU (RAlt)
+        0xA4, // VK_LMENU (LAlt)
+        0x12, // VK_MENU
+        0x5C, // VK_RWIN
+        0x5B, // VK_LWIN
+    ];
+    let mut vks: Vec<u16> = Vec::new();
+    for vk in held.keys.iter().copied().chain(MODIFIER_VKS) {
+        if !vks.contains(&vk) {
+            vks.push(vk);
+        }
+    }
+    vks
+}
+
 static HELD_INPUTS: std::sync::Mutex<Option<HeldInputs>> = std::sync::Mutex::new(None);
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -254,6 +282,10 @@ pub fn execute_remote_input(
     screen_locked: bool,
 ) -> Result<String, String> {
     if screen_locked {
+        // Thả mọi phím/nút đang giữ (kể cả phím phải) trước khi từ
+        // chối: lệnh tới lúc đang khóa không được để phím kẹt dưới
+        // overlay rồi rò xuống ứng dụng khi mở khóa.
+        release_all_inputs();
         return Err(
             "Từ chối điều khiển từ xa: màn hình máy học sinh đang bị khóa. \
              Giáo viên mở khóa màn hình trước rồi điều khiển lại."
@@ -290,7 +322,10 @@ pub fn release_all_inputs() {
 
 #[cfg(windows)]
 mod win32 {
-    use super::{is_extended_key, RemoteInputPlan, MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_WIN};
+    use super::{
+        is_extended_key, release_key_vks, RemoteInputPlan, MOD_ALT, MOD_CTRL, MOD_SHIFT,
+        MOD_WIN,
+    };
     use std::mem::size_of;
 
     const INPUT_MOUSE: u32 = 0;
@@ -468,15 +503,10 @@ mod win32 {
             button_up(MOUSEEVENTF_RIGHTUP),
             button_up(MOUSEEVENTF_MIDDLEUP),
         ];
-        for vk in &held.keys {
-            inputs.push(key_vk(*vk, false));
+        // Phím thường đang giữ + bổ trợ trái/phải/chung (release_key_vks).
+        for vk in release_key_vks(held) {
+            inputs.push(key_vk(vk, false));
         }
-        inputs.extend([
-            key_vk(VK_SHIFT, false),
-            key_vk(VK_CONTROL, false),
-            key_vk(VK_MENU, false),
-            key_vk(VK_LWIN, false),
-        ]);
         unsafe {
             SendInput(
                 inputs.len() as u32,
@@ -690,6 +720,43 @@ mod tests {
             true,
         );
         assert!(held.keys.is_empty() && held.modifiers == 0);
+    }
+
+
+    #[test]
+    fn release_includes_right_side_modifier_keys() {
+        let mut held = HeldInputs::default();
+        held.note_plan(
+            &RemoteInputPlan::Key {
+                key_code: 0xA3, // RCtrl
+                down: true,
+                modifiers: MOD_CTRL,
+            },
+            true,
+        );
+        held.note_plan(
+            &RemoteInputPlan::Key {
+                key_code: 0x41,
+                down: true,
+                modifiers: 0,
+            },
+            true,
+        );
+        let vks = release_key_vks(&held);
+        for right in [0xA1u16, 0xA3, 0xA5, 0x5C] {
+            assert!(vks.contains(&right), "thiếu phím phải 0x{right:02X}: {vks:?}");
+        }
+        for left_or_generic in [0xA0u16, 0xA2, 0xA4, 0x5B, 0x10, 0x11, 0x12, 0x41] {
+            assert!(vks.contains(&left_or_generic), "thiếu 0x{left_or_generic:02X}");
+        }
+        // Không trùng lặp.
+        let mut deduped = vks.clone();
+        deduped.sort_unstable();
+        deduped.dedup();
+        assert_eq!(deduped.len(), vks.len());
+        // Kể cả khi không theo dõi được phím nào, phím phải vẫn được thả.
+        let vks = release_key_vks(&HeldInputs::default());
+        assert!(vks.contains(&0xA3) && vks.contains(&0xA5));
     }
 
 }

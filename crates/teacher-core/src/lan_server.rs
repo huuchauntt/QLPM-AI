@@ -304,9 +304,14 @@ struct ServerShared {
     /// Teacher-assigned machine numbers keyed by (room_name, machine_id),
     /// persisted to `data_dir/machine_numbers.tsv`.
     machine_numbers: Mutex<BTreeMap<(String, String), String>>,
-    /// Tuần tự hóa việc ghi tệp số máy (I/O đĩa nằm ngoài khóa
-    /// `machine_numbers`, nhưng hai lần ghi không được đảo thứ tự).
-    machine_numbers_save_mutex: Mutex<()>,
+    /// Thứ tự bản chụp số máy: mỗi lần cập nhật map lấy một số tăng
+    /// dần trong khóa map, ghi tệp tạm ngoài mọi khóa (tra cứu số máy
+    /// không bao giờ chờ I/O đĩa), rồi chỉ rename đè khi bản chụp
+    /// còn mới hơn bản đã lưu — hai lần ghi song song không đảo thứ
+    /// tự làm mất số máy mới. `machine_numbers_persisted_seq` chỉ giữ
+    /// trong lúc so thứ tự + rename, không giữ khi ghi/đọc đĩa.
+    machine_numbers_seq: AtomicU64,
+    machine_numbers_persisted_seq: Mutex<u64>,
     /// Last logged violation per (machine, category, rule) for dedupe, so
     /// a repeated detection does not flood the violation log/CSV.
 /// Giá trị gắn room generation để khóa chống trùng của phòng cũ
@@ -399,7 +404,8 @@ impl TeacherServer {
             layout_mutex: Mutex::new(()),
             latest_collected_dir: Mutex::new(None),
             machine_numbers: Mutex::new(machine_numbers),
-            machine_numbers_save_mutex: Mutex::new(()),
+            machine_numbers_seq: AtomicU64::new(0),
+            machine_numbers_persisted_seq: Mutex::new(0),
             violation_dedupe: Mutex::new(BTreeMap::new()),
             records: RecordsStore::new(data_dir.clone()),
             records_mutex: Mutex::new(()),
@@ -537,25 +543,34 @@ impl TeacherServerHandle {
     }
 
     pub fn connected_stations(&self) -> Vec<ConnectedStationSnapshot> {
+        // Lọc theo generation phòng đang phục vụ ở mọi đường đọc:
+        // chuyển phòng đổi generation trước khi dọn stations, nên
+        // trong khoảng đua đó snapshot (kể cả collected_dir của máy)
+        // của phòng cũ không được hiện sang phòng mới.
+        let generation = active_room_snapshot(&self.shared).generation;
         let guard = self.shared.stations.lock().unwrap_or_else(|e| e.into_inner());
         guard
             .values()
-            .filter(|st| st.ready)
+            .filter(|st| st.ready && st.room_generation == generation)
             .map(StationState::snapshot)
             .collect()
     }
 
     pub fn latest_thumb(&self, machine_id: &str) -> Option<Vec<u8>> {
+        let generation = active_room_snapshot(&self.shared).generation;
         let guard = self.shared.stations.lock().unwrap_or_else(|e| e.into_inner());
         guard
             .get(machine_id)
+            .filter(|st| st.room_generation == generation)
             .and_then(|st| st.latest_thumb.as_ref().map(|(_, b)| b.clone()))
     }
 
     pub fn latest_thumb_with_format(&self, machine_id: &str) -> Option<(String, Vec<u8>)> {
+        let generation = active_room_snapshot(&self.shared).generation;
         let guard = self.shared.stations.lock().unwrap_or_else(|e| e.into_inner());
         guard
             .get(machine_id)
+            .filter(|st| st.room_generation == generation)
             .and_then(|st| st.latest_thumb.clone())
     }
 
@@ -930,32 +945,47 @@ impl TeacherServerHandle {
     /// is created so Explorer always has a real folder to open. The path is
     /// derived only from server state/disk, never from client input.
     pub fn collected_open_target(&self) -> PathBuf {
+        // Tên phòng + generation lấy trong cùng một bản chụp; chỉ
+        // clone đường dẫn trong khóa, kiểm tra/quét đĩa làm ngoài khóa
+        // và chỉ trong thư mục của phòng trong bản chụp. Sau khi quét
+        // đĩa kiểm lại generation: nếu giáo viên vừa chuyển phòng
+        // giữa chừng thì thử lại theo phòng mới thay vì trả thư mục
+        // bài thu của phòng cũ. Thử tối đa vài vòng (chuyển phòng liên
+        // tục) rồi rơi về thư mục gốc của phòng hiện tại.
+        for _ in 0..4 {
+            let room = active_room_snapshot(&self.shared);
+            let root = collect_root(
+                &self.paths_settings().collect_dir,
+                &self.shared.data_dir,
+            );
+            let latest = {
+                self.shared
+                    .latest_collected_dir
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone()
+            }
+            .and_then(|(gen, dir)| (gen == room.generation).then_some(dir));
+            let latest = latest
+                .filter(|p| p.is_dir())
+                .or_else(|| newest_collected_dir_on_disk(&root, &room.name));
+            if active_room_snapshot(&self.shared).generation != room.generation {
+                continue;
+            }
+            return match latest {
+                Some(dir) => dir,
+                None => {
+                    let _ = fs::create_dir_all(&root);
+                    root
+                }
+            };
+        }
         let root = collect_root(
             &self.paths_settings().collect_dir,
             &self.shared.data_dir,
         );
-        // Chỉ clone đường dẫn trong khóa; kiểm tra/quét đĩa làm ngoài
-        // khóa và chỉ trong thư mục của phòng đang phục vụ, để chuyển
-        // phòng không mở nhầm bài thu của phòng cũ còn trên đĩa.
-        let generation = active_room_snapshot(&self.shared).generation;
-        let latest = {
-            self.shared
-                .latest_collected_dir
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone()
-        }
-        .and_then(|(gen, dir)| (gen == generation).then_some(dir));
-        let latest = latest
-            .filter(|p| p.is_dir())
-            .or_else(|| newest_collected_dir_on_disk(&root, &self.room_name()));
-        match latest {
-            Some(dir) => dir,
-            None => {
-                let _ = fs::create_dir_all(&root);
-                root
-            }
-        }
+        let _ = fs::create_dir_all(&root);
+        root
     }
 
     /// Assign/edit the machine number of one station in the active room.
@@ -967,32 +997,38 @@ impl TeacherServerHandle {
             return Err(format!("Mã máy không hợp lệ: {machine_id}"));
         }
         let number = validate_machine_number(number)?;
-        let room_name = self.room_name();
-        {
-            // Khóa ghi tệp chuyên dụng giữ thứ tự ghi; khóa map chỉ giữ
-            // lúc cập nhật + chụp bản sao, I/O đĩa nằm ngoài khóa map.
-            let _save_guard = self
+        let room = active_room_snapshot(&self.shared);
+        // Khóa map chỉ giữ lúc cập nhật + chụp bản sao + lấy số thứ
+        // tự; ghi đĩa nằm ngoài mọi khóa nên tra cứu số máy
+        // (`machine_number_for`) không chờ I/O. Thứ tự lưu được giữ
+        // bằng số thứ tự bản chụp, không bằng khóa giữ suốt lúc ghi.
+        let (snapshot, seq) = {
+            let mut numbers = self
                 .shared
-                .machine_numbers_save_mutex
+                .machine_numbers
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            let snapshot = {
-                let mut numbers = self
-                    .shared
-                    .machine_numbers
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                numbers.insert((room_name, machine_id.to_string()), number.clone());
-                numbers.clone()
-            };
-            save_machine_numbers(&self.shared.data_dir, &snapshot)?;
-        }
+            numbers.insert((room.name.clone(), machine_id.to_string()), number.clone());
+            let seq = self
+                .shared
+                .machine_numbers_seq
+                .fetch_add(1, Ordering::SeqCst)
+                + 1;
+            (numbers.clone(), seq)
+        };
+        persist_machine_numbers(&self.shared, &snapshot, seq)?;
         let current = {
             let mut guard = self.shared.stations.lock().unwrap_or_else(|e| e.into_inner());
-            guard.get_mut(machine_id).map(|st| {
-                st.machine_number = number.clone();
-                (st.ready, st.bubble_enabled, st.bubble_locked, st.chat_enabled)
-            })
+            // Chỉ đẩy xuống máy thuộc đúng generation đã gán: chuyển
+            // phòng giữa chừng không ghi số máy phòng cũ lên máy trùng
+            // mã của phòng mới (số đã lưu theo phòng cũ, áp khi quay lại).
+            guard
+                .get_mut(machine_id)
+                .filter(|st| st.room_generation == room.generation)
+                .map(|st| {
+                    st.machine_number = number.clone();
+                    (st.ready, st.bubble_enabled, st.bubble_locked, st.chat_enabled)
+                })
         };
         match current {
             Some((true, enabled, locked, chat_enabled)) => {
@@ -1477,10 +1513,8 @@ fn apply_sent_packet_side_effects(shared: &ServerShared, machine_ids: &[String],
                 );
             }
             if !machine_number.trim().is_empty() {
-                let _save_guard = shared
-                    .machine_numbers_save_mutex
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
+                // Như assign_machine_number: khóa map chỉ lúc cập nhật
+                // + chụp + lấy số thứ tự, ghi đĩa ngoài mọi khóa.
                 let snapshot = {
                     let mut numbers = shared
                         .machine_numbers
@@ -1495,10 +1529,16 @@ fn apply_sent_packet_side_effects(shared: &ServerShared, machine_ids: &[String],
                             numbers_changed = true;
                         }
                     }
-                    numbers_changed.then(|| numbers.clone())
+                    numbers_changed.then(|| {
+                        let seq = shared
+                            .machine_numbers_seq
+                            .fetch_add(1, Ordering::SeqCst)
+                            + 1;
+                        (numbers.clone(), seq)
+                    })
                 };
-                if let Some(snapshot) = snapshot {
-                    let _ = save_machine_numbers(&shared.data_dir, &snapshot);
+                if let Some((snapshot, seq)) = snapshot {
+                    let _ = persist_machine_numbers(shared, &snapshot, seq);
                 }
             }
         }
@@ -1610,10 +1650,34 @@ fn load_machine_numbers(data_dir: &std::path::Path) -> BTreeMap<(String, String)
     map
 }
 
-fn save_machine_numbers(
+/// Ghi bản chụp số máy (số thứ tự `seq` lấy trong khóa map) xuống đĩa
+/// mà không giữ khóa nào trong lúc ghi: tệp tạm riêng theo `seq` nên
+/// các lần ghi song song không giẫm nhau, và chỉ rename đè khi `seq`
+/// còn mới hơn bản đã lưu — bản chụp cũ ghi chậm xong sau không ghi
+/// ngược mất số máy mới (bản mới là siêu tập của bản cũ vì map chỉ
+/// thêm/cập nhật). Khóa `machine_numbers_persisted_seq` chỉ giữ lúc
+/// so thứ tự + rename. Trả `Ok` cả khi bản chụp đã bị bản mới hơn
+/// thay thế (số máy vẫn đã lưu trong bản mới đó).
+fn persist_machine_numbers(
+    shared: &ServerShared,
+    map: &BTreeMap<(String, String), String>,
+    seq: u64,
+) -> Result<(), String> {
+    let tmp = write_machine_numbers_tmp(&shared.data_dir, map, seq)?;
+    commit_machine_numbers_tmp(
+        &shared.data_dir,
+        &tmp,
+        seq,
+        &shared.machine_numbers_persisted_seq,
+    )
+    .map(|_| ())
+}
+
+fn write_machine_numbers_tmp(
     data_dir: &std::path::Path,
     map: &BTreeMap<(String, String), String>,
-) -> Result<(), String> {
+    seq: u64,
+) -> Result<PathBuf, String> {
     fs::create_dir_all(data_dir)
         .map_err(|e| format!("Không tạo được thư mục dữ liệu: {e}"))?;
     let mut text = String::new();
@@ -1625,12 +1689,30 @@ fn save_machine_numbers(
             escape_tsv_field(number)
         ));
     }
-    let tmp = data_dir.join("machine_numbers.tsv.tmp");
-    let dest = machine_numbers_path(data_dir);
+    let tmp = data_dir.join(format!("machine_numbers.tsv.tmp.{seq}"));
     fs::write(&tmp, text.as_bytes())
         .map_err(|e| format!("Không ghi được tệp số máy tạm: {e}"))?;
-    fs::rename(&tmp, &dest).map_err(|e| format!("Không lưu được số máy: {e}"))?;
-    Ok(())
+    Ok(tmp)
+}
+
+/// Rename tệp tạm thành tệp số máy chính nếu `seq` mới hơn bản đã
+/// lưu; bản cũ hơn bị xóa tệp tạm và coi như đã lưu xong (`false`).
+fn commit_machine_numbers_tmp(
+    data_dir: &std::path::Path,
+    tmp: &std::path::Path,
+    seq: u64,
+    persisted_seq: &Mutex<u64>,
+) -> Result<bool, String> {
+    let mut persisted = persisted_seq.lock().unwrap_or_else(|e| e.into_inner());
+    if seq <= *persisted {
+        drop(persisted);
+        let _ = fs::remove_file(tmp);
+        return Ok(false);
+    }
+    fs::rename(tmp, machine_numbers_path(data_dir))
+        .map_err(|e| format!("Không lưu được số máy: {e}"))?;
+    *persisted = seq;
+    Ok(true)
 }
 
 fn machine_number_for(shared: &ServerShared, room_name: &str, machine_id: &str) -> String {
@@ -2832,7 +2914,9 @@ fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                             let mut guard =
                                 shared.stations.lock().unwrap_or_else(|e| e.into_inner());
                             if let Some(st) = guard.get_mut(&machine_id) {
-                                if st.conn_id == conn_id {
+                                if st.conn_id == conn_id
+                                    && st.room_generation == room.generation
+                                {
                                     if let Some(dir) = &session.dir {
                                         st.collected_dir =
                                             dir.to_string_lossy().into_owned();
@@ -3610,7 +3694,7 @@ fn handle_file_collected(
     {
         let mut guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(st) = guard.get_mut(machine_id) {
-            if st.conn_id == conn_id {
+            if st.conn_id == conn_id && st.room_generation == room.generation {
                 if let Some(session) = st.collect_sessions.get_mut(&request_id) {
                     session.file_count += 1;
                     // total_bytes đã cộng lúc giữ chỗ, không cộng lại.
@@ -3630,11 +3714,21 @@ fn handle_file_collected(
         }
     }
     {
+        // Tệp của phòng cũ ghi xong muộn không ghi đè con trỏ thư mục
+        // gần nhất của phòng mới (generation lớn hơn): đường đọc lọc
+        // theo generation nên không lộ phòng cũ, nhưng ghi đè sẽ làm
+        // mất con trỏ phòng mới và phải quét đĩa lại.
         let mut latest = shared
             .latest_collected_dir
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        *latest = Some((room.generation, session_dir));
+        if latest
+            .as_ref()
+            .map(|(gen, _)| room.generation >= *gen)
+            .unwrap_or(true)
+        {
+            *latest = Some((room.generation, session_dir));
+        }
     }
     Ok(saved_path)
 }
@@ -5380,6 +5474,80 @@ mod tests {
             Some("07B")
         );
         assert!(!loaded.contains_key(&("Phòng Khác".to_string(), "MAY07".to_string())));
+
+        server.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn machine_number_stale_snapshot_does_not_overwrite_newer() {
+        // Ghi đĩa ngoài khóa: bản chụp cũ (seq 1) ghi chậm, commit sau
+        // bản mới (seq 2) thì bị bỏ, không ghi ngược mất số máy mới.
+        let dir = temp_data_dir("machinenumseq");
+        fs::create_dir_all(&dir).unwrap();
+        let persisted = Mutex::new(0u64);
+        let map = |number: &str| {
+            BTreeMap::from([(
+                ("Phòng Tin 1".to_string(), "MAY01".to_string()),
+                number.to_string(),
+            )])
+        };
+        let tmp_old = write_machine_numbers_tmp(&dir, &map("01"), 1).unwrap();
+        let tmp_new = write_machine_numbers_tmp(&dir, &map("02"), 2).unwrap();
+        assert!(commit_machine_numbers_tmp(&dir, &tmp_new, 2, &persisted).unwrap());
+        assert!(!commit_machine_numbers_tmp(&dir, &tmp_old, 1, &persisted).unwrap());
+        assert!(!tmp_old.exists(), "tệp tạm bản cũ được dọn");
+        let loaded = load_machine_numbers(&dir);
+        assert_eq!(
+            loaded
+                .get(&("Phòng Tin 1".to_string(), "MAY01".to_string()))
+                .map(|v| v.as_str()),
+            Some("02")
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn collected_open_target_and_snapshot_follow_room_generation() {
+        const KEY2: &str = "derived-key-phong-2-0123456789abcdef";
+        let dir = temp_data_dir("collectgen");
+        // Thư mục thu phòng 2 tạo trước, phòng 1 tạo sau (mtime mới
+        // hơn): sau khi chuyển sang phòng 2, quét đĩa vẫn chỉ được
+        // trả thư mục của phòng 2.
+        let room2_session = dir
+            .join("BaiDaThu")
+            .join("Phòng Tin 2")
+            .join("2026-12-29")
+            .join("090000_MAY01");
+        fs::create_dir_all(&room2_session).unwrap();
+        let room1_session = dir
+            .join("BaiDaThu")
+            .join("Phòng Tin 1")
+            .join("2026-12-29")
+            .join("100000_MAY01");
+        fs::create_dir_all(&room1_session).unwrap();
+
+        let server = TeacherServer::start_with_room_name(
+            "127.0.0.1", 0, 0, TEST_SECRET.into(), "Phòng Tin 1".into(), dir.clone(),
+        )
+        .unwrap();
+        assert_eq!(server.collected_open_target(), room1_session);
+        server.switch_room("Phòng Tin 2", KEY2).unwrap();
+        assert_eq!(server.collected_open_target(), room2_session);
+
+        // Máy thuộc generation cũ còn sót trong map (khoảng đua lúc
+        // chuyển phòng) không hiện trong snapshot/thumb phòng mới.
+        let port = server.bound_tcp_port();
+        let (_client, _session) = connect_agent(port, KEY2, "MAY01", "HS MAY01");
+        assert!(wait_until(1000, || server.connected_stations().len() == 1));
+        {
+            let mut guard = server.shared.stations.lock().unwrap();
+            let st = guard.get_mut("MAY01").unwrap();
+            st.collected_dir = room1_session.to_string_lossy().into_owned();
+            st.room_generation -= 1;
+        }
+        assert!(server.connected_stations().is_empty());
+        assert!(server.latest_thumb("MAY01").is_none());
 
         server.shutdown();
         let _ = fs::remove_dir_all(&dir);

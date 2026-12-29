@@ -793,6 +793,8 @@ pub fn start_always_on_safeguard(
             let sg = SafeGuardEngine::default();
             let mut cooldowns = ViolationCooldowns::new();
             let own_pid = std::process::id();
+            let own_exe_path = actions::own_exe_path_normalized();
+            let own_exe_name = actions::own_exe_name();
             loop {
                 let toggles = state.desired_rules().safeguard_toggles();
                 if toggles.app_lock || toggles.sensitive_keywords {
@@ -803,7 +805,19 @@ pub fn start_always_on_safeguard(
                     for proc_info in &procs {
                         // Bảo vệ theo đường dẫn: exe giả mạo tên hệ
                         // thống/MayTram ở thư mục học sinh vẫn bị quét.
+                        // Nhưng own PID và mọi tiến trình trùng exe
+                        // đang chạy (watchdog/worker) không bao giờ bị
+                        // quét/giết, kể cả khi cài trong hồ sơ người dùng.
                         if proc_info.pid == own_pid
+                            || own_exe_path.as_ref().is_some_and(|own| {
+                                !proc_info.exe_path.trim().is_empty()
+                                    && actions::normalize_windows_path(&proc_info.exe_path)
+                                        == *own
+                            })
+                            || (proc_info.exe_path.trim().is_empty()
+                                && own_exe_name.as_ref().is_some_and(|own| {
+                                    proc_info.exe_name.eq_ignore_ascii_case(own)
+                                }))
                             || actions::is_protected_process_at(
                                 &proc_info.exe_name,
                                 &proc_info.exe_path,
@@ -1262,18 +1276,6 @@ fn submit_checkin(
         }
         Ok(())
     })
-}
-
-/// Đọc tệp tối đa `limit + 1` byte (đủ để phát hiện vượt giới hạn mà
-/// không nạp tệp khổng lồ vào bộ nhớ nếu tệp lớn lên sau khi quét).
-fn read_file_limited(path: &Path, limit: u64) -> std::io::Result<Vec<u8>> {
-    use std::io::Read;
-    let mut file = fs::File::open(path)?;
-    let mut buf = Vec::new();
-    std::io::Read::by_ref(&mut file)
-        .take(limit.saturating_add(1))
-        .read_to_end(&mut buf)?;
-    Ok(buf)
 }
 
 fn send_heartbeat(
@@ -2418,6 +2420,20 @@ pub fn run_agent_session_with_options(
                 let mut close_failures: Vec<String> = Vec::new();
                 if options.execute_os_actions {
                     for cmd in &plan.commands {
+                        // Phòng thủ tầng thực thi: không bao giờ chạy
+                        // lệnh chạm own PID / tên exe đang chạy, kể cả
+                        // khi kế hoạch có lỗi.
+                        if actions::command_targets_own_process(
+                            cmd,
+                            Some(std::process::id()),
+                            actions::own_exe_name().as_deref(),
+                        ) {
+                            close_failures.push(
+                                "đã chặn một lệnh đóng chạm chính MayTram đang chạy"
+                                    .to_string(),
+                            );
+                            continue;
+                        }
                         if let Err(e) = win_os::run_hidden_command(&cmd[0], &cmd[1..]) {
                             // taskkill 128 = process already gone: not a failure.
                             if !e.contains("128") {
@@ -2757,7 +2773,18 @@ pub fn run_agent_session_with_options(
                             ));
                         }
 
-                        let canon_src = fs::canonicalize(&src_path).ok();
+                        // Fail-closed: không canonicalize được gốc
+                        // thu bài thì không gửi tệp nào, ack báo rõ.
+                        let canon_src = match fs::canonicalize(&src_path) {
+                            Ok(canon) => Some(canon),
+                            Err(e) => {
+                                problems.push(format!(
+                                    "không xác định được thư mục thu bài '{}' nên không thu tệp nào (fail-closed): {e}",
+                                    src_path.display()
+                                ));
+                                None
+                            }
+                        };
                         let mut send_failed = false;
                         for (file_path, sz) in &report.files {
                             let relative_path = file_path
@@ -2774,29 +2801,24 @@ pub fn run_agent_session_with_options(
                                 ));
                                 continue;
                             }
-                            // Kiểm tra lại sát lúc đọc: tệp/thư mục bị
-                            // tráo thành junction sau khi quét không
-                            // được thu theo liên kết ra ngoài NopBai.
-                            let link_swapped = match fs::symlink_metadata(file_path) {
-                                Ok(meta) => {
-                                    !actions::metadata_is_file(&meta)
-                                        || actions::is_dangerous_link(file_path, &meta)
+                            // Đọc có kiểm chứng: canonicalize/identity
+                            // lỗi, tệp tráo thành liên kết ra ngoài
+                            // giữa quét và đọc đều là fail-closed,
+                            // không gửi tệp đó.
+                            let read_res = match &canon_src {
+                                Some(canon_root) => {
+                                    actions::read_collected_file_under_root(
+                                        canon_root,
+                                        file_path,
+                                        MAX_COLLECT_FILE_BYTES,
+                                    )
                                 }
-                                Err(_) => true,
+                                None => Err(
+                                    "không xác định được thư mục thu bài nên không thu (fail-closed)"
+                                        .to_string(),
+                                ),
                             };
-                            let outside = match (&canon_src, fs::canonicalize(file_path)) {
-                                (Some(canon_src), Ok(canon_file)) => {
-                                    !canon_file.starts_with(canon_src)
-                                }
-                                _ => false,
-                            };
-                            if link_swapped || outside {
-                                problems.push(format!(
-                                    "tệp '{relative_path}' đã thay đổi thành liên kết hoặc nằm ngoài thư mục thu bài nên chưa thu được"
-                                ));
-                                continue;
-                            }
-                            match read_file_limited(file_path, MAX_COLLECT_FILE_BYTES) {
+                            match read_res {
                                 Ok(bytes) => {
                                     if bytes.len() as u64 > MAX_COLLECT_FILE_BYTES {
                                         problems.push(format!(
@@ -2835,7 +2857,7 @@ pub fn run_agent_session_with_options(
                                 }
                                 Err(e) => {
                                     problems.push(format!(
-                                        "lỗi đọc tệp thu bài '{relative_path}': {e}"
+                                        "chưa thu được tệp '{relative_path}': {e}"
                                     ));
                                 }
                             }

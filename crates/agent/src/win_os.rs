@@ -541,11 +541,57 @@ pub fn validate_kill_pid_at(
     exe_name: Option<&str>,
     exe_path: Option<&str>,
 ) -> Result<(), String> {
+    validate_kill_pid_with_own(
+        pid,
+        own_pid,
+        exe_name,
+        exe_path,
+        crate::actions::own_exe_path_normalized().as_deref(),
+    )
+}
+
+/// Như [`validate_kill_pid_at`] với đường dẫn exe đang chạy cho trước:
+/// tiến trình trùng exe đang chạy (watchdog/worker cùng một file,
+/// PID khác) cũng không bao giờ bị kết thúc, kể cả khi MayTram cài
+/// trong hồ sơ người dùng/ProgramData và tên bị xếp là giả mạo.
+pub fn validate_kill_pid_with_own(
+    pid: u32,
+    own_pid: u32,
+    exe_name: Option<&str>,
+    exe_path: Option<&str>,
+    own_exe_path: Option<&str>,
+) -> Result<(), String> {
     if pid <= 4 {
         return Err(format!("Từ chối kết thúc tiến trình hệ thống PID {pid}."));
     }
     if pid == own_pid {
         return Err("Từ chối tự kết thúc chính MayTram.".to_string());
+    }
+    if let (Some(path), Some(own)) = (exe_path, own_exe_path) {
+        if !path.trim().is_empty()
+            && crate::actions::normalize_windows_path(path)
+                == crate::actions::normalize_windows_path(own)
+        {
+            return Err(
+                "Từ chối kết thúc tiến trình trùng exe MayTram đang chạy.".to_string(),
+            );
+        }
+    }
+    // Tên trùng exe đang chạy mà không đọc được đường dẫn: không
+    // phân biệt được bản giả với watchdog/worker nên từ chối.
+    if let (Some(name), Some(own)) = (exe_name, own_exe_path) {
+        let own_name = crate::actions::normalize_windows_path(own)
+            .rsplit('\\')
+            .next()
+            .unwrap_or("")
+            .to_string();
+        let path_unknown = exe_path.is_none_or(|path| path.trim().is_empty());
+        if path_unknown && name.trim().eq_ignore_ascii_case(&own_name) {
+            return Err(
+                "Từ chối kết thúc tiến trình trùng tên exe MayTram đang chạy khi không xác minh được đường dẫn."
+                    .to_string(),
+            );
+        }
     }
     if let Some(name) = exe_name {
         if crate::actions::is_protected_process_at(name, exe_path.unwrap_or("")) {
@@ -567,6 +613,15 @@ pub fn kill_pid(pid: u32) -> Result<String, String> {
         let target = enumerate_live_processes()
             .into_iter()
             .find(|p| p.pid == pid);
+        // Fail-closed: không tìm/xác minh được tiến trình đích thì
+        // không giết theo PID mù (PID có thể đã tái dùng hoặc là
+        // watchdog/worker không liệt kê được).
+        let Some(target) = target else {
+            return Err(format!(
+                "Từ chối kết thúc PID {pid}: không xác minh được tiến trình đích."
+            ));
+        };
+        let target = Some(target);
         validate_kill_pid_at(
             pid,
             own_pid,
@@ -1221,4 +1276,37 @@ mod tests {
         );
         assert_eq!(parse_profile_image_path(out, "khongco"), None);
     }
+
+    #[test]
+    fn kill_pid_never_kills_running_exe_sibling() {
+        // Watchdog cùng exe đang chạy, PID khác, cài trong hồ sơ
+        // người dùng: vẫn từ chối kết thúc.
+        assert!(validate_kill_pid_with_own(
+            200,
+            100,
+            Some("MayTram.exe"),
+            Some(r"C:\Users\hocsinh\AppData\Local\QLPM-AI\MayTram.exe"),
+            Some(r"c:\users\hocsinh\appdata\local\qlpm-ai\maytram.exe"),
+        )
+        .is_err());
+        // Bản giả ở Downloads, không trùng exe đang chạy: đóng được.
+        assert!(validate_kill_pid_with_own(
+            200,
+            100,
+            Some("MayTram.exe"),
+            Some(r"C:\Users\hocsinh\Downloads\MayTram.exe"),
+            Some(r"c:\users\hocsinh\appdata\local\qlpm-ai\maytram.exe"),
+        )
+        .is_ok());
+        // Tên trùng exe đang chạy nhưng không rõ đường dẫn: từ chối.
+        assert!(validate_kill_pid_with_own(
+            200,
+            100,
+            Some("MayTram.exe"),
+            Some(""),
+            Some(r"c:\qlpm-ai\maytram.exe"),
+        )
+        .is_err());
+    }
+
 }

@@ -150,6 +150,77 @@ pub fn log_unlock_event(message: &str) {
     }
 }
 
+/// Trạng thái kiểm chứng mật khẩu của prompt mở khóa khẩn cấp
+/// (logic thuần, test được ngoài Windows).
+///
+/// Reset độc lập với HWND: hủy prompt ở bất kỳ đường nào (Hủy, mở
+/// khóa từ xa lấy `prompt_hwnd` ra trước `DestroyWindow`, luồng UI
+/// kết thúc) đều phải xóa cờ đang-kiểm-chứng và vô hiệu kết quả còn
+/// đang bay bằng cách tăng generation. Trước đây `WM_DESTROY` chỉ
+/// reset khi `prompt_hwnd` còn trùng HWND, nên mở khóa từ xa trong
+/// lúc verify đang chạy để cờ kẹt `true` mãi.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct PromptVerifyTracker {
+    generation: usize,
+    verify_in_flight: bool,
+    verify_generation: Option<usize>,
+}
+
+impl PromptVerifyTracker {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn generation(&self) -> usize {
+        self.generation
+    }
+
+    pub fn verify_in_flight(&self) -> bool {
+        self.verify_in_flight
+    }
+
+    /// Prompt mới mở: generation mới, không còn verify của prompt cũ
+    /// được tính là đang chạy cho prompt này.
+    pub fn begin_prompt(&mut self) -> usize {
+        self.generation = self.generation.wrapping_add(1);
+        self.verify_in_flight = false;
+        self.verify_generation = None;
+        self.generation
+    }
+
+    /// Bắt đầu verify cho prompt hiện tại. `false` khi đã có verify
+    /// đang chạy (không cho thử chồng).
+    pub fn begin_verify(&mut self) -> Option<usize> {
+        if self.verify_in_flight {
+            return None;
+        }
+        self.verify_in_flight = true;
+        self.verify_generation = Some(self.generation);
+        Some(self.generation)
+    }
+
+    /// Kết quả verify quay lại: chỉ reset cờ khi đúng generation đã
+    /// bắt đầu verify. Kết quả cũ (prompt đã hủy/mở prompt mới) bị bỏ
+    /// qua và không xóa cờ của prompt hiện tại. Trả `true` khi kết
+    /// quả còn hiệu lực để xử lý tiếp.
+    pub fn finish_verify(&mut self, generation: usize) -> bool {
+        if self.verify_generation != Some(generation) || generation != self.generation {
+            return false;
+        }
+        self.verify_in_flight = false;
+        self.verify_generation = None;
+        true
+    }
+
+    /// Prompt bị hủy ở bất kỳ đường nào: reset cờ độc lập với HWND và
+    /// vô hiệu mọi kết quả verify còn đang bay.
+    pub fn destroy_prompt(&mut self) {
+        self.verify_in_flight = false;
+        self.verify_generation = None;
+        self.generation = self.generation.wrapping_add(1);
+    }
+}
+
 struct LockInner {
     /// Desired lock state (what the teacher last asked for).
     locked: AtomicBool,
@@ -428,7 +499,7 @@ pub fn shared_controller(password_hash: &str, enable_os_ui: bool) -> Arc<ScreenL
 
 #[cfg(windows)]
 mod win32 {
-    use super::{LockInner, UnlockOutcome};
+    use super::{LockInner, PromptVerifyTracker, UnlockOutcome};
     use std::ffi::c_void;
     use std::ptr::{null, null_mut};
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -673,12 +744,10 @@ mod win32 {
         overlay_hwnd: isize,
         prompt_hwnd: isize,
         hook_handle: isize,
-        /// Đang kiểm chứng mật khẩu trên luồng riêng: prompt không đóng/
-        /// hủy/gửi thêm được cho tới khi có kết quả.
-        prompt_verify_in_flight: bool,
-        /// Thế hệ prompt hiện tại; kết quả verify của prompt cũ (đã bị
-        /// hủy bởi mở khóa từ xa, HWND có thể tái dùng) bị bỏ qua.
-        prompt_generation: usize,
+        /// Đang kiểm chứng mật khẩu + thế hệ prompt: reset độc lập với
+        /// HWND khi prompt bị hủy ở bất kỳ đường nào (xem
+        /// PromptVerifyTracker).
+        prompt_verify: PromptVerifyTracker,
     }
 
     static GLOBAL_UI: OnceLock<Mutex<GlobalUiState>> = OnceLock::new();
@@ -908,12 +977,16 @@ mod win32 {
             null_mut(),
         );
         if dlg.is_null() {
+            // Không tạo được prompt: reset cờ verify độc lập để không
+            // kẹt trạng thái của prompt trước.
+            if let Ok(mut state) = cell.lock() {
+                state.prompt_verify.destroy_prompt();
+            }
             return;
         }
         if let Ok(mut state) = cell.lock() {
             state.prompt_hwnd = dlg as isize;
-            state.prompt_generation = state.prompt_generation.wrapping_add(1);
-            state.prompt_verify_in_flight = false;
+            state.prompt_verify.begin_prompt();
         }
 
         let static_cls = to_wide("STATIC");
@@ -997,15 +1070,12 @@ mod win32 {
         fn verify_in_flight() -> bool {
             GLOBAL_UI
                 .get()
-                .and_then(|cell| cell.lock().ok().map(|state| state.prompt_verify_in_flight))
+                .and_then(|cell| {
+                    cell.lock()
+                        .ok()
+                        .map(|state| state.prompt_verify.verify_in_flight())
+                })
                 .unwrap_or(false)
-        }
-        fn set_verify_in_flight(value: bool) {
-            if let Some(cell) = GLOBAL_UI.get() {
-                if let Ok(mut state) = cell.lock() {
-                    state.prompt_verify_in_flight = value;
-                }
-            }
         }
         fn set_controls_enabled(hwnd: HWND, enabled: bool) {
             let flag = if enabled { 1 } else { 0 };
@@ -1044,22 +1114,19 @@ mod win32 {
                     let candidate = String::from_utf16_lossy(&buf[..len]);
 
                     // Clone the inner Arc out; never hold GLOBAL_UI while verifying
-                    // the password or calling any WinAPI (C5).
+                    // the password or calling any WinAPI (C5). begin_verify
+                    // giữ cờ + generation nguyên tử: thử chồng bị từ chối.
                     let (inner, generation) = match GLOBAL_UI.get().and_then(|cell| {
-                        cell.lock()
-                            .ok()
-                            .map(|state| (Arc::clone(&state.inner), state.prompt_generation))
+                        cell.lock().ok().and_then(|mut state| {
+                            state
+                                .prompt_verify
+                                .begin_verify()
+                                .map(|generation| (Arc::clone(&state.inner), generation))
+                        })
                     }) {
                         Some(pair) => pair,
                         None => return 0,
                     };
-                    // PBKDF2 + callback mạng chạy trên luồng riêng: luồng
-                    // này cũng bơm message cho WH_KEYBOARD_LL, chặn nó
-                    // (verify chậm/MessageBox modal) khiến Windows gỡ
-                    // hook lặng lẽ. Khóa toàn bộ nút/ô nhập (kể cả Hủy)
-                    // suốt quá trình, kết quả quay lại qua
-                    // WM_QLPM_UNLOCK_RESULT kèm generation của prompt.
-                    set_verify_in_flight(true);
                     KillTimer(hwnd, 1);
                     set_controls_enabled(hwnd, false);
                     set_status(hwnd, "Đang kiểm tra mật khẩu…");
@@ -1092,7 +1159,11 @@ mod win32 {
                             }
                         });
                     if spawned.is_err() {
-                        set_verify_in_flight(false);
+                        if let Some(cell) = GLOBAL_UI.get() {
+                            if let Ok(mut state) = cell.lock() {
+                                state.prompt_verify.finish_verify(generation);
+                            }
+                        }
                         set_controls_enabled(hwnd, true);
                         set_status(
                             hwnd,
@@ -1105,16 +1176,21 @@ mod win32 {
             WM_QLPM_UNLOCK_RESULT => {
                 let code = w_param & 0x7;
                 let generation = w_param >> 3;
-                let current = GLOBAL_UI
+                // Chỉ kết quả đúng generation đang verify mới reset cờ
+                // và được xử lý; kết quả của prompt cũ đã bị hủy (mở
+                // khóa từ xa, HWND có thể tái dùng) bị bỏ qua và không
+                // xóa cờ của prompt hiện tại.
+                let still_current = GLOBAL_UI
                     .get()
-                    .and_then(|cell| cell.lock().ok().map(|state| state.prompt_generation))
-                    .unwrap_or(0);
-                if generation != current {
-                    // Kết quả của prompt cũ đã bị hủy (mở khóa từ xa):
-                    // không tác động lên prompt hiện tại/HWND tái dùng.
+                    .and_then(|cell| {
+                        cell.lock()
+                            .ok()
+                            .map(|mut state| state.prompt_verify.finish_verify(generation))
+                    })
+                    .unwrap_or(false);
+                if !still_current {
                     return 0;
                 }
-                set_verify_in_flight(false);
                 match code {
                     0 => {
                         // attempt_emergency_unlock đã đồng bộ overlay và
@@ -1184,12 +1260,13 @@ mod win32 {
                     if let Ok(mut state) = cell.lock() {
                         if state.prompt_hwnd == hwnd as isize {
                             state.prompt_hwnd = 0;
-                            state.prompt_verify_in_flight = false;
-                            // Vô hiệu kết quả verify còn đang bay của
-                            // prompt này.
-                            state.prompt_generation =
-                                state.prompt_generation.wrapping_add(1);
                         }
+                        // Reset độc lập với prompt_hwnd: mở khóa từ xa
+                        // đã lấy prompt_hwnd ra (đặt 0) trước
+                        // DestroyWindow, nên điều kiện trùng HWND ở
+                        // trên không được phép chặn việc reset cờ
+                        // verify/vô hiệu kết quả còn đang bay.
+                        state.prompt_verify.destroy_prompt();
                     }
                 }
                 return 0;
@@ -1238,9 +1315,13 @@ mod win32 {
                     let prompt = GLOBAL_UI
                         .get()
                         .and_then(|cell| {
-                            cell.lock()
-                                .ok()
-                                .map(|mut state| std::mem::take(&mut state.prompt_hwnd))
+                            cell.lock().ok().map(|mut state| {
+                                // Reset verify độc lập ngay tại đây,
+                                // không chờ WM_DESTROY (DestroyWindow
+                                // có thể thất bại/HWND đã chết).
+                                state.prompt_verify.destroy_prompt();
+                                std::mem::take(&mut state.prompt_hwnd)
+                            })
                         })
                         .unwrap_or(0);
                     if prompt != 0 {
@@ -1297,8 +1378,7 @@ mod win32 {
                 overlay_hwnd: 0,
                 prompt_hwnd: 0,
                 hook_handle: 0,
-                prompt_verify_in_flight: false,
-                prompt_generation: 0,
+                prompt_verify: PromptVerifyTracker::new(),
             })
         });
         // Always point the UI at the latest (shared) inner and, if the overlay
@@ -1412,6 +1492,7 @@ mod win32 {
                         state.overlay_hwnd = 0;
                         state.prompt_hwnd = 0;
                         state.hook_handle = 0;
+                        state.prompt_verify.destroy_prompt();
                     }
                 }
                 inner.overlay_visible.store(false, Ordering::SeqCst);
@@ -1560,6 +1641,29 @@ mod tests {
             .check_and_reserve(Instant::now() + wait + Duration::from_millis(10))
             .is_ok());
         throttle.finish_attempt();
+    }
+
+
+    #[test]
+    fn prompt_verify_reset_independent_of_hwnd() {
+        let mut tracker = PromptVerifyTracker::new();
+        let gen = tracker.begin_prompt();
+        assert_eq!(tracker.begin_verify(), Some(gen));
+        assert!(tracker.verify_in_flight());
+        // Không thử chồng.
+        assert_eq!(tracker.begin_verify(), None);
+        // Mở khóa từ xa hủy prompt trong lúc verify đang bay: reset
+        // độc lập, kết quả cũ quay lại bị bỏ qua.
+        tracker.destroy_prompt();
+        assert!(!tracker.verify_in_flight());
+        assert!(!tracker.finish_verify(gen), "kết quả cũ không còn hiệu lực");
+        // Prompt mới verify được ngay; kết quả cũ không xóa cờ mới.
+        let gen2 = tracker.begin_prompt();
+        assert_eq!(tracker.begin_verify(), Some(gen2));
+        assert!(!tracker.finish_verify(gen));
+        assert!(tracker.verify_in_flight(), "cờ của prompt mới giữ nguyên");
+        assert!(tracker.finish_verify(gen2));
+        assert!(!tracker.verify_in_flight());
     }
 
 }

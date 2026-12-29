@@ -28,26 +28,65 @@ pub fn run_tray(
 ) {
 }
 
+/// Ký tự không bao giờ có trong URL WebView/trình duyệt đã chuẩn hóa
+/// mà QLPM tự mở: khoảng trắng, điều khiển (kể cả tab/xuống dòng dùng
+/// để giấu scheme kiểu `java<TAB>script:`), gạch chéo ngược (UNC /
+/// đường dẫn Windows), dấu nháy kép, backtick và `<`/`>` (phá vỡ
+/// ngữ cảnh thuộc tính HTML/shell nếu URL bị chèn vào đâu đó). URL
+/// hợp lệ chứa các ký tự này luôn ở dạng percent-encode (`%22`...).
+fn url_has_forbidden_chars(url: &str) -> bool {
+    url.chars().any(|c| {
+        c.is_control() || matches!(c, ' ' | '\\' | '"' | '`' | '<' | '>')
+    })
+}
+
 /// True only for the exact local app origin `http://127.0.0.1:<port>`
 /// (mặc định 8787) followed by end-of-URL, `/`, `?` or `#`. Phân tích
 /// chặt theo thành phần, không dùng tiền tố chuỗi: các dạng như
 /// `http://127.0.0.1:8787@evil.example` (userinfo),
 /// `http://127.0.0.1:87870`, `http://127.0.0.1:8787.evil.example`,
-/// dấu gạch chéo ngược hay khoảng trắng/ký tự điều khiển đều bị loại,
-/// nên trang lạ không thể giả danh giao diện cục bộ trong cửa sổ app.
+/// dấu gạch chéo ngược, dấu nháy hay khoảng trắng/ký tự điều khiển
+/// đều bị loại, nên trang lạ không thể giả danh giao diện cục bộ
+/// trong cửa sổ app.
+///
+/// Cổng 80 là trường hợp biên: WebView/trình duyệt chuẩn hóa bỏ cổng
+/// mặc định của http, nên khi máy giáo viên chạy cổng 80, URL điều
+/// hướng thật là `http://127.0.0.1/...` không cổng — vẫn phải nhận là
+/// giao diện cục bộ, nếu không cửa sổ app tự đẩy giao diện của mình
+/// ra trình duyệt ngoài. Cổng viết thừa số 0 đầu (`:080`, `:08787`)
+/// cũng được so theo giá trị số.
 pub fn is_local_app_url(url: &str, http_port: u16) -> bool {
-    if url.chars().any(|c| c.is_control() || c == ' ' || c == '\\') {
+    if http_port == 0 || url_has_forbidden_chars(url) {
         return false;
     }
     let Some(rest) = strip_scheme(url, "http") else {
         return false;
     };
-    let authority = format!("127.0.0.1:{http_port}");
-    match rest.strip_prefix(&authority) {
-        Some("") => true,
-        Some(tail) => tail.starts_with(['/', '?', '#']),
-        None => false,
-    }
+    let Some(after_host) = rest.strip_prefix("127.0.0.1") else {
+        return false;
+    };
+    // Sau host chỉ được là hết URL, / ? # (cổng mặc định 80 bị bỏ),
+    // hoặc :<cổng đúng giá trị> rồi hết URL / ? #.
+    let tail = if let Some(port_and_tail) = after_host.strip_prefix(':') {
+        let digits_len = port_and_tail
+            .bytes()
+            .take_while(|b| b.is_ascii_digit())
+            .count();
+        if digits_len == 0 {
+            return false;
+        }
+        let (port, tail) = port_and_tail.split_at(digits_len);
+        if port.parse::<u32>().ok() != Some(u32::from(http_port)) {
+            return false;
+        }
+        tail
+    } else {
+        if http_port != 80 {
+            return false;
+        }
+        after_host
+    };
+    tail.is_empty() || tail.starts_with(['/', '?', '#'])
 }
 
 /// Bỏ tiền tố `<scheme>://` (không phân biệt hoa/thường); `None` nếu
@@ -59,15 +98,14 @@ fn strip_scheme<'a>(url: &'a str, scheme: &str) -> Option<&'a str> {
 
 /// True only for external `http://`/`https://` URLs that are safe to
 /// hand to the shell/browser: host thật (không rỗng, không userinfo
-/// `@`, cổng nếu có phải là số hợp lệ), không khoảng trắng/ký tự điều
-/// khiển/gạch chéo ngược. Mọi scheme khác (`file:`, `ms-msdt:`,
+/// `@`, cổng nếu có phải là số hợp lệ 1..=65535 — cổng mặc định viết
+/// tường minh `:80`/`:443` vẫn hợp lệ), IPv6 phải trong ngoặc vuông
+/// và parse được thật, không khoảng trắng/ký tự điều khiển/gạch chéo
+/// ngược/dấu nháy kép. Mọi scheme khác (`file:`, `ms-msdt:`,
 /// `javascript:`, UNC `\\\\server\\share`, đường dẫn cục bộ...) đều bị
 /// chặn, không bao giờ đưa cho ShellExecute.
 pub fn is_safe_external_url(url: &str) -> bool {
-    if url.is_empty()
-        || url.starts_with("\\\\")
-        || url.chars().any(|c| c.is_control() || c == ' ' || c == '\\')
-    {
+    if url.is_empty() || url.starts_with("\\\\") || url_has_forbidden_chars(url) {
         return false;
     }
     let Some(rest) = strip_scheme(url, "http").or_else(|| strip_scheme(url, "https")) else {
@@ -106,17 +144,29 @@ pub fn is_safe_external_url(url: &str) -> bool {
             return false;
         }
     }
-    let host_inner = host
-        .strip_prefix('[')
-        .and_then(|h| h.strip_suffix(']'))
-        .unwrap_or(host);
-    !host_inner.is_empty()
-        && host_inner
+    // Host IPv6: bắt buộc ngoặc vuông + parse được thành địa chỉ thật
+    // (`[::1]`, `[2001:db8::1]`); `[gggg::1]`, `[::: ]`, zone-id
+    // `[fe80::1%25eth0]` hay IPv6 không ngoặc (`http://::1/`, dấu `:`
+    // thừa trong host thường) đều bị loại thay vì đoán mò rồi đưa
+    // cho ShellExecute tự diễn giải.
+    if let Some(ipv6) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+        return ipv6.parse::<std::net::Ipv6Addr>().is_ok();
+    }
+    if host.contains(['[', ']', ':']) {
+        return false;
+    }
+    // Host toàn số + dấu chấm phải là IPv4 thật (`999.1.1.1` không
+    // phải tên miền để trình duyệt tự suy diễn thành địa chỉ khác).
+    if host.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        return host.parse::<std::net::Ipv4Addr>().is_ok();
+    }
+    !host.is_empty()
+        && host
             .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '.' | ':' | '_'))
-        && !host_inner.starts_with(['.', '-'])
-        && !host_inner.ends_with(['.', '-'])
-        && !host_inner.contains("..")
+            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '.' | '_'))
+        && !host.starts_with(['.', '-'])
+        && !host.ends_with(['.', '-'])
+        && !host.contains("..")
 }
 
 /// Title of the application window: app name + active room when known.
@@ -1212,6 +1262,31 @@ mod tests {
         // Cổng tùy chỉnh vẫn khớp đúng cổng của nó, không khớp 8787.
         assert!(is_local_app_url("http://127.0.0.1:9090/", 9090));
         assert!(!is_local_app_url("http://127.0.0.1:8787/", 9090));
+        // Cổng 80: WebView chuẩn hóa bỏ cổng mặc định nên dạng không
+        // cổng vẫn là giao diện cục bộ; dạng tường minh/số 0 đầu cũng
+        // khớp theo giá trị. Cổng khác 80 thì không cổng vẫn bị loại
+        // (đã kiểm ở trên với 8787).
+        for ok in [
+            "http://127.0.0.1",
+            "http://127.0.0.1/",
+            "http://127.0.0.1/api/info?x=1",
+            "http://127.0.0.1:80/",
+            "http://127.0.0.1:080/",
+        ] {
+            assert!(is_local_app_url(ok, 80), "{ok}");
+        }
+        for bad in [
+            "http://127.0.0.1:81/",
+            "http://127.0.0.1@evil.example/",
+            "http://127.0.0.1.evil.example/",
+            "http://127.0.0.1:80@evil.example/",
+            "http://127.0.0.1/\"onclick=\"evil",
+            "http://127.0.0.1:08787/\"",
+        ] {
+            assert!(!is_local_app_url(bad, 80), "{bad}");
+        }
+        assert!(is_local_app_url("http://127.0.0.1:08787/", 8787));
+        assert!(!is_local_app_url("http://127.0.0.1:0/", 0));
     }
 
     #[test]
@@ -1224,6 +1299,12 @@ mod tests {
             "http://[::1]:8787/",
             "HTTPS://EXAMPLE.COM/",
             "https://trường-học.example/bai",
+            // Cổng mặc định viết tường minh + IPv6 thật vẫn mở được.
+            "http://example.com:80/bai",
+            "https://example.com:443/bai",
+            "http://[2001:db8::1]/bai",
+            "https://[::ffff:192.168.1.10]:8443/",
+            "https://example.com/bai%20hoc?x=%22y%22",
         ] {
             assert!(is_safe_external_url(ok), "{ok}");
         }
@@ -1245,6 +1326,24 @@ mod tests {
             "ftp://example.com/file",
             "about:blank",
             "",
+            // IPv6 sai/không ngoặc/zone-id, IPv4 sai, cổng 0.
+            "http://::1/",
+            "http://[gggg::1]/",
+            "http://[:::]/",
+            "http://[fe80::1%25eth0]/",
+            "http://[::1]junk/",
+            "http://999.168.1.10/",
+            "https://example.com:0/",
+            "https://example.com:80:90/",
+            // Dấu nháy/backtick/angle và scheme giấu bằng tab/nháy:
+            // không bao giờ tới ShellExecute.
+            "https://example.com/\"onclick=\"evil",
+            "\"https://example.com/\"",
+            "https://example.com/`evil`",
+            "https://example.com/<script>",
+            "java\tscript:alert(1)",
+            "https://exa'mple.com/",
+            "ms-msdt:\"/id\"",
         ] {
             assert!(!is_safe_external_url(bad), "{bad}");
         }

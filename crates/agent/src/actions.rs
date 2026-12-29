@@ -57,6 +57,32 @@ pub fn reparse_tag_is_dangerous(tag: u32) -> bool {
     )
 }
 
+/// Bỏ dấu gạch chéo cuối trước `FindFirstFileW`: đường dẫn thư mục dạng
+/// `...\Nhom1\` làm API trả lỗi/đích của junction thay vì chính liên
+/// kết, khiến tag không đọc được. Giữ nguyên gốc ổ đĩa (`C:\`,
+/// `\\?\C:\`) và tiền tố UNC.
+pub fn trim_trailing_separators_wide(wide: &[u16]) -> &[u16] {
+    let mut end = wide.len();
+    while end > 1 && matches!(wide[end - 1], 0x5C | 0x2F) {
+        // Gốc ổ đĩa `C:\` (3) và `\\?\C:\` (7) phải giữ dấu gạch.
+        if end == 3 && wide[1] == b':' as u16 {
+            break;
+        }
+        if end == 7
+            && wide[..4] == [b'\\' as u16, b'\\' as u16, b'?' as u16, b'\\' as u16]
+            && wide[5] == b':' as u16
+        {
+            break;
+        }
+        // Tiền tố UNC `\\` đứng một mình.
+        if end == 2 && wide[0] == b'\\' as u16 {
+            break;
+        }
+        end -= 1;
+    }
+    &wide[..end]
+}
+
 /// Đọc reparse tag của `path` qua `FindFirstFileW`
 /// (`WIN32_FIND_DATAW.dwReserved0` chứa tag khi có
 /// FILE_ATTRIBUTE_REPARSE_POINT). `None` khi không đọc được.
@@ -90,7 +116,8 @@ fn reparse_tag_of(path: &Path) -> Option<u32> {
     }
     // Đường dẫn dài hơn MAX_PATH cần tiền tố \\?\ (chỉ với đường dẫn
     // tuyệt đối dạng ổ đĩa; UNC dùng \\?\UNC\).
-    let raw: Vec<u16> = path.as_os_str().encode_wide().collect();
+    let raw_owned: Vec<u16> = path.as_os_str().encode_wide().collect();
+    let raw: Vec<u16> = trim_trailing_separators_wide(&raw_owned).to_vec();
     let mut wide: Vec<u16> = Vec::with_capacity(raw.len() + 8);
     if raw.len() > 240 && !raw.starts_with(&[b'\\' as u16, b'\\' as u16, b'?' as u16]) {
         if raw.starts_with(&[b'\\' as u16, b'\\' as u16]) {
@@ -620,6 +647,16 @@ pub fn collect_student_files(source_dir: &Path, max_bytes: u64) -> Result<Collec
         }
     }
 
+    // Fail-closed: không canonicalize được gốc thì không thu gì cả,
+    // thay vì thu theo đường dẫn chữ không chứng minh được nằm trong
+    // thư mục cho phép.
+    let canon_root = fs::canonicalize(source_dir).map_err(|e| {
+        format!(
+            "Không xác định được thư mục thu bài '{}' nên không thu (fail-closed): {e}",
+            source_dir.display()
+        )
+    })?;
+
     let mut files = Vec::new();
     let mut total_bytes = 0u64;
     let mut truncated = false;
@@ -627,6 +664,39 @@ pub fn collect_student_files(source_dir: &Path, max_bytes: u64) -> Result<Collec
     let mut stack = vec![source_dir.to_path_buf()];
 
     while let Some(dir) = stack.pop() {
+        // Kiểm tra lại thư mục con sát lúc duyệt: bị tráo thành
+        // junction sau khi phát hiện thì dừng thu (fail-closed), không
+        // quét theo liên kết ra ngoài.
+        match fs::symlink_metadata(&dir) {
+            Ok(meta) if is_dangerous_link(&dir, &meta) || !metadata_is_dir(&meta) => {
+                return Err(format!(
+                    "Thư mục thu bài '{}' đã thay đổi thành liên kết/không còn là thư mục nên không thu (fail-closed)",
+                    dir.display()
+                ));
+            }
+            Ok(_) => {}
+            Err(e) => {
+                return Err(format!(
+                    "Không kiểm tra được thư mục thu bài '{}' nên không thu (fail-closed): {e}",
+                    dir.display()
+                ));
+            }
+        }
+        match fs::canonicalize(&dir) {
+            Ok(canon_dir) if canon_dir.starts_with(&canon_root) => {}
+            Ok(_) => {
+                return Err(format!(
+                    "Thư mục thu bài '{}' nằm ngoài thư mục gốc sau khi giải liên kết nên không thu (fail-closed)",
+                    dir.display()
+                ));
+            }
+            Err(e) => {
+                return Err(format!(
+                    "Không xác định được thư mục thu bài '{}' nên không thu (fail-closed): {e}",
+                    dir.display()
+                ));
+            }
+        }
         let entries = fs::read_dir(&dir)
             .map_err(|e| format!("Không đọc được thư mục '{}': {e}", dir.display()))?;
         for entry_res in entries {
@@ -635,10 +705,14 @@ pub fn collect_student_files(source_dir: &Path, max_bytes: u64) -> Result<Collec
             // symlink_metadata: không đi theo liên kết ở bất kỳ cấp nào.
             // path.is_dir()/is_file() đi theo junction/symlink nên một
             // junction trong NopBai trỏ ra ngoài sẽ thu cả tệp ngoài.
-            let meta = match fs::symlink_metadata(&path) {
-                Ok(meta) => meta,
-                Err(_) => continue,
-            };
+            // Lỗi metadata là fail-closed: bỏ qua lặng lẽ sẽ làm bài
+            // thu thiếu mà máy giáo viên tưởng đã đủ.
+            let meta = fs::symlink_metadata(&path).map_err(|e| {
+                format!(
+                    "Không kiểm tra được mục '{}' trong thư mục thu bài nên không thu (fail-closed): {e}",
+                    path.display()
+                )
+            })?;
             if is_dangerous_link(&path, &meta) {
                 skipped_link_count += 1;
                 continue;
@@ -646,6 +720,23 @@ pub fn collect_student_files(source_dir: &Path, max_bytes: u64) -> Result<Collec
             if metadata_is_dir(&meta) {
                 stack.push(path);
             } else if metadata_is_file(&meta) {
+                // Canonicalize lỗi hoặc đích ra ngoài gốc: không đưa
+                // vào danh sách thu. Lỗi canonicalize là fail-closed
+                // toàn bộ lượt thu; đích ngoài gốc (liên kết tráo)
+                // đếm là liên kết đã bỏ qua để ack báo thu thiếu.
+                match fs::canonicalize(&path) {
+                    Ok(canon_file) if canon_file.starts_with(&canon_root) => {}
+                    Ok(_) => {
+                        skipped_link_count += 1;
+                        continue;
+                    }
+                    Err(e) => {
+                        return Err(format!(
+                            "Không xác định được tệp thu bài '{}' nên không thu (fail-closed): {e}",
+                            path.display()
+                        ));
+                    }
+                }
                 let sz = meta.len();
                 if total_bytes.saturating_add(sz) > limit {
                     truncated = true;
@@ -714,7 +805,22 @@ pub fn delete_collected_files(
             return report;
         }
     }
-    let canon_source = fs::canonicalize(source_dir).ok();
+    // Fail-closed: không canonicalize được NopBai thì không xóa tệp
+    // nào, thay vì bỏ qua kiểm tra nằm-trong-gốc như trước.
+    let canon_source = match fs::canonicalize(source_dir) {
+        Ok(canon) => canon,
+        Err(e) => {
+            for relative_path in relative_paths {
+                report.failed.push((
+                    relative_path.clone(),
+                    format!(
+                        "không xác định được thư mục NopBai nên không xóa (fail-closed): {e}"
+                    ),
+                ));
+            }
+            return report;
+        }
+    };
     for (relative_path, (want_size, want_sha256)) in relative_paths.iter().zip(checks.iter()) {
         let rel = Path::new(relative_path.trim());
         let mut dest = source_dir.to_path_buf();
@@ -747,12 +853,25 @@ pub fn delete_collected_files(
         // "thường" nhưng thật ra nằm ngoài NopBai.
         let mut cur = source_dir.to_path_buf();
         let mut link_at: Option<PathBuf> = None;
+        let mut verify_error: Option<String> = None;
         for comp in rel.components() {
             if let Component::Normal(seg) = comp {
                 cur.push(seg);
-                if let Ok(meta) = fs::symlink_metadata(&cur) {
-                    if is_dangerous_link(&cur, &meta) {
-                        link_at = Some(cur.clone());
+                match fs::symlink_metadata(&cur) {
+                    Ok(meta) => {
+                        if is_dangerous_link(&cur, &meta) {
+                            link_at = Some(cur.clone());
+                            break;
+                        }
+                    }
+                    // Chưa tồn tại: nhánh metadata đích bên dưới báo
+                    // đúng lý do. Lỗi khác (quyền/IO): fail-closed.
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => {
+                        verify_error = Some(format!(
+                            "không kiểm tra được thành phần '{}' nên không xóa (fail-closed): {e}",
+                            cur.display()
+                        ));
                         break;
                     }
                 }
@@ -766,6 +885,10 @@ pub fn delete_collected_files(
                     link.display()
                 ),
             ));
+            continue;
+        }
+        if let Some(reason) = verify_error {
+            report.failed.push((relative_path.clone(), reason));
             continue;
         }
         match fs::symlink_metadata(&dest) {
@@ -789,14 +912,22 @@ pub fn delete_collected_files(
                     ));
                     continue;
                 }
-                if let (Some(canon_source), Ok(canon_dest)) =
-                    (&canon_source, fs::canonicalize(&dest))
-                {
-                    if !canon_dest.starts_with(canon_source) {
+                match fs::canonicalize(&dest) {
+                    Ok(canon_dest) if canon_dest.starts_with(&canon_source) => {}
+                    Ok(_) => {
                         report.failed.push((
                             relative_path.clone(),
                             "tệp nằm ngoài Desktop\\NopBai sau khi giải liên kết nên không xóa"
                                 .to_string(),
+                        ));
+                        continue;
+                    }
+                    Err(e) => {
+                        report.failed.push((
+                            relative_path.clone(),
+                            format!(
+                                "không xác định được tệp trong NopBai nên không xóa (fail-closed): {e}"
+                            ),
                         ));
                         continue;
                     }
@@ -817,7 +948,17 @@ pub fn delete_collected_files(
                         continue;
                     }
                 };
-                let handle_identity = file_identity(&file);
+                // Fail-closed về danh tính: không đọc được identity
+                // của handle thì không xóa, thay vì coi None == None
+                // là "vẫn đúng tệp".
+                let Some(handle_identity) = file_identity(&file) else {
+                    report.failed.push((
+                        relative_path.clone(),
+                        "không xác định được danh tính tệp nên không xóa (fail-closed)"
+                            .to_string(),
+                    ));
+                    continue;
+                };
                 let bytes = {
                     use std::io::Read;
                     let mut buf = Vec::new();
@@ -854,15 +995,15 @@ pub fn delete_collected_files(
                         metadata_is_file(&now_meta)
                             && now_meta.len() == *want_size
                             && !is_dangerous_link(&dest, &now_meta)
-                            && path_identity(&dest) == handle_identity
+                            && path_identity(&dest) == Some(handle_identity)
                     }
                     Err(_) => false,
                 };
-                let still_inside = match (&canon_source, fs::canonicalize(&dest)) {
-                    (Some(canon_source), Ok(canon_dest)) => {
-                        canon_dest.starts_with(canon_source)
-                    }
-                    _ => true,
+                // Canonicalize lỗi sát lúc xóa cũng là fail-closed,
+                // không còn mặc định "vẫn nằm trong" như trước.
+                let still_inside = match fs::canonicalize(&dest) {
+                    Ok(canon_dest) => canon_dest.starts_with(&canon_source),
+                    Err(_) => false,
                 };
                 if !still_same || !still_inside {
                     report.failed.push((
@@ -892,6 +1033,77 @@ pub fn delete_collected_files(
         }
     }
     report
+}
+
+/// Đọc một tệp thu bài đã chứng minh nằm trong `canon_root`, kiểm
+/// chứng danh tính handle với đường dẫn trước và sau khi đọc.
+/// Canonicalize/identity lỗi đều là Err (fail-closed): tệp bị tráo
+/// thành liên kết ra ngoài giữa quét và đọc không được gửi đi.
+pub fn read_collected_file_under_root(
+    canon_root: &Path,
+    file_path: &Path,
+    max_bytes: u64,
+) -> Result<Vec<u8>, String> {
+    let verify = |stage: &str| -> Result<(), String> {
+        let meta = fs::symlink_metadata(file_path).map_err(|e| {
+            format!(
+                "không kiểm tra được tệp thu bài '{}' ({stage}) nên không thu (fail-closed): {e}",
+                file_path.display()
+            )
+        })?;
+        if !metadata_is_file(&meta) || is_dangerous_link(file_path, &meta) {
+            return Err(format!(
+                "tệp thu bài '{}' đã thay đổi thành liên kết/không còn là tệp thường ({stage}) nên không thu",
+                file_path.display()
+            ));
+        }
+        match fs::canonicalize(file_path) {
+            Ok(canon_file) if canon_file.starts_with(canon_root) => Ok(()),
+            Ok(_) => Err(format!(
+                "tệp thu bài '{}' nằm ngoài thư mục thu bài ({stage}) nên không thu",
+                file_path.display()
+            )),
+            Err(e) => Err(format!(
+                "không xác định được tệp thu bài '{}' ({stage}) nên không thu (fail-closed): {e}",
+                file_path.display()
+            )),
+        }
+    };
+    verify("trước khi đọc")?;
+    let mut file = fs::File::open(file_path).map_err(|e| {
+        format!("không mở được tệp thu bài '{}': {e}", file_path.display())
+    })?;
+    let Some(handle_identity) = file_identity(&file) else {
+        return Err(format!(
+            "không xác định được danh tính tệp thu bài '{}' nên không thu (fail-closed)",
+            file_path.display()
+        ));
+    };
+    if path_identity(file_path) != Some(handle_identity) {
+        return Err(format!(
+            "tệp thu bài '{}' đã thay đổi trong lúc mở nên không thu (fail-closed)",
+            file_path.display()
+        ));
+    }
+    let bytes = {
+        use std::io::Read;
+        let mut buf = Vec::new();
+        file.by_ref()
+            .take(max_bytes.saturating_add(1))
+            .read_to_end(&mut buf)
+            .map_err(|e| {
+                format!("không đọc được tệp thu bài '{}': {e}", file_path.display())
+            })?;
+        buf
+    };
+    verify("sau khi đọc")?;
+    if path_identity(file_path) != Some(handle_identity) {
+        return Err(format!(
+            "tệp thu bài '{}' đã thay đổi trong lúc đọc nên không thu (fail-closed)",
+            file_path.display()
+        ));
+    }
+    Ok(bytes)
 }
 
 /// Danh tính ổn định của một tệp (thiết bị + inode/file-index) để phát
@@ -1143,38 +1355,237 @@ pub fn normalize_windows_path(path: &str) -> String {
     p.to_ascii_lowercase()
 }
 
-/// Đường dẫn neo tại gốc ổ đĩa vào thư mục hệ thống thật
-/// (`C:\Windows\...`, Windows Defender). `Desktop\windows\system32\...`
-/// giả mạo không khớp vì không neo ở gốc ổ.
-pub fn is_anchored_system_path(normalized_path: &str) -> bool {
-    let bytes = normalized_path.as_bytes();
-    if bytes.len() < 3 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' || bytes[2] != b'\\' {
-        return false;
+/// `%SystemRoot%` đã chuẩn hóa (`c:\windows` khi không đọc được biến
+/// môi trường, ví dụ test ngoài Windows). Đường dẫn hệ thống phải neo
+/// đúng thư mục này: `D:\Windows\System32\svchost.exe` trên máy mà
+/// SystemRoot là `C:\Windows` chỉ là thư mục học sinh tự tạo.
+pub fn system_root_normalized() -> String {
+    for var in ["SystemRoot", "windir", "WINDIR"] {
+        if let Ok(value) = std::env::var(var) {
+            let normalized = normalize_windows_path(&value);
+            let normalized = normalized.trim_end_matches('\\').to_string();
+            let bytes = normalized.as_bytes();
+            if bytes.len() >= 4
+                && bytes[0].is_ascii_alphabetic()
+                && bytes[1] == b':'
+                && bytes[2] == b'\\'
+            {
+                return normalized;
+            }
+        }
     }
-    let rest = &normalized_path[3..];
-    rest.starts_with("windows\\")
-        || rest.starts_with("program files\\windows defender\\")
-        || rest.starts_with("program files (x86)\\windows defender\\")
-        || rest.starts_with("programdata\\microsoft\\windows defender\\")
+    r"c:\windows".to_string()
 }
 
-/// Đường dẫn trong hồ sơ người dùng nơi học sinh thả tệp được (Desktop,
-/// Documents, Downloads, Temp...), trừ vị trí cài đặt theo người dùng
-/// hợp lệ (`AppData\Local\Programs`, WindowsApps của MSIX).
-pub fn is_user_drop_path(normalized_path: &str) -> bool {
-    if !normalized_path.contains("\\users\\") {
+/// Đường dẫn hệ thống thật: neo đúng `%SystemRoot%` và chỉ ở các cây
+/// thư mục hệ thống đã biết (`System32`, `SysWOW64`, `SystemApps`,
+/// `servicing`, `WinSxS`, `ImmersiveControlPanel`, `Microsoft.NET`,
+/// `explorer.exe`/`notepad.exe` ngay gốc SystemRoot), hoặc Windows
+/// Defender trên ổ hệ thống. `Desktop\windows\system32\...`,
+/// `C:\Windows\Temp\...`, `C:\Windows\evil\...` và `D:\Windows\...`
+/// (khi SystemRoot ở C:) đều không khớp.
+pub fn is_anchored_system_path(normalized_path: &str) -> bool {
+    is_anchored_system_path_with_root(normalized_path, &system_root_normalized())
+}
+
+/// Như [`is_anchored_system_path`] với SystemRoot cho trước (test được
+/// cả máy SystemRoot ở ổ khác C:).
+pub fn is_anchored_system_path_with_root(normalized_path: &str, system_root: &str) -> bool {
+    let root = system_root.trim_end_matches('\\');
+    let root_bytes = root.as_bytes();
+    if root_bytes.len() < 3 || !root_bytes[0].is_ascii_alphabetic() || root_bytes[1] != b':' {
         return false;
     }
-    !(normalized_path.contains("\\appdata\\local\\programs\\")
-        || normalized_path.contains("\\appdata\\local\\microsoft\\windowsapps\\")
-        || normalized_path.contains("\\appdata\\local\\geogebra\\"))
+    // Thành phần `.`/`..` không bao giờ là đường dẫn hệ thống thật
+    // (exe_path thật từ Windows không chứa chúng; có là giả mạo).
+    if normalized_path
+        .split('\\')
+        .any(|seg| matches!(seg, "." | ".."))
+    {
+        return false;
+    }
+    // Windows Defender: Program Files / ProgramData trên ổ hệ thống.
+    let drive = &root[..2];
+    for defender_root in [
+        format!(r"{drive}\program files\windows defender\"),
+        format!(r"{drive}\program files (x86)\windows defender\"),
+        format!(r"{drive}\programdata\microsoft\windows defender\"),
+    ] {
+        if normalized_path.starts_with(&defender_root) {
+            return true;
+        }
+    }
+    let Some(rest) = normalized_path
+        .strip_prefix(root)
+        .and_then(|rest| rest.strip_prefix('\\'))
+    else {
+        return false;
+    };
+    if matches!(rest, "explorer.exe" | "notepad.exe") {
+        return true;
+    }
+    // Thư mục thả tệp lồng trong cây hệ thống không bao giờ là vị trí
+    // hệ thống thật (học sinh ghi được vào một số thư mục Temp).
+    if rest
+        .split('\\')
+        .any(|seg| matches!(seg, "temp" | "tmp" | "downloads" | "desktop" | "documents" | "appdata"))
+    {
+        return false;
+    }
+    [
+        r"system32\",
+        r"syswow64\",
+        r"systemapps\",
+        r"servicing\",
+        r"winsxs\",
+        r"immersivecontrolpanel\",
+        r"microsoft.net\",
+    ]
+    .iter()
+    .any(|prefix| rest.starts_with(prefix))
+}
+
+/// Các đoạn của đường dẫn Windows đã chuẩn hóa (`c:`, `users`, ...).
+fn path_segments(normalized_path: &str) -> Vec<&str> {
+    normalized_path.split('\\').filter(|seg| !seg.is_empty()).collect()
+}
+
+/// Vị trí cài đặt theo người dùng hợp lệ, neo chặt cấu trúc hồ sơ
+/// thật: `X:\Users\<tên>\AppData\Local\Programs\<app>\<exe>`,
+/// `...\AppData\Local\Microsoft\WindowsApps\<exe>` (alias MSIX) hoặc
+/// `...\AppData\Local\GeoGebra\<exe>`. Thư mục giả kiểu
+/// `C:\Temp\Users\x\AppData\Local\Programs\...`,
+/// `D:\Downloads\appdata\local\programs\...` hay
+/// `C:\Users\x\Downloads\appdata\local\programs\...` không khớp vì
+/// `Users`/`AppData` không nằm đúng vị trí neo.
+pub fn is_anchored_user_install_path(normalized_path: &str) -> bool {
+    let seg = path_segments(normalized_path);
+    if seg.len() < 7
+        || seg[0].len() != 2
+        || !seg[0].ends_with(':')
+        || seg[1] != "users"
+        // Hồ sơ dùng chung/mặc định học sinh ghi được, không phải
+        // vị trí cài đặt theo người dùng đáng tin.
+        || matches!(seg[2], "." | ".." | "public" | "default" | "default user" | "all users")
+        || seg[3] != "appdata"
+        || seg[4] != "local"
+        || seg.iter().any(|s| matches!(*s, "." | ".."))
+    {
+        return false;
+    }
+    // Programs phải có thư mục ứng dụng con, không thả exe trực tiếp.
+    (seg.len() >= 8 && seg[5] == "programs")
+        || (seg.len() >= 8 && seg[5] == "microsoft" && seg[6] == "windowsapps")
+        || seg[5] == "geogebra"
+}
+
+/// Alias MSIX trong hồ sơ thật:
+/// `X:\Users\<tên>\AppData\Local\Microsoft\WindowsApps\<exe>`.
+pub fn is_anchored_profile_windowsapps_path(normalized_path: &str) -> bool {
+    let seg = path_segments(normalized_path);
+    seg.len() >= 8
+        && seg[0].len() == 2
+        && seg[0].ends_with(':')
+        && seg[1] == "users"
+        && !matches!(seg[2], "." | ".." | "public" | "default" | "default user" | "all users")
+        && seg[3] == "appdata"
+        && seg[4] == "local"
+        && seg[5] == "microsoft"
+        && seg[6] == "windowsapps"
+}
+
+/// Đường dẫn học sinh thả tệp được / không đáng tin làm vị trí cài
+/// đặt: thư mục thả tệp ở bất kỳ ổ nào (`C:\Temp`, `D:\Downloads`,
+/// Desktop/Documents/Pictures/...), hồ sơ người dùng ngoài vị trí
+/// cài đặt neo chặt, thư mục giả `appdata`/`windows`/`program files`
+/// không neo đúng gốc, UNC, đường dẫn tương đối và exe ở gốc ổ đĩa.
+/// Vị trí hệ thống thật và cài đặt theo người dùng neo chặt thì không
+/// phải thư mục thả tệp.
+pub fn is_user_drop_path(normalized_path: &str) -> bool {
+    if normalized_path.is_empty() {
+        return false; // không biết đường dẫn: caller tự quyết fail-safe
+    }
+    if is_anchored_system_path(normalized_path)
+        || is_anchored_user_install_path(normalized_path)
+    {
+        // Vẫn chặn nếu lồng thư mục thả tệp trong vị trí hợp lệ, ví dụ
+        // Programs\<app>\Downloads\WINWORD.EXE.
+        let seg = path_segments(normalized_path);
+        return seg[..seg.len().saturating_sub(1)]
+            .iter()
+            .any(|s| matches!(*s, "desktop" | "downloads" | "temp" | "tmp" | "documents"));
+    }
+    // UNC / tương đối / không phải dạng ổ đĩa tuyệt đối: không đáng tin.
+    let bytes = normalized_path.as_bytes();
+    if bytes.len() < 3
+        || !bytes[0].is_ascii_alphabetic()
+        || bytes[1] != b':'
+        || bytes[2] != b'\\'
+    {
+        return true;
+    }
+    let seg = path_segments(normalized_path);
+    // Exe ngay gốc ổ đĩa (D:\WINWORD.EXE) là tệp thả.
+    if seg.len() < 3 {
+        return true;
+    }
+    let dirs = &seg[1..seg.len() - 1];
+    if dirs.iter().any(|s| matches!(*s, "." | "..")) {
+        return true;
+    }
+    if dirs.iter().any(|s| {
+        matches!(
+            *s,
+            "desktop"
+                | "downloads"
+                | "download"
+                | "temp"
+                | "tmp"
+                | "documents"
+                | "my documents"
+                | "pictures"
+                | "videos"
+                | "music"
+                | "$recycle.bin"
+                | "system volume information"
+        )
+    }) {
+        return true;
+    }
+    // `appdata` ở bất kỳ đâu ngoài cấu trúc hồ sơ neo chặt (đã xử lý
+    // ở trên) là thư mục giả mạo vị trí cài đặt.
+    if dirs.contains(&"appdata") {
+        return true;
+    }
+    match seg[1] {
+        // Hồ sơ người dùng: chỉ vị trí cài đặt neo chặt (ở trên) mới
+        // được miễn; còn lại đều là nơi học sinh ghi được.
+        "users" => true,
+        // `windows`/`program files` không neo đúng SystemRoot/ổ hệ
+        // thống là thư mục giả (D:\Windows, D:\Program Files khi hệ
+        // thống ở C:; C:\Windows\evil khi SystemRoot là C:\Windows
+        // nhưng ngoài cây hệ thống đã biết).
+        "windows" => true,
+        "program files" | "program files (x86)" => {
+            !normalized_path.starts_with(&system_root_normalized()[..2])
+        }
+        // ProgramData học sinh ghi được một phần; Defender thật đã
+        // được is_anchored_system_path miễn ở trên.
+        "programdata" => true,
+        _ => false,
+    }
 }
 
 /// Tiến trình được bảo vệ theo cả tên lẫn đường dẫn exe thật: một game
 /// đổi tên thành `explorer.exe`/`svchost.exe` ở Desktop không còn được
 /// miễn đóng/kiểm tra. Không đọc được đường dẫn (rỗng) thì giữ bảo vệ
 /// theo tên (fail-safe: không giết nhầm tiến trình hệ thống thật).
-/// MayTram/bộ gõ tiếng Việt được bảo vệ khi cài ngoài hồ sơ người dùng.
+/// Bộ gõ tiếng Việt được bảo vệ khi cài ngoài thư mục thả tệp. Riêng
+/// MayTram đang chạy được bảo vệ tuyệt đối theo own PID + đường dẫn
+/// exe đang chạy ở tầng kế hoạch/validate kill (xem
+/// [`plan_close_all_student_apps_with_own`]), kể cả khi cài trong hồ
+/// sơ người dùng; một bản MayTram giả ở Downloads vẫn đóng được theo
+/// PID vì không trùng exe đang chạy.
 pub fn is_protected_process_at(process_name: &str, exe_path: &str) -> bool {
     if !is_protected_process(process_name) {
         return false;
@@ -1197,7 +1608,32 @@ pub fn is_protected_process_at(process_name: &str, exe_path: &str) -> bool {
 /// `name.exe` file name only — no paths, no wildcards (taskkill /IM honours
 /// `*`/`?`), no quotes/control characters, and never a protected process or
 /// MayTram itself. Returns the trimmed name.
+/// Tên file exe của chính agent đang chạy (nếu đọc được).
+pub fn own_exe_name() -> Option<String> {
+    std::env::current_exe().ok().and_then(|exe| {
+        exe.file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+    })
+}
+
+/// Đường dẫn exe của chính agent đang chạy, đã chuẩn hóa để so khớp.
+pub fn own_exe_path_normalized() -> Option<String> {
+    std::env::current_exe()
+        .ok()
+        .map(|exe| normalize_windows_path(&exe.to_string_lossy()))
+}
+
 pub fn validate_process_image_name(process_name: &str) -> Result<String, String> {
+    validate_process_image_name_with_own(process_name, own_exe_name().as_deref())
+}
+
+/// Như [`validate_process_image_name`] nhưng từ chối cả tên exe đang
+/// chạy của chính agent (kể cả khi bị đổi tên khác MayTram.exe): đóng
+/// theo tên ảnh (`taskkill /IM`) sẽ giết chính agent.
+pub fn validate_process_image_name_with_own(
+    process_name: &str,
+    own_exe_name: Option<&str>,
+) -> Result<String, String> {
     let name = process_name.trim();
     if name.is_empty() {
         return Err("Tên tiến trình cần đóng không được để trống.".to_string());
@@ -1230,6 +1666,13 @@ pub fn validate_process_image_name(process_name: &str) -> Result<String, String>
         return Err(format!(
             "Từ chối đóng tiến trình hệ thống/được bảo vệ: '{name}'"
         ));
+    }
+    if let Some(own) = own_exe_name {
+        if low == own.trim().to_ascii_lowercase() {
+            return Err(format!(
+                "Từ chối tự đóng chính MayTram đang chạy: '{name}'"
+            ));
+        }
     }
     Ok(name.to_string())
 }
@@ -1286,16 +1729,84 @@ pub fn plan_close_all_student_apps(
 /// exe giả mạo tên hệ thống (đường dẫn ngoài vị trí hệ thống) bị đóng
 /// theo PID — không dùng `taskkill /IM` vì sẽ giết cả tiến trình hệ
 /// thống thật trùng tên. Không có PID thì không đóng được an toàn nên
-/// giữ lại.
+/// giữ lại. Own PID và exe đang chạy của agent luôn được loại khỏi
+/// kế hoạch, kể cả khi MayTram cài trong hồ sơ người dùng/ProgramData.
 pub fn plan_close_all_student_apps_at(
     candidates: &[CloseCandidate],
     extra_preserve: &[String],
     force: bool,
 ) -> CloseAllAppsPlan {
+    plan_close_all_student_apps_with_own(
+        candidates,
+        extra_preserve,
+        force,
+        Some(std::process::id()),
+        own_exe_path_normalized().as_deref(),
+    )
+}
+
+/// Bản test được của [`plan_close_all_student_apps_at`] với own
+/// PID/đường dẫn exe đang chạy cho trước.
+///
+/// Bảo vệ chính agent ở mọi nhánh:
+/// - Ứng viên trùng own PID hoặc trùng đường dẫn exe đang chạy
+///   (watchdog/worker cùng một exe) không bao giờ vào kế hoạch đóng,
+///   bất kể tên/đường dẫn bị xếp là giả mạo.
+/// - Tên ảnh trùng với tiến trình của chính agent không bao giờ bị
+///   đóng bằng `/IM` (sẽ giết cả agent); bản sao khác tên đó chỉ đóng
+///   theo đúng PID, không có PID thì giữ lại.
+pub fn plan_close_all_student_apps_with_own(
+    candidates: &[CloseCandidate],
+    extra_preserve: &[String],
+    force: bool,
+    own_pid: Option<u32>,
+    own_exe_path: Option<&str>,
+) -> CloseAllAppsPlan {
     let extra_low: Vec<String> = extra_preserve
         .iter()
         .map(|s| s.trim().to_ascii_lowercase())
         .collect();
+    let own_path = own_exe_path
+        .map(normalize_windows_path)
+        .filter(|path| !path.is_empty())
+        .or_else(|| {
+            // Không đọc được current_exe: lấy đường dẫn từ chính ứng
+            // viên own PID trong danh sách làm mốc exe đang chạy.
+            candidates
+                .iter()
+                .find(|candidate| own_pid.is_some() && candidate.pid == own_pid)
+                .map(|candidate| normalize_windows_path(&candidate.exe_path))
+                .filter(|path| !path.is_empty())
+        });
+    let is_own_candidate = |candidate: &CloseCandidate| -> bool {
+        if own_pid.is_some() && candidate.pid == own_pid {
+            return true;
+        }
+        match &own_path {
+            Some(own) => {
+                !candidate.exe_path.trim().is_empty()
+                    && normalize_windows_path(&candidate.exe_path) == *own
+            }
+            None => false,
+        }
+    };
+    // Tên ảnh của chính agent: cấm đóng theo /IM ở mọi nhánh.
+    let mut own_image_names: Vec<String> = candidates
+        .iter()
+        .filter(|candidate| is_own_candidate(candidate))
+        .map(|candidate| candidate.exe_name.trim().to_ascii_lowercase())
+        .filter(|name| !name.is_empty())
+        .collect();
+    // Kể cả khi chính agent không nằm trong danh sách ứng viên (không
+    // có tiêu đề cửa sổ nên bị lọc ở tầng gọi), tên exe đang chạy vẫn
+    // cấm đóng theo /IM.
+    if let Some(own) = &own_path {
+        if let Some(file_name) = own.rsplit('\\').next() {
+            if !file_name.is_empty() && !own_image_names.contains(&file_name.to_string()) {
+                own_image_names.push(file_name.to_string());
+            }
+        }
+    }
 
     let mut to_close: Vec<String> = Vec::new();
     let mut preserved: Vec<String> = Vec::new();
@@ -1303,9 +1814,40 @@ pub fn plan_close_all_student_apps_at(
     let mut seen_close: Vec<String> = Vec::new();
     let mut seen_pid: Vec<u32> = Vec::new();
 
+    let close_by_pid = |pid: u32,
+                            trimmed: &str,
+                            commands: &mut Vec<Vec<String>>,
+                            to_close: &mut Vec<String>,
+                            seen_pid: &mut Vec<u32>| {
+        if pid <= 4 || Some(pid) == own_pid || seen_pid.contains(&pid) {
+            return false;
+        }
+        seen_pid.push(pid);
+        let mut cmd = vec!["taskkill.exe".to_string()];
+        if force {
+            cmd.push("/F".to_string());
+        }
+        cmd.push("/PID".to_string());
+        cmd.push(pid.to_string());
+        commands.push(cmd);
+        to_close.push(trimmed.to_string());
+        true
+    };
+
     for candidate in candidates {
         let trimmed = candidate.exe_name.trim();
+        if is_own_candidate(candidate) {
+            if !trimmed.is_empty() {
+                preserved.push(trimmed.to_string());
+            }
+            continue;
+        }
         if trimmed.is_empty() {
+            continue;
+        }
+        // PID hệ thống (Idle/System...) không bao giờ đóng, bất kể tên.
+        if candidate.pid.is_some_and(|pid| pid <= 4) {
+            preserved.push(trimmed.to_string());
             continue;
         }
         let low = trimmed.to_ascii_lowercase();
@@ -1315,21 +1857,27 @@ pub fn plan_close_all_student_apps_at(
             preserved.push(trimmed.to_string());
             continue;
         }
-        if is_protected_process(trimmed) {
-            // Tên hệ thống nhưng đường dẫn chứng minh là giả mạo: chỉ
-            // đóng đúng PID đó, không bao giờ /IM theo tên.
+        if is_protected_process(trimmed) || own_image_names.contains(&low) {
+            // Tên hệ thống nhưng đường dẫn chứng minh là giả mạo, hoặc
+            // tên trùng exe đang chạy của agent: chỉ đóng đúng PID
+            // đó, không bao giờ /IM theo tên. Tên trùng exe đang chạy
+            // mà không đọc được đường dẫn thì giữ lại (fail-closed):
+            // không phân biệt được bản giả với watchdog/worker.
+            let own_name_unverified = own_image_names.contains(&low)
+                && (candidate.exe_path.trim().is_empty()
+                    || own_path.as_ref().is_some_and(|own| {
+                        normalize_windows_path(&candidate.exe_path) == *own
+                    }));
             match candidate.pid {
-                Some(pid) if pid > 4 && !seen_pid.contains(&pid) => {
-                    seen_pid.push(pid);
-                    let mut cmd = vec!["taskkill.exe".to_string()];
-                    if force {
-                        cmd.push("/F".to_string());
-                    }
-                    cmd.push("/PID".to_string());
-                    cmd.push(pid.to_string());
-                    commands.push(cmd);
-                    to_close.push(trimmed.to_string());
-                }
+                _ if own_name_unverified => preserved.push(trimmed.to_string()),
+                Some(pid)
+                    if close_by_pid(
+                        pid,
+                        trimmed,
+                        &mut commands,
+                        &mut to_close,
+                        &mut seen_pid,
+                    ) => {}
                 _ => preserved.push(trimmed.to_string()),
             }
             continue;
@@ -1351,6 +1899,39 @@ pub fn plan_close_all_student_apps_at(
         preserved_processes: preserved,
         commands,
     }
+}
+
+/// Lệnh đóng ứng dụng có chạm chính agent không (phòng thủ tầng thực
+/// thi, kể cả khi kế hoạch bị dựng ở nơi khác): `/PID` trùng own PID,
+/// hoặc `/IM` trùng tên exe đang chạy/`MayTram.exe`.
+pub fn command_targets_own_process(
+    command: &[String],
+    own_pid: Option<u32>,
+    own_exe_name: Option<&str>,
+) -> bool {
+    let mut iter = command.iter().peekable();
+    while let Some(arg) = iter.next() {
+        if arg.eq_ignore_ascii_case("/PID") {
+            if let Some(value) = iter.next() {
+                if own_pid.is_some()
+                    && value.trim().parse::<u32>().ok() == own_pid
+                {
+                    return true;
+                }
+            }
+        } else if arg.eq_ignore_ascii_case("/IM") {
+            if let Some(value) = iter.next() {
+                let low = value.trim().to_ascii_lowercase();
+                if low == "maytram.exe"
+                    || own_exe_name
+                        .is_some_and(|own| low == own.trim().to_ascii_lowercase())
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 /// One allowlisted teaching application (C8): friendly aliases, the real exe
@@ -1658,13 +2239,13 @@ pub fn validate_launch_request(
     // Desktop/Downloads/Temp không được chạy. Đường dẫn tường minh chỉ
     // được chấp nhận khi resolve_launch_path đối chiếu khớp đúng vị trí
     // cài đặt allowlist; ở đây chặn sớm các thư mục học sinh thả tệp.
-    let normalized = raw.replace('/', "\\").to_ascii_lowercase();
-    for drop_dir in ["\\desktop\\", "\\downloads\\", "\\appdata\\local\\temp\\", "\\temp\\", "\\documents\\"] {
-        if normalized.contains(drop_dir) {
-            return Err(format!(
-                "Từ chối chạy ứng dụng từ thư mục thả tệp của học sinh: '{program}' (chỉ chạy bản cài đặt ở vị trí hệ thống/allowlist)"
-            ));
-        }
+    // Neo chặt như is_user_drop_path: C:\Temp, D:\Downloads, thư mục
+    // giả appdata/windows/program files không lách được bằng chuỗi con.
+    let normalized = normalize_windows_path(raw);
+    if is_user_drop_path(&normalized) {
+        return Err(format!(
+            "Từ chối chạy ứng dụng từ thư mục thả tệp của học sinh: '{program}' (chỉ chạy bản cài đặt ở vị trí hệ thống/allowlist)"
+        ));
     }
     reject_python_inline_code(app.exe_name, &clean_args)?;
     Ok(LaunchSpec {
@@ -2197,6 +2778,253 @@ mod tests {
         let canon = ensure_dir_under(&baitap, &dest).unwrap();
         assert!(canon.ends_with("BaiTapTin7"));
         assert!(baitap.join("BaiTapTin7").is_dir());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+
+    #[test]
+    fn close_all_never_kills_own_pid_or_running_exe() {
+        // MayTram cài trong hồ sơ người dùng/ProgramData: theo đường
+        // dẫn thì trông như giả mạo, nhưng own PID + exe đang chạy
+        // (watchdog cùng file, PID khác) tuyệt đối không bị đóng.
+        // Bản MayTram giả ở Downloads vẫn đóng được theo PID.
+        let own_exe = r"c:\users\hocsinh\appdata\local\qlpm-ai\maytram.exe";
+        let candidates = vec![
+            CloseCandidate {
+                pid: Some(4242),
+                exe_name: "MayTram.exe".into(),
+                exe_path: r"C:\Users\hocsinh\AppData\Local\QLPM-AI\MayTram.exe".into(),
+            },
+            CloseCandidate {
+                pid: Some(4243), // watchdog: cùng exe, PID khác
+                exe_name: "MayTram.exe".into(),
+                exe_path: r"C:\Users\hocsinh\AppData\Local\QLPM-AI\MayTram.exe".into(),
+            },
+            CloseCandidate {
+                pid: Some(5000), // bản giả ở Downloads
+                exe_name: "MayTram.exe".into(),
+                exe_path: r"C:\Users\hocsinh\Downloads\MayTram.exe".into(),
+            },
+            CloseCandidate {
+                pid: Some(6000),
+                exe_name: "RobloxPlayerBeta.exe".into(),
+                exe_path: r"C:\Users\hocsinh\AppData\Local\Roblox\RobloxPlayerBeta.exe".into(),
+            },
+        ];
+        let plan = plan_close_all_student_apps_with_own(
+            &candidates,
+            &[],
+            true,
+            Some(4242),
+            Some(own_exe),
+        );
+        assert!(
+            !plan.commands.iter().any(|cmd| cmd.contains(&"4242".to_string())
+                || cmd.contains(&"4243".to_string())),
+            "không đóng own/watchdog: {:?}",
+            plan.commands
+        );
+        assert!(plan
+            .commands
+            .contains(&vec!["taskkill.exe".into(), "/F".into(), "/PID".into(), "5000".into()]));
+        assert_eq!(plan.preserved_processes.len(), 2);
+
+        // Agent bị đổi tên thành browser.exe và không nằm trong danh
+        // sách ứng viên: browser khác chỉ đóng theo PID, không /IM.
+        let candidates = vec![
+            CloseCandidate {
+                pid: Some(7000),
+                exe_name: "browser.exe".into(),
+                exe_path: r"C:\Users\hocsinh\AppData\Local\CocCoc\Browser\Application\browser.exe".into(),
+            },
+            CloseCandidate {
+                pid: None,
+                exe_name: "browser.exe".into(),
+                exe_path: String::new(),
+            },
+        ];
+        let plan = plan_close_all_student_apps_with_own(
+            &candidates,
+            &[],
+            true,
+            Some(4242),
+            Some(r"c:\qlpm-ai\browser.exe"),
+        );
+        assert_eq!(
+            plan.commands,
+            vec![vec!["taskkill.exe".to_string(), "/F".into(), "/PID".into(), "7000".into()]]
+        );
+        assert!(plan.preserved_processes.contains(&"browser.exe".to_string()));
+
+        // Tên trùng exe đang chạy, có PID nhưng không đọc được đường
+        // dẫn: giữ lại, không giết theo PID mù.
+        let candidates = vec![CloseCandidate {
+            pid: Some(8000),
+            exe_name: "browser.exe".into(),
+            exe_path: String::new(),
+        }];
+        let plan = plan_close_all_student_apps_with_own(
+            &candidates,
+            &[],
+            true,
+            Some(4242),
+            Some(r"c:\qlpm-ai\browser.exe"),
+        );
+        assert!(plan.commands.is_empty(), "{:?}", plan.commands);
+        assert_eq!(plan.preserved_processes, vec!["browser.exe".to_string()]);
+
+        // Tầng thực thi cũng chặn lệnh chạm chính agent.
+        assert!(command_targets_own_process(
+            &["taskkill.exe".into(), "/F".into(), "/PID".into(), "4242".into()],
+            Some(4242),
+            Some("MayTram.exe"),
+        ));
+        assert!(command_targets_own_process(
+            &["taskkill.exe".into(), "/IM".into(), "browser.exe".into()],
+            Some(4242),
+            Some("browser.exe"),
+        ));
+        assert!(command_targets_own_process(
+            &["taskkill.exe".into(), "/IM".into(), "MayTram.exe".into()],
+            None,
+            None,
+        ));
+        assert!(!command_targets_own_process(
+            &["taskkill.exe".into(), "/F".into(), "/PID".into(), "7000".into()],
+            Some(4242),
+            Some("MayTram.exe"),
+        ));
+        // Đóng theo tên cũng từ chối tên exe đang chạy đã đổi tên.
+        assert!(validate_process_image_name_with_own("browser.exe", Some("browser.exe")).is_err());
+        assert!(validate_process_image_name_with_own("chrome.exe", Some("browser.exe")).is_ok());
+    }
+
+    #[test]
+    fn anchored_system_and_drop_paths_reject_fakes() {
+        // SystemRoot ở C:: D:\Windows là thư mục giả.
+        assert!(is_anchored_system_path_with_root(
+            r"c:\windows\system32\svchost.exe",
+            r"c:\windows"
+        ));
+        assert!(is_anchored_system_path_with_root(r"c:\windows\explorer.exe", r"c:\windows"));
+        assert!(!is_anchored_system_path_with_root(
+            r"d:\windows\system32\svchost.exe",
+            r"c:\windows"
+        ));
+        assert!(!is_anchored_system_path_with_root(
+            r"c:\windows\temp\svchost.exe",
+            r"c:\windows"
+        ));
+        assert!(!is_anchored_system_path_with_root(
+            r"c:\windows\evil\notepad.exe",
+            r"c:\windows"
+        ));
+        assert!(!is_anchored_system_path_with_root(
+            r"d:\program files\windows defender\msmpeng.exe",
+            r"c:\windows"
+        ));
+        // SystemRoot thật ở D: thì ngược lại.
+        assert!(is_anchored_system_path_with_root(
+            r"d:\windows\system32\svchost.exe",
+            r"d:\windows"
+        ));
+        assert!(!is_anchored_system_path_with_root(
+            r"c:\windows\system32\svchost.exe",
+            r"d:\windows"
+        ));
+
+        // Thư mục thả tệp mọi ổ + thư mục giả không lách được.
+        for fake in [
+            r"c:\temp\winword.exe",
+            r"d:\downloads\winword.exe",
+            r"d:\program files\microsoft office\root\office16\winword.exe",
+            r"d:\windows\system32\winword.exe",
+            r"c:\temp\users\hocsinh\appdata\local\programs\microsoft vs code\code.exe",
+            r"d:\downloads\appdata\local\programs\microsoft vs code\code.exe",
+            r"c:\users\hocsinh\downloads\appdata\local\programs\microsoft vs code\code.exe",
+            r"c:\users\hocsinh\appdata\local\programs\code.exe",
+            r"c:\users\hocsinh\appdata\roaming\code.exe",
+            r"\\server\share\winword.exe",
+            r"phanmem\winword.exe",
+            r"d:\winword.exe",
+            r"c:\programdata\winword.exe",
+            r"c:\users\public\appdata\local\programs\microsoft vs code\code.exe",
+            r"c:\users\hocsinh\appdata\local\programs\..\..\downloads\code.exe",
+        ] {
+            assert!(is_user_drop_path(fake), "{fake} phải là thư mục thả tệp");
+        }
+        for real in [
+            r"c:\program files\microsoft office\root\office16\winword.exe",
+            r"c:\users\hocsinh\appdata\local\programs\microsoft vs code\code.exe",
+            r"c:\users\hocsinh\appdata\local\microsoft\windowsapps\notepad.exe",
+            r"d:\phanmem\scratch 3\scratch 3.exe",
+            r"c:\windows\system32\notepad.exe",
+        ] {
+            assert!(!is_user_drop_path(real), "{real} là vị trí cài đặt thật");
+        }
+
+        // LaunchApp tường minh cũng chặn các đường dẫn giả trên.
+        for fake in [
+            r"C:\Temp\WINWORD.EXE",
+            r"D:\Downloads\WINWORD.EXE",
+            r"C:\Temp\Users\hocsinh\AppData\Local\Programs\Microsoft VS Code\Code.exe",
+        ] {
+            assert!(validate_launch_request(fake, &[], false).is_err(), "{fake}");
+        }
+    }
+
+    #[test]
+    fn reparse_tag_path_trailing_separator_trimmed() {
+        let wide = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+        let trimmed = |s: &str| {
+            String::from_utf16(trim_trailing_separators_wide(&wide(s))).unwrap()
+        };
+        assert_eq!(trimmed(r"C:\Users\hocsinh\Desktop\NopBai\Nhom1\"), r"C:\Users\hocsinh\Desktop\NopBai\Nhom1");
+        assert_eq!(trimmed(r"C:\Users\hocsinh\Desktop\NopBai\\"), r"C:\Users\hocsinh\Desktop\NopBai");
+        assert_eq!(trimmed(r"C:\"), r"C:\");
+        assert_eq!(trimmed(r"\\?\C:\"), r"\\?\C:\");
+        assert_eq!(trimmed(r"\\server\share\"), r"\\server\share");
+        assert_eq!(trimmed(r"C:\NopBai\bai.txt"), r"C:\NopBai\bai.txt");
+    }
+
+    #[test]
+    fn collect_and_delete_fail_closed_on_canonicalize_error() {
+        let root = temp_test_dir("fail_closed");
+        let missing = root.join("KhongTonTai");
+        // Xóa: không canonicalize được NopBai -> không xóa, báo failed.
+        let check = (3u64, hex_encode(&sha256(b"bai")));
+        let report = delete_collected_files(&missing, &["Bai.txt".to_string()], &[check]);
+        assert!(report.deleted.is_empty());
+        assert_eq!(report.failed.len(), 1);
+        assert!(report.failed[0].1.contains("fail-closed"), "{:?}", report.failed);
+        // Thu: gốc không tồn tại -> Err, không thu lặng lẽ.
+        assert!(collect_student_files(&missing, 1_000_000).is_err());
+
+        // Đọc kiểm chứng: tệp ngoài gốc canonical bị từ chối.
+        let nopbai = root.join("NopBai");
+        fs::create_dir_all(&nopbai).unwrap();
+        fs::write(nopbai.join("bai.txt"), b"bai").unwrap();
+        let outside = root.join("ngoai.txt");
+        fs::write(&outside, b"ngoai").unwrap();
+        let canon_root = fs::canonicalize(&nopbai).unwrap();
+        assert_eq!(
+            read_collected_file_under_root(&canon_root, &nopbai.join("bai.txt"), 1024).unwrap(),
+            b"bai"
+        );
+        assert!(read_collected_file_under_root(&canon_root, &outside, 1024).is_err());
+        assert!(
+            read_collected_file_under_root(&canon_root, &nopbai.join("khongco.txt"), 1024)
+                .is_err()
+        );
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, nopbai.join("lien-ket.txt")).unwrap();
+            assert!(
+                read_collected_file_under_root(&canon_root, &nopbai.join("lien-ket.txt"), 1024)
+                    .is_err(),
+                "không đọc theo symlink ra ngoài NopBai"
+            );
+        }
         let _ = fs::remove_dir_all(&root);
     }
 

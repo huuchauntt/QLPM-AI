@@ -463,6 +463,29 @@ fn run_worker(args: &[String]) {
     }
 }
 
+/// Chuỗi dự phòng DPI awareness theo thứ tự thử: context -4
+/// (PER_MONITOR_AWARE_V2, Windows 10 1703+) thất bại thì -3
+/// (PER_MONITOR_AWARE, Windows 10 1607), rồi shcore
+/// `SetProcessDpiAwareness(2)` (Windows 8.1+), cuối cùng user32
+/// `SetProcessDPIAware` (Vista+). Trước đây -4 thất bại là dừng hẳn,
+/// máy Windows 10 1607 (có API context nhưng chưa có V2) không được
+/// mức awareness nào.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DpiAwarenessStep {
+    Context(isize),
+    ShcorePerMonitor,
+    SystemAware,
+}
+
+pub fn dpi_awareness_fallback_chain() -> [DpiAwarenessStep; 4] {
+    [
+        DpiAwarenessStep::Context(-4),
+        DpiAwarenessStep::Context(-3),
+        DpiAwarenessStep::ShcorePerMonitor,
+        DpiAwarenessStep::SystemAware,
+    ]
+}
+
 fn main() {
     // Per-monitor DPI awareness V2 ngay đầu tiến trình, trước mọi cửa sổ
     // (overlay khóa/điểm danh/bong bóng/tray): tọa độ/kích thước không
@@ -474,9 +497,12 @@ fn main() {
     /// động qua GetProcAddress: import tĩnh
     /// `SetProcessDpiAwarenessContext` (Windows 10 1703+) làm chương
     /// trình không khởi động được trên Windows 7/8.1/10 cũ (lỗi thiếu
-    /// entry point ngay khi nạp exe). Dự phòng lần lượt:
-    /// `SetProcessDpiAwareness` (shcore.dll, Windows 8.1+) rồi
-    /// `SetProcessDPIAware` (user32, Windows Vista+).
+    /// entry point ngay khi nạp exe). Dự phòng lần lượt theo
+    /// [`dpi_awareness_fallback_chain`]: context -4 (V2) -> context -3
+    /// (per-monitor) -> `SetProcessDpiAwareness` (shcore.dll,
+    /// Windows 8.1+) -> `SetProcessDPIAware` (user32, Vista+). Mỗi
+    /// bước chỉ dừng khi thật sự thành công; thất bại do manifest đã
+    /// đặt awareness thì các bước sau cũng thất bại vô hại.
     #[cfg(windows)]
     fn enable_dpi_awareness() {
         use std::ffi::c_void;
@@ -489,40 +515,61 @@ fn main() {
             s.encode_utf16().chain(std::iter::once(0)).collect()
         }
         unsafe {
-            // 1) Per-monitor V2 (Windows 10 1703+).
             let user32 = LoadLibraryW(wide("user32.dll").as_ptr());
-            if !user32.is_null() {
-                let proc = GetProcAddress(user32, b"SetProcessDpiAwarenessContext\0".as_ptr());
-                if !proc.is_null() {
-                    let set_context: unsafe extern "system" fn(isize) -> i32 =
-                        std::mem::transmute(proc);
-                    // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4.
-                    // Thất bại (đã đặt qua manifest) thì không dự phòng:
-                    // mức awareness hiện tại đã đủ.
-                    let _ = set_context(-4);
-                    return;
-                }
-            }
-            // 2) Per-monitor (Windows 8.1+, shcore.dll).
             let shcore = LoadLibraryW(wide("shcore.dll").as_ptr());
-            if !shcore.is_null() {
-                let proc = GetProcAddress(shcore, b"SetProcessDpiAwareness\0".as_ptr());
-                if !proc.is_null() {
-                    let set_awareness: unsafe extern "system" fn(i32) -> i32 =
-                        std::mem::transmute(proc);
-                    // PROCESS_PER_MONITOR_DPI_AWARE = 2.
-                    if set_awareness(2) >= 0 {
-                        return;
+            for step in dpi_awareness_fallback_chain() {
+                let done = match step {
+                    DpiAwarenessStep::Context(context) => {
+                        if user32.is_null() {
+                            false
+                        } else {
+                            let proc = GetProcAddress(
+                                user32,
+                                b"SetProcessDpiAwarenessContext\0".as_ptr(),
+                            );
+                            if proc.is_null() {
+                                false
+                            } else {
+                                let set_context: unsafe extern "system" fn(isize) -> i32 =
+                                    std::mem::transmute(proc);
+                                set_context(context) != 0
+                            }
+                        }
                     }
-                }
-            }
-            // 3) System DPI aware (Windows Vista+).
-            if !user32.is_null() {
-                let proc = GetProcAddress(user32, b"SetProcessDPIAware\0".as_ptr());
-                if !proc.is_null() {
-                    let set_aware: unsafe extern "system" fn() -> i32 =
-                        std::mem::transmute(proc);
-                    let _ = set_aware();
+                    DpiAwarenessStep::ShcorePerMonitor => {
+                        if shcore.is_null() {
+                            false
+                        } else {
+                            let proc =
+                                GetProcAddress(shcore, b"SetProcessDpiAwareness\0".as_ptr());
+                            if proc.is_null() {
+                                false
+                            } else {
+                                let set_awareness: unsafe extern "system" fn(i32) -> i32 =
+                                    std::mem::transmute(proc);
+                                // PROCESS_PER_MONITOR_DPI_AWARE = 2, HRESULT >= 0 là đạt.
+                                set_awareness(2) >= 0
+                            }
+                        }
+                    }
+                    DpiAwarenessStep::SystemAware => {
+                        if user32.is_null() {
+                            false
+                        } else {
+                            let proc =
+                                GetProcAddress(user32, b"SetProcessDPIAware\0".as_ptr());
+                            if proc.is_null() {
+                                false
+                            } else {
+                                let set_aware: unsafe extern "system" fn() -> i32 =
+                                    std::mem::transmute(proc);
+                                set_aware() != 0
+                            }
+                        }
+                    }
+                };
+                if done {
+                    return;
                 }
             }
         }
@@ -704,12 +751,25 @@ fn main() {
 
 #[cfg(test)]
 mod fallback_tests {
-    use super::fallback_teacher_addr;
+    use super::{dpi_awareness_fallback_chain, fallback_teacher_addr, DpiAwarenessStep};
 
     #[test]
     fn fallback_addr_requires_saved_teacher_ip() {
         assert_eq!(fallback_teacher_addr("192.168.1.23", 45450).as_deref(), Some("192.168.1.23:45450"));
         assert_eq!(fallback_teacher_addr("", 45450), None);
         assert_eq!(fallback_teacher_addr("AUTO", 45450), None);
+    }
+
+    #[test]
+    fn dpi_fallback_chain_is_v2_then_per_monitor_then_shcore_then_system() {
+        assert_eq!(
+            dpi_awareness_fallback_chain(),
+            [
+                DpiAwarenessStep::Context(-4),
+                DpiAwarenessStep::Context(-3),
+                DpiAwarenessStep::ShcorePerMonitor,
+                DpiAwarenessStep::SystemAware,
+            ]
+        );
     }
 }

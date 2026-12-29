@@ -54,6 +54,20 @@ pub const SECRET_CONFIG_FILE_NAME: &str = "agent_secret.conf";
 pub const BACKUP_FILE_NAME: &str = "system_backup.conf";
 /// File trạng thái/sao lưu khóa USB của agent (trong `logs/`, nơi agent
 /// ghi được). Gỡ cài đặt đọc file này để hoàn nguyên đúng giá trị gốc.
+///
+/// Vị trí này được GIỮ nguyên có chủ đích: agent chạy bằng chính tài
+/// khoản học sinh (không phải dịch vụ SYSTEM) và đường dẫn `logs/...`
+/// đã cố định phía agent, nên chuyển file sang thư mục chỉ-quản-trị
+/// (hoặc siết ACL file) sẽ làm agent không ghi được sao lưu trước khi
+/// khóa USB — khóa vẫn áp nhưng mất khả năng hoàn nguyên, tệ hơn. Mọi
+/// thư mục agent ghi được thì học sinh cùng token cũng ghi được, nên
+/// không vị trí nào phía installer tự đổi được mà vừa an toàn vừa
+/// không phá agent; muốn bịt hẳn phải đưa agent core lên Windows
+/// Service (đợt riêng). Bù lại, installer ràng buộc chặt giá trị đọc
+/// từ file này (xem `read_usb_backup`): học sinh sửa file cũng chỉ
+/// khôi phục được `Deny_*` 0/1 hoặc `USBSTOR Start` 0..=4 vào đúng ba
+/// mục QLPM, không ghi được khóa/kiểu/giá trị tùy ý bằng quyền quản
+/// trị của bộ gỡ.
 pub const USB_STATE_FILE_NAME: &str = "qlpm_usb_lock_state.tsv";
 const USB_REMOVABLE_KEY: &str = r"HKCU\Software\Policies\Microsoft\Windows\RemovableStorageDevices\{53f5630d-b6bf-11d0-94f2-00a0c91efb8b}";
 const USB_USBSTOR_KEY: &str = r"HKLM\SYSTEM\CurrentControlSet\Services\USBSTOR";
@@ -1308,8 +1322,17 @@ fn restore_commands(install_dir: &Path) -> Vec<OsCommand> {
 
 /// Đọc bản sao lưu khóa USB của agent: các dòng TSV
 /// `key<TAB>name<TAB>type|-<TAB>data|-` (escape `\\`, `\t`, `\n`, `\r`
-/// như agent ghi). Chỉ nhận đúng ba mục QLPM khóa USB và dữ liệu DWORD
-/// số; dòng lạ/hỏng bị bỏ qua để không đưa dữ liệu tùy tiện vào lệnh gỡ.
+/// như agent ghi). Ràng buộc đồng bộ với phía agent
+/// (`is_valid_usb_backup_entry`): chỉ đúng ba mục QLPM khóa USB, kiểu
+/// và dữ liệu phải đi cặp (`-`/`-` = vốn không có giá trị, hoặc
+/// `REG_DWORD` + số), `Deny_Read`/`Deny_Write` chỉ 0/1 và
+/// `USBSTOR Start` chỉ 0..=4 (kiểu khởi động dịch vụ). Mục trùng lặp
+/// làm cả bản sao lưu mất hiệu lực như agent từ chối parse. Dòng
+/// lạ/hỏng/ngoài miền bị bỏ qua: mục tương ứng rơi về đường hoàn
+/// nguyên dự phòng có điều kiện của `usb_restore_commands` (chỉ đưa
+/// `USBSTOR 4 -> 3`, chỉ xóa `Deny` đang là 1) thay vì đưa giá trị
+/// tùy tiện vào lệnh gỡ chạy quyền quản trị — quan trọng vì file nằm
+/// trong `logs/` học sinh ghi được (xem `USB_STATE_FILE_NAME`).
 fn read_usb_backup(install_dir: &Path) -> Vec<(String, String, Option<u32>)> {
     let path = install_dir.join("logs").join(USB_STATE_FILE_NAME);
     let Ok(raw) = fs::read_to_string(&path) else {
@@ -1334,6 +1357,7 @@ fn read_usb_backup(install_dir: &Path) -> Vec<(String, String, Option<u32>)> {
         out
     };
     let mut entries = Vec::new();
+    let mut seen: Vec<(String, String)> = Vec::new();
     for line in raw.lines() {
         let fields: Vec<&str> = line.split('\t').collect();
         if fields.len() != 4 {
@@ -1346,21 +1370,32 @@ fn read_usb_backup(install_dir: &Path) -> Vec<(String, String, Option<u32>)> {
         if !known {
             continue;
         }
+        // Mục trùng: agent từ chối cả file; installer cũng bỏ cả bản
+        // sao lưu để không phải đoán dòng nào là giá trị gốc thật.
+        if seen.iter().any(|(k, n)| k == &key && n == &name) {
+            return Vec::new();
+        }
+        seen.push((key.clone(), name.clone()));
         let ty = unescape(fields[2]);
         let data = unescape(fields[3]);
-        let value = if ty == "-" || data == "-" {
+        let value = if ty == "-" && data == "-" {
             None
-        } else if ty == "REG_DWORD" {
+        } else if ty == "REG_DWORD" && data != "-" {
+            let data = data.trim();
             let parsed = data
-                .trim()
                 .strip_prefix("0x")
+                .or_else(|| data.strip_prefix("0X"))
                 .map(|hex| u32::from_str_radix(hex, 16))
-                .unwrap_or_else(|| data.trim().parse::<u32>());
+                .unwrap_or_else(|| data.parse::<u32>());
             match parsed {
-                Ok(v) => Some(v),
-                Err(_) => continue,
+                // Miền giá trị theo đúng mục, như agent: Deny chỉ
+                // 0/1, USBSTOR Start chỉ 0..=4.
+                Ok(v) if name == "Start" && v <= 4 => Some(v),
+                Ok(v) if name != "Start" && v <= 1 => Some(v),
+                _ => continue,
             }
         } else {
+            // Cặp lệch (`REG_DWORD`/`-`, `-`/số) hoặc sai kiểu.
             continue;
         };
         entries.push((key, name, value));
@@ -2142,6 +2177,70 @@ mod tests {
         assert!(!lines.iter().any(|l| l.contains("Evil")));
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn usb_backup_values_bounded_like_agent() {
+        // File trong logs/ học sinh sửa được: giá trị ngoài miền của
+        // agent (Deny 0/1, USBSTOR Start 0..=4), cặp kiểu/dữ liệu lệch
+        // và mục trùng đều không được đưa vào lệnh gỡ quyền quản trị;
+        // mục hỏng rơi về hoàn nguyên dự phòng có điều kiện.
+        let esc = |s: &str| s.replace('\\', "\\\\");
+        let write_backup = |tag: &str, body: String| {
+            let dir = temp_dir(tag);
+            fs::create_dir_all(dir.join("logs")).unwrap();
+            fs::write(dir.join("logs").join(USB_STATE_FILE_NAME), body).unwrap();
+            dir
+        };
+
+        // Deny_Write=2 và Start=9 ngoài miền; Deny_Read cặp lệch.
+        let dir = write_backup(
+            "usbbounded",
+            format!(
+                "{}\tDeny_Read\tREG_DWORD\t-\n{}\tDeny_Write\tREG_DWORD\t0x2\n{}\tStart\tREG_DWORD\t9\n",
+                esc(USB_REMOVABLE_KEY),
+                esc(USB_REMOVABLE_KEY),
+                esc(USB_USBSTOR_KEY),
+            ),
+        );
+        assert!(read_usb_backup(&dir).is_empty());
+        let lines: Vec<String> = usb_restore_commands(&dir)
+            .iter()
+            .map(|c| c.display_line())
+            .collect();
+        // Dự phòng: USBSTOR chỉ 4->3 có điều kiện, không reg add /d 9;
+        // Deny chỉ xóa khi đang là 1, không ghi lại 2 qua env.
+        assert!(lines.iter().any(|l| l.contains("USBSTOR") && l.contains("-eq 4")));
+        assert!(!lines.iter().any(|l| l.contains("/d 9")));
+        assert!(!lines.iter().any(|l| l.contains("QLPM_USB_DENY")));
+        let _ = fs::remove_dir_all(&dir);
+
+        // Biên hợp lệ vẫn nhận đúng như agent, kể cả 0X hoa và Start=0/4.
+        let dir = write_backup(
+            "usbboundsok",
+            format!(
+                "{}\tDeny_Read\tREG_DWORD\t0X0\n{}\tDeny_Write\tREG_DWORD\t1\n{}\tStart\tREG_DWORD\t0x4\n",
+                esc(USB_REMOVABLE_KEY),
+                esc(USB_REMOVABLE_KEY),
+                esc(USB_USBSTOR_KEY),
+            ),
+        );
+        assert_eq!(read_usb_backup(&dir).len(), 3);
+        let _ = fs::remove_dir_all(&dir);
+
+        // Mục trùng (dù dòng đầu hỏng) làm cả bản sao lưu mất hiệu lực.
+        let dir = write_backup(
+            "usbdup",
+            format!(
+                "{}\tStart\tREG_DWORD\t9\n{}\tStart\tREG_DWORD\t3\n{}\tDeny_Read\t-\t-\n",
+                esc(USB_USBSTOR_KEY),
+                esc(USB_USBSTOR_KEY),
+                esc(USB_REMOVABLE_KEY),
+            ),
+        );
+        assert!(read_usb_backup(&dir).is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn os_tools_resolve_to_absolute_system32_paths_only() {
         assert_eq!(
