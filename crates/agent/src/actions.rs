@@ -1988,6 +1988,158 @@ pub fn command_targets_own_process(
     false
 }
 
+// ---------------------------------------------------------------------
+// Đóng cửa sổ File Explorer mà KHÔNG giết shell explorer.exe.
+//
+// explorer.exe vừa là shell (Desktop/taskbar/start menu) vừa host các
+// cửa sổ thư mục File Explorer. Nó nằm trong PROTECTED_SYSTEM_PROCESSES
+// nên CloseAllStudentApps giữ lại và CloseApp từ chối — hệ quả cũ:
+// cửa sổ thư mục học sinh mở vẫn còn nguyên sau "Đóng tất cả ứng dụng".
+// Cách đúng: chỉ gửi WM_CLOSE tới từng cửa sổ thư mục (lớp
+// CabinetWClass/ExploreWClass) thuộc về explorer.exe THẬT
+// (%SystemRoot%\explorer.exe); desktop (Progman/WorkerW), taskbar
+// (Shell_TrayWnd) và tiến trình shell không bao giờ bị chạm tới, và
+// tuyệt đối không taskkill explorer.exe.
+// ---------------------------------------------------------------------
+
+/// Lớp cửa sổ thư mục của File Explorer (cửa sổ duyệt thư mục/file).
+/// Desktop/taskbar dùng lớp khác (Progman, WorkerW, Shell_TrayWnd)
+/// nên không bao giờ khớp danh sách này.
+pub const EXPLORER_FILE_WINDOW_CLASSES: &[&str] = &["CabinetWClass", "ExploreWClass"];
+
+/// Tên tiến trình/alias mà CloseApp hiểu là "đóng cửa sổ File
+/// Explorer" (không phải giết tiến trình): `explorer.exe` và các
+/// alias LaunchApp của nó. Mọi tên khác đi đường taskkill như cũ,
+/// và `validate_process_image_name` vẫn từ chối explorer.exe ở mọi
+/// đường giết tiến trình.
+pub fn is_explorer_close_target(process_name: &str) -> bool {
+    matches!(
+        process_name.trim().to_ascii_lowercase().as_str(),
+        "explorer.exe" | "explorer" | "file explorer"
+    )
+}
+
+/// Giáo viên có yêu cầu giữ File Explorer trong CloseAllStudentApps
+/// không (`extra_preserve` chứa explorer.exe/alias): có thì không
+/// đóng cửa sổ thư mục nào.
+pub fn explorer_preserved(extra_preserve: &[String]) -> bool {
+    extra_preserve.iter().any(|name| is_explorer_close_target(name))
+}
+
+/// Lớp cửa sổ có phải cửa sổ thư mục File Explorer không (không phân
+/// biệt hoa/thường, bỏ khoảng trắng thừa).
+pub fn is_explorer_file_window_class(class_name: &str) -> bool {
+    let class = class_name.trim();
+    EXPLORER_FILE_WINDOW_CLASSES
+        .iter()
+        .any(|known| class.eq_ignore_ascii_case(known))
+}
+
+/// Tiến trình có phải explorer.exe THẬT của Windows không: đúng tên
+/// và đúng đường dẫn `%SystemRoot%\explorer.exe`. Exe đổi tên thành
+/// explorer.exe ở Desktop/Downloads, explorer.exe trong System32 hay
+/// ở ổ Windows giả đều không phải shell thật — cửa sổ của chúng
+/// không được đóng theo đường này (bản giả vẫn bị CloseAll đóng theo
+/// PID như trước).
+pub fn is_real_explorer_process(exe_name: &str, exe_path: &str) -> bool {
+    is_real_explorer_process_at(exe_name, exe_path, &system_root_normalized())
+}
+
+/// Như [`is_real_explorer_process`] với SystemRoot cho trước (test
+/// được cả máy SystemRoot ở ổ khác C:).
+pub fn is_real_explorer_process_at(exe_name: &str, exe_path: &str, system_root: &str) -> bool {
+    if !exe_name.trim().eq_ignore_ascii_case("explorer.exe") {
+        return false;
+    }
+    let root = normalize_windows_path(system_root);
+    let root = root.trim_end_matches('\\');
+    if root.is_empty() {
+        return false;
+    }
+    normalize_windows_path(exe_path) == format!("{root}\\explorer.exe")
+}
+
+/// Một cửa sổ top-level ứng viên xét đóng File Explorer, kèm lớp cửa
+/// sổ, PID chủ sở hữu và tên/đường dẫn exe thật của PID đó.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExplorerWindowCandidate {
+    /// HWND dạng số (tầng Windows giữ nguyên để PostMessage).
+    pub hwnd: usize,
+    pub class_name: String,
+    pub pid: u32,
+    pub exe_name: String,
+    pub exe_path: String,
+    /// Cửa sổ đang hiện (kể cả thu nhỏ/minimized vẫn là visible).
+    /// Cửa sổ ẩn nội bộ của shell không tính là cửa sổ thư mục học
+    /// sinh đang mở và không bị đóng/đếm.
+    pub visible: bool,
+}
+
+/// Chọn đúng các HWND cửa sổ thư mục được phép gửi WM_CLOSE: hiện,
+/// lớp CabinetWClass/ExploreWClass, chủ sở hữu là explorer.exe thật
+/// (đúng `%SystemRoot%\explorer.exe`), không trùng lặp. Mọi cửa sổ
+/// khác — desktop/taskbar của chính shell, cửa sổ cùng lớp của exe
+/// giả mạo, cửa sổ ẩn — đều bị loại. Logic thuần để kiểm thử không
+/// cần Windows; tầng Windows chỉ liệt kê cửa sổ rồi PostMessage
+/// WM_CLOSE tới đúng danh sách này.
+pub fn select_explorer_windows_to_close(
+    candidates: &[ExplorerWindowCandidate],
+    system_root: &str,
+) -> Vec<usize> {
+    let mut selected: Vec<usize> = Vec::new();
+    for candidate in candidates {
+        if candidate.hwnd == 0
+            || !candidate.visible
+            || candidate.pid <= 4
+            || !is_explorer_file_window_class(&candidate.class_name)
+            || !is_real_explorer_process_at(
+                &candidate.exe_name,
+                &candidate.exe_path,
+                system_root,
+            )
+        {
+            continue;
+        }
+        if !selected.contains(&candidate.hwnd) {
+            selected.push(candidate.hwnd);
+        }
+    }
+    selected
+}
+
+/// Kết quả một lượt đóng cửa sổ File Explorer: đếm thật số cửa sổ
+/// thấy, số WM_CLOSE gửi thành công, số gửi lỗi và số cửa sổ còn lại
+/// khi đếm lại sau khi gửi. Không suy diễn "đã đóng" từ việc gửi
+/// lệnh: còn lại bao nhiêu báo đúng bấy nhiêu.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ExplorerCloseReport {
+    pub found: usize,
+    pub posted: usize,
+    pub post_failed: usize,
+    pub remaining: usize,
+}
+
+/// Câu tóm tắt trung thực cho giáo viên về lượt đóng File Explorer,
+/// luôn nói rõ shell explorer.exe không bị đóng.
+pub fn explorer_close_summary(report: &ExplorerCloseReport) -> String {
+    if report.found == 0 {
+        return "File Explorer: không có cửa sổ thư mục nào đang mở                 (không đóng tiến trình explorer.exe/shell)"
+            .to_string();
+    }
+    let mut summary = format!(
+        "File Explorer: đã gửi lệnh đóng {}/{} cửa sổ thư mục, còn lại {} cửa sổ",
+        report.posted, report.found, report.remaining
+    );
+    if report.post_failed > 0 {
+        summary.push_str(&format!(" ({} lệnh gửi không thành công)", report.post_failed));
+    }
+    if report.remaining > 0 {
+        summary.push_str(" chưa đóng được");
+    }
+    summary.push_str(" (không đóng tiến trình explorer.exe/shell)");
+    summary
+}
+
 /// One allowlisted teaching application (C8): friendly aliases, the real exe
 /// name, and candidate absolute install paths (`%VAR%` expanded at resolve time).
 pub struct TeachingApp {
@@ -2822,6 +2974,133 @@ mod tests {
         assert!(plan
             .processes_to_close
             .contains(&"RobloxPlayerBeta.exe".to_string()));
+    }
+
+    #[test]
+    fn explorer_close_selects_only_real_explorer_file_windows() {
+        let real = |hwnd: usize, class: &str| ExplorerWindowCandidate {
+            hwnd,
+            class_name: class.into(),
+            pid: 100,
+            exe_name: "explorer.exe".into(),
+            exe_path: r"C:\Windows\explorer.exe".into(),
+            visible: true,
+        };
+        let candidates = vec![
+            real(1, "CabinetWClass"),
+            real(2, "ExploreWClass"),
+            real(2, "CabinetWClass"), // trùng HWND: chỉ đóng một lần
+            real(3, "cabinetwclass"), // lớp không phân biệt hoa/thường
+            // Shell của chính explorer thật: desktop/taskbar không bao
+            // giờ bị đóng.
+            real(4, "Progman"),
+            real(5, "Shell_TrayWnd"),
+            real(6, "WorkerW"),
+            // Cửa sổ ẩn nội bộ của shell: không tính, không đóng.
+            ExplorerWindowCandidate { visible: false, ..real(7, "CabinetWClass") },
+            // Exe giả mạo explorer.exe ở Desktop mở cửa sổ cùng lớp:
+            // không phải shell thật, không đóng theo đường này.
+            ExplorerWindowCandidate {
+                hwnd: 8,
+                class_name: "CabinetWClass".into(),
+                pid: 200,
+                exe_name: "explorer.exe".into(),
+                exe_path: r"C:\Users\hocsinh\Desktop\explorer.exe".into(),
+                visible: true,
+            },
+            // explorer.exe ở ổ Windows giả / trong System32: không
+            // phải %SystemRoot%\explorer.exe.
+            ExplorerWindowCandidate {
+                hwnd: 9,
+                class_name: "CabinetWClass".into(),
+                pid: 300,
+                exe_name: "explorer.exe".into(),
+                exe_path: r"D:\Windows\explorer.exe".into(),
+                visible: true,
+            },
+            ExplorerWindowCandidate {
+                hwnd: 10,
+                class_name: "CabinetWClass".into(),
+                pid: 400,
+                exe_name: "explorer.exe".into(),
+                exe_path: r"C:\Windows\System32\explorer.exe".into(),
+                visible: true,
+            },
+            // Ứng dụng khác tự đăng ký lớp CabinetWClass: loại.
+            ExplorerWindowCandidate {
+                hwnd: 11,
+                class_name: "CabinetWClass".into(),
+                pid: 500,
+                exe_name: "game.exe".into(),
+                exe_path: r"C:\Windows\explorer.exe".into(),
+                visible: true,
+            },
+            // Không đọc được đường dẫn exe: fail-closed, không đóng.
+            ExplorerWindowCandidate {
+                hwnd: 12,
+                class_name: "CabinetWClass".into(),
+                pid: 600,
+                exe_name: "explorer.exe".into(),
+                exe_path: String::new(),
+                visible: true,
+            },
+        ];
+        assert_eq!(
+            select_explorer_windows_to_close(&candidates, r"c:\windows"),
+            vec![1, 2, 3]
+        );
+        // SystemRoot ở ổ khác: chỉ explorer thật ở ổ đó mới khớp.
+        assert!(is_real_explorer_process_at(
+            "EXPLORER.EXE",
+            r"D:\Windows\explorer.exe",
+            r"d:\windows\"
+        ));
+        assert!(!is_real_explorer_process_at(
+            "explorer.exe",
+            r"C:\Windows\explorer.exe",
+            r"d:\windows"
+        ));
+    }
+
+    #[test]
+    fn explorer_close_target_and_summary_are_honest() {
+        for name in ["explorer.exe", "Explorer.EXE", " explorer ", "file explorer"] {
+            assert!(is_explorer_close_target(name), "{name}");
+        }
+        for name in ["WINWORD.EXE", "explorer.exe ", "svchost.exe", ""] {
+            // "explorer.exe " có khoảng trắng cuối vẫn là explorer
+            // sau trim; các tên còn lại không phải.
+            assert_eq!(is_explorer_close_target(name), name == "explorer.exe ", "{name}");
+        }
+        assert!(explorer_preserved(&["explorer.exe".to_string()]));
+        assert!(explorer_preserved(&["File Explorer".to_string()]));
+        assert!(!explorer_preserved(&["WINWORD.EXE".to_string()]));
+        assert!(!explorer_preserved(&[]));
+        // Đường giết tiến trình vẫn từ chối explorer.exe tuyệt đối.
+        assert!(build_close_app_command("explorer.exe", true).is_err());
+        assert!(validate_process_image_name("explorer.exe").is_err());
+
+        let none = explorer_close_summary(&ExplorerCloseReport::default());
+        assert!(none.contains("không có cửa sổ thư mục nào"), "{none}");
+        assert!(none.contains("không đóng tiến trình explorer.exe/shell"), "{none}");
+        let done = explorer_close_summary(&ExplorerCloseReport {
+            found: 3,
+            posted: 3,
+            post_failed: 0,
+            remaining: 0,
+        });
+        assert!(done.contains("3/3"), "{done}");
+        assert!(done.contains("còn lại 0"), "{done}");
+        let partial = explorer_close_summary(&ExplorerCloseReport {
+            found: 3,
+            posted: 2,
+            post_failed: 1,
+            remaining: 1,
+        });
+        assert!(partial.contains("2/3"), "{partial}");
+        assert!(partial.contains("còn lại 1"), "{partial}");
+        assert!(partial.contains("chưa đóng được"), "{partial}");
+        assert!(partial.contains("1 lệnh gửi không thành công"), "{partial}");
     }
 
     #[test]

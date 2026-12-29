@@ -14,7 +14,7 @@
       if (ev.target.closest(".menu-panel")) {
         const item = ev.target.closest("button");
         if (item && !item.dataset.keepOpen) closeAllMenus();
-      } else if (!ev.target.closest(".menu-wrap, .overlay-panel, #rooms-panel, #right-drawer, #left-sidebar, #layout-editor, #btn-rooms, #btn-filter-edge, #remote-modal, #launch-fleet-modal, #mobile-lan-modal, #btn-mobile-lan, #broadcast-modal, #broadcast-live-bar, #mobile-drawer, #btn-mobile-drawer, #mobile-bottom-bar, #mobile-pin-overlay, #qlpm-dialog-modal")) {
+      } else if (!ev.target.closest(".menu-wrap, .overlay-panel, #rooms-panel, #pairing-panel, #btn-install-student, #right-drawer, #left-sidebar, #layout-editor, #btn-rooms, #btn-filter-edge, #remote-modal, #launch-fleet-modal, #mobile-lan-modal, #btn-mobile-lan, #broadcast-modal, #broadcast-live-bar, #mobile-drawer, #btn-mobile-drawer, #mobile-bottom-bar, #mobile-pin-overlay, #qlpm-dialog-modal")) {
         // Click outside every menu/panel closes the open one (only one
         // is ever open; see closeAllPopups). This includes clicks in
         // the machine grid / on a card: those close stray popups but
@@ -45,7 +45,11 @@
             setTimeout(() => {
               const input = document.querySelector(
 `[data-field="machine-number"][data-uid="${CSS.escape(uid)}"]`);
-              if (input) { input.focus(); input.select(); }
+              if (input) {
+                input.scrollIntoView({ block: "center", behavior: "smooth" });
+                input.focus({ preventScroll: true });
+                input.select();
+              }
             }, 30);
             return;
           }

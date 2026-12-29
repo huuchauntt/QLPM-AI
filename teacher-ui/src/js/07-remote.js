@@ -185,6 +185,11 @@
         addLog("alert", "Chưa mở được điều khiển HD: hãy chọn một máy đang trực tuyến trên lưới trước.");
         return;
       }
+      // The machine being viewed/controlled becomes the ONLY selection,
+      // however the modal was opened (card button, double-click, context
+      // menu, mobile tap): selection chip, inspector and every scoped
+      // command then agree on exactly this machine.
+      selectOnlyStation(s.uid);
       // Hover preview may have switched this machine to HD: transfer
       // ownership to the remote modal instead of restoring thumb mode
       // (closeAllPopups -> hideHoverPreview) and racing the HD request.

@@ -38,7 +38,7 @@
       .logo-box { width: 30px; height: 30px; }
       .brand h1 { display: none; }
       .room-name { font-size: 13px; font-weight: 800; max-width: none; flex: 1 1 auto; }
-      #firewall-badge, #btn-rooms, #btn-schedule, #btn-settings, #btn-mobile-lan, #conn-badge, .topbar button.kpi-chip {
+      #firewall-badge, #btn-rooms, #btn-install-student, #btn-schedule, #btn-settings, #btn-mobile-lan, #conn-badge, .topbar button.kpi-chip {
         display: none !important;
       }
       .topbar .kpi-chip { display: inline-flex; padding: 3px 8px; font-size: 11.5px; }

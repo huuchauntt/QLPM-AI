@@ -50,3 +50,11 @@ Hồ sơ H.264 bậc cao nhất khoảng 2,4 Mbps/máy ở 24 fps và 3,0 Mbps/m
 - Khóa Internet chặn mọi chương trình ra ngoài LAN (IPv4 + IPv6 toàn cầu), kiểm chứng rule tồn tại và Windows Firewall đang bật; lỗi quyền/tường lửa tắt được báo rõ.
 - Nhật ký chỉ lưu hoạt động quan trọng, bỏ nhấp chuột/gõ phím/xác nhận thường; thêm mở/tắt ứng dụng, mở/đổi tab; lọc theo máy/loại/từ khóa, xuất CSV đã lọc.
 - Giám sát bổ sung danh sách ứng dụng đang mở theo từng máy.
+
+## Bổ sung sau thử máy thật 29/12/2026 (9 mục giao diện/cài đặt)
+
+- Giao diện giám sát nhúng thẳng trong chương trình máy giáo viên: giải nén bản mới đè thư mục cũ không còn hiện giao diện cũ; nút **Cài máy HS** trên thanh trên mở thẳng panel đặt mật khẩu giáo viên và tạo mã ghép nối 6 số, phân biệt rõ mã phòng / mật khẩu GV / mã ghép nối, mã dùng xong tự tạo mã cho máy tiếp theo.
+- Menu chuột phải của app hiện trên lưới (khoảng trống và thẻ máy), không còn menu Back/Refresh/Save as/Print của trình duyệt; thanh Đang chiếu chỉ hiện khi đang chiếu thật, kể cả sau khi xem Demo; chưa chọn máy thì nút Điều khiển HD bị khóa thật, không còn vào máy đã xem trước đó.
+- Trình chiếu gom một menu cả desktop và điện thoại; Giám sát > App đang mở liệt kê phần mềm từng máy đang mở; ô sửa số máy bỏ nhãn thừa, hiện rõ số.
+- Tắt hết App đóng thêm cửa sổ thư mục/ổ đĩa File Explorer bằng lệnh đóng cửa sổ, không tắt thanh tác vụ/màn hình nền.
+- Bộ cài và hộp thoại thiết lập phòng dùng giao diện Windows hiện đại, nét theo tỉ lệ màn hình; ô mã ghép nối dán được dạng `123 456`.

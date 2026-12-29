@@ -59,7 +59,7 @@ struct ServeConfig {
     udp_port: u16,
     http_port: u16,
     data_dir: PathBuf,
-    ui_html: PathBuf,
+    ui_html: Option<PathBuf>,
     /// Technician `--serve --open`: open the UI in the browser.
     open_browser: bool,
     /// Double-click: show the application window at startup.
@@ -76,7 +76,7 @@ impl Default for ServeConfig {
             udp_port: DEFAULT_UDP_DISCOVERY_PORT,
             http_port: DEFAULT_HTTP_PORT,
             data_dir: PathBuf::from("./server_data"),
-            ui_html: PathBuf::from("teacher-ui/dist/index.html"),
+            ui_html: None, // embedded UI; --ui-html overrides (dev only)
             open_browser: false,
             show_window: false,
             tray_mode: false,
@@ -170,7 +170,7 @@ fn parse_serve_args(args: &[String]) -> Result<Option<ServeConfig>, String> {
                 let val = args
                     .get(i + 1)
                     .ok_or_else(|| "Thiếu giá trị cho --ui-html".to_string())?;
-                cfg.ui_html = PathBuf::from(val);
+                cfg.ui_html = Some(PathBuf::from(val));
                 i += 2;
             }
             other => {
@@ -473,7 +473,7 @@ fn run_serve(cfg: ServeConfig) -> Result<(), String> {
         cfg.data_dir.clone(),
     )?;
     let bound_tcp = server.bound_tcp_port();
-    let ui_html = resolve_ui_html_path(&cfg.ui_html);
+    let ui_html = cfg.ui_html.as_ref().map(resolve_ui_html_path);
 
     let http_bind = format!("127.0.0.1:{}", cfg.http_port);
     let (fw_tcp, fw_udp) = (cfg.tcp_port, cfg.udp_port);
@@ -528,7 +528,13 @@ fn run_serve(cfg: ServeConfig) -> Result<(), String> {
     }
     println!("- HTTP Bridge / UI   : http://127.0.0.1:{bound_http}");
     println!("- Thư mục dữ liệu    : {}", cfg.data_dir.display());
-    println!("- Giao diện HTML     : {}", ui_html.display());
+    println!(
+        "- Giao diện HTML     : {}",
+        ui_html
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "nhúng trong chương trình".to_string())
+    );
     if cfg.tray_mode {
         // Application window + tray: double-click shows the window,
         // logon autostart stays in the tray. Closing the window hides

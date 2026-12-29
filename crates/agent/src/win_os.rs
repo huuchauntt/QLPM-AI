@@ -786,6 +786,9 @@ mod win_telemetry {
         fn GetWindowTextW(hwnd: HWND, lp_string: *mut u16, n_max_count: i32) -> i32;
         fn GetWindowThreadProcessId(hwnd: HWND, lpdw_process_id: *mut u32) -> u32;
         fn GetForegroundWindow() -> HWND;
+        fn GetClassNameW(hwnd: HWND, lp_class_name: *mut u16, n_max_count: i32) -> i32;
+        fn PostMessageW(hwnd: HWND, msg: u32, w_param: usize, l_param: isize) -> i32;
+        fn IsWindow(hwnd: HWND) -> i32;
     }
 
     unsafe extern "system" fn enum_window_cb(hwnd: HWND, l_param: isize) -> i32 {
@@ -971,6 +974,113 @@ mod win_telemetry {
         list
     }
 
+    /// Một cửa sổ top-level thô khi liệt kê đóng File Explorer.
+    struct RawTopWindow {
+        hwnd: usize,
+        class_name: String,
+        pid: u32,
+        visible: bool,
+    }
+
+    unsafe extern "system" fn enum_top_window_cb(hwnd: HWND, l_param: isize) -> i32 {
+        let mut class_buf = [0u16; 256];
+        let class_len = GetClassNameW(hwnd, class_buf.as_mut_ptr(), 255).max(0) as usize;
+        let class_name =
+            String::from_utf16_lossy(&class_buf[..class_len.min(class_buf.len())]);
+        // Chỉ giữ ứng viên lớp cửa sổ thư mục ngay từ callback: không
+        // đọc đường dẫn exe cho mọi cửa sổ trên desktop.
+        if crate::actions::is_explorer_file_window_class(&class_name) {
+            let mut pid: u32 = 0;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            let list = &mut *(l_param as *mut Vec<RawTopWindow>);
+            list.push(RawTopWindow {
+                hwnd: hwnd as usize,
+                class_name,
+                pid,
+                visible: IsWindowVisible(hwnd) != 0,
+            });
+        }
+        1
+    }
+
+    /// Liệt kê cửa sổ thư mục File Explorer được phép đóng lúc này:
+    /// lớp CabinetWClass/ExploreWClass, đang hiện, chủ sở hữu là
+    /// explorer.exe thật (%SystemRoot%\explorer.exe — xác minh bằng
+    /// đường dẫn exe của PID, không tin tên). Việc chọn lọc nằm ở
+    /// helper thuần `actions::select_explorer_windows_to_close`.
+    unsafe fn explorer_windows_to_close() -> Vec<usize> {
+        let mut raw: Vec<RawTopWindow> = Vec::new();
+        EnumWindows(enum_top_window_cb, &mut raw as *mut Vec<RawTopWindow> as isize);
+        // Đường dẫn exe theo PID, đọc một lần cho mỗi PID (thường chỉ
+        // một explorer shell duy nhất).
+        let mut path_by_pid: HashMap<u32, String> = HashMap::new();
+        let candidates: Vec<crate::actions::ExplorerWindowCandidate> = raw
+            .into_iter()
+            .map(|window| {
+                let exe_path = path_by_pid
+                    .entry(window.pid)
+                    .or_insert_with(|| process_image_path(window.pid))
+                    .clone();
+                let exe_name = exe_path
+                    .rsplit(['\\', '/'])
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
+                crate::actions::ExplorerWindowCandidate {
+                    hwnd: window.hwnd,
+                    class_name: window.class_name,
+                    pid: window.pid,
+                    exe_name,
+                    exe_path,
+                    visible: window.visible,
+                }
+            })
+            .collect();
+        crate::actions::select_explorer_windows_to_close(
+            &candidates,
+            &crate::actions::system_root_normalized(),
+        )
+    }
+
+    /// Đóng các cửa sổ thư mục File Explorer bằng WM_CLOSE gửi tới
+    /// từng cửa sổ — KHÔNG BAO GIỜ giết tiến trình explorer.exe/shell
+    /// (desktop/taskbar giữ nguyên). Trước khi gửi, mỗi HWND được
+    /// kiểm tra lại còn tồn tại và vẫn thuộc danh sách được phép
+    /// (tránh HWND tái dùng). Sau khi gửi, chờ ngắn rồi đếm lại số
+    /// cửa sổ còn lại để báo cáo trung thực.
+    pub fn close_explorer_file_windows() -> crate::actions::ExplorerCloseReport {
+        const WM_CLOSE: u32 = 0x0010;
+        unsafe {
+            let targets = explorer_windows_to_close();
+            let mut report = crate::actions::ExplorerCloseReport {
+                found: targets.len(),
+                ..Default::default()
+            };
+            if targets.is_empty() {
+                return report;
+            }
+            // Kiểm tra lại ngay trước khi gửi: cửa sổ có thể đã đóng
+            // và HWND bị tái dùng cho cửa sổ khác trong lúc chờ.
+            let still_allowed = explorer_windows_to_close();
+            for hwnd in &targets {
+                if !still_allowed.contains(hwnd) || IsWindow(*hwnd as HWND) == 0 {
+                    // Đã tự đóng trước khi gửi: không tính là lỗi gửi.
+                    continue;
+                }
+                if PostMessageW(*hwnd as HWND, WM_CLOSE, 0, 0) != 0 {
+                    report.posted += 1;
+                } else {
+                    report.post_failed += 1;
+                }
+            }
+            // Explorer xử lý WM_CLOSE bất đồng bộ: chờ một nhịp rồi
+            // đếm lại thật, thay vì tuyên bố đã đóng ngay khi gửi.
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            report.remaining = explorer_windows_to_close().len();
+            report
+        }
+    }
+
     pub fn foreground_info() -> Option<(u32, String, String)> {
         unsafe {
             let hwnd = GetForegroundWindow();
@@ -1045,6 +1155,20 @@ pub fn enumerate_live_processes() -> Vec<ProcessSnapshot> {
     #[cfg(not(windows))]
     {
         Vec::new()
+    }
+}
+
+/// Đóng cửa sổ thư mục File Explorer (WM_CLOSE từng cửa sổ
+/// CabinetWClass/ExploreWClass của explorer.exe thật), không bao giờ
+/// giết shell. Ngoài Windows trả báo cáo rỗng (không có cửa sổ nào).
+pub fn close_explorer_file_windows() -> crate::actions::ExplorerCloseReport {
+    #[cfg(windows)]
+    {
+        return win_telemetry::close_explorer_file_windows();
+    }
+    #[cfg(not(windows))]
+    {
+        crate::actions::ExplorerCloseReport::default()
     }
 }
 

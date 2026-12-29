@@ -326,7 +326,7 @@
           return { st, apps };
         })
         .filter(({st, apps}) => !q || `${st.machine_number||""} ${st.id||""} ${st.student||""} ${st.user_name||""} ${st.appName||""} ${st.app||""} ${apps.join(" ")}`.toLowerCase().includes(q));
-      if (status) status.textContent = `${rows.length} máy đang kết nối. Cột Đang dùng là cửa sổ phía trước; cột Đang mở liệt kê ứng dụng có cửa sổ trên máy.`;
+      if (status) status.textContent = `${(!liveMode || forceDemoPreview) ? "Xem thử Demo: " : ""}${rows.length} máy đang kết nối. Cột Đang dùng là cửa sổ phía trước; cột Đang mở liệt kê ứng dụng có cửa sổ trên máy.`;
       box.innerHTML = rows.length ? `<table class="att-table"><thead><tr>
           <th>Máy</th><th>Học sinh / User</th><th>Đang dùng</th><th>Tiêu đề cửa sổ</th><th>Ứng dụng đang mở</th>
           </tr></thead><tbody>${rows.map(({st, apps}) => `<tr>

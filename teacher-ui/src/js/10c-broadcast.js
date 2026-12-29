@@ -351,6 +351,14 @@
       }
     }
 
+    // Local display reset only (Demo preview / server drop / mobile
+    // session end): hides the "Đang chiếu" bar and stops status polling
+    // without claiming the real broadcast was stopped. Returning to
+    // Live re-reads the true status from the server.
+    function resetBroadcastStatusInactive() {
+      applyBroadcastStatus({ active: false });
+    }
+
     async function refreshBroadcastStatus() {
       if (!liveMode || forceDemoPreview) return;
       try {
@@ -425,7 +433,11 @@
 
     async function stopBroadcast() {
       if (broadcastBusy) return;
-      if (!liveMode || forceDemoPreview) {
+      if (!liveMode) {
+        // No server behind this UI (pure Demo/offline): just clear the
+        // local display. But with liveMode on — even while previewing
+        // Demo — a real broadcast may be running on the server, so
+        // Dừng chiếu must call the API instead of fake-stopping locally.
         applyBroadcastStatus({ active: false });
         return;
       }

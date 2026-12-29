@@ -223,10 +223,15 @@ pub struct RoomHooks {
     pub on_room_switched: Arc<dyn Fn(&str) + Send + Sync>,
 }
 
+/// UI embedded in the exe so the served interface can never skew from
+/// the server build (stale teacher-ui/index.html next to a new exe was
+/// serving the old UI). Only an explicit --ui-html overrides it.
+pub const EMBEDDED_UI_HTML: &str = include_str!("../../../../teacher-ui/dist/index.html");
+
 #[derive(Clone)]
 struct BridgeCtx {
     server: TeacherServerHandle,
-    ui_html_path: PathBuf,
+    ui_html_path: Option<PathBuf>,
     next_req_id: Arc<AtomicU64>,
     desktop_api_token: Arc<String>,
     firewall_hooks: Option<FirewallHooks>,
@@ -263,7 +268,7 @@ fn filter_activity(
 pub fn start_http_bridge(
     bind_addr: &str,
     server: TeacherServerHandle,
-    ui_html_path: PathBuf,
+    ui_html_path: Option<PathBuf>,
     firewall_hooks: Option<FirewallHooks>,
     room_hooks: Option<RoomHooks>,
 ) -> Result<(u16, Arc<AtomicBool>), String> {
@@ -281,7 +286,7 @@ pub fn start_http_bridge(
 pub(super) fn start_http_bridge_with_mobile_port(
     bind_addr: &str,
     server: TeacherServerHandle,
-    ui_html_path: PathBuf,
+    ui_html_path: Option<PathBuf>,
     firewall_hooks: Option<FirewallHooks>,
     room_hooks: Option<RoomHooks>,
     mobile_port: u16,
@@ -299,7 +304,7 @@ pub(super) fn start_http_bridge_with_mobile_port(
 fn start_http_bridge_impl(
     bind_addr: &str,
     server: TeacherServerHandle,
-    ui_html_path: PathBuf,
+    ui_html_path: Option<PathBuf>,
     firewall_hooks: Option<FirewallHooks>,
     room_hooks: Option<RoomHooks>,
     mobile_lan: MobileLanManager,
@@ -612,9 +617,12 @@ fn handle_http_connection(
     }
 
     match (method, path) {
-        ("GET", "/") => match fs::read(ui_html_path) {
-            Ok(bytes) => {
-                let html = String::from_utf8_lossy(&bytes).into_owned();
+        ("GET", "/") => match ui_html_path
+            .as_ref()
+            .map(|p| fs::read(p).map(|b| String::from_utf8_lossy(&b).into_owned()))
+            .unwrap_or_else(|| Ok(EMBEDDED_UI_HTML.to_string()))
+        {
+            Ok(html) => {
                 let html = match kind {
                     BridgeKind::Desktop => {
                         inject_client_mode(&inject_api_token(&html, api_token), "desktop")
@@ -633,7 +641,7 @@ fn handle_http_connection(
             Err(e) => {
                 let msg = format!(
                     "Không tìm thấy tệp giao diện '{}': {e}",
-                    ui_html_path.display()
+                    ui_html_path.as_ref().map(|p| p.display().to_string()).unwrap_or_default()
                 );
                 let _ = write_http_response(
                     &mut stream,

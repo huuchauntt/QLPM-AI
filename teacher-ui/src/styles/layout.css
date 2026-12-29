@@ -46,6 +46,7 @@
     .qbtn-unlock { background: #a6d9e5; color: #0f4c5c; }
     .qbtn-hd { background: #157a94; color: #ffffff; }
     .qbtn-dimmed { opacity: .55; }
+    #btn-remote-hd:disabled { opacity: .55; cursor: not-allowed; }
     .menu-btn { background: #f3f7f9; border-color: #d9ebf0; color: #136c82; }
     .menu-btn:hover { background: #e9f2f6; }
     .menu-btn[aria-expanded="true"] { background: #157a94; color: #ffffff; border-color: #157a94; }

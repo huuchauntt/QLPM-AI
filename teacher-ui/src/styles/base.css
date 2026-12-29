@@ -184,8 +184,17 @@
     .pairing-code-meta { display: flex; flex-direction: column; gap: 0.55rem; color: #475569; }
     .pairing-actions { display: flex; gap: 0.45rem; flex-wrap: wrap; }
     .pairing-steps { color: #334155; margin: 0.65rem 0 0 1.1rem; display: grid; gap: 0.25rem; }
+    .pairing-legend { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.55rem; margin-top: 0.55rem; }
+    @media (max-width: 700px) { .pairing-legend { grid-template-columns: 1fr; } }
+    .pairing-legend-item {
+      display: flex; flex-direction: column; gap: 0.25rem;
+      background: #f8fbfc; border: 1px solid #d9ebf0; border-radius: 0.6rem; padding: 0.55rem 0.65rem;
+    }
+    .pairing-legend-item strong:first-child { color: #0e4d64; }
+    .pairing-legend-item span { color: #475569; line-height: 1.4; }
     #pairing-status { margin: 0.65rem 1rem 0.85rem; color: #136c82; font-weight: 600; min-height: 1em; }
     #pairing-status.pairing-error { color: #b91c1c; }
+    #pairing-status.pairing-success { color: #166534; }
 
     /* Command ribbon, station signals, communication and HD control.
        Custom CSS is intentional: the offline bundle only has utilities

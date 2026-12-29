@@ -252,8 +252,15 @@ mod win {
     const WS_SYSMENU: u32 = 0x0008_0000;
     const WS_CHILD: u32 = 0x4000_0000;
     const WS_VISIBLE: u32 = 0x1000_0000;
-    const WS_BORDER: u32 = 0x0080_0000;
+    /// Viền lõm chuẩn của ô nhập (thay viền phẳng WS_BORDER): cùng
+    /// Common-Controls 6 trong manifest cho khung nhập có chủ đề
+    /// Windows, không viền đôi.
+    const WS_EX_CLIENTEDGE: u32 = 0x0000_0200;
     const WS_TABSTOP: u32 = 0x0001_0000;
+    /// Chữ gợi ý mờ trong ô nhập trống (cần Common-Controls 6).
+    const EM_SETCUEBANNER: u32 = 0x1501;
+    /// Lề trái/phải của chữ trong ô nhập.
+    const EM_SETMARGINS: u32 = 0x00D3;
     const ES_PASSWORD: u32 = 0x0020;
     const ES_AUTOHSCROLL: u32 = 0x0080;
     const BS_DEFPUSHBUTTON: u32 = 0x0001;
@@ -521,6 +528,60 @@ mod win {
     /// chỉ từ thư mục System32 qua `LOAD_LIBRARY_SEARCH_SYSTEM32` —
     /// không bao giờ nạp `shcore.dll` đặt cạnh .exe hay trong thư
     /// mục làm việc/thư mục giáo viên giải nén gói.
+    /// DPI awareness + Common-Controls chỉ đặt MỘT lần, ở cửa sổ đầu
+    /// tiên của tiến trình (thiết lập phòng, cửa sổ app, khay hệ
+    /// thống hay hộp thoại thông báo — tùy cái nào tới trước). Đặt
+    /// lại sau khi đã có cửa sổ/manifest đã đặt PerMonitorV2 đều bị
+    /// Windows từ chối, nên Once vừa đúng vừa tránh nạp lại DLL.
+    static UI_INIT_ONCE: std::sync::Once = std::sync::Once::new();
+
+    /// Gọi trước MỌI cửa sổ/hộp thoại của máy giáo viên — đặc biệt
+    /// trước cửa sổ thiết lập phòng lần đầu, vốn trước đây mở khi
+    /// tiến trình chưa hề đặt DPI awareness (chỉ cửa sổ app giám sát
+    /// mới đặt, sau khi thiết lập đã đóng) nên bị co giãn mờ trên
+    /// màn hình DPI cao.
+    unsafe fn init_ui_once() {
+        UI_INIT_ONCE.call_once(|| {
+            set_process_dpi_awareness();
+            init_common_controls();
+        });
+    }
+
+    /// Nạp Common-Controls 6 (theo dependency trong app.manifest) để
+    /// EDIT/BUTTON/STATIC có chủ đề Windows và EM_SETCUEBANNER hiện
+    /// chữ gợi ý: manifest một mình chưa nạp comctl32. Nạp động chỉ
+    /// từ System32 (chống DLL sideloading cạnh .exe), giữ handle
+    /// suốt đời tiến trình. Thất bại (Windows rất cũ) thì bỏ qua:
+    /// điều khiển vẫn dùng được, chỉ kém đẹp và mất chữ gợi ý.
+    unsafe fn init_common_controls() {
+        const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
+        const ICC_STANDARD_CLASSES: u32 = 0x0000_4000;
+        #[repr(C)]
+        struct InitCommonControlsEx {
+            dw_size: u32,
+            dw_icc: u32,
+        }
+        let comctl32 = LoadLibraryExW(
+            wide("comctl32.dll").as_ptr(),
+            null_mut(),
+            LOAD_LIBRARY_SEARCH_SYSTEM32,
+        );
+        if comctl32.is_null() {
+            return;
+        }
+        let proc = GetProcAddress(comctl32, b"InitCommonControlsEx\0".as_ptr());
+        if proc.is_null() {
+            return;
+        }
+        let init: unsafe extern "system" fn(*const InitCommonControlsEx) -> i32 =
+            std::mem::transmute(proc);
+        let args = InitCommonControlsEx {
+            dw_size: std::mem::size_of::<InitCommonControlsEx>() as u32,
+            dw_icc: ICC_STANDARD_CLASSES,
+        };
+        let _ = init(&args);
+    }
+
     unsafe fn set_process_dpi_awareness() {
         // LOAD_LIBRARY_SEARCH_SYSTEM32: chỉ tìm DLL (và các DLL phụ
         // thuộc của nó) trong %SystemRoot%\System32.
@@ -625,8 +686,25 @@ mod win {
         id: usize,
         font: *mut c_void,
     ) -> Hwnd {
+        control_ex(parent, class, text, 0, style, x, y, w, h, id, font)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn control_ex(
+        parent: Hwnd,
+        class: &str,
+        text: &str,
+        ex_style: u32,
+        style: u32,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        id: usize,
+        font: *mut c_void,
+    ) -> Hwnd {
         let hwnd = CreateWindowExW(
-            0,
+            ex_style,
             wide(class).as_ptr(),
             wide(text).as_ptr(),
             WS_CHILD | WS_VISIBLE | style,
@@ -644,6 +722,48 @@ mod win {
         }
         hwnd
     }
+    /// Ô nhập chuẩn: viền lõm WS_EX_CLIENTEDGE (không WS_BORDER
+    /// phẳng/viền đôi), lề chữ 8px hai bên và chữ gợi ý mờ khi ô
+    /// trống — gợi ý phân biệt rõ mã phòng thầy tự đặt với mã ghép
+    /// nối 6 số tạo sau, ngay tại ô nhập.
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn edit_control(
+        parent: Hwnd,
+        text: &str,
+        cue: &str,
+        style: u32,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        id: usize,
+        font: *mut c_void,
+    ) -> Hwnd {
+        let hwnd = control_ex(
+            parent,
+            "EDIT",
+            text,
+            WS_EX_CLIENTEDGE,
+            WS_TABSTOP | ES_AUTOHSCROLL | style,
+            x,
+            y,
+            w,
+            h,
+            id,
+            font,
+        );
+        if !hwnd.is_null() {
+            // EC_LEFTMARGIN | EC_RIGHTMARGIN, lParam = MAKELONG(8, 8).
+            SendMessageW(hwnd, EM_SETMARGINS, 0x0001 | 0x0002, 8 | (8 << 16));
+            if !cue.is_empty() {
+                // wParam TRUE: gợi ý hiện cả khi ô đang có focus,
+                // chỉ mất khi thầy bắt đầu gõ.
+                SendMessageW(hwnd, EM_SETCUEBANNER, 1, wide(cue).as_ptr() as isize);
+            }
+        }
+        hwnd
+    }
+
     unsafe fn get_text(parent: Hwnd, id: usize) -> String {
         let edit = GetDlgItem(parent, id as i32);
         if edit.is_null() {
@@ -775,6 +895,9 @@ mod win {
     /// code may be left blank to keep it (students keep working), or a new
     /// code may be set (students must then be reinstalled with it).
     pub fn room_setup_window(legacy: bool) -> Option<(String, String)> {
+        // DPI awareness + Common-Controls TRƯỚC cửa sổ thiết lập
+        // phòng đầu tiên này (xem init_ui_once).
+        unsafe { init_ui_once() };
         let _ = SETUP_RESULT.set(std::sync::Mutex::new(None));
         let _ = SETUP_LEGACY.set(legacy);
         unsafe {
@@ -852,11 +975,11 @@ mod win {
                 136,
                 24,
             );
-            let name_edit = control(
+            let name_edit = edit_control(
                 hwnd,
-                "EDIT",
                 "Phòng Tin học 1",
-                WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL,
+                "Ví dụ: Phòng Tin học 1",
+                0,
                 28,
                 162,
                 544,
@@ -864,12 +987,12 @@ mod win {
                 ID_NAME,
                 font,
             );
-            step("2. Mã phòng do thầy tự chọn (ít nhất 8 ký tự, không khoảng trắng, ví dụ phongtin1-2026):", 202, 40);
-            control(
+            step("2. Mã phòng do thầy tự chọn (ít nhất 8 ký tự, không khoảng trắng — khác mã ghép nối 6 số tạo sau):", 202, 40);
+            edit_control(
                 hwnd,
-                "EDIT",
                 "",
-                WS_BORDER | WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL,
+                "Mã phòng thầy tự đặt, ví dụ phongtin1-2026 (không phải mã ghép nối 6 số)",
+                ES_PASSWORD,
                 28,
                 244,
                 544,
@@ -877,12 +1000,12 @@ mod win {
                 ID_CODE,
                 font,
             );
-            step("3. Nhập lại mã phòng để xác nhận:", 284, 24);
-            control(
+            step("3. Nhập lại mã phòng ở Bước 2 để xác nhận:", 284, 24);
+            edit_control(
                 hwnd,
-                "EDIT",
                 "",
-                WS_BORDER | WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL,
+                "Nhập lại đúng mã phòng ở Bước 2",
+                ES_PASSWORD,
                 28,
                 310,
                 544,
@@ -957,6 +1080,7 @@ mod win {
 
     pub fn info_message(text: &str, error: bool) {
         unsafe {
+            init_ui_once();
             MessageBoxW(
                 null_mut(),
                 wide(text).as_ptr(),
@@ -980,6 +1104,7 @@ mod win {
             "Một bản QLPM-AI khác đang chạy ở khay hệ thống (phòng {room}):\n{old_exe}\n\nThầy vừa mở bản ở:\n{new_exe}\n\nThầy có muốn dừng bản cũ và khởi động lại bằng bản mới này không?\nChọn Yes: dùng bản mới (khuyên dùng). Chọn No: giữ bản cũ và mở giao diện của bản cũ."
         );
         unsafe {
+            init_ui_once();
             MessageBoxW(
                 null_mut(),
                 wide(&text).as_ptr(),
@@ -1171,6 +1296,7 @@ mod win {
         let _ = TRAY_UDP.set(udp_port);
         hide_console();
         unsafe {
+            init_ui_once();
             let hinst = GetModuleHandleW(null());
             let class_name = wide("QLPM_TrayClass");
             let wc = WndClassExW {
@@ -1514,6 +1640,11 @@ mod win {
         let _ = TRAY_TCP.set(tcp_port);
         let _ = TRAY_UDP.set(udp_port);
         hide_console();
+        // DPI awareness + Common-Controls trước mọi cửa sổ/hộp thoại
+        // của lượt chạy này (kể cả hộp thoại thiếu WebView2 và khay
+        // hệ thống dự phòng); nếu cửa sổ thiết lập phòng đã đặt rồi
+        // thì Once bỏ qua.
+        unsafe { init_ui_once() };
 
         if !webview2_runtime_installed() {
             FALLBACK_NOTICE_PENDING.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -1530,11 +1661,9 @@ mod win {
         }
 
         unsafe {
-            // Per-monitor DPI awareness so the window + WebView2 stay
-            // sharp on scaled displays. Set before creating the app
-            // window (the room-setup window, if any, already closed).
-            // Nạp động để Windows cũ không lỗi khởi động (xem helper).
-            set_process_dpi_awareness();
+            // DPI awareness đã đặt ở đầu run_app_window (hoặc sớm hơn
+            // ở cửa sổ thiết lập phòng) qua init_ui_once, trước khi
+            // tạo cửa sổ app + WebView2.
             let hinst = GetModuleHandleW(null());
             let class_name = wide(APP_WINDOW_CLASS);
             let wc = WndClassExW {

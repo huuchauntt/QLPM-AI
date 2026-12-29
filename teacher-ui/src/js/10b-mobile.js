@@ -344,6 +344,7 @@
       liveMode = false;
       serverInfo = null;
       if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+      if (typeof resetBroadcastStatusInactive === "function") resetBroadcastStatusInactive();
       stopReconnect();
       closeRemoteModal(true);
       if (!mobileAuthPromptShown) {
@@ -415,6 +416,7 @@
       liveMode = false;
       serverInfo = null;
       if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+      if (typeof resetBroadcastStatusInactive === "function") resetBroadcastStatusInactive();
       stopReconnect();
       closeRemoteModal(true);
       closeMobileDrawer();

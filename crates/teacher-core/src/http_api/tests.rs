@@ -239,7 +239,7 @@ fn http_bridge_token_host_origin_targets_and_encrypted_agent() {
     }
 
     let (http_port, http_shutdown) =
-        start_http_bridge("127.0.0.1:0", server.clone(), html_path, None, None).unwrap();
+        start_http_bridge("127.0.0.1:0", server.clone(), Some(html_path), None, None).unwrap();
 
     // GET / embeds the per-run token and carries CSP, no CORS.
     let index_resp = String::from_utf8_lossy(&http_request(
@@ -499,7 +499,7 @@ fn rooms_api_token_auth_crud_switch_and_no_code_or_key_leak() {
         }),
     };
     let (http_port, http_shutdown) =
-        start_http_bridge("127.0.0.1:0", server.clone(), html_path, None, Some(hooks)).unwrap();
+        start_http_bridge("127.0.0.1:0", server.clone(), Some(html_path), None, Some(hooks)).unwrap();
     let index = String::from_utf8_lossy(&http_request(
         http_port,
         format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{http_port}\r\nConnection: close\r\n\r\n")
@@ -790,7 +790,7 @@ fn classroom_action_apis_dispatch_and_validate() {
     }
 
     let (http_port, http_shutdown) =
-        start_http_bridge("127.0.0.1:0", server.clone(), html_path, None, None).unwrap();
+        start_http_bridge("127.0.0.1:0", server.clone(), Some(html_path), None, None).unwrap();
     let index_resp = String::from_utf8_lossy(&http_request(
         http_port,
         format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{http_port}\r\nConnection: close\r\n\r\n")
@@ -1093,7 +1093,7 @@ fn paths_settings_send_files_usb_lock_and_exam_collect_api() {
     }
 
     let (http_port, http_shutdown) =
-        start_http_bridge("127.0.0.1:0", server.clone(), html_path.clone(), None, None).unwrap();
+        start_http_bridge("127.0.0.1:0", server.clone(), Some(html_path.clone()), None, None).unwrap();
     let index_resp = String::from_utf8_lossy(&http_request(
         http_port,
         format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{http_port}\r\nConnection: close\r\n\r\n")
@@ -1386,7 +1386,7 @@ fn attendance_and_activity_log_apis_contract_auth_and_csv_export() {
     )
     .unwrap();
     let (http_port, http_shutdown) =
-        start_http_bridge("127.0.0.1:0", server.clone(), html_path, None, None).unwrap();
+        start_http_bridge("127.0.0.1:0", server.clone(), Some(html_path), None, None).unwrap();
     let index_resp = String::from_utf8_lossy(&http_request(
         http_port,
         format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{http_port}\r\nConnection: close\r\n\r\n")
@@ -1661,7 +1661,7 @@ fn send_open_modes_folder_and_class_log_survive_restart() {
         thread::sleep(Duration::from_millis(10));
     }
     let (http_port, http_shutdown) =
-        start_http_bridge("127.0.0.1:0", server.clone(), html_path.clone(), None, None).unwrap();
+        start_http_bridge("127.0.0.1:0", server.clone(), Some(html_path.clone()), None, None).unwrap();
     let index_resp = String::from_utf8_lossy(&http_request(
         http_port,
         format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{http_port}\r\nConnection: close\r\n\r\n")
@@ -1867,7 +1867,7 @@ fn send_open_modes_folder_and_class_log_survive_restart() {
     // nhật ký lớp hôm nay còn nguyên.
     let server2 = TeacherServer::start("127.0.0.1", 0, 0, TEST_SECRET.into(), dir.clone()).unwrap();
     let (http_port2, http_shutdown2) =
-        start_http_bridge("127.0.0.1:0", server2.clone(), html_path, None, None).unwrap();
+        start_http_bridge("127.0.0.1:0", server2.clone(), Some(html_path), None, None).unwrap();
     let index_resp = String::from_utf8_lossy(&http_request(
         http_port2,
         format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{http_port2}\r\nConnection: close\r\n\r\n")
@@ -1905,7 +1905,7 @@ fn single_station_endpoint_returns_json_404_and_401() {
 
     let server = TeacherServer::start("127.0.0.1", 0, 0, TEST_SECRET.into(), dir.clone()).unwrap();
     let (http_port, http_shutdown) =
-        start_http_bridge("127.0.0.1:0", server.clone(), html_path, None, None).unwrap();
+        start_http_bridge("127.0.0.1:0", server.clone(), Some(html_path), None, None).unwrap();
     let index_resp = String::from_utf8_lossy(&http_request(
         http_port,
         format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{http_port}\r\nConnection: close\r\n\r\n")
@@ -2030,7 +2030,7 @@ fn mobile_lan_default_off_qr_pin_lockout_token_isolation_and_disable() {
     let server =
         TeacherServer::start("127.0.0.1", 0, 0, TEST_SECRET.to_string(), dir.clone()).unwrap();
     let (desktop_port, http_shutdown) =
-        start_http_bridge_with_mobile_port("127.0.0.1:0", server.clone(), ui_path, None, None, 0)
+        start_http_bridge_with_mobile_port("127.0.0.1:0", server.clone(), Some(ui_path), None, None, 0)
             .unwrap();
 
     let desktop_html_resp = String::from_utf8_lossy(&http_request(
@@ -2262,7 +2262,7 @@ fn broadcast_and_monitors_http_endpoints() {
 
     let server = TeacherServer::start("127.0.0.1", 0, 0, TEST_SECRET.into(), dir.clone()).unwrap();
     let (port, shutdown) =
-        start_http_bridge("127.0.0.1:0", server.clone(), html_path, None, None).unwrap();
+        start_http_bridge("127.0.0.1:0", server.clone(), Some(html_path), None, None).unwrap();
 
     let html = String::from_utf8_lossy(&http_request(
         port,
@@ -2388,7 +2388,7 @@ fn room_schedule_api_create_conflict_delete_occurrence_and_series() {
     )
     .unwrap();
     let (http_port, http_shutdown) =
-        start_http_bridge("127.0.0.1:0", server.clone(), html_path, None, None).unwrap();
+        start_http_bridge("127.0.0.1:0", server.clone(), Some(html_path), None, None).unwrap();
     let index = String::from_utf8_lossy(&http_request(
         http_port,
         format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{http_port}\r\nConnection: close\r\n\r\n")

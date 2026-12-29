@@ -650,6 +650,10 @@
           clearInterval(pollTimer);
           pollTimer = null;
         }
+        // Server unreachable: any "Đang chiếu" bar is stale state, not a
+        // live broadcast we can still stop from here. Reset to inactive;
+        // a successful reconnect re-reads the real broadcast status.
+        if (typeof resetBroadcastStatusInactive === "function") resetBroadcastStatusInactive();
         updateConnectionBadge();
         scheduleReconnect();
         if (manual) {
@@ -666,6 +670,14 @@
       stations = JSON.parse(JSON.stringify(DEFAULT_STATIONS));
       loadLayoutFromStorage();
       selectedUids.clear();
+      selectAllExplicit = false;
+      lastClickedUid = "";
+      inspectedUid = "";
+      inspectedId = "";
+      // Demo preview must not keep showing a live "Đang chiếu" bar (its
+      // Dừng chiếu would look like it stops the real broadcast). The
+      // real status is re-read when returning to Live.
+      if (typeof resetBroadcastStatusInactive === "function") resetBroadcastStatusInactive();
       syncRowControls();
       updateConnectionBadge();
       updateFilesPanel();
@@ -888,9 +900,11 @@
       stations = nextStations;
       stations.forEach(ensureStationSignals);
       syncClassroomRulesFromStations();
-      if (stations.length && !stations.some(s => s.uid === inspectedUid)) {
-        inspectedUid = stations[0].uid;
-        inspectedId = stations[0].id;
+      // Inspected machine gone from the room: clear it instead of
+      // silently re-pointing the inspector at stations[0].
+      if (inspectedUid && !stations.some(s => s.uid === inspectedUid)) {
+        inspectedUid = "";
+        inspectedId = "";
       }
       saveLiveMeta(false);
     }
@@ -1003,6 +1017,7 @@
           liveMode = false;
           serverInfo = null;
           if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+          if (typeof resetBroadcastStatusInactive === "function") resetBroadcastStatusInactive();
           updateConnectionBadge();
           scheduleReconnect();
           if (manual) {

@@ -1,7 +1,10 @@
     let selectedUids = new Set();
     let selectAllExplicit = false;
-    let inspectedUid = stations[0]?.uid || "";
-    let inspectedId = stations[0]?.id || "";
+    // No machine is inspected until the teacher actually clicks/selects
+    // one: defaulting to stations[0] made the inspector (and anything
+    // keyed off inspectedUid) silently point at a machine never chosen.
+    let inspectedUid = "";
+    let inspectedId = "";
     let viewMode = "grouped"; // 'grouped' | 'flat'
     // Grid column count (3-10), adjusted by slider or by typing a number
     // in the status bar and remembered across reloads. Default 4.
@@ -370,6 +373,9 @@
         const exactlyOneOnline = !selectAllExplicit && selectedUids.size === 1
           && stations.some(s => selectedUids.has(s.uid) && s.status !== "offline");
         remoteBtn.classList.toggle("qbtn-dimmed", !exactlyOneOnline);
+        // Real disabled, not just dimmed: keyboard/AT must agree that
+        // HD control needs exactly one online machine selected.
+        remoteBtn.disabled = !exactlyOneOnline;
         remoteBtn.setAttribute("aria-disabled", exactlyOneOnline ? "false" : "true");
         remoteBtn.title = exactlyOneOnline
           ? "Xem và điều khiển màn hình máy đang chọn"
@@ -388,6 +394,10 @@
       selectedUids.clear();
       selectAllExplicit = false;
       lastClickedUid = "";
+      // Inspector follows the selection: with nothing selected it must
+      // not keep showing (or acting on) the previously inspected machine.
+      inspectedUid = "";
+      inspectedId = "";
       renderGrid();
     }
 

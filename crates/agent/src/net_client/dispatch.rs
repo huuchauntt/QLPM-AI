@@ -452,6 +452,74 @@ pub(super) fn run_command_loop(
                 // C8: alias or plain .exe name only; protected/MayTram refused;
                 // taskkill exit code is checked and reported honestly.
                 let alias_resolved = actions::resolve_teaching_app_alias(&process_name);
+                if actions::is_explorer_close_target(&alias_resolved) {
+                    // File Explorer: chỉ gửi WM_CLOSE tới các cửa sổ
+                    // thư mục (CabinetWClass/ExploreWClass) của
+                    // explorer.exe thật; TUYỆT ĐỐI không taskkill
+                    // explorer.exe/shell (desktop/taskbar giữ nguyên),
+                    // bất kể force. Đếm cửa sổ gửi/ còn lại thật.
+                    let (ok, summary) = if options.execute_os_actions {
+                        let report = win_os::close_explorer_file_windows();
+                        (
+                            report.remaining == 0,
+                            format!(
+                                "Đã đóng '{}': {}",
+                                alias_resolved,
+                                actions::explorer_close_summary(&report)
+                            ),
+                        )
+                    } else {
+                        (
+                            true,
+                            format!(
+                                "[Dry-run] Đóng '{alias_resolved}': gửi WM_CLOSE tới các cửa sổ thư mục File Explorer (không đóng tiến trình explorer.exe/shell)"
+                            ),
+                        )
+                    };
+                    let (app, title, apps) = {
+                        let mut st = shared.lock().unwrap_or_else(|e| e.into_inner());
+                        // explorer.exe (shell) vẫn đang chạy: giữ trong
+                        // danh sách; chỉ active app rời File Explorer.
+                        if actions::is_explorer_close_target(&st.active_app) {
+                            st.active_app = st
+                                .running_apps
+                                .iter()
+                                .rev()
+                                .find(|p| {
+                                    !p.eq_ignore_ascii_case("maytram.exe")
+                                        && !actions::is_explorer_close_target(p)
+                                })
+                                .cloned()
+                                .unwrap_or_else(|| "Desktop sạch".to_string());
+                            st.window_title =
+                                format!("{} — {}", st.active_app, st.student_name);
+                        }
+                        (
+                            st.active_app.clone(),
+                            st.window_title.clone(),
+                            st.running_apps.clone(),
+                        )
+                    };
+                    send_heartbeat(
+                        &writer,
+                        &app,
+                        &title,
+                        screen_lock.is_locked(),
+                        &apps,
+                        options.execute_os_actions,
+                    )?;
+                    write_packet(
+                        &writer,
+                        &AgentPacket::ActionAck {
+                            request_id,
+                            ok,
+                            summary: summary.clone(),
+                        },
+                    )?;
+                    push_log(log_lines, format!("[#{request_id}] CloseApp -> {summary}"));
+                    commands_handled += 1;
+                    continue 'command_loop;
+                }
                 let close_res = actions::build_close_app_command(&alias_resolved, force)
                     .and_then(|cmd| {
                         if options.execute_os_actions {
@@ -607,6 +675,19 @@ pub(super) fn run_command_loop(
                     }
                 }
 
+                // Cửa sổ thư mục File Explorer: explorer.exe (shell)
+                // được giữ trong kế hoạch, nhưng cửa sổ thư mục học
+                // sinh mở phải đóng bằng WM_CLOSE từng cửa sổ — trừ
+                // khi giáo viên yêu cầu giữ File Explorer qua
+                // extra_preserve. Không bao giờ giết shell.
+                let explorer_report = if options.execute_os_actions
+                    && !actions::explorer_preserved(&extra_preserve)
+                {
+                    Some(win_os::close_explorer_file_windows())
+                } else {
+                    None
+                };
+
                 let (app, title, apps, cfg) = {
                     let mut st = shared.lock().unwrap_or_else(|e| e.into_inner());
                     st.running_apps = if plan.preserved_processes.is_empty() {
@@ -640,7 +721,9 @@ pub(super) fn run_command_loop(
                     options.execute_os_actions,
                 )?;
 
-                let summary = if close_failures.is_empty() {
+                let explorer_remaining =
+                    explorer_report.map_or(0, |report| report.remaining);
+                let mut summary = if close_failures.is_empty() {
                     format!(
                         "Đã đóng {} ứng dụng học sinh, giữ lại {} tiến trình hệ thống ({})",
                         closed_count,
@@ -655,11 +738,15 @@ pub(super) fn run_command_loop(
                         close_failures.join("; ")
                     )
                 };
+                if let Some(report) = &explorer_report {
+                    summary.push_str("; ");
+                    summary.push_str(&actions::explorer_close_summary(report));
+                }
                 write_packet(
                     &writer,
                     &AgentPacket::ActionAck {
                         request_id,
-                        ok: close_failures.is_empty(),
+                        ok: close_failures.is_empty() && explorer_remaining == 0,
                         summary: summary.clone(),
                     },
                 )?;

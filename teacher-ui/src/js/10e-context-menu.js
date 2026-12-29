@@ -341,7 +341,11 @@
             setTimeout(() => {
               const input = document.querySelector(
                 `[data-field="machine-number"][data-uid="${CSS.escape(uid)}"]`);
-              if (input) { input.focus(); input.select(); }
+              if (input) {
+                input.scrollIntoView({ block: "center", behavior: "smooth" });
+                input.focus({ preventScroll: true });
+                input.select();
+              }
             }, 30);
           } },
         { pair: [
@@ -357,14 +361,24 @@
       ]);
     }
 
-    // Only inside the machine grid is the browser menu replaced; everywhere
-    // else (and in text fields on a card, for paste etc.) it stays native.
+    // The native browser menu is suppressed everywhere in the app
+    // (this is a classroom console, not a web page) EXCEPT in text-like
+    // fields — text/password/search/number inputs, textarea and
+    // contenteditable — where paste/select-all must stay native.
+    // Inside the machine grid the custom menu replaces it; elsewhere
+    // right-click simply does nothing.
     document.addEventListener("contextmenu", (ev) => {
       if (!ev.target || !ev.target.closest) return;
-      if (ev.target.closest("input, textarea, select, [contenteditable]")) return;
+      const field = ev.target.closest("input, textarea");
+      if (field) {
+        const type = String(field.type || "text").toLowerCase();
+        if (field.tagName === "TEXTAREA"
+            || ["text", "password", "search", "number"].includes(type)) return;
+      }
+      if (ev.target.isContentEditable) return;
+      ev.preventDefault();
       const grid = ev.target.closest("#tab-monitor");
       if (!grid) return;
-      ev.preventDefault();
       const card = ev.target.closest("[data-card-uid]");
       const station = card
         ? stations.find(s => s.uid === card.dataset.cardUid) : null;

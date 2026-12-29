@@ -1,11 +1,14 @@
-// Shared Windows-icon embedding, included by the build.rs of every
-// binary crate (teacher-core, agent, installer):
+// Shared Windows icon + application-manifest embedding, included by
+// the build.rs of every binary crate (teacher-core, agent, installer):
 //
 //     include!("../../assets/embed_icon_build.rs");
 //
-// On Windows targets it compiles assets/qlpm-ai.rc (resource ID 1 ->
-// assets/qlpm-ai.ico) and links the result into the .exe, so Explorer,
-// shortcuts, the taskbar and the tray all show the QLPM-AI icon.
+// On Windows targets it compiles assets/qlpm-ai.rc (icon resource
+// ID 1 -> assets/qlpm-ai.ico, plus RT_MANIFEST resource ID 1 ->
+// assets/app.manifest: Common-Controls 6 visual styles,
+// PerMonitorV2 DPI awareness, supportedOS) and links the result
+// into the .exe, so Explorer, shortcuts, the taskbar and the tray
+// all show the QLPM-AI icon and the windows are themed/sharp.
 // Non-Windows targets are a no-op, so Linux builds keep working.
 //
 // Resource compiler search, in order:
@@ -16,9 +19,12 @@
 //   GNU target: $WINDRES, <arch>-w64-mingw32-windres, windres,
 //     llvm-windres, then llvm-rc + llvm-cvtres.
 // If no resource compiler is found (or QLPM_ICON_FORCE_MANUAL=1), a
-// COFF object with a .rsrc section is generated directly from the .ico
-// in pure Rust, mirroring cvtres/windres output (.rsrc$01 directory +
-// .rsrc$02 payloads, ADDR32NB relocations), so the icon still embeds.
+// COFF object with a .rsrc section is generated directly from the
+// .ico and app.manifest in pure Rust, mirroring cvtres/windres
+// output (.rsrc$01 directory + .rsrc$02 payloads, ADDR32NB
+// relocations), so the icon AND the manifest still embed — the
+// fallback must never silently drop Common-Controls 6 / DPI
+// awareness.
 
 use std::env;
 use std::fs;
@@ -31,7 +37,7 @@ fn main() {
         .join("../../assets")
         .canonicalize()
         .unwrap_or_else(|_| manifest.join("../../assets"));
-    for name in ["qlpm-ai.ico.b64", "qlpm-ai.rc", "embed_icon_build.rs"] {
+    for name in ["qlpm-ai.ico.b64", "qlpm-ai.rc", "app.manifest", "embed_icon_build.rs"] {
         println!("cargo:rerun-if-changed={}", assets.join(name).display());
     }
     for var in ["RC", "WINDRES", "QLPM_ICON_FORCE_MANUAL"] {
@@ -73,8 +79,12 @@ fn embed_icon(target: &str, assets: &Path, out_dir: &Path) -> Result<PathBuf, St
         }
     }
     // No usable resource compiler: generate the .rsrc COFF object here.
+    // The manifest is read (and required) on this path too: embedding
+    // only the icon would silently lose visual styles / DPI awareness.
+    let manifest = fs::read(assets.join("app.manifest"))
+        .map_err(|e| format!("thieu app.manifest: {e}"))?;
     let object = out_dir.join("qlpm-icon-manual.obj");
-    let bytes = manual_coff(target, &fs::read(&ico).map_err(|e| e.to_string())?)?;
+    let bytes = manual_coff(target, &fs::read(&ico).map_err(|e| e.to_string())?, &manifest)?;
     fs::write(&object, bytes).map_err(|e| e.to_string())?;
     Ok(object)
 }
@@ -332,7 +342,7 @@ fn parse_ico(data: &[u8]) -> Result<Vec<IcoFrame>, String> {
     Ok(frames)
 }
 
-fn manual_coff(target: &str, ico_data: &[u8]) -> Result<Vec<u8>, String> {
+fn manual_coff(target: &str, ico_data: &[u8], manifest_data: &[u8]) -> Result<Vec<u8>, String> {
     let frames = parse_ico(ico_data)?;
     let (machine, reloc_type): (u16, u16) = if target.starts_with("i686") {
         (0x014c, 0x0007) // IMAGE_FILE_MACHINE_I386, IMAGE_REL_I386_DIR32NB
@@ -343,6 +353,7 @@ fn manual_coff(target: &str, ico_data: &[u8]) -> Result<Vec<u8>, String> {
     };
     const RT_ICON: u32 = 3;
     const RT_GROUP_ICON: u32 = 14;
+    const RT_MANIFEST: u32 = 24;
     const LANG_EN_US: u32 = 1033;
     let n = frames.len();
 
@@ -379,18 +390,27 @@ fn manual_coff(target: &str, ico_data: &[u8]) -> Result<Vec<u8>, String> {
     }
     let group_offset = payloads.len() as u32;
     payloads.extend_from_slice(&group);
+    while payloads.len() % 8 != 0 {
+        payloads.push(0);
+    }
+    let manifest_offset = payloads.len() as u32;
+    payloads.extend_from_slice(manifest_data);
 
-    // Directory section (.rsrc$01) layout:
-    //   root dir (2 entries: RT_ICON, RT_GROUP_ICON)
-    //   RT_ICON name dir (n entries), RT_GROUP_ICON name dir (1 entry)
-    //   language dirs (n + 1, one entry each)
-    //   data entries (n + 1)
-    let root_size = 16 + 8 * 2;
+    // Directory section (.rsrc$01) layout (types in ascending order,
+    // as the resource loader binary-searches each directory):
+    //   root dir (3 entries: RT_ICON, RT_GROUP_ICON, RT_MANIFEST)
+    //   RT_ICON name dir (n entries), RT_GROUP_ICON name dir (1
+    //   entry), RT_MANIFEST name dir (1 entry, ID 1 =
+    //   CREATEPROCESS_MANIFEST_RESOURCE_ID)
+    //   language dirs (n + 2, one entry each)
+    //   data entries (n + 2)
+    let root_size = 16 + 8 * 3;
     let icon_names_off = root_size;
     let group_names_off = icon_names_off + 16 + 8 * n;
-    let lang_off = group_names_off + 16 + 8;
-    let data_entries_off = lang_off + (n + 1) * (16 + 8);
-    let dir_size = data_entries_off + (n + 1) * 16;
+    let manifest_names_off = group_names_off + 16 + 8;
+    let lang_off = manifest_names_off + 16 + 8;
+    let data_entries_off = lang_off + (n + 2) * (16 + 8);
+    let dir_size = data_entries_off + (n + 2) * 16;
 
     let mut dir = vec![0u8; dir_size];
     let put_u32 = |buf: &mut [u8], off: usize, v: u32| {
@@ -401,11 +421,13 @@ fn manual_coff(target: &str, ico_data: &[u8]) -> Result<Vec<u8>, String> {
     let write_dir_header = |buf: &mut [u8], off: usize, id_entries: u16| {
         buf[off + 14..off + 16].copy_from_slice(&id_entries.to_le_bytes());
     };
-    write_dir_header(&mut dir, 0, 2);
+    write_dir_header(&mut dir, 0, 3);
     put_u32(&mut dir, 16, RT_ICON);
     put_u32(&mut dir, 20, 0x8000_0000 | icon_names_off as u32);
     put_u32(&mut dir, 24, RT_GROUP_ICON);
     put_u32(&mut dir, 28, 0x8000_0000 | group_names_off as u32);
+    put_u32(&mut dir, 32, RT_MANIFEST);
+    put_u32(&mut dir, 36, 0x8000_0000 | manifest_names_off as u32);
 
     write_dir_header(&mut dir, icon_names_off, n as u16);
     for i in 0..n {
@@ -420,11 +442,19 @@ fn manual_coff(target: &str, ico_data: &[u8]) -> Result<Vec<u8>, String> {
         group_names_off + 20,
         0x8000_0000 | (lang_off + n * 24) as u32,
     );
+    write_dir_header(&mut dir, manifest_names_off, 1);
+    // CREATEPROCESS_MANIFEST_RESOURCE_ID = 1.
+    put_u32(&mut dir, manifest_names_off + 16, 1);
+    put_u32(
+        &mut dir,
+        manifest_names_off + 20,
+        0x8000_0000 | (lang_off + (n + 1) * 24) as u32,
+    );
 
     // Language dirs point at data entries; data entries hold the RVA
     // (relocated), size, code page 0.
     let mut reloc_fields: Vec<(u32, u32)> = Vec::new(); // (field offset, payload offset)
-    for i in 0..=n {
+    for i in 0..=(n + 1) {
         let lang = lang_off + i * 24;
         write_dir_header(&mut dir, lang, 1);
         put_u32(&mut dir, lang + 16, LANG_EN_US);
@@ -432,8 +462,10 @@ fn manual_coff(target: &str, ico_data: &[u8]) -> Result<Vec<u8>, String> {
         let de = data_entries_off + i * 16;
         let (payload_off, payload_len) = if i < n {
             (payload_offsets[i], frames[i].payload.len())
-        } else {
+        } else if i == n {
             (group_offset, group.len())
+        } else {
+            (manifest_offset, manifest_data.len())
         };
         put_u32(&mut dir, de, 0); // OffsetToData: filled by relocation
         put_u32(&mut dir, de + 4, payload_len as u32);

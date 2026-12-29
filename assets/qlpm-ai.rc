@@ -1,7 +1,12 @@
-/* QLPM-AI application icon, embedded in every Windows .exe
-   (QLPM_AI_Server, MayTram, CaiDat_QLPM_AI) by each crate's build.rs.
-   Resource ID 1 is what the tray/window code loads via
+/* QLPM-AI application icon + application manifest, embedded in every
+   Windows .exe (QLPM_AI_Server, MayTram, CaiDat_QLPM_AI) by each
+   crate's build.rs.
+   Icon resource ID 1 is what the tray/window code loads via
    LoadImageW(hInstance, MAKEINTRESOURCE(1), IMAGE_ICON, ...).
-   The .ico path is resolved through the compiler include directory
-   (build.rs passes the assets/ directory with /I or -I). */
+   Manifest: CREATEPROCESS_MANIFEST_RESOURCE_ID (1) with type
+   RT_MANIFEST (24) — Common-Controls 6 visual styles, PerMonitorV2
+   DPI awareness and supportedOS declarations (assets/app.manifest).
+   The .ico/.manifest paths are resolved through the compiler include
+   directory (build.rs passes the assets/ directory with /I or -I). */
 1 ICON "qlpm-ai.ico"
+1 24 "app.manifest"

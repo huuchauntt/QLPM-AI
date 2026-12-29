@@ -9,12 +9,50 @@
     let pairingPasswordSet = false;
     let pairingExpiresAtMs = 0;
     let pairingCountdownTimer = null;
+    let pairingPollTimer = null;
+    // Last server-reported pairing state, so polling while the panel is
+    // open can spot the active -> inactive transition that means the
+    // code was just used on a student PC.
+    let pairingServerActive = false;
+    let pairingLastAttemptsLeft = null;
+    // False when a code is active on the server but its digits are not
+    // on screen (generated earlier; server never re-shows it).
+    let pairingCodeKnown = false;
+    // True while WE cancel/replace/reset the code ourselves: that
+    // transition must not be reported as "code used".
+    let pairingSuppressUsed = false;
 
-    function setPairingStatus(text, isError = false) {
+    function setPairingStatus(text, isError = false, isSuccess = false) {
       const el = document.getElementById("pairing-status");
       if (!el) return;
       el.textContent = text || "";
       el.classList.toggle("pairing-error", !!isError);
+      el.classList.toggle("pairing-success", !!isSuccess && !isError);
+    }
+
+    function pairingPanelIsOpen() {
+      const panel = document.getElementById("pairing-panel");
+      return !!panel && !panel.classList.contains("hidden");
+    }
+
+    function stopPairingPoll() {
+      if (pairingPollTimer) {
+        clearInterval(pairingPollTimer);
+        pairingPollTimer = null;
+      }
+    }
+
+    // While the panel stays open, poll the pairing status so installing
+    // a whole room is hands-free: code used -> notice + next code.
+    // The tick self-stops when the panel was closed by any path
+    // (Đóng, Escape, opening another menu/panel via closeAllPopups).
+    function startPairingPoll() {
+      stopPairingPoll();
+      pairingPollTimer = setInterval(() => {
+        if (!pairingPanelIsOpen()) { stopPairingPoll(); return; }
+        if (pairingBusy) return;
+        loadTeacherPasswordStatus({ fromPoll: true });
+      }, 2000);
     }
 
     async function pairingRequest(path, body = null) {
@@ -52,6 +90,7 @@
       const leftMs = pairingExpiresAtMs - Date.now();
       if (!pairingExpiresAtMs || leftMs <= 0) {
         pairingExpiresAtMs = 0;
+        pairingCodeKnown = false;
         stopPairingCountdown();
         display.textContent = "— — —";
         display.classList.remove("pairing-code-live");
@@ -61,7 +100,9 @@
       const leftSecs = Math.ceil(leftMs / 1000);
       const mm = Math.floor(leftSecs / 60);
       const ss = String(leftSecs % 60).padStart(2, "0");
-      el.textContent = `Mã dùng một lần, còn hiệu lực ${mm}:${ss}. Nhập mã này trên máy học sinh rồi bấm CÀI ĐẶT.`;
+      el.textContent = pairingCodeKnown
+        ? `Mã dùng một lần, còn hiệu lực ${mm}:${ss}. Nhập mã này trên máy học sinh rồi bấm CÀI ĐẶT.`
+        : `Đang có một mã ghép nối chờ dùng (còn hiệu lực ${mm}:${ss}${pairingLastAttemptsLeft !== null ? `, còn ${pairingLastAttemptsLeft} lần thử` : ""}). Mã không hiện lại vì bảo mật; quên mã thì bấm Tạo mã ghép nối để tạo mã mới.`;
     }
 
     function startPairingCountdown(expiresInSecs) {
@@ -71,9 +112,15 @@
       pairingCountdownTimer = setInterval(renderPairingCountdown, 1000);
     }
 
-    async function loadTeacherPasswordStatus() {
+    async function loadTeacherPasswordStatus(options = {}) {
+      const fromPoll = !!options.fromPoll;
       try {
         const data = await pairingRequest("/api/settings/teacher-password");
+        const wasActive = pairingServerActive || pairingExpiresAtMs > Date.now();
+        const prevAttemptsLeft = pairingLastAttemptsLeft;
+        pairingServerActive = !!data.pairing_active;
+        pairingLastAttemptsLeft = data.pairing_active
+          ? Number(data.pairing_attempts_left) : null;
         pairingPasswordSet = !!data.password_set;
         const state = document.getElementById("teacher-password-state");
         if (state) {
@@ -85,20 +132,56 @@
         }
         const saveBtn = document.getElementById("btn-teacher-password-save");
         if (saveBtn) saveBtn.textContent = pairingPasswordSet ? "Đặt lại mật khẩu" : "Lưu mật khẩu";
-        if (!pairingExpiresAtMs && data.pairing_active) {
-          // A code generated earlier is still waiting, but the server
-          // never re-shows it: only its remaining time/attempts.
-          startPairingCountdown(data.pairing_expires_in_secs);
-          const el = document.getElementById("pairing-code-countdown");
-          if (el) {
-            el.textContent = `Đang có một mã ghép nối chờ dùng (còn khoảng ${Math.ceil((data.pairing_expires_in_secs || 0) / 60)} phút, còn ${data.pairing_attempts_left} lần thử). Mã không hiện lại vì bảo mật; quên mã thì bấm Tạo mã ghép nối để tạo mã mới.`;
+        if (data.pairing_active) {
+          pairingSuppressUsed = false;
+          if (!pairingExpiresAtMs) {
+            // A code generated earlier is still waiting, but the server
+            // never re-shows it: only its remaining time/attempts.
+            pairingCodeKnown = false;
+            startPairingCountdown(data.pairing_expires_in_secs);
+            const el = document.getElementById("pairing-code-countdown");
+            if (el) {
+              el.textContent = `Đang có một mã ghép nối chờ dùng (còn khoảng ${Math.ceil((data.pairing_expires_in_secs || 0) / 60)} phút, còn ${data.pairing_attempts_left} lần thử). Mã không hiện lại vì bảo mật; quên mã thì bấm Tạo mã ghép nối để tạo mã mới.`;
+            }
+          } else {
+            // Keep the local countdown in step with the server clock.
+            pairingExpiresAtMs = Date.now()
+              + Math.max(0, Number(data.pairing_expires_in_secs) || 0) * 1000;
+            renderPairingCountdown();
+          }
+        } else if (wasActive && !pairingSuppressUsed && pairingPanelIsOpen()) {
+          const msLeft = pairingExpiresAtMs - Date.now();
+          pairingExpiresAtMs = 0;
+          renderPairingCountdown();
+          if (msLeft > 1500 && prevAttemptsLeft !== null && prevAttemptsLeft <= 1) {
+            // Disappeared early with only one attempt left: it was
+            // either used or burned by a final wrong entry — do not
+            // auto-issue another code on a guess.
+            setPairingStatus("Mã ghép nối không còn hiệu lực (đã được dùng, hoặc nhập sai quá số lần cho phép). Thầy kiểm tra máy học sinh; cài máy tiếp theo thì bấm Tạo mã ghép nối.", true);
+            addLog("alert", "Mã ghép nối không còn hiệu lực (đã dùng hoặc nhập sai quá số lần); chưa tự tạo mã mới.");
+          } else if (msLeft > 1500) {
+            // Vanished well before expiry: a student PC just used it.
+            const el = document.getElementById("pairing-code-countdown");
+            if (el) el.textContent = "Mã vừa rồi đã được dùng cho một máy học sinh. Đang tạo mã mới cho máy tiếp theo...";
+            setPairingStatus("Mã ghép nối đã được dùng — máy học sinh đã ghép nối xong. Đang tạo mã mới cho máy tiếp theo...", false, true);
+            addLog("info", "Mã ghép nối đã được dùng cho một máy học sinh; tự tạo mã mới cho máy tiếp theo.");
+            await generatePairingCode({ afterUsed: true });
+          } else {
+            setPairingStatus("Mã ghép nối đã hết hạn. Thầy bấm Tạo mã ghép nối để lấy mã mới.", true);
           }
         }
-        if (!pairingPasswordSet) {
+        pairingSuppressUsed = false;
+        if (!pairingPasswordSet && !fromPoll) {
           setPairingStatus("Thầy đặt mật khẩu giáo viên trước, rồi mới tạo mã ghép nối để cài máy học sinh.");
         }
+        return data;
       } catch (e) {
-        setPairingStatus(`Chưa đọc được trạng thái mật khẩu: ${e.message}`, true);
+        // Poll failures stay silent (next tick retries); an explicit
+        // load still tells the teacher what happened.
+        if (!fromPoll) {
+          setPairingStatus(`Chưa đọc được trạng thái mật khẩu: ${e.message}`, true);
+        }
+        return null;
       }
     }
 
@@ -115,7 +198,12 @@
       const willOpen = panel.classList.contains("hidden");
       if (willOpen) closeAllPopups("pairing-panel");
       panel.classList.toggle("hidden", !willOpen);
-      if (willOpen) loadTeacherPasswordStatus();
+      if (willOpen) {
+        loadTeacherPasswordStatus();
+        startPairingPoll();
+      } else {
+        stopPairingPoll();
+      }
     }
 
     function toggleTeacherPasswordVisibility(checkbox) {
@@ -146,6 +234,9 @@
       });
       if (!ok) return;
       pairingBusy = true;
+      // Saving the password cancels any waiting code on the server:
+      // that is our own doing, not a student using the code.
+      pairingSuppressUsed = true;
       setPairingStatus("Đang lưu mật khẩu và đẩy tới các máy đang kết nối...");
       try {
         const data = await pairingRequest("/api/settings/teacher-password", {
@@ -156,21 +247,27 @@
         document.getElementById("teacher-password-input").value = "";
         document.getElementById("teacher-password-confirm-input").value = "";
         pairingExpiresAtMs = 0;
+        pairingServerActive = false;
+        pairingLastAttemptsLeft = null;
         renderPairingCountdown();
-        setPairingStatus(data.message || "Đã lưu mật khẩu giáo viên.");
+        setPairingStatus(data.message || "Đã lưu mật khẩu giáo viên.", false, true);
         addLog("info", data.message || "Đã lưu mật khẩu giáo viên.");
         await loadTeacherPasswordStatus();
       } catch (e) {
+        pairingSuppressUsed = false;
         setPairingStatus(e.message, true);
       } finally {
         pairingBusy = false;
       }
     }
 
-    async function generatePairingCode() {
-      if (pairingBusy) return;
+    async function generatePairingCode(options = {}) {
+      if (pairingBusy) return false;
+      const afterUsed = !!options.afterUsed;
       pairingBusy = true;
-      setPairingStatus("Đang tạo mã ghép nối...");
+      // Generating replaces any waiting code: not a "code used" event.
+      pairingSuppressUsed = true;
+      if (!afterUsed) setPairingStatus("Đang tạo mã ghép nối...");
       try {
         const data = await pairingRequest("/api/settings/pairing-code", {});
         const display = document.getElementById("pairing-code-display");
@@ -178,10 +275,22 @@
           display.textContent = formatPairingCode(data.code);
           display.classList.add("pairing-code-live");
         }
+        pairingServerActive = true;
+        pairingLastAttemptsLeft = 5;
+        pairingCodeKnown = true;
+        pairingSuppressUsed = false;
         startPairingCountdown(data.expires_in_secs);
-        setPairingStatus(`Đã tạo mã ghép nối cho phòng ${data.room_name || ""}. Nhập mã trên đúng một máy học sinh; cài máy tiếp theo thầy tạo mã mới.`);
+        setPairingStatus(afterUsed
+          ? `Mã trước đã được dùng — đã tạo mã mới cho phòng ${data.room_name || ""}. Nhập mã mới trên máy học sinh tiếp theo; giữ bảng này mở, mã dùng xong sẽ tự tạo mã kế tiếp. Cài đủ máy thì bấm Hủy mã.`
+          : `Đã tạo mã ghép nối cho phòng ${data.room_name || ""}. Nhập mã trên đúng một máy học sinh; giữ bảng này mở, mã dùng xong sẽ tự tạo mã mới cho máy tiếp theo.`,
+          false, afterUsed);
+        return true;
       } catch (e) {
-        setPairingStatus(e.message, true);
+        pairingSuppressUsed = false;
+        setPairingStatus(afterUsed
+          ? `Mã trước đã được dùng, nhưng chưa tạo được mã mới: ${e.message} Thầy bấm Tạo mã ghép nối để lấy mã cho máy tiếp theo.`
+          : e.message, true);
+        return false;
       } finally {
         pairingBusy = false;
       }
@@ -190,14 +299,19 @@
     async function cancelPairingCode() {
       if (pairingBusy) return;
       pairingBusy = true;
+      pairingSuppressUsed = true;
       try {
         const data = await pairingRequest("/api/settings/pairing-code/cancel", {});
         pairingExpiresAtMs = 0;
+        pairingServerActive = false;
+        pairingLastAttemptsLeft = null;
+        pairingSuppressUsed = false;
         renderPairingCountdown();
         setPairingStatus(data.cancelled
           ? "Đã hủy mã ghép nối đang chờ."
           : "Không có mã ghép nối nào đang chờ.");
       } catch (e) {
+        pairingSuppressUsed = false;
         setPairingStatus(e.message, true);
       } finally {
         pairingBusy = false;

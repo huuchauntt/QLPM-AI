@@ -43,7 +43,7 @@ pub fn validate_gui_form_mode(
     }
     match mode {
         GuiInstallMode::Pairing => {
-            qlpm_common::pairing::normalize_pairing_code(pairing_code)?;
+            normalize_pairing_input(pairing_code)?;
         }
         GuiInstallMode::ManualPassword => {
             if password.chars().count() < 10 {
@@ -69,6 +69,38 @@ pub fn validate_gui_form(room_name: &str, room_code: &str, password: &str, confi
     )
 }
 
+/// Chuỗi dự phòng DPI awareness của bộ cài, cùng thứ tự với máy
+/// giáo viên/máy học sinh: context -4 (PER_MONITOR_AWARE_V2,
+/// Windows 10 1703+) thất bại thì -3 (PER_MONITOR_AWARE, Windows 10
+/// 1607), rồi shcore `SetProcessDpiAwareness(2)` (Windows 8.1+),
+/// cuối cùng user32 `SetProcessDPIAware` (Vista+). Logic thuần để
+/// kiểm thử được trên mọi hệ điều hành; phần nạp DLL thật nằm trong
+/// `win::set_process_dpi_awareness`. Manifest PerMonitorV2 thường đã
+/// đặt sẵn awareness nên các bước này chỉ là dự phòng vô hại.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DpiAwarenessStep {
+    Context(isize),
+    ShcorePerMonitor,
+    SystemAware,
+}
+
+pub fn dpi_awareness_fallback_chain() -> [DpiAwarenessStep; 4] {
+    [
+        DpiAwarenessStep::Context(-4),
+        DpiAwarenessStep::Context(-3),
+        DpiAwarenessStep::ShcorePerMonitor,
+        DpiAwarenessStep::SystemAware,
+    ]
+}
+
+/// Chuẩn hóa mã ghép nối thầy gõ/dán vào ô nhập: bỏ khoảng trắng và
+/// dấu gạch ngang rồi kiểm tra đúng 6 chữ số, nên dán nguyên dạng
+/// hiển thị trên máy giáo viên "123 456" (hoặc "123-456") đều nhận.
+/// Trả mã 6 số thuần để gửi đi, không gửi kèm khoảng trắng.
+pub fn normalize_pairing_input(raw: &str) -> Result<String, String> {
+    qlpm_common::pairing::normalize_pairing_code(raw)
+}
+
 #[cfg(not(windows))]
 pub fn run_gui(_dir: PathBuf) -> i32 {
     eprintln!("Cửa sổ cài đặt nhấp chuột chỉ hỗ trợ Windows. Hãy dùng --install-student trên hệ điều hành này.");
@@ -82,7 +114,10 @@ pub fn run_gui(dir: PathBuf) -> i32 {
 
 #[cfg(windows)]
 mod win {
-    use super::{validate_gui_form_mode, GuiInstallMode};
+    use super::{
+        dpi_awareness_fallback_chain, normalize_pairing_input, validate_gui_form_mode,
+        DpiAwarenessStep, GuiInstallMode,
+    };
     use crate::{diagnostics, provisioning};
     use crate::{is_elevated, run_install, run_uninstall, Cli};
     use std::ffi::c_void;
@@ -101,8 +136,15 @@ mod win {
     const WS_MINIMIZEBOX: u32 = 0x0002_0000;
     const WS_CHILD: u32 = 0x4000_0000;
     const WS_VISIBLE: u32 = 0x1000_0000;
-    const WS_BORDER: u32 = 0x0080_0000;
+    /// Viền lõm chuẩn của ô nhập/danh sách (thay viền phẳng
+    /// WS_BORDER): cùng Common-Controls 6 trong manifest cho khung
+    /// nhập có chủ đề Windows, không viền đôi.
+    const WS_EX_CLIENTEDGE: u32 = 0x0000_0200;
     const WS_TABSTOP: u32 = 0x0001_0000;
+    /// Chữ gợi ý mờ trong ô nhập trống (cần Common-Controls 6).
+    const EM_SETCUEBANNER: u32 = 0x1501;
+    /// Lề trái/phải của chữ trong ô nhập.
+    const EM_SETMARGINS: u32 = 0x00D3;
     const WS_VSCROLL: u32 = 0x0020_0000;
     const WS_GROUP: u32 = 0x0002_0000;
     const ES_PASSWORD: u32 = 0x0020;
@@ -110,7 +152,8 @@ mod win {
     const ES_MULTILINE: u32 = 0x0004;
     const ES_READONLY: u32 = 0x0800;
     const ES_CENTER: u32 = 0x0001;
-    const ES_NUMBER: u32 = 0x2000;
+    // KHÔNG dùng ES_NUMBER cho ô mã ghép nối: ES_NUMBER chặn dán
+    // dạng hiển thị "123 456" (có khoảng trắng) từ máy giáo viên.
     const BS_AUTORADIOBUTTON: u32 = 0x0009;
     const BS_OWNERDRAW: u32 = 0x000B;
     const BM_GETCHECK: u32 = 0x00F0;
@@ -201,6 +244,12 @@ mod win {
     #[link(name = "kernel32")]
     extern "system" {
         fn GetModuleHandleW(module_name: *const u16) -> Hinstance;
+        fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
+        fn LoadLibraryExW(
+            name: *const u16,
+            file: *mut c_void,
+            flags: u32,
+        ) -> *mut c_void;
     }
     #[link(name = "user32")]
     extern "system" {
@@ -332,6 +381,125 @@ mod win {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
+    /// DPI awareness + Common-Controls chỉ đặt MỘT lần, trước cửa sổ
+    /// cài đặt đầu tiên (kể cả hộp thoại UAC/hộp thoại lỗi): trước
+    /// đây bộ cài không đặt DPI awareness chút nào nên cửa sổ bị
+    /// Windows co giãn mờ trên màn hình DPI cao, và điều khiển không
+    /// có chủ đề/chữ gợi ý.
+    static UI_INIT_ONCE: OnceLock<()> = OnceLock::new();
+
+    unsafe fn init_ui_once() {
+        let _ = UI_INIT_ONCE.get_or_init(|| {
+            set_process_dpi_awareness();
+            init_common_controls();
+        });
+    }
+
+    /// Per-monitor DPI awareness theo mức tốt nhất Windows hiện tại
+    /// hỗ trợ, nạp ĐỘNG thay vì import tĩnh (import tĩnh
+    /// `SetProcessDpiAwarenessContext` làm chương trình không khởi
+    /// động được trên Windows cũ hơn 10 1703). Dự phòng theo
+    /// [`dpi_awareness_fallback_chain`]; manifest PerMonitorV2 đã
+    /// đặt sẵn thì mọi bước thất bại vô hại. Chống DLL sideloading:
+    /// user32 lấy bằng `GetModuleHandleW` (đã nạp sẵn), shcore.dll
+    /// chỉ nạp khi thật sự cần và chỉ từ System32.
+    unsafe fn set_process_dpi_awareness() {
+        const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
+        let user32 = GetModuleHandleW(wide("user32.dll").as_ptr());
+        for step in dpi_awareness_fallback_chain() {
+            let done = match step {
+                DpiAwarenessStep::Context(context) => {
+                    if user32.is_null() {
+                        false
+                    } else {
+                        let proc =
+                            GetProcAddress(user32, b"SetProcessDpiAwarenessContext\0".as_ptr());
+                        if proc.is_null() {
+                            false
+                        } else {
+                            let set_context: unsafe extern "system" fn(isize) -> i32 =
+                                std::mem::transmute(proc);
+                            set_context(context) != 0
+                        }
+                    }
+                }
+                DpiAwarenessStep::ShcorePerMonitor => {
+                    let shcore = LoadLibraryExW(
+                        wide("shcore.dll").as_ptr(),
+                        null_mut(),
+                        LOAD_LIBRARY_SEARCH_SYSTEM32,
+                    );
+                    if shcore.is_null() {
+                        false
+                    } else {
+                        let proc = GetProcAddress(shcore, b"SetProcessDpiAwareness\0".as_ptr());
+                        if proc.is_null() {
+                            false
+                        } else {
+                            let set_awareness: unsafe extern "system" fn(i32) -> i32 =
+                                std::mem::transmute(proc);
+                            // PROCESS_PER_MONITOR_DPI_AWARE = 2,
+                            // HRESULT >= 0 là đạt.
+                            set_awareness(2) >= 0
+                        }
+                    }
+                }
+                DpiAwarenessStep::SystemAware => {
+                    if user32.is_null() {
+                        false
+                    } else {
+                        let proc =
+                            GetProcAddress(user32, b"SetProcessDPIAware\0".as_ptr());
+                        if proc.is_null() {
+                            false
+                        } else {
+                            let set_aware: unsafe extern "system" fn() -> i32 =
+                                std::mem::transmute(proc);
+                            set_aware() != 0
+                        }
+                    }
+                }
+            };
+            if done {
+                return;
+            }
+        }
+    }
+
+    /// Nạp Common-Controls 6 (theo dependency trong app.manifest) để
+    /// EDIT/BUTTON/STATIC/LISTBOX có chủ đề Windows và
+    /// EM_SETCUEBANNER hiện chữ gợi ý: manifest một mình chưa nạp
+    /// comctl32. Nạp động chỉ từ System32, giữ handle suốt đời tiến
+    /// trình. Thất bại thì bỏ qua: điều khiển vẫn dùng được.
+    unsafe fn init_common_controls() {
+        const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
+        const ICC_STANDARD_CLASSES: u32 = 0x0000_4000;
+        #[repr(C)]
+        struct InitCommonControlsEx {
+            dw_size: u32,
+            dw_icc: u32,
+        }
+        let comctl32 = LoadLibraryExW(
+            wide("comctl32.dll").as_ptr(),
+            null_mut(),
+            LOAD_LIBRARY_SEARCH_SYSTEM32,
+        );
+        if comctl32.is_null() {
+            return;
+        }
+        let proc = GetProcAddress(comctl32, b"InitCommonControlsEx\0".as_ptr());
+        if proc.is_null() {
+            return;
+        }
+        let init: unsafe extern "system" fn(*const InitCommonControlsEx) -> i32 =
+            std::mem::transmute(proc);
+        let args = InitCommonControlsEx {
+            dw_size: std::mem::size_of::<InitCommonControlsEx>() as u32,
+            dw_icc: ICC_STANDARD_CLASSES,
+        };
+        let _ = init(&args);
+    }
+
     /// QLPM-AI app icon embedded in this .exe as resource ID 1 (see
     /// assets/qlpm-ai.rc). Falls back to the default Windows application
     /// icon if the resource is missing, so the tray/window never ends up
@@ -370,9 +538,26 @@ mod win {
         id: usize,
         font: *mut c_void,
     ) -> Hwnd {
+        control_ex(parent, class, text, 0, style, x, y, w, h, id, font)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn control_ex(
+        parent: Hwnd,
+        class: &str,
+        text: &str,
+        ex_style: u32,
+        style: u32,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        id: usize,
+        font: *mut c_void,
+    ) -> Hwnd {
         let hinst = GetModuleHandleW(null());
         let hwnd = CreateWindowExW(
-            0,
+            ex_style,
             wide(class).as_ptr(),
             wide(text).as_ptr(),
             WS_CHILD | WS_VISIBLE | style,
@@ -387,6 +572,54 @@ mod win {
         );
         if !hwnd.is_null() && !font.is_null() {
             SendMessageW(hwnd, WM_SETFONT, font as usize, 1);
+        }
+        hwnd
+    }
+
+    /// Ô nhập chuẩn: viền lõm WS_EX_CLIENTEDGE (không viền phẳng
+    /// WS_BORDER/viền đôi), lề chữ hai bên và chữ gợi ý mờ khi ô
+    /// trống — gợi ý phân biệt rõ mã phòng (Bước 2) với mã ghép nối
+    /// 6 số (Bước 3) ngay tại ô nhập.
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn edit_control(
+        parent: Hwnd,
+        text: &str,
+        cue: &str,
+        style: u32,
+        margin: i32,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        id: usize,
+        font: *mut c_void,
+    ) -> Hwnd {
+        let hwnd = control_ex(
+            parent,
+            "EDIT",
+            text,
+            WS_EX_CLIENTEDGE,
+            WS_TABSTOP | ES_AUTOHSCROLL | style,
+            x,
+            y,
+            w,
+            h,
+            id,
+            font,
+        );
+        if !hwnd.is_null() {
+            // EC_LEFTMARGIN | EC_RIGHTMARGIN, lParam = MAKELONG(m, m).
+            SendMessageW(
+                hwnd,
+                EM_SETMARGINS,
+                0x0001 | 0x0002,
+                (margin & 0xFFFF) as isize | ((margin & 0xFFFF) as isize) << 16,
+            );
+            if !cue.is_empty() {
+                // wParam TRUE: gợi ý hiện cả khi ô đang có focus,
+                // chỉ mất khi thầy bắt đầu gõ.
+                SendMessageW(hwnd, EM_SETCUEBANNER, 1, wide(cue).as_ptr() as isize);
+            }
         }
         hwnd
     }
@@ -613,6 +846,10 @@ mod win {
             message(hwnd, &e, MB_ICONERROR);
             return;
         }
+        // Dán "123 456" cũng nhận: bỏ khoảng trắng/dấu gạch ngang
+        // ngay khi đọc, chỉ gửi mã 6 số thuần đi ghép nối.
+        let pairing_code =
+            normalize_pairing_input(&pairing_code).unwrap_or(pairing_code);
         let dir = INSTALL_DIR.get().cloned().unwrap_or_else(|| PathBuf::from(r"C:\ProgramData\QLPM-AI"));
         let selected_ip = selected_teacher_ip(hwnd);
         spawn_worker(hwnd, move |progress| {
@@ -925,6 +1162,9 @@ mod win {
     }
 
     pub fn run(dir: PathBuf) -> i32 {
+        // DPI awareness + Common-Controls TRƯỚC mọi cửa sổ/hộp thoại
+        // của bộ cài (kể cả khi UAC bị từ chối rồi vẫn hiện cửa sổ).
+        unsafe { init_ui_once() };
         if !is_elevated() {
             if relaunch_elevated() {
                 return 0;
@@ -1006,17 +1246,17 @@ mod win {
                 control(hwnd, "STATIC", text, 0, 28, y, 564, 26, id, font_bold)
             };
             step("Bước 1 · Chọn phòng trong mạng LAN", 104, ID_STEP1);
-            control(hwnd, "LISTBOX", "", WS_BORDER | WS_TABSTOP | WS_VSCROLL, 28, 132, 404, 58, ID_ROOMLIST, font);
+            control_ex(hwnd, "LISTBOX", "", WS_EX_CLIENTEDGE, WS_TABSTOP | WS_VSCROLL, 28, 132, 404, 58, ID_ROOMLIST, font);
             control(hwnd, "BUTTON", "Quét phòng", WS_TABSTOP | BS_OWNERDRAW, 444, 132, 148, 42, ID_SCAN, font);
-            label("Tên phòng (tự điền khi chọn, hoặc thầy tự nhập):", 196, 22);
-            let room_edit = control(hwnd, "EDIT", "", WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL, 28, 220, 564, 32, ID_ROOM, font);
-            step("Bước 2 · Mã phòng do thầy tự đặt trên máy giáo viên", 262, ID_STEP2);
-            control(hwnd, "EDIT", "", WS_BORDER | WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL, 28, 290, 564, 32, ID_CODE, font);
-            step("Bước 3 · Mật khẩu giáo viên", 332, ID_STEP3);
+            label("Tên phòng (tự điền khi chọn ở danh sách trên, hoặc thầy tự nhập):", 196, 22);
+            let room_edit = edit_control(hwnd, "", "Ví dụ: Phòng Tin học 1", 0, 8, 28, 220, 564, 32, ID_ROOM, font);
+            step("Bước 2 · Mã phòng (mã dài thầy tự đặt khi thiết lập phòng)", 262, ID_STEP2);
+            edit_control(hwnd, "", "Mã phòng thầy đã đặt trên máy giáo viên — không phải mã ghép nối 6 số ở Bước 3", ES_PASSWORD, 8, 28, 290, 564, 32, ID_CODE, font);
+            step("Bước 3 · Mã ghép nối 6 số (khuyến nghị) hoặc mật khẩu giáo viên", 332, ID_STEP3);
             control(
                 hwnd,
                 "BUTTON",
-                "Ghép nối bằng mã 6 số một lần (khuyến nghị — không gõ mật khẩu tại máy này)",
+                "Ghép nối bằng mã 6 số lấy trên máy giáo viên (khuyến nghị — không gõ mật khẩu tại máy này)",
                 WS_TABSTOP | WS_GROUP | BS_AUTORADIOBUTTON,
                 28,
                 360,
@@ -1025,11 +1265,15 @@ mod win {
                 ID_MODE_PAIRING,
                 font,
             );
-            let pairing_edit = control(
+            // Không ES_NUMBER + giới hạn 7 ký tự: dán nguyên dạng
+            // hiển thị "123 456" (6 số + 1 khoảng trắng) vẫn nhận;
+            // khoảng trắng được bỏ khi đọc (normalize_pairing_input).
+            let pairing_edit = edit_control(
                 hwnd,
-                "EDIT",
                 "",
-                WS_BORDER | WS_TABSTOP | ES_CENTER | ES_NUMBER | ES_AUTOHSCROLL,
+                "123 456",
+                ES_CENTER,
+                4,
                 28,
                 388,
                 220,
@@ -1037,16 +1281,16 @@ mod win {
                 ID_PAIRING_CODE,
                 font_code,
             );
-            SendMessageW(pairing_edit, EM_SETLIMITTEXT, 6, 0);
+            SendMessageW(pairing_edit, EM_SETLIMITTEXT, 7, 0);
             control(
                 hwnd,
                 "STATIC",
-                "Tạo mã trên máy giáo viên: Cài đặt > Mật khẩu GV & ghép nối. Mã dùng một lần, hiệu lực khoảng 10 phút.",
+                "Lấy mã trên máy giáo viên: Cài đặt > Mật khẩu GV & ghép nối. Dán 123 456 cũng được; mã một lần, ~10 phút.",
                 0,
                 262,
                 388,
                 330,
-                44,
+                52,
                 ID_PAIRING_HINT,
                 font,
             );
@@ -1062,10 +1306,10 @@ mod win {
                 ID_MODE_MANUAL,
                 font,
             );
-            label("Mật khẩu giáo viên (từ 10 ký tự, hiện dấu * khi gõ):", 468, 22);
-            control(hwnd, "EDIT", "", WS_BORDER | WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL, 28, 492, 564, 32, ID_PASSWORD, font);
+            label("Mật khẩu giáo viên (từ 10 ký tự, hiện dấu * khi gõ) — chỉ khi nhập thủ công:", 468, 22);
+            edit_control(hwnd, "", "Mật khẩu giáo viên (ít nhất 10 ký tự)", ES_PASSWORD, 8, 28, 492, 564, 32, ID_PASSWORD, font);
             label("Nhập lại mật khẩu giáo viên để xác nhận:", 530, 22);
-            control(hwnd, "EDIT", "", WS_BORDER | WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL, 28, 554, 564, 32, ID_CONFIRM, font);
+            edit_control(hwnd, "", "Nhập lại đúng mật khẩu giáo viên ở trên", ES_PASSWORD, 8, 28, 554, 564, 32, ID_CONFIRM, font);
             control(hwnd, "BUTTON", "CÀI ĐẶT", WS_TABSTOP | BS_OWNERDRAW, 28, 600, 180, 46, ID_INSTALL, font_bold);
             control(hwnd, "BUTTON", "Kiểm tra kết nối", WS_TABSTOP | BS_OWNERDRAW, 220, 600, 190, 46, ID_CHECK, font);
             control(hwnd, "BUTTON", "Gỡ cài đặt", WS_TABSTOP | BS_OWNERDRAW, 422, 600, 170, 46, ID_UNINSTALL, font);
@@ -1076,7 +1320,11 @@ mod win {
             } else {
                 "Sẵn sàng cài đặt. Bấm Quét phòng, chọn tên phòng, nhập mã phòng do thầy đặt, tạo mã ghép nối 6 số trên máy giáo viên rồi nhập vào Bước 3 và bấm CÀI ĐẶT. Hai máy cần cùng mạng LAN."
             };
-            control(hwnd, "EDIT", initial_status, WS_BORDER | ES_MULTILINE | ES_READONLY | WS_VSCROLL, 28, 658, 564, 86, ID_STATUS, font);
+            let status_edit = control_ex(hwnd, "EDIT", initial_status, WS_EX_CLIENTEDGE, ES_MULTILINE | ES_READONLY | WS_VSCROLL, 28, 658, 564, 86, ID_STATUS, font);
+            if !status_edit.is_null() {
+                // Lề chữ 8px cho ô trạng thái nhiều dòng.
+                SendMessageW(status_edit, EM_SETMARGINS, 0x0001 | 0x0002, 8 | (8 << 16));
+            }
             control(hwnd, "BUTTON", "Đóng", WS_TABSTOP | BS_OWNERDRAW, 442, 752, 150, 38, ID_CLOSE, font);
             apply_install_mode(hwnd, GuiInstallMode::Pairing);
             ShowWindow(hwnd, SW_SHOWNORMAL);
@@ -1101,6 +1349,19 @@ mod win {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dpi_fallback_chain_is_v2_then_per_monitor_then_shcore_then_system() {
+        assert_eq!(
+            dpi_awareness_fallback_chain(),
+            [
+                DpiAwarenessStep::Context(-4),
+                DpiAwarenessStep::Context(-3),
+                DpiAwarenessStep::ShcorePerMonitor,
+                DpiAwarenessStep::SystemAware,
+            ]
+        );
+    }
 
     #[test]
     fn gui_form_validation() {
@@ -1140,6 +1401,12 @@ mod tests {
             )
             .is_err());
         }
+        // Dán mã ghép nối dạng hiển thị: bỏ khoảng trắng/gạch ngang.
+        assert_eq!(normalize_pairing_input("123 456").unwrap(), "123456");
+        assert_eq!(normalize_pairing_input("123-456").unwrap(), "123456");
+        assert_eq!(normalize_pairing_input(" 000 001 ").unwrap(), "000001");
+        assert!(normalize_pairing_input("123 45").is_err());
+        assert!(normalize_pairing_input("abcdef").is_err());
         // Ghép nối vẫn bắt buộc mã phòng hợp lệ.
         assert!(validate_gui_form_mode(
             "Phòng Tin học 1",

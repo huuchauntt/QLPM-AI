@@ -194,8 +194,17 @@
     .pairing-code-meta { display: flex; flex-direction: column; gap: 0.55rem; color: #475569; }
     .pairing-actions { display: flex; gap: 0.45rem; flex-wrap: wrap; }
     .pairing-steps { color: #334155; margin: 0.65rem 0 0 1.1rem; display: grid; gap: 0.25rem; }
+    .pairing-legend { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.55rem; margin-top: 0.55rem; }
+    @media (max-width: 700px) { .pairing-legend { grid-template-columns: 1fr; } }
+    .pairing-legend-item {
+      display: flex; flex-direction: column; gap: 0.25rem;
+      background: #f8fbfc; border: 1px solid #d9ebf0; border-radius: 0.6rem; padding: 0.55rem 0.65rem;
+    }
+    .pairing-legend-item strong:first-child { color: #0e4d64; }
+    .pairing-legend-item span { color: #475569; line-height: 1.4; }
     #pairing-status { margin: 0.65rem 1rem 0.85rem; color: #136c82; font-weight: 600; min-height: 1em; }
     #pairing-status.pairing-error { color: #b91c1c; }
+    #pairing-status.pairing-success { color: #166534; }
 
     /* Command ribbon, station signals, communication and HD control.
        Custom CSS is intentional: the offline bundle only has utilities
@@ -357,6 +366,7 @@
     .qbtn-unlock { background: #a6d9e5; color: #0f4c5c; }
     .qbtn-hd { background: #157a94; color: #ffffff; }
     .qbtn-dimmed { opacity: .55; }
+    #btn-remote-hd:disabled { opacity: .55; cursor: not-allowed; }
     .menu-btn { background: #f3f7f9; border-color: #d9ebf0; color: #136c82; }
     .menu-btn:hover { background: #e9f2f6; }
     .menu-btn[aria-expanded="true"] { background: #157a94; color: #ffffff; border-color: #157a94; }
@@ -737,7 +747,7 @@
       .logo-box { width: 30px; height: 30px; }
       .brand h1 { display: none; }
       .room-name { font-size: 13px; font-weight: 800; max-width: none; flex: 1 1 auto; }
-      #firewall-badge, #btn-rooms, #btn-schedule, #btn-settings, #btn-mobile-lan, #conn-badge, .topbar button.kpi-chip {
+      #firewall-badge, #btn-rooms, #btn-install-student, #btn-schedule, #btn-settings, #btn-mobile-lan, #conn-badge, .topbar button.kpi-chip {
         display: none !important;
       }
       .topbar .kpi-chip { display: inline-flex; padding: 3px 8px; font-size: 11.5px; }
@@ -906,6 +916,7 @@
       <span style="flex:1"></span>
       <button id="btn-mobile-cols" type="button" onclick="toggleMobileGridCols()" title="Đổi số cột lưới màn hình trên điện thoại (2 cột / 1 cột)">2 cột</button>
       <button id="btn-mobile-lan" type="button" onclick="openMobileLanModal()" class="pill-btn" title="Bật/tắt điều khiển phòng máy từ Điện thoại cùng mạng Wi-Fi/LAN bằng QR + mã PIN"><span id="mobile-lan-dot"></span><svg class="ic " aria-hidden="true"><use href="#i-smartphone"></use></svg>Kết nối Điện thoại</button>
+      <button id="btn-install-student" type="button" onclick="togglePairingPanel()" class="pill-btn" title="Cài máy học sinh: đặt mật khẩu giáo viên một lần trên máy này, rồi tạo mã ghép nối 6 số dùng một lần cho từng máy học sinh"><svg class="ic " aria-hidden="true"><use href="#i-plus"></use></svg>Cài máy HS</button>
       <button id="btn-rooms" onclick="toggleRoomsPanel()" class="pill-btn" title="Hồ sơ nhiều phòng: bấm tên phòng để chuyển phòng không cần khởi động lại"><svg class="ic " aria-hidden="true"><use href="#i-building"></use></svg>Hồ sơ phòng</button>
       <div class="menu-wrap">
         <button id="btn-settings" data-menu-btn="settings-menu" aria-haspopup="true" aria-expanded="false" class="pill-btn" title="Cài đặt phòng và hiển thị"><svg class="ic " aria-hidden="true"><use href="#i-sliders"></use></svg>Cài đặt<svg class="ic ic-sm" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
@@ -962,12 +973,35 @@
     </section>
 
     <!-- Mật khẩu giáo viên + mã ghép nối một lần để cài máy học sinh -->
-    <section id="pairing-panel" class="hidden" aria-label="Mật khẩu giáo viên và ghép nối">
+    <section id="pairing-panel" class="overlay-panel hidden" aria-label="Cài máy học sinh: mật khẩu giáo viên và mã ghép nối">
       <div class="pairing-hero">
-        <strong><svg class="ic" aria-hidden="true"><use href="#i-key"></use></svg> Mật khẩu GV &amp; ghép nối</strong>
+        <strong><svg class="ic" aria-hidden="true"><use href="#i-key"></use></svg> Cài máy HS — Mật khẩu GV &amp; ghép nối</strong>
         <span>Đặt mật khẩu một lần tại máy giáo viên, cài máy học sinh bằng mã 6 số — không gõ mật khẩu tại máy học sinh.</span>
         <span style="flex:1"></span>
         <button class="overlay-close" onclick="togglePairingPanel()" title="Đóng bảng mật khẩu và ghép nối"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-x"></use></svg>Đóng</button>
+      </div>
+      <div class="pairing-card pairing-legend-card">
+        <div class="pairing-card-title">Ba mã khác nhau — đừng nhầm</div>
+        <div class="pairing-legend">
+          <div class="pairing-legend-item">
+            <strong>1 · Mã phòng</strong>
+            <span>Mã dài hạn của phòng (thầy tự đặt ở <strong>Hồ sơ phòng</strong>). Nhập trên máy học sinh khi cài để máy biết kết nối về đúng phòng này; dùng lại cho mọi máy trong phòng.</span>
+          </div>
+          <div class="pairing-legend-item">
+            <strong>2 · Mật khẩu giáo viên</strong>
+            <span>Chỉ đặt và gõ tại <strong>máy giáo viên</strong> (mục 1 dưới đây). Dùng để mở khóa khẩn cấp và gỡ cài đặt trên máy học sinh. <strong>Không bao giờ gõ mật khẩu này trên máy học sinh.</strong></span>
+          </div>
+          <div class="pairing-legend-item">
+            <strong>3 · Mã ghép nối 6 số</strong>
+            <span>Mã tạm thời tạo ở mục 2 dưới đây: <strong>dùng một lần cho đúng một máy</strong>, hiệu lực khoảng 10 phút. Nhập mã này (cùng mã phòng) trên máy học sinh khi cài; cài xong mã tự hủy.</span>
+          </div>
+        </div>
+        <ol class="pairing-steps">
+          <li><strong>Một lần duy nhất:</strong> đặt mật khẩu giáo viên ở mục 1 (nếu chưa đặt).</li>
+          <li>Bấm <strong>Tạo mã ghép nối</strong> ở mục 2 để lấy mã 6 số.</li>
+          <li>Trên máy học sinh: nhấp đúp <code>CaiDat_QLPM_AI.exe</code>, bấm <strong>Quét phòng</strong>, chọn đúng tên phòng, nhập <strong>mã phòng</strong> + <strong>mã ghép nối 6 số</strong>, rồi bấm <strong>CÀI ĐẶT</strong>.</li>
+          <li>Giữ bảng này mở: mã được dùng xong, bảng tự báo và <strong>tự tạo mã mới</strong> cho máy tiếp theo. Cài đủ máy thì bấm <strong>Hủy mã</strong> rồi đóng bảng.</li>
+        </ol>
       </div>
       <div class="pairing-card">
         <div class="pairing-card-title">1 · Mật khẩu giáo viên <span id="teacher-password-state" class="pairing-state">Đang kiểm tra...</span></div>
@@ -1001,7 +1035,7 @@
         <ol class="pairing-steps">
           <li>Trên máy học sinh, nhấp đúp <code>CaiDat_QLPM_AI.exe</code>, bấm <strong>Quét phòng</strong> và chọn đúng tên phòng.</li>
           <li>Nhập <strong>mã phòng</strong> do thầy đặt, nhập <strong>mã ghép nối 6 số</strong> ở trên, rồi bấm <strong>CÀI ĐẶT</strong>.</li>
-          <li>Mỗi mã chỉ dùng cho <strong>một máy</strong> trong khoảng 10 phút; cài máy tiếp theo thì tạo mã mới. Nhập sai quá 5 lần mã tự hủy.</li>
+          <li>Mỗi mã chỉ dùng cho <strong>một máy</strong> trong khoảng 10 phút; giữ bảng này mở thì mã dùng xong bảng tự tạo mã mới cho máy tiếp theo. Nhập sai quá 5 lần mã tự hủy (khi đó bấm Tạo mã ghép nối để lấy mã khác).</li>
         </ol>
       </div>
       <p id="pairing-status" role="status" aria-live="polite"></p>
@@ -1083,7 +1117,7 @@
     <div class="commandbar card-shadow" aria-label="Nhóm lệnh điều khiển phòng máy">
       <button onclick="applyAction('lock')" class="qbtn qbtn-lock" title="Khóa máy đã chọn (chưa chọn: cả phòng)"><svg class="ic " aria-hidden="true"><use href="#i-lock"></use></svg>Khóa</button>
       <button onclick="applyAction('unlock')" class="qbtn qbtn-unlock" title="Mở khóa máy đã chọn (chưa chọn: cả phòng)"><svg class="ic " aria-hidden="true"><use href="#i-unlock"></use></svg>Mở khóa</button>
-      <button id="btn-remote-hd" type="button" onclick="openRemoteForSelected(true)" class="qbtn qbtn-hd" title="Xem và điều khiển màn hình máy đang chọn (chọn đúng 1 máy trên lưới trước)"><svg class="ic " aria-hidden="true"><use href="#i-cursor"></use></svg>Điều khiển HD</button>
+      <button id="btn-remote-hd" type="button" disabled aria-disabled="true" onclick="openRemoteForSelected(true)" class="qbtn qbtn-hd qbtn-dimmed" title="Chọn đúng 1 máy đang trực tuyến trên lưới trước, rồi bấm Điều khiển HD"><svg class="ic " aria-hidden="true"><use href="#i-cursor"></use></svg>Điều khiển HD</button>
       <div class="menu-wrap">
         <button id="btn-broadcast-menu" type="button" class="menu-btn qbtn-broadcast" data-menu-btn="menu-broadcast" aria-haspopup="true" aria-expanded="false" title="Trình chiếu: chiếu màn hình giáo viên hoặc chiếu bài của một học sinh cho cả lớp xem"><svg class="ic " aria-hidden="true"><use href="#i-cast"></use></svg><span id="btn-broadcast-menu-label">Trình chiếu</span><svg class="ic ic-sm" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
         <div id="menu-broadcast" class="menu-panel hidden" role="menu" aria-label="Trình chiếu">
@@ -1861,12 +1895,25 @@
       </div>
 
       <div>
-        <div class="mobile-drawer-sec-title">Lệnh phòng máy</div>
+        <div class="mobile-drawer-sec-title">Trình chiếu</div>
         <div class="mobile-action-grid">
           <button type="button" class="mobile-action-btn" onclick="openBroadcastModal('teacher'); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-cast"></use></svg>Chiếu GV</button>
           <button type="button" class="mobile-action-btn warn" onclick="openBroadcastModal('student'); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-presentation"></use></svg>Chiếu bài bạn</button>
           <button id="mobile-bc-stop-btn" type="button" class="mobile-action-btn danger hidden" onclick="stopBroadcast(); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-stop"></use></svg>Dừng chiếu</button>
+        </div>
+      </div>
+
+      <div>
+        <div class="mobile-drawer-sec-title">Giám sát</div>
+        <div class="mobile-action-grid">
+          <button type="button" class="mobile-action-btn" onclick="closeMobileDrawer(); openAppsPanel();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-apps"></use></svg>App đang mở</button>
           <button type="button" class="mobile-action-btn" onclick="pollLiveServer(true); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-refresh"></use></svg>Quét lại</button>
+        </div>
+      </div>
+
+      <div>
+        <div class="mobile-drawer-sec-title">Lệnh phòng máy</div>
+        <div class="mobile-action-grid">
           <button type="button" class="mobile-action-btn" onclick="clearHandScope(); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-hand"></use></svg>Hạ tay</button>
           <button type="button" class="mobile-action-btn warn" onclick="setClassroomRule('internet_lock', true); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-globe"></use></svg>Khóa Net</button>
           <button type="button" class="mobile-action-btn" onclick="setClassroomRule('internet_lock', false); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-wifi"></use></svg>Mở Net</button>
@@ -2033,7 +2080,7 @@
     // the Rules panel stayed open under the Power menu). Every opener
     // routes through closeAllPopups(exceptId) before showing its own.
     const POPUP_PANEL_IDS = ["communication-panel", "rules-panel",
-      "attendance-panel", "rooms-panel", "pairing-panel", "schedule-panel", "right-drawer", "left-sidebar",
+      "attendance-panel", "apps-panel", "rooms-panel", "pairing-panel", "schedule-panel", "right-drawer", "left-sidebar",
       "layout-editor", "server-detail"];
     function closeAllPopups(exceptId = "", options = {}) {
       closeAllMenus(exceptId);
@@ -2591,8 +2638,11 @@
     // --- 04-comms-rules.js ---
     let selectedUids = new Set();
     let selectAllExplicit = false;
-    let inspectedUid = stations[0]?.uid || "";
-    let inspectedId = stations[0]?.id || "";
+    // No machine is inspected until the teacher actually clicks/selects
+    // one: defaulting to stations[0] made the inspector (and anything
+    // keyed off inspectedUid) silently point at a machine never chosen.
+    let inspectedUid = "";
+    let inspectedId = "";
     let viewMode = "grouped"; // 'grouped' | 'flat'
     // Grid column count (3-10), adjusted by slider or by typing a number
     // in the status bar and remembered across reloads. Default 4.
@@ -2961,6 +3011,9 @@
         const exactlyOneOnline = !selectAllExplicit && selectedUids.size === 1
           && stations.some(s => selectedUids.has(s.uid) && s.status !== "offline");
         remoteBtn.classList.toggle("qbtn-dimmed", !exactlyOneOnline);
+        // Real disabled, not just dimmed: keyboard/AT must agree that
+        // HD control needs exactly one online machine selected.
+        remoteBtn.disabled = !exactlyOneOnline;
         remoteBtn.setAttribute("aria-disabled", exactlyOneOnline ? "false" : "true");
         remoteBtn.title = exactlyOneOnline
           ? "Xem và điều khiển màn hình máy đang chọn"
@@ -2979,6 +3032,10 @@
       selectedUids.clear();
       selectAllExplicit = false;
       lastClickedUid = "";
+      // Inspector follows the selection: with nothing selected it must
+      // not keep showing (or acting on) the previously inspected machine.
+      inspectedUid = "";
+      inspectedId = "";
       renderGrid();
     }
 
@@ -4073,6 +4130,10 @@
           clearInterval(pollTimer);
           pollTimer = null;
         }
+        // Server unreachable: any "Đang chiếu" bar is stale state, not a
+        // live broadcast we can still stop from here. Reset to inactive;
+        // a successful reconnect re-reads the real broadcast status.
+        if (typeof resetBroadcastStatusInactive === "function") resetBroadcastStatusInactive();
         updateConnectionBadge();
         scheduleReconnect();
         if (manual) {
@@ -4089,6 +4150,14 @@
       stations = JSON.parse(JSON.stringify(DEFAULT_STATIONS));
       loadLayoutFromStorage();
       selectedUids.clear();
+      selectAllExplicit = false;
+      lastClickedUid = "";
+      inspectedUid = "";
+      inspectedId = "";
+      // Demo preview must not keep showing a live "Đang chiếu" bar (its
+      // Dừng chiếu would look like it stops the real broadcast). The
+      // real status is re-read when returning to Live.
+      if (typeof resetBroadcastStatusInactive === "function") resetBroadcastStatusInactive();
       syncRowControls();
       updateConnectionBadge();
       updateFilesPanel();
@@ -4311,9 +4380,11 @@
       stations = nextStations;
       stations.forEach(ensureStationSignals);
       syncClassroomRulesFromStations();
-      if (stations.length && !stations.some(s => s.uid === inspectedUid)) {
-        inspectedUid = stations[0].uid;
-        inspectedId = stations[0].id;
+      // Inspected machine gone from the room: clear it instead of
+      // silently re-pointing the inspector at stations[0].
+      if (inspectedUid && !stations.some(s => s.uid === inspectedUid)) {
+        inspectedUid = "";
+        inspectedId = "";
       }
       saveLiveMeta(false);
     }
@@ -4426,6 +4497,7 @@
           liveMode = false;
           serverInfo = null;
           if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+          if (typeof resetBroadcastStatusInactive === "function") resetBroadcastStatusInactive();
           updateConnectionBadge();
           scheduleReconnect();
           if (manual) {
@@ -4868,7 +4940,6 @@
       const draftNumber = Object.prototype.hasOwnProperty.call(machineNumberDrafts, s.uid)
         ? machineNumberDrafts[s.uid] : (assignedNumber || shownNumber);
       return `<div data-machine-number-editor="1" class="machine-number-editor">
-          <label for="machine-number-${safeUid}">Số máy</label>
           <input id="machine-number-${safeUid}" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6"
             value="${escapeHtml(draftNumber)}" placeholder="VD: 07" autocomplete="off"
             data-field="machine-number" data-uid="${safeUid}"
@@ -5215,6 +5286,11 @@
 
       updateKPIs();
       renderInspector();
+      // Keep an open "App đang mở" panel in step with the grid in both
+      // Live (each poll) and Demo (selection/filter changes re-render).
+      const appsPanel = document.getElementById("apps-panel");
+      if (appsPanel && !appsPanel.classList.contains("hidden")
+          && typeof renderAppsPanel === "function") renderAppsPanel();
       refreshHoverPreview();
     }
 
@@ -5338,6 +5414,8 @@
         selectedUids.clear();
         selectAllExplicit = false;
         lastClickedUid = "";
+        inspectedUid = "";
+        inspectedId = "";
       } else {
         selectedUids = new Set(online.map(s => s.uid));
         // Explicit "select all": commands send targets=all.
@@ -5352,16 +5430,21 @@
     }
 
     function renderInspector() {
-      const s = stations.find(x => x.uid === inspectedUid) || stations[0];
+      // No fallback to stations[0]: with nothing inspected the panel
+      // says so instead of showing a machine the teacher never chose.
+      const s = stations.find(x => x.uid === inspectedUid);
       const inspBox = document.getElementById("insp-screen");
       if (!s) {
         document.getElementById("insp-id").textContent = "—";
-        lastInspectorSig = "__empty__";
-        inspBox.innerHTML = `<div class="text-xs text-[#64748b] text-center py-4">Chưa có máy trạm nào được chọn</div>`;
+        const nameInput = document.getElementById("insp-student-name");
+        if (nameInput && document.activeElement !== nameInput) nameInput.value = "";
+        if (lastInspectorSig !== "__empty__") {
+          lastInspectorSig = "__empty__";
+          inspBox.innerHTML = `<div class="text-xs text-[#64748b] text-center py-4">Chưa chọn máy nào — nhấp một thẻ máy trên lưới để xem chi tiết</div>`;
+        }
         return;
       }
       ensureStationSignals(s);
-      inspectedUid = s.uid;
       inspectedId = s.id;
       document.getElementById("insp-id").textContent = stationNumberLabel(s);
       const inspNameInput = document.getElementById("insp-student-name");
@@ -5925,6 +6008,11 @@
         addLog("alert", "Chưa mở được điều khiển HD: hãy chọn một máy đang trực tuyến trên lưới trước.");
         return;
       }
+      // The machine being viewed/controlled becomes the ONLY selection,
+      // however the modal was opened (card button, double-click, context
+      // menu, mobile tap): selection chip, inspector and every scoped
+      // command then agree on exactly this machine.
+      selectOnlyStation(s.uid);
       // Hover preview may have switched this machine to HD: transfer
       // ownership to the remote modal instead of restoring thumb mode
       // (closeAllPopups -> hideHoverPreview) and racing the HD request.
@@ -7422,7 +7510,7 @@
           return { st, apps };
         })
         .filter(({st, apps}) => !q || `${st.machine_number||""} ${st.id||""} ${st.student||""} ${st.user_name||""} ${st.appName||""} ${st.app||""} ${apps.join(" ")}`.toLowerCase().includes(q));
-      if (status) status.textContent = `${rows.length} máy đang kết nối. Cột Đang dùng là cửa sổ phía trước; cột Đang mở liệt kê ứng dụng có cửa sổ trên máy.`;
+      if (status) status.textContent = `${(!liveMode || forceDemoPreview) ? "Xem thử Demo: " : ""}${rows.length} máy đang kết nối. Cột Đang dùng là cửa sổ phía trước; cột Đang mở liệt kê ứng dụng có cửa sổ trên máy.`;
       box.innerHTML = rows.length ? `<table class="att-table"><thead><tr>
           <th>Máy</th><th>Học sinh / User</th><th>Đang dùng</th><th>Tiêu đề cửa sổ</th><th>Ứng dụng đang mở</th>
           </tr></thead><tbody>${rows.map(({st, apps}) => `<tr>
@@ -8017,6 +8105,7 @@
       liveMode = false;
       serverInfo = null;
       if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+      if (typeof resetBroadcastStatusInactive === "function") resetBroadcastStatusInactive();
       stopReconnect();
       closeRemoteModal(true);
       if (!mobileAuthPromptShown) {
@@ -8088,6 +8177,7 @@
       liveMode = false;
       serverInfo = null;
       if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+      if (typeof resetBroadcastStatusInactive === "function") resetBroadcastStatusInactive();
       stopReconnect();
       closeRemoteModal(true);
       closeMobileDrawer();
@@ -8545,6 +8635,14 @@
       }
     }
 
+    // Local display reset only (Demo preview / server drop / mobile
+    // session end): hides the "Đang chiếu" bar and stops status polling
+    // without claiming the real broadcast was stopped. Returning to
+    // Live re-reads the true status from the server.
+    function resetBroadcastStatusInactive() {
+      applyBroadcastStatus({ active: false });
+    }
+
     async function refreshBroadcastStatus() {
       if (!liveMode || forceDemoPreview) return;
       try {
@@ -8619,7 +8717,11 @@
 
     async function stopBroadcast() {
       if (broadcastBusy) return;
-      if (!liveMode || forceDemoPreview) {
+      if (!liveMode) {
+        // No server behind this UI (pure Demo/offline): just clear the
+        // local display. But with liveMode on — even while previewing
+        // Demo — a real broadcast may be running on the server, so
+        // Dừng chiếu must call the API instead of fake-stopping locally.
         applyBroadcastStatus({ active: false });
         return;
       }
@@ -9272,7 +9374,11 @@
             setTimeout(() => {
               const input = document.querySelector(
                 `[data-field="machine-number"][data-uid="${CSS.escape(uid)}"]`);
-              if (input) { input.focus(); input.select(); }
+              if (input) {
+                input.scrollIntoView({ block: "center", behavior: "smooth" });
+                input.focus({ preventScroll: true });
+                input.select();
+              }
             }, 30);
           } },
         { pair: [
@@ -9288,14 +9394,24 @@
       ]);
     }
 
-    // Only inside the machine grid is the browser menu replaced; everywhere
-    // else (and in text fields on a card, for paste etc.) it stays native.
+    // The native browser menu is suppressed everywhere in the app
+    // (this is a classroom console, not a web page) EXCEPT in text-like
+    // fields — text/password/search/number inputs, textarea and
+    // contenteditable — where paste/select-all must stay native.
+    // Inside the machine grid the custom menu replaces it; elsewhere
+    // right-click simply does nothing.
     document.addEventListener("contextmenu", (ev) => {
       if (!ev.target || !ev.target.closest) return;
-      if (ev.target.closest("input, textarea, select, [contenteditable]")) return;
+      const field = ev.target.closest("input, textarea");
+      if (field) {
+        const type = String(field.type || "text").toLowerCase();
+        if (field.tagName === "TEXTAREA"
+            || ["text", "password", "search", "number"].includes(type)) return;
+      }
+      if (ev.target.isContentEditable) return;
+      ev.preventDefault();
       const grid = ev.target.closest("#tab-monitor");
       if (!grid) return;
-      ev.preventDefault();
       const card = ev.target.closest("[data-card-uid]");
       const station = card
         ? stations.find(s => s.uid === card.dataset.cardUid) : null;
@@ -9340,12 +9456,50 @@
     let pairingPasswordSet = false;
     let pairingExpiresAtMs = 0;
     let pairingCountdownTimer = null;
+    let pairingPollTimer = null;
+    // Last server-reported pairing state, so polling while the panel is
+    // open can spot the active -> inactive transition that means the
+    // code was just used on a student PC.
+    let pairingServerActive = false;
+    let pairingLastAttemptsLeft = null;
+    // False when a code is active on the server but its digits are not
+    // on screen (generated earlier; server never re-shows it).
+    let pairingCodeKnown = false;
+    // True while WE cancel/replace/reset the code ourselves: that
+    // transition must not be reported as "code used".
+    let pairingSuppressUsed = false;
 
-    function setPairingStatus(text, isError = false) {
+    function setPairingStatus(text, isError = false, isSuccess = false) {
       const el = document.getElementById("pairing-status");
       if (!el) return;
       el.textContent = text || "";
       el.classList.toggle("pairing-error", !!isError);
+      el.classList.toggle("pairing-success", !!isSuccess && !isError);
+    }
+
+    function pairingPanelIsOpen() {
+      const panel = document.getElementById("pairing-panel");
+      return !!panel && !panel.classList.contains("hidden");
+    }
+
+    function stopPairingPoll() {
+      if (pairingPollTimer) {
+        clearInterval(pairingPollTimer);
+        pairingPollTimer = null;
+      }
+    }
+
+    // While the panel stays open, poll the pairing status so installing
+    // a whole room is hands-free: code used -> notice + next code.
+    // The tick self-stops when the panel was closed by any path
+    // (Đóng, Escape, opening another menu/panel via closeAllPopups).
+    function startPairingPoll() {
+      stopPairingPoll();
+      pairingPollTimer = setInterval(() => {
+        if (!pairingPanelIsOpen()) { stopPairingPoll(); return; }
+        if (pairingBusy) return;
+        loadTeacherPasswordStatus({ fromPoll: true });
+      }, 2000);
     }
 
     async function pairingRequest(path, body = null) {
@@ -9383,6 +9537,7 @@
       const leftMs = pairingExpiresAtMs - Date.now();
       if (!pairingExpiresAtMs || leftMs <= 0) {
         pairingExpiresAtMs = 0;
+        pairingCodeKnown = false;
         stopPairingCountdown();
         display.textContent = "— — —";
         display.classList.remove("pairing-code-live");
@@ -9392,7 +9547,9 @@
       const leftSecs = Math.ceil(leftMs / 1000);
       const mm = Math.floor(leftSecs / 60);
       const ss = String(leftSecs % 60).padStart(2, "0");
-      el.textContent = `Mã dùng một lần, còn hiệu lực ${mm}:${ss}. Nhập mã này trên máy học sinh rồi bấm CÀI ĐẶT.`;
+      el.textContent = pairingCodeKnown
+        ? `Mã dùng một lần, còn hiệu lực ${mm}:${ss}. Nhập mã này trên máy học sinh rồi bấm CÀI ĐẶT.`
+        : `Đang có một mã ghép nối chờ dùng (còn hiệu lực ${mm}:${ss}${pairingLastAttemptsLeft !== null ? `, còn ${pairingLastAttemptsLeft} lần thử` : ""}). Mã không hiện lại vì bảo mật; quên mã thì bấm Tạo mã ghép nối để tạo mã mới.`;
     }
 
     function startPairingCountdown(expiresInSecs) {
@@ -9402,9 +9559,15 @@
       pairingCountdownTimer = setInterval(renderPairingCountdown, 1000);
     }
 
-    async function loadTeacherPasswordStatus() {
+    async function loadTeacherPasswordStatus(options = {}) {
+      const fromPoll = !!options.fromPoll;
       try {
         const data = await pairingRequest("/api/settings/teacher-password");
+        const wasActive = pairingServerActive || pairingExpiresAtMs > Date.now();
+        const prevAttemptsLeft = pairingLastAttemptsLeft;
+        pairingServerActive = !!data.pairing_active;
+        pairingLastAttemptsLeft = data.pairing_active
+          ? Number(data.pairing_attempts_left) : null;
         pairingPasswordSet = !!data.password_set;
         const state = document.getElementById("teacher-password-state");
         if (state) {
@@ -9416,20 +9579,56 @@
         }
         const saveBtn = document.getElementById("btn-teacher-password-save");
         if (saveBtn) saveBtn.textContent = pairingPasswordSet ? "Đặt lại mật khẩu" : "Lưu mật khẩu";
-        if (!pairingExpiresAtMs && data.pairing_active) {
-          // A code generated earlier is still waiting, but the server
-          // never re-shows it: only its remaining time/attempts.
-          startPairingCountdown(data.pairing_expires_in_secs);
-          const el = document.getElementById("pairing-code-countdown");
-          if (el) {
-            el.textContent = `Đang có một mã ghép nối chờ dùng (còn khoảng ${Math.ceil((data.pairing_expires_in_secs || 0) / 60)} phút, còn ${data.pairing_attempts_left} lần thử). Mã không hiện lại vì bảo mật; quên mã thì bấm Tạo mã ghép nối để tạo mã mới.`;
+        if (data.pairing_active) {
+          pairingSuppressUsed = false;
+          if (!pairingExpiresAtMs) {
+            // A code generated earlier is still waiting, but the server
+            // never re-shows it: only its remaining time/attempts.
+            pairingCodeKnown = false;
+            startPairingCountdown(data.pairing_expires_in_secs);
+            const el = document.getElementById("pairing-code-countdown");
+            if (el) {
+              el.textContent = `Đang có một mã ghép nối chờ dùng (còn khoảng ${Math.ceil((data.pairing_expires_in_secs || 0) / 60)} phút, còn ${data.pairing_attempts_left} lần thử). Mã không hiện lại vì bảo mật; quên mã thì bấm Tạo mã ghép nối để tạo mã mới.`;
+            }
+          } else {
+            // Keep the local countdown in step with the server clock.
+            pairingExpiresAtMs = Date.now()
+              + Math.max(0, Number(data.pairing_expires_in_secs) || 0) * 1000;
+            renderPairingCountdown();
+          }
+        } else if (wasActive && !pairingSuppressUsed && pairingPanelIsOpen()) {
+          const msLeft = pairingExpiresAtMs - Date.now();
+          pairingExpiresAtMs = 0;
+          renderPairingCountdown();
+          if (msLeft > 1500 && prevAttemptsLeft !== null && prevAttemptsLeft <= 1) {
+            // Disappeared early with only one attempt left: it was
+            // either used or burned by a final wrong entry — do not
+            // auto-issue another code on a guess.
+            setPairingStatus("Mã ghép nối không còn hiệu lực (đã được dùng, hoặc nhập sai quá số lần cho phép). Thầy kiểm tra máy học sinh; cài máy tiếp theo thì bấm Tạo mã ghép nối.", true);
+            addLog("alert", "Mã ghép nối không còn hiệu lực (đã dùng hoặc nhập sai quá số lần); chưa tự tạo mã mới.");
+          } else if (msLeft > 1500) {
+            // Vanished well before expiry: a student PC just used it.
+            const el = document.getElementById("pairing-code-countdown");
+            if (el) el.textContent = "Mã vừa rồi đã được dùng cho một máy học sinh. Đang tạo mã mới cho máy tiếp theo...";
+            setPairingStatus("Mã ghép nối đã được dùng — máy học sinh đã ghép nối xong. Đang tạo mã mới cho máy tiếp theo...", false, true);
+            addLog("info", "Mã ghép nối đã được dùng cho một máy học sinh; tự tạo mã mới cho máy tiếp theo.");
+            await generatePairingCode({ afterUsed: true });
+          } else {
+            setPairingStatus("Mã ghép nối đã hết hạn. Thầy bấm Tạo mã ghép nối để lấy mã mới.", true);
           }
         }
-        if (!pairingPasswordSet) {
+        pairingSuppressUsed = false;
+        if (!pairingPasswordSet && !fromPoll) {
           setPairingStatus("Thầy đặt mật khẩu giáo viên trước, rồi mới tạo mã ghép nối để cài máy học sinh.");
         }
+        return data;
       } catch (e) {
-        setPairingStatus(`Chưa đọc được trạng thái mật khẩu: ${e.message}`, true);
+        // Poll failures stay silent (next tick retries); an explicit
+        // load still tells the teacher what happened.
+        if (!fromPoll) {
+          setPairingStatus(`Chưa đọc được trạng thái mật khẩu: ${e.message}`, true);
+        }
+        return null;
       }
     }
 
@@ -9446,7 +9645,12 @@
       const willOpen = panel.classList.contains("hidden");
       if (willOpen) closeAllPopups("pairing-panel");
       panel.classList.toggle("hidden", !willOpen);
-      if (willOpen) loadTeacherPasswordStatus();
+      if (willOpen) {
+        loadTeacherPasswordStatus();
+        startPairingPoll();
+      } else {
+        stopPairingPoll();
+      }
     }
 
     function toggleTeacherPasswordVisibility(checkbox) {
@@ -9477,6 +9681,9 @@
       });
       if (!ok) return;
       pairingBusy = true;
+      // Saving the password cancels any waiting code on the server:
+      // that is our own doing, not a student using the code.
+      pairingSuppressUsed = true;
       setPairingStatus("Đang lưu mật khẩu và đẩy tới các máy đang kết nối...");
       try {
         const data = await pairingRequest("/api/settings/teacher-password", {
@@ -9487,21 +9694,27 @@
         document.getElementById("teacher-password-input").value = "";
         document.getElementById("teacher-password-confirm-input").value = "";
         pairingExpiresAtMs = 0;
+        pairingServerActive = false;
+        pairingLastAttemptsLeft = null;
         renderPairingCountdown();
-        setPairingStatus(data.message || "Đã lưu mật khẩu giáo viên.");
+        setPairingStatus(data.message || "Đã lưu mật khẩu giáo viên.", false, true);
         addLog("info", data.message || "Đã lưu mật khẩu giáo viên.");
         await loadTeacherPasswordStatus();
       } catch (e) {
+        pairingSuppressUsed = false;
         setPairingStatus(e.message, true);
       } finally {
         pairingBusy = false;
       }
     }
 
-    async function generatePairingCode() {
-      if (pairingBusy) return;
+    async function generatePairingCode(options = {}) {
+      if (pairingBusy) return false;
+      const afterUsed = !!options.afterUsed;
       pairingBusy = true;
-      setPairingStatus("Đang tạo mã ghép nối...");
+      // Generating replaces any waiting code: not a "code used" event.
+      pairingSuppressUsed = true;
+      if (!afterUsed) setPairingStatus("Đang tạo mã ghép nối...");
       try {
         const data = await pairingRequest("/api/settings/pairing-code", {});
         const display = document.getElementById("pairing-code-display");
@@ -9509,10 +9722,22 @@
           display.textContent = formatPairingCode(data.code);
           display.classList.add("pairing-code-live");
         }
+        pairingServerActive = true;
+        pairingLastAttemptsLeft = 5;
+        pairingCodeKnown = true;
+        pairingSuppressUsed = false;
         startPairingCountdown(data.expires_in_secs);
-        setPairingStatus(`Đã tạo mã ghép nối cho phòng ${data.room_name || ""}. Nhập mã trên đúng một máy học sinh; cài máy tiếp theo thầy tạo mã mới.`);
+        setPairingStatus(afterUsed
+          ? `Mã trước đã được dùng — đã tạo mã mới cho phòng ${data.room_name || ""}. Nhập mã mới trên máy học sinh tiếp theo; giữ bảng này mở, mã dùng xong sẽ tự tạo mã kế tiếp. Cài đủ máy thì bấm Hủy mã.`
+          : `Đã tạo mã ghép nối cho phòng ${data.room_name || ""}. Nhập mã trên đúng một máy học sinh; giữ bảng này mở, mã dùng xong sẽ tự tạo mã mới cho máy tiếp theo.`,
+          false, afterUsed);
+        return true;
       } catch (e) {
-        setPairingStatus(e.message, true);
+        pairingSuppressUsed = false;
+        setPairingStatus(afterUsed
+          ? `Mã trước đã được dùng, nhưng chưa tạo được mã mới: ${e.message} Thầy bấm Tạo mã ghép nối để lấy mã cho máy tiếp theo.`
+          : e.message, true);
+        return false;
       } finally {
         pairingBusy = false;
       }
@@ -9521,14 +9746,19 @@
     async function cancelPairingCode() {
       if (pairingBusy) return;
       pairingBusy = true;
+      pairingSuppressUsed = true;
       try {
         const data = await pairingRequest("/api/settings/pairing-code/cancel", {});
         pairingExpiresAtMs = 0;
+        pairingServerActive = false;
+        pairingLastAttemptsLeft = null;
+        pairingSuppressUsed = false;
         renderPairingCountdown();
         setPairingStatus(data.cancelled
           ? "Đã hủy mã ghép nối đang chờ."
           : "Không có mã ghép nối nào đang chờ.");
       } catch (e) {
+        pairingSuppressUsed = false;
         setPairingStatus(e.message, true);
       } finally {
         pairingBusy = false;
@@ -9552,7 +9782,7 @@
       if (ev.target.closest(".menu-panel")) {
         const item = ev.target.closest("button");
         if (item && !item.dataset.keepOpen) closeAllMenus();
-      } else if (!ev.target.closest(".menu-wrap, .overlay-panel, #rooms-panel, #right-drawer, #left-sidebar, #layout-editor, #btn-rooms, #btn-filter-edge, #remote-modal, #launch-fleet-modal, #mobile-lan-modal, #btn-mobile-lan, #broadcast-modal, #broadcast-live-bar, #mobile-drawer, #btn-mobile-drawer, #mobile-bottom-bar, #mobile-pin-overlay, #qlpm-dialog-modal")) {
+      } else if (!ev.target.closest(".menu-wrap, .overlay-panel, #rooms-panel, #pairing-panel, #btn-install-student, #right-drawer, #left-sidebar, #layout-editor, #btn-rooms, #btn-filter-edge, #remote-modal, #launch-fleet-modal, #mobile-lan-modal, #btn-mobile-lan, #broadcast-modal, #broadcast-live-bar, #mobile-drawer, #btn-mobile-drawer, #mobile-bottom-bar, #mobile-pin-overlay, #qlpm-dialog-modal")) {
         // Click outside every menu/panel closes the open one (only one
         // is ever open; see closeAllPopups). This includes clicks in
         // the machine grid / on a card: those close stray popups but
@@ -9583,7 +9813,11 @@
             setTimeout(() => {
               const input = document.querySelector(
 `[data-field="machine-number"][data-uid="${CSS.escape(uid)}"]`);
-              if (input) { input.focus(); input.select(); }
+              if (input) {
+                input.scrollIntoView({ block: "center", behavior: "smooth" });
+                input.focus({ preventScroll: true });
+                input.select();
+              }
             }, 30);
             return;
           }

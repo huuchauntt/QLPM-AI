@@ -507,6 +507,56 @@ fn main() {
     // bị Windows co giãn mờ trên màn hình DPI cao.
     #[cfg(windows)]
     enable_dpi_awareness();
+    // Common-Controls 6 (theo dependency trong app.manifest) ngay sau
+    // DPI, vẫn trước mọi cửa sổ: điều khiển có chủ đề Windows và
+    // EM_SETCUEBANNER (chữ gợi ý ô điểm danh) mới hiện — manifest một
+    // mình chưa nạp comctl32.
+    #[cfg(windows)]
+    enable_common_controls();
+
+    /// Nạp comctl32 chỉ từ System32 (chống DLL sideloading cạnh .exe)
+    /// rồi InitCommonControlsEx(ICC_STANDARD_CLASSES), nạp động để
+    /// Windows cũ không lỗi khởi động. Thất bại thì bỏ qua: điều
+    /// khiển vẫn dùng được, chỉ kém đẹp và mất chữ gợi ý.
+    #[cfg(windows)]
+    fn enable_common_controls() {
+        use std::ffi::c_void;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn LoadLibraryExW(name: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
+            fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
+        }
+        #[repr(C)]
+        struct InitCommonControlsEx {
+            dw_size: u32,
+            dw_icc: u32,
+        }
+        const ICC_STANDARD_CLASSES: u32 = 0x0000_4000;
+        fn wide(s: &str) -> Vec<u16> {
+            s.encode_utf16().chain(std::iter::once(0)).collect()
+        }
+        unsafe {
+            let comctl32 = LoadLibraryExW(
+                wide("comctl32.dll").as_ptr(),
+                std::ptr::null_mut(),
+                LOAD_LIBRARY_SEARCH_SYSTEM32,
+            );
+            if comctl32.is_null() {
+                return;
+            }
+            let proc = GetProcAddress(comctl32, b"InitCommonControlsEx\0".as_ptr());
+            if proc.is_null() {
+                return;
+            }
+            let init: unsafe extern "system" fn(*const InitCommonControlsEx) -> i32 =
+                std::mem::transmute(proc);
+            let args = InitCommonControlsEx {
+                dw_size: std::mem::size_of::<InitCommonControlsEx>() as u32,
+                dw_icc: ICC_STANDARD_CLASSES,
+            };
+            let _ = init(&args);
+        }
+    }
 
     /// Bật DPI awareness theo mức tốt nhất Windows hiện tại hỗ trợ, nạp
     /// động qua GetProcAddress: import tĩnh

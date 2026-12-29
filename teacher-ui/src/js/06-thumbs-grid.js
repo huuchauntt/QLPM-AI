@@ -382,7 +382,6 @@
       const draftNumber = Object.prototype.hasOwnProperty.call(machineNumberDrafts, s.uid)
         ? machineNumberDrafts[s.uid] : (assignedNumber || shownNumber);
       return `<div data-machine-number-editor="1" class="machine-number-editor">
-          <label for="machine-number-${safeUid}">Số máy</label>
           <input id="machine-number-${safeUid}" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6"
             value="${escapeHtml(draftNumber)}" placeholder="VD: 07" autocomplete="off"
             data-field="machine-number" data-uid="${safeUid}"
@@ -729,6 +728,11 @@
 
       updateKPIs();
       renderInspector();
+      // Keep an open "App đang mở" panel in step with the grid in both
+      // Live (each poll) and Demo (selection/filter changes re-render).
+      const appsPanel = document.getElementById("apps-panel");
+      if (appsPanel && !appsPanel.classList.contains("hidden")
+          && typeof renderAppsPanel === "function") renderAppsPanel();
       refreshHoverPreview();
     }
 
@@ -852,6 +856,8 @@
         selectedUids.clear();
         selectAllExplicit = false;
         lastClickedUid = "";
+        inspectedUid = "";
+        inspectedId = "";
       } else {
         selectedUids = new Set(online.map(s => s.uid));
         // Explicit "select all": commands send targets=all.
@@ -866,16 +872,21 @@
     }
 
     function renderInspector() {
-      const s = stations.find(x => x.uid === inspectedUid) || stations[0];
+      // No fallback to stations[0]: with nothing inspected the panel
+      // says so instead of showing a machine the teacher never chose.
+      const s = stations.find(x => x.uid === inspectedUid);
       const inspBox = document.getElementById("insp-screen");
       if (!s) {
         document.getElementById("insp-id").textContent = "—";
-        lastInspectorSig = "__empty__";
-        inspBox.innerHTML = `<div class="text-xs text-[#64748b] text-center py-4">Chưa có máy trạm nào được chọn</div>`;
+        const nameInput = document.getElementById("insp-student-name");
+        if (nameInput && document.activeElement !== nameInput) nameInput.value = "";
+        if (lastInspectorSig !== "__empty__") {
+          lastInspectorSig = "__empty__";
+          inspBox.innerHTML = `<div class="text-xs text-[#64748b] text-center py-4">Chưa chọn máy nào — nhấp một thẻ máy trên lưới để xem chi tiết</div>`;
+        }
         return;
       }
       ensureStationSignals(s);
-      inspectedUid = s.uid;
       inspectedId = s.id;
       document.getElementById("insp-id").textContent = stationNumberLabel(s);
       const inspNameInput = document.getElementById("insp-student-name");
