@@ -3,6 +3,7 @@
 
     <!-- 1. One-row banner: brand, room, Live/firewall, key counts, rooms + settings menu -->
     <header class="topbar card-shadow">
+      <button id="btn-mobile-drawer" type="button" onclick="toggleMobileDrawer()" aria-label="Mở menu điều khiển và bộ lọc" title="Mở menu điều khiển"><svg class="ic" aria-hidden="true"><use href="#i-menu"></use></svg></button>
       <div class="brand">
         <div class="logo-box"><svg class="ic" style="width:26px;height:26px" aria-hidden="true"><use href="#i-logo"></use></svg></div>
         <h1>QLPM-AI</h1>
@@ -15,6 +16,8 @@
       <button onclick="quickFilter('hand')" class="kpi-chip" title="Lọc các máy đang giơ tay"><svg class="ic " aria-hidden="true"><use href="#i-hand"></use></svg>Giơ tay <span id="kpi-hand" class="kpi-num">0</span></button>
       <button onclick="quickFilter('alert')" class="kpi-chip" title="Lọc các máy có cảnh báo"><svg class="ic " aria-hidden="true"><use href="#i-alert"></use></svg>Cảnh báo <span id="kpi-alert" class="kpi-num alert">0</span></button>
       <span style="flex:1"></span>
+      <button id="btn-mobile-cols" type="button" onclick="toggleMobileGridCols()" title="Đổi số cột lưới màn hình trên điện thoại (2 cột / 1 cột)">2 cột</button>
+      <button id="btn-mobile-lan" type="button" onclick="openMobileLanModal()" class="pill-btn" title="Bật/tắt điều khiển phòng máy từ Điện thoại cùng mạng Wi-Fi/LAN bằng QR + mã PIN"><span id="mobile-lan-dot"></span><svg class="ic " aria-hidden="true"><use href="#i-smartphone"></use></svg>Kết nối Điện thoại</button>
       <button id="btn-rooms" onclick="toggleRoomsPanel()" class="pill-btn" title="Hồ sơ nhiều phòng: bấm tên phòng để chuyển phòng không cần khởi động lại"><svg class="ic " aria-hidden="true"><use href="#i-building"></use></svg>Hồ sơ phòng</button>
       <div class="menu-wrap">
         <button id="btn-settings" data-menu-btn="settings-menu" aria-haspopup="true" aria-expanded="false" class="pill-btn" title="Cài đặt phòng và hiển thị"><svg class="ic " aria-hidden="true"><use href="#i-sliders"></use></svg>Cài đặt<svg class="ic ic-sm" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
@@ -525,6 +528,11 @@
             <button onclick="captureRemoteSnapshot()" title="Chụp và lưu ảnh màn hình máy học sinh đang xem" class="ribbon-btn px-3 py-1.5 rounded-lg bg-[#a6d9e5] text-[#0f4c5c] font-semibold cursor-pointer"><svg class="ic " aria-hidden="true"><use href="#i-camera"></use></svg>Chụp ảnh</button>
           </div>
         </div>
+        <div class="remote-mobile-actions">
+          <button type="button" onclick="remoteQuickAction('lock')" class="px-3 py-1.5 rounded-lg bg-[#fdb666] text-[#1e293b] font-bold text-xs cursor-pointer"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-lock"></use></svg>Khóa máy này</button>
+          <button type="button" onclick="remoteQuickAction('unlock')" class="px-3 py-1.5 rounded-lg bg-[#a6d9e5] text-[#0f4c5c] font-bold text-xs cursor-pointer"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-unlock"></use></svg>Mở khóa</button>
+          <button type="button" onclick="remoteQuickAction('hand-clear')" class="px-3 py-1.5 rounded-lg bg-[#ffffff] border border-[#cde3e9] text-[#136c82] font-bold text-xs cursor-pointer"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-hand"></use></svg>Hạ tay</button>
+        </div>
       </div>
     </div>
   </div>
@@ -583,4 +591,139 @@
       </div>
     </div>
   </div>
+
+  <!-- DESKTOP MOBILE WI-FI LAN PAIRING MODAL (OFF by default) -->
+  <div id="mobile-lan-modal" class="hidden fixed inset-0 bg-slate-900/60 flex items-center justify-center" role="dialog" aria-modal="true" aria-labelledby="mobile-lan-title" onclick="if (event.target === this) closeMobileLanModal()">
+    <div class="mobile-lan-shell">
+      <div class="mobile-lan-head">
+        <div id="mobile-lan-title" class="text-sm font-bold flex items-center gap-2"><svg class="ic" aria-hidden="true"><use href="#i-smartphone"></use></svg>Điều khiển qua Điện thoại (Wi-Fi LAN)</div>
+        <button type="button" onclick="closeMobileLanModal()" class="icon-btn" title="Đóng"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-x"></use></svg></button>
+      </div>
+      <div class="mobile-lan-body space-y-3">
+        <div id="mobile-lan-off-view" class="space-y-3">
+          <p class="text-[#334155] leading-relaxed">Mặc định tính năng này <strong>đang tắt</strong> để an toàn. Khi bật, thầy dùng điện thoại cùng mạng Wi-Fi/LAN quét mã QR (tạo hoàn toàn offline) và nhập mã <strong>PIN 6 số</strong> để theo dõi và điều khiển phòng máy.</p>
+          <div class="flex flex-wrap items-center gap-2">
+            <label for="mobile-ttl-select" class="font-semibold text-[#136c82]">Thời gian hiệu lực:</label>
+            <select id="mobile-ttl-select" class="rounded-lg border border-[#cde3e9] bg-[#f8fbfc] px-2.5 py-1.5 font-semibold text-[#1e293b]">
+              <option value="120" selected>2 giờ</option>
+              <option value="240">4 giờ</option>
+            </select>
+          </div>
+          <button type="button" onclick="enableMobileLan()" class="w-full py-2.5 px-4 rounded-xl bg-[#157a94] hover:bg-[#136c82] text-[#ffffff] font-bold cursor-pointer flex items-center justify-center gap-2"><svg class="ic" aria-hidden="true"><use href="#i-qrcode"></use></svg>Bật kết nối Điện thoại</button>
+        </div>
+
+        <div id="mobile-lan-on-view" class="hidden space-y-3">
+          <div id="mobile-ip-select-wrap" class="hidden space-y-1">
+            <label for="mobile-ip-select" class="text-xs font-bold text-[#136c82]">Chọn địa chỉ Wi-Fi / LAN (nếu máy có nhiều card mạng):</label>
+            <select id="mobile-ip-select" onchange="selectMobileInterface(this.value)" class="w-full rounded-lg border border-[#cde3e9] bg-[#f8fbfc] px-2.5 py-1.5 text-xs font-mono"></select>
+          </div>
+          <div id="mobile-qr-box" aria-label="Mã QR kết nối điện thoại LAN"></div>
+          <div class="flex items-center gap-2 bg-[#f3f9fb] border border-[#cde3e9] rounded-lg px-2.5 py-1.5">
+            <code id="mobile-url-text" class="flex-1 text-xs font-bold text-[#0f4c5c] break-all"></code>
+            <button type="button" onclick="copyMobileLanUrl()" class="px-2.5 py-1 rounded-md bg-[#ffffff] border border-[#cde3e9] text-[#136c82] text-xs font-bold cursor-pointer inline-flex items-center gap-1 shrink-0"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-copy"></use></svg>Sao chép</button>
+          </div>
+          <div class="space-y-1 text-center">
+            <div class="text-xs font-bold text-[#475569] uppercase tracking-wide">Mã PIN đăng nhập trên điện thoại</div>
+            <div id="mobile-pin-display">------</div>
+          </div>
+          <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-[#475569]">
+            <span id="mobile-expiry-text" class="font-semibold text-[#136c82]">Còn lại: --</span>
+            <span id="mobile-sessions-text" class="font-semibold">Đang đăng nhập: 0 thiết bị</span>
+          </div>
+          <div id="mobile-fw-box" class="hidden mobile-lan-fw-box space-y-2">
+            <div id="mobile-fw-text"></div>
+            <button id="btn-mobile-fw-repair" type="button" onclick="repairMobileFirewall()" class="px-3 py-1.5 rounded-lg bg-[#fdb666] text-[#1e293b] font-bold text-xs cursor-pointer inline-flex items-center gap-1.5"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-shield"></use></svg>Mở cổng tường lửa Mobile</button>
+          </div>
+          <div class="flex flex-wrap gap-2 pt-1">
+            <button type="button" onclick="rotateMobileLanPin()" class="flex-1 py-2 px-3 rounded-xl bg-[#a6d9e5] text-[#0f4c5c] font-bold text-xs cursor-pointer inline-flex items-center justify-center gap-1.5"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-refresh"></use></svg>Đổi mã PIN mới</button>
+            <button type="button" onclick="disableMobileLan()" class="flex-1 py-2 px-3 rounded-xl bg-[#dc2626] text-[#ffffff] font-bold text-xs cursor-pointer inline-flex items-center justify-center gap-1.5"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-power"></use></svg>Ngắt kết nối</button>
+          </div>
+        </div>
+        <div id="mobile-lan-status" class="text-xs font-semibold text-[#136c82] min-h-[16px]" role="status"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MOBILE LAN PIN LOGIN OVERLAY (Mobile LAN clients only) -->
+  <div id="mobile-pin-overlay" class="hidden fixed inset-0 flex items-center justify-center" role="dialog" aria-modal="true" aria-labelledby="mobile-pin-title">
+    <form class="mobile-pin-card space-y-4" onsubmit="submitMobilePin(event)">
+      <div class="flex justify-center">
+        <div class="logo-box" style="width:48px;height:48px;background:#e9f5f8;border:1.5px solid #a6d9e5"><svg class="ic" style="width:28px;height:28px" aria-hidden="true"><use href="#i-logo"></use></svg></div>
+      </div>
+      <div>
+        <h2 id="mobile-pin-title" class="text-base font-extrabold text-[#0f4c5c]">QLPM-AI — Điều khiển Điện thoại</h2>
+        <p class="text-xs text-[#475569] mt-1">Nhập mã PIN 6 số đang hiển thị trên màn hình máy giáo viên (sai 5 lần sẽ tạm khóa 5 phút).</p>
+      </div>
+      <input id="mobile-pin-input" class="mobile-pin-input" type="tel" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" placeholder="••••••" aria-label="Mã PIN 6 số" />
+      <div id="mobile-pin-error" class="mobile-pin-error" role="alert"></div>
+      <button id="mobile-pin-submit" type="submit" class="mobile-pin-submit">Đăng nhập</button>
+    </form>
+  </div>
+
+  <!-- MOBILE BOTTOM QUICK ACTION BAR (<=768px) -->
+  <nav id="mobile-bottom-bar" aria-label="Thao tác nhanh trên điện thoại">
+    <button type="button" class="mobile-bar-btn bar-lock" onclick="applyAction('lock')"><svg class="ic" aria-hidden="true"><use href="#i-lock"></use></svg><span>Khóa</span></button>
+    <button type="button" class="mobile-bar-btn bar-unlock" onclick="applyAction('unlock')"><svg class="ic" aria-hidden="true"><use href="#i-unlock"></use></svg><span>Mở khóa</span></button>
+    <button type="button" class="mobile-bar-btn" onclick="openLaunchFleetModal()"><svg class="ic" aria-hidden="true"><use href="#i-apps"></use></svg><span>Mở App</span></button>
+    <button type="button" class="mobile-bar-btn bar-danger" onclick="closeAllAppsFleet()"><svg class="ic" aria-hidden="true"><use href="#i-ban"></use></svg><span>Tắt App</span></button>
+    <button type="button" class="mobile-bar-btn" onclick="toggleMobileDrawer()"><svg class="ic" aria-hidden="true"><use href="#i-menu"></use></svg><span>Thêm</span></button>
+  </nav>
+
+  <!-- MOBILE SLIDE-OVER DRAWER (<=768px) -->
+  <div id="mobile-drawer-backdrop" onclick="closeMobileDrawer()"></div>
+  <aside id="mobile-drawer" aria-label="Menu điều khiển và bộ lọc trên điện thoại">
+    <div class="mobile-drawer-head">
+      <strong class="text-sm font-bold inline-flex items-center gap-2"><svg class="ic" aria-hidden="true"><use href="#i-sliders"></use></svg>Điều khiển &amp; Bộ lọc</strong>
+      <button type="button" onclick="closeMobileDrawer()" class="icon-btn" title="Đóng"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-x"></use></svg></button>
+    </div>
+    <div class="mobile-drawer-body">
+      <div>
+        <div class="mobile-drawer-sec-title">Phạm vi &amp; Chọn máy</div>
+        <div id="mobile-drawer-scope" class="text-xs font-bold text-[#0f4c5c] mb-2">Phạm vi: cả phòng</div>
+        <div class="mobile-action-grid">
+          <button type="button" class="mobile-action-btn" onclick="toggleSelectAll(); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-check"></use></svg>Chọn tất cả</button>
+          <button type="button" class="mobile-action-btn" onclick="clearSelection(); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-x"></use></svg>Bỏ chọn</button>
+        </div>
+      </div>
+
+      <div>
+        <div class="mobile-drawer-sec-title">Hồ sơ phòng</div>
+        <div id="mobile-rooms-list" class="mobile-chip-grid"></div>
+      </div>
+
+      <div>
+        <div class="mobile-drawer-sec-title">Bộ lọc giám sát</div>
+        <div id="mobile-filter-chips" class="mobile-chip-grid">
+          <button type="button" class="mobile-chip active" data-mfilter="all" onclick="mobileQuickFilter('all')">Tất cả</button>
+          <button type="button" class="mobile-chip" data-mfilter="hand" onclick="mobileQuickFilter('hand')">Giơ tay</button>
+          <button type="button" class="mobile-chip" data-mfilter="alert" onclick="mobileQuickFilter('alert')">Cảnh báo</button>
+          <button type="button" class="mobile-chip" data-mfilter="locked" onclick="mobileQuickFilter('locked')">Đang khóa</button>
+          <button type="button" class="mobile-chip" data-mfilter="message" onclick="mobileQuickFilter('message')">Tin nhắn</button>
+        </div>
+        <select id="mobile-row-select" onchange="mobileSelectRow(this.value)" class="w-full mt-2 rounded-lg border border-[#cde3e9] bg-[#f8fbfc] px-2.5 py-2 text-xs font-semibold text-[#1e293b]"></select>
+      </div>
+
+      <div>
+        <div class="mobile-drawer-sec-title">Lệnh phòng máy</div>
+        <div class="mobile-action-grid">
+          <button type="button" class="mobile-action-btn" onclick="pollLiveServer(true); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-refresh"></use></svg>Quét lại</button>
+          <button type="button" class="mobile-action-btn" onclick="clearHandScope(); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-hand"></use></svg>Hạ tay</button>
+          <button type="button" class="mobile-action-btn warn" onclick="setClassroomRule('internet_lock', true); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-globe"></use></svg>Khóa Net</button>
+          <button type="button" class="mobile-action-btn" onclick="setClassroomRule('internet_lock', false); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-wifi"></use></svg>Mở Net</button>
+          <button type="button" class="mobile-action-btn warn" onclick="setUsbLock(true); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-plug"></use></svg>Khóa USB</button>
+          <button type="button" class="mobile-action-btn" onclick="setUsbLock(false); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-plug"></use></svg>Mở USB</button>
+          <button type="button" class="mobile-action-btn" onclick="closeMobileDrawer(); focusRulesPanel();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-shield"></use></svg>Khóa PM/ND</button>
+          <button type="button" class="mobile-action-btn" onclick="closeMobileDrawer(); focusTeacherMessage();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-message"></use></svg>Thông báo</button>
+          <button type="button" class="mobile-action-btn" onclick="applyAction('checkin'); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-clipboard-check"></use></svg>Điểm danh</button>
+          <button type="button" class="mobile-action-btn" onclick="applyAction('clear_desktop'); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-monitor-off"></use></svg>Clear Desk</button>
+          <button type="button" class="mobile-action-btn" onclick="applyAction('wol_on'); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-zap"></use></svg>Bật (WOL)</button>
+          <button type="button" class="mobile-action-btn danger" onclick="applyAction('power_off'); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-power"></use></svg>Tắt máy</button>
+        </div>
+      </div>
+
+      <div id="mobile-drawer-logout-wrap" class="hidden pt-2 border-t border-[#e2eef1]">
+        <button type="button" class="mobile-action-btn danger w-full" onclick="logoutMobileLan()"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-logout"></use></svg>Đăng xuất Điện thoại</button>
+      </div>
+    </div>
+  </aside>
 

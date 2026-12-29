@@ -14,7 +14,7 @@
       if (ev.target.closest(".menu-panel")) {
         const item = ev.target.closest("button");
         if (item && !item.dataset.keepOpen) closeAllMenus();
-      } else if (!ev.target.closest(".menu-wrap, .overlay-panel, #rooms-panel, #right-drawer, #left-sidebar, #layout-editor, #btn-rooms, #btn-filter-edge, #remote-modal, #launch-fleet-modal")) {
+      } else if (!ev.target.closest(".menu-wrap, .overlay-panel, #rooms-panel, #right-drawer, #left-sidebar, #layout-editor, #btn-rooms, #btn-filter-edge, #remote-modal, #launch-fleet-modal, #mobile-lan-modal, #btn-mobile-lan, #mobile-drawer, #btn-mobile-drawer, #mobile-bottom-bar, #mobile-pin-overlay, #qlpm-dialog-modal")) {
         // Click outside every menu/panel closes the open one (only one
         // is ever open; see closeAllPopups). This includes clicks in
         // the machine grid / on a card: those close stray popups but
@@ -133,6 +133,8 @@
         // Escape is an explicit exit: it closes the layout editor
         // panel AND turns edit mode off (no keepEditLayout here).
         closeLaunchFleetModal();
+        if (typeof closeMobileLanModal === "function") closeMobileLanModal();
+        if (typeof closeMobileDrawer === "function") closeMobileDrawer();
         closeAllPopups();
       }
     });
@@ -184,6 +186,8 @@
       if (row) onDropRowContainer(row.dataset.rowContainer, ev);
     });
 
+    if (IS_MOBILE_LAN) document.body.classList.add("client-mobile-lan");
+    if (typeof syncMobileColsButton === "function") syncMobileColsButton();
     syncRowControls();
     bindRubberBandSelection();
     bindHoverPreview();
@@ -195,4 +199,8 @@
     syncGridColsUI(); // restore remembered column count (3-10)
     renderGrid();
     updateSelectionUI();
-    probeServerConnection(false);
+    if (IS_MOBILE_LAN && !currentApiToken) {
+      if (typeof showMobilePinOverlay === "function") showMobilePinOverlay();
+    } else {
+      probeServerConnection(false);
+    }

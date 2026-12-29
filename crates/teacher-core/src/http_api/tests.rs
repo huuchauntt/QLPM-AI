@@ -1466,4 +1466,234 @@
         let _ = fs::remove_dir_all(&dir);
     }
 
+    fn json_str_field<'a>(json: &'a str, key: &str) -> Option<&'a str> {
+        let pat = format!("\"{key}\":\"");
+        let start = json.find(&pat)? + pat.len();
+        let end = json[start..].find('"')? + start;
+        Some(&json[start..end])
+    }
+
+    fn json_u64_field(json: &str, key: &str) -> Option<u64> {
+        let pat = format!("\"{key}\":");
+        let start = json.find(&pat)? + pat.len();
+        let digits: String = json[start..]
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
+        digits.parse().ok()
+    }
+
+    #[test]
+    fn mobile_lan_default_off_qr_pin_lockout_token_isolation_and_disable() {
+        let dir = std::env::temp_dir().join(format!(
+            "qlpm_mobile_lan_test_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let ui_path = dir.join("index.html");
+        fs::write(
+            &ui_path,
+            r#"<script>const T="__QLPM_TOKEN__";const M="__QLPM_CLIENT_MODE__";</script>"#,
+        )
+        .unwrap();
+
+        let server = TeacherServer::start("127.0.0.1", 0, 0, TEST_SECRET.to_string(), dir.clone())
+            .unwrap();
+        let (desktop_port, http_shutdown) =
+            start_http_bridge_with_mobile_port("127.0.0.1:0", server.clone(), ui_path, None, None, 0)
+                .unwrap();
+
+        let desktop_html_resp = String::from_utf8_lossy(&http_request(
+            desktop_port,
+            format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{desktop_port}\r\nConnection: close\r\n\r\n")
+                .as_bytes(),
+        ))
+        .into_owned();
+        let desktop_token = json_str_field(&desktop_html_resp, "const T=")
+            .or_else(|| {
+                let marker = r#"const T=""#;
+                let s = desktop_html_resp.find(marker)? + marker.len();
+                let e = desktop_html_resp[s..].find('"')? + s;
+                Some(&desktop_html_resp[s..e])
+            })
+            .expect("desktop token")
+            .to_string();
+        assert!(!desktop_token.is_empty());
+        assert!(desktop_html_resp.contains(r#"const M="desktop";"#));
+
+        // 1. Default OFF
+        let st_off = authed_request(desktop_port, &desktop_token, "GET", "/api/mobile/status", b"");
+        assert!(st_off.starts_with("HTTP/1.1 200 OK"), "{st_off}");
+        assert!(st_off.contains(r#""enabled":false"#), "{st_off}");
+
+        // 2. Enable on ephemeral port 0
+        let enabled = authed_request(
+            desktop_port,
+            &desktop_token,
+            "POST",
+            "/api/mobile/enable",
+            br#"{"ttl_minutes":120}"#,
+        );
+        assert!(enabled.starts_with("HTTP/1.1 200 OK"), "{enabled}");
+        let en_body = enabled.split("\r\n\r\n").nth(1).unwrap_or("");
+        assert!(en_body.contains(r#""enabled":true"#), "{en_body}");
+        let mobile_port = json_u64_field(en_body, "port").expect("mobile port") as u16;
+        let pin = json_str_field(en_body, "pin").expect("mobile pin").to_string();
+        assert_eq!(pin.len(), 6);
+        assert!(en_body.contains("<svg"), "{en_body}");
+        assert!(en_body.contains(&format!(":{mobile_port}/")), "{en_body}");
+
+        // 3. Mobile GET / never leaks desktop token or placeholder
+        let mobile_html = String::from_utf8_lossy(&http_request(
+            mobile_port,
+            format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{mobile_port}\r\nConnection: close\r\n\r\n")
+                .as_bytes(),
+        ))
+        .into_owned();
+        assert!(mobile_html.starts_with("HTTP/1.1 200 OK"), "{mobile_html}");
+        assert!(mobile_html.contains(r#"const M="mobile";"#), "{mobile_html}");
+        assert!(mobile_html.contains(r#"const T="";"#), "{mobile_html}");
+        assert!(!mobile_html.contains(&desktop_token));
+        assert!(!mobile_html.contains("__QLPM_TOKEN__"));
+
+        // 4. DNS rebinding host rejected
+        let bad_host = String::from_utf8_lossy(&http_request(
+            mobile_port,
+            format!(
+                "GET / HTTP/1.1\r\nHost: evil.example:{mobile_port}\r\nConnection: close\r\n\r\n"
+            )
+            .as_bytes(),
+        ))
+        .into_owned();
+        assert!(bad_host.starts_with("HTTP/1.1 403"), "{bad_host}");
+
+        // 5. Desktop token rejected on Mobile LAN
+        let cross_tok = authed_request(mobile_port, &desktop_token, "GET", "/api/stations", b"");
+        assert!(cross_tok.starts_with("HTTP/1.1 401"), "{cross_tok}");
+
+        // 6. 5 wrong PINs -> 429 lockout; correct PIN rejected while locked
+        let wrong = if pin == "000000" { "111111" } else { "000000" };
+        let wrong_body = format!(r#"{{"pin":"{wrong}"}}"#);
+        for attempt in 1..=4 {
+            let resp = String::from_utf8_lossy(&http_request(
+                mobile_port,
+                format!(
+                    "POST /api/mobile/login HTTP/1.1\r\nHost: 127.0.0.1:{mobile_port}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    wrong_body.len(),
+                    wrong_body
+                )
+                .as_bytes(),
+            ))
+            .into_owned();
+            assert!(resp.starts_with("HTTP/1.1 401"), "attempt {attempt}: {resp}");
+            let expected_left = 5 - attempt;
+            assert!(
+                resp.contains(&format!(r#""attempts_left":{expected_left}"#)),
+                "attempt {attempt}: {resp}"
+            );
+        }
+        let lock_resp = String::from_utf8_lossy(&http_request(
+            mobile_port,
+            format!(
+                "POST /api/mobile/login HTTP/1.1\r\nHost: 127.0.0.1:{mobile_port}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                wrong_body.len(),
+                wrong_body
+            )
+            .as_bytes(),
+        ))
+        .into_owned();
+        assert!(lock_resp.starts_with("HTTP/1.1 429"), "{lock_resp}");
+        assert!(lock_resp.contains(r#""locked":true"#), "{lock_resp}");
+
+        let right_body = format!(r#"{{"pin":"{pin}"}}"#);
+        let locked_right = String::from_utf8_lossy(&http_request(
+            mobile_port,
+            format!(
+                "POST /api/mobile/login HTTP/1.1\r\nHost: 127.0.0.1:{mobile_port}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                right_body.len(),
+                right_body
+            )
+            .as_bytes(),
+        ))
+        .into_owned();
+        assert!(locked_right.starts_with("HTTP/1.1 429"), "{locked_right}");
+
+        // 7. Rotate PIN from desktop clears lockout and yields new PIN
+        let rotated = authed_request(
+            desktop_port,
+            &desktop_token,
+            "POST",
+            "/api/mobile/rotate-pin",
+            b"",
+        );
+        assert!(rotated.starts_with("HTTP/1.1 200 OK"), "{rotated}");
+        let rot_body = rotated.split("\r\n\r\n").nth(1).unwrap_or("");
+        let new_pin = json_str_field(rot_body, "pin").expect("new pin").to_string();
+        let login_body = format!(r#"{{"pin":"{new_pin}"}}"#);
+        let login_ok = String::from_utf8_lossy(&http_request(
+            mobile_port,
+            format!(
+                "POST /api/mobile/login HTTP/1.1\r\nHost: 127.0.0.1:{mobile_port}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                login_body.len(),
+                login_body
+            )
+            .as_bytes(),
+        ))
+        .into_owned();
+        assert!(login_ok.starts_with("HTTP/1.1 200 OK"), "{login_ok}");
+        let mobile_token = json_str_field(&login_ok, "token")
+            .expect("mobile token")
+            .to_string();
+
+        // 8. Allowed vs desktop-only routes on Mobile LAN
+        let stations_ok = authed_request(mobile_port, &mobile_token, "GET", "/api/stations", b"");
+        assert!(stations_ok.starts_with("HTTP/1.1 200 OK"), "{stations_ok}");
+        // room_hooks is None in this unit test, so /api/rooms answers 409 (not 401/403).
+        let rooms_ok = authed_request(mobile_port, &mobile_token, "GET", "/api/rooms", b"");
+        assert!(
+            rooms_ok.starts_with("HTTP/1.1 200 OK") || rooms_ok.starts_with("HTTP/1.1 409"),
+            "{rooms_ok}"
+        );
+
+        for (method, path) in [
+            ("POST", "/api/mobile/disable"),
+            ("POST", "/api/action/firewall-repair"),
+            ("POST", "/api/action/pick-folder?kind=send"),
+            ("POST", "/api/rooms"),
+            ("POST", "/api/rooms/r1/edit"),
+            ("POST", "/api/rooms/r1/delete"),
+        ] {
+            let blocked = authed_request(mobile_port, &mobile_token, method, path, b"{}");
+            assert!(
+                blocked.starts_with("HTTP/1.1 403"),
+                "{method} {path} should be 403: {blocked}"
+            );
+        }
+
+        // 9. Logout revokes mobile token; desktop disable shuts listener down
+        let logout = authed_request(mobile_port, &mobile_token, "POST", "/api/mobile/logout", b"");
+        assert!(logout.starts_with("HTTP/1.1 200 OK"), "{logout}");
+        let after_logout = authed_request(mobile_port, &mobile_token, "GET", "/api/stations", b"");
+        assert!(after_logout.starts_with("HTTP/1.1 401"), "{after_logout}");
+
+        let disabled = authed_request(
+            desktop_port,
+            &desktop_token,
+            "POST",
+            "/api/mobile/disable",
+            b"",
+        );
+        assert!(disabled.starts_with("HTTP/1.1 200 OK"), "{disabled}");
+        assert!(disabled.contains(r#""enabled":false"#), "{disabled}");
+
+        http_shutdown.store(true, Ordering::SeqCst);
+        server.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+
 

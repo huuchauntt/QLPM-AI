@@ -27,6 +27,7 @@ pub mod folder_picker;
 pub mod http_api;
 pub mod instance;
 pub mod lan_server;
+pub mod mobile_lan;
 pub mod paths_settings;
 pub mod records;
 pub mod room_layout;
@@ -609,6 +610,18 @@ fn main() {
             let tcp = args.get(1).and_then(|v| v.parse().ok()).unwrap_or(DEFAULT_TCP_PORT);
             let udp = args.get(2).and_then(|v| v.parse().ok()).unwrap_or(DEFAULT_UDP_DISCOVERY_PORT);
             std::process::exit(if setup_teacher_firewall(tcp, udp).is_ok() { 0 } else { 1 });
+        }
+        #[cfg(not(windows))]
+        std::process::exit(0);
+    }
+    if args.first().map(|a| a == "--setup-mobile-firewall").unwrap_or(false) {
+        #[cfg(windows)]
+        {
+            let port = args
+                .get(1)
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(mobile_lan::DEFAULT_MOBILE_HTTP_PORT);
+            std::process::exit(if firewall::setup_mobile_firewall(port).is_ok() { 0 } else { 1 });
         }
         #[cfg(not(windows))]
         std::process::exit(0);

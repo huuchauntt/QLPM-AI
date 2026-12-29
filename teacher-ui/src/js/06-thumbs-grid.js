@@ -607,7 +607,7 @@
     function renderGrid() {
       const checked = Array.from(document.querySelectorAll(".status-filter:checked")).map(i => i.value);
       const rowVal = document.getElementById("row-select").value || "all";
-      const cols = gridCols;
+      const cols = typeof effectiveGridCols === "function" ? effectiveGridCols() : gridCols;
       const root = document.getElementById("pc-grid-root");
       if (root) root.dataset.cols = String(cols);
 
@@ -659,6 +659,7 @@
         viewMode,
         editLayoutMode,
         cols,
+        mobile: typeof isMobileViewport === "function" && isMobileViewport(),
         rows: visibleRows,
         items: filtered.map(s => `${s.row}:${s.uid}`),
       });
@@ -795,6 +796,13 @@
         if (selectedUids.has(uid)) selectedUids.delete(uid);
         else selectedUids.add(uid);
         lastClickedUid = uid;
+      } else if (typeof isMobileViewport === "function" && isMobileViewport() && !editLayoutMode) {
+        selectedUids = new Set([uid]);
+        selectAllExplicit = false;
+        lastClickedUid = uid;
+        renderGrid();
+        if (s.status !== "offline") openRemoteModal(uid, false);
+        return;
       } else if (!editLayoutMode) {
         // Plain click: an unselected machine becomes the only selection;
         // clicking the sole selected machine again deselects it. Clicking

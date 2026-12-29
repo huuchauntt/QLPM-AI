@@ -21,6 +21,7 @@ const JS_ORDER = [
   "08-actions-files.js",
   "09-attendance-ui.js",
   "10-dialogs.js",
+  "10b-mobile.js",
   "11-boot.js",
 ];
 
@@ -52,6 +53,7 @@ const replacements = {
   "<!-- @@STYLE:base.css@@ -->": readText("styles/base.css").trimEnd(),
   "<!-- @@STYLE:modals.css@@ -->": readText("styles/modals.css").trimEnd(),
   "<!-- @@STYLE:layout.css@@ -->": readText("styles/layout.css").trimEnd(),
+  "<!-- @@STYLE:mobile.css@@ -->": readText("styles/mobile.css").trimEnd(),
   "<!-- @@HTML:icons.svg@@ -->": readText("partials/icons.svg").trimEnd(),
   "<!-- @@HTML:body.html@@ -->": readText("partials/body.html").trimEnd(),
   "<!-- @@SCRIPT:bundle@@ -->": jsBundle.trimEnd(),
@@ -65,9 +67,13 @@ for (const [token, value] of Object.entries(replacements)) {
   html = html.replace(token, () => value);
 }
 
-// 1. Ensure token injection placeholder stays exact.
+// 1. Ensure token and client-mode injection placeholders stay exact.
 if (!html.includes('"__QLPM_TOKEN__"')) {
   console.error('[build.mjs] Lỗi: bundle thiếu chuỗi "__QLPM_TOKEN__" cho inject_api_token.');
+  process.exit(1);
+}
+if (!html.includes('"__QLPM_CLIENT_MODE__"')) {
+  console.error('[build.mjs] Lỗi: bundle thiếu chuỗi "__QLPM_CLIENT_MODE__" cho inject_client_mode.');
   process.exit(1);
 }
 

@@ -371,6 +371,7 @@
           ? `Bỏ chọn tất cả (${selectedUids.size})`
           : `Chọn tất cả (${selectedUids.size})`);
       }
+      if (typeof syncMobileDrawerUI === "function") syncMobileDrawerUI();
     }
 
     function clearSelection() {

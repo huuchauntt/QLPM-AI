@@ -47,6 +47,9 @@
       const timer = setTimeout(() => ctrl.abort(), timeoutMs);
       try {
         const res = await fetch(url, { cache: "no-store", signal: ctrl.signal, headers: authHeaders() });
+        if (res.status === 401 && IS_MOBILE_LAN && typeof handleMobileUnauthorized === "function") {
+          handleMobileUnauthorized();
+        }
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return await res.json();
       } finally {
@@ -112,6 +115,9 @@
         opts.body = JSON.stringify(body);
       }
       const res = await fetch(`${API_BASE}${path}`, opts);
+      if (res.status === 401 && IS_MOBILE_LAN && typeof handleMobileUnauthorized === "function") {
+        handleMobileUnauthorized();
+      }
       let data = {};
       try { data = await res.json(); } catch (e) { data = { ok: false, error: `HTTP ${res.status}` }; }
       if (!res.ok || data.ok === false) {
@@ -242,6 +248,7 @@
         updateConnectionBadge();
       }
       renderRooms();
+      if (typeof syncMobileDrawerUI === "function") syncMobileDrawerUI();
     }
 
     async function loadRooms() {
@@ -601,6 +608,7 @@
         liveMode = true;
         forceDemoPreview = false;
         serverInfo = info;
+        if (typeof updateMobileLanDot === "function") updateMobileLanDot(!!info.mobile_lan_enabled);
         // Learn the active room FIRST (app startup / reconnect):
         // loadServerLayout and the poll below persist the layout
         // locally, and with activeRoomId still null that wrote the
@@ -629,6 +637,9 @@
         // a non-ok state also writes one warning to the class log.
         updateFirewallBadge(info.firewall_state, info.firewall_message);
       } catch (err) {
+        if (IS_MOBILE_LAN && !currentApiToken) {
+          return;
+        }
         liveMode = false;
         serverInfo = null;
         if (pollTimer) {
@@ -979,6 +990,7 @@
           }
         } catch (err) {
           if (epoch !== roomSwitchEpoch) return;
+          if (IS_MOBILE_LAN && !currentApiToken) return;
           // Server may have restarted (new token): drop to offline state and
           // keep probing; a page reload is still needed for the new token,
           // so tell the teacher instead of silently freezing the grid.
@@ -1023,6 +1035,9 @@
         opts.body = body;
       }
       const res = await fetch(`${API_BASE}${path}`, opts);
+      if (res.status === 401 && IS_MOBILE_LAN && typeof handleMobileUnauthorized === "function") {
+        handleMobileUnauthorized();
+      }
       let data = {};
       try {
         data = await res.json();

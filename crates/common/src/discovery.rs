@@ -129,6 +129,78 @@ pub fn broadcast_targets() -> Vec<Ipv4Addr> {
     targets
 }
 
+fn is_private_ipv4(ip: Ipv4Addr) -> bool {
+    let [a, b, _, _] = ip.octets();
+    a == 10 || (a == 172 && (16..=31).contains(&b)) || (a == 192 && b == 168)
+}
+
+/// Parse EN/VI `ipconfig` output into usable non-loopback, non-link-local IPv4
+/// addresses (stripping trailing `(Preferred)` annotations). Private RFC1918
+/// addresses are ordered ahead of other routable addresses, de-duplicated.
+pub fn ipv4s_from_ipconfig(text: &str) -> Vec<Ipv4Addr> {
+    let mut privates: Vec<Ipv4Addr> = Vec::new();
+    let mut others: Vec<Ipv4Addr> = Vec::new();
+    for line in text.lines() {
+        let lower = line.to_ascii_lowercase();
+        if !lower.contains("ipv4") {
+            continue;
+        }
+        let Some((_, value)) = line.rsplit_once(':') else {
+            continue;
+        };
+        let cleaned = value.split('(').next().unwrap_or(value).trim();
+        let Ok(ip) = cleaned.parse::<Ipv4Addr>() else {
+            continue;
+        };
+        if ip.is_loopback() || ip.is_link_local() || ip.is_unspecified() {
+            continue;
+        }
+        if is_private_ipv4(ip) {
+            if !privates.contains(&ip) {
+                privates.push(ip);
+            }
+        } else if !others.contains(&ip) {
+            others.push(ip);
+        }
+    }
+    privates.extend(others);
+    privates
+}
+
+/// Detect local LAN IPv4 addresses suitable for a phone on the same Wi-Fi/LAN.
+/// Uses a non-transmitting UDP route probe first so the primary LAN adapter
+/// comes first, then supplements with `ipconfig.exe` on Windows.
+pub fn local_lan_ipv4s() -> Vec<Ipv4Addr> {
+    let mut out: Vec<Ipv4Addr> = Vec::new();
+    if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
+        if sock.connect("1.1.1.1:80").is_ok() {
+            if let Ok(std::net::SocketAddr::V4(addr)) = sock.local_addr() {
+                let ip = *addr.ip();
+                if !ip.is_loopback() && !ip.is_link_local() && !ip.is_unspecified() {
+                    out.push(ip);
+                }
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        if let Ok(output) = std::process::Command::new("ipconfig.exe")
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            let text = String::from_utf8_lossy(&output.stdout);
+            for ip in ipv4s_from_ipconfig(&text) {
+                if !out.contains(&ip) {
+                    out.push(ip);
+                }
+            }
+        }
+    }
+    out
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DiscoveryError {
     /// No teacher beacon heard at all (different network, teacher off,
@@ -352,6 +424,28 @@ mod tests {
         assert_eq!(normalize_room_secret("room_secret= abc123 \n"), "abc123");
         let text = "Ethernet adapter LAN:\n   IPv4 Address. . . : 192.168.1.10\n   Subnet Mask . . . : 255.255.255.0\nWi-Fi:\n   IPv4 Address. . . : 10.0.0.5\n   Subnet Mask . . . : 255.255.0.0\n";
         assert_eq!(subnet_broadcasts_from_ipconfig(text), vec![Ipv4Addr::new(192,168,1,255), Ipv4Addr::new(10,0,255,255)]);
+    }
+
+    #[test]
+    fn ipv4s_from_ipconfig_parses_en_vi_and_prioritizes_private() {
+        let text = "\
+Ethernet adapter vEthernet:\n\
+   IPv4 Address. . . . . . . . . . . : 169.254.12.34(Preferred)\n\
+   IPv4 Address. . . . . . . . . . . : 127.0.0.1\n\
+Wireless LAN adapter Wi-Fi:\n\
+   Địa chỉ IPv4. . . . . . . . . . . : 192.168.1.42(Preferred)\n\
+Ethernet adapter LAN:\n\
+   IPv4 Address. . . . . . . . . . . : 10.20.30.40 (Preferred)\n\
+   IPv4 Address. . . . . . . . . . . : 192.168.1.42\n\
+   IPv4 Address. . . . . . . . . . . : 100.64.5.6(Preferred)\n";
+        assert_eq!(
+            ipv4s_from_ipconfig(text),
+            vec![
+                Ipv4Addr::new(192, 168, 1, 42),
+                Ipv4Addr::new(10, 20, 30, 40),
+                Ipv4Addr::new(100, 64, 5, 6),
+            ]
+        );
     }
 
     #[test]

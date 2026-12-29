@@ -490,6 +490,119 @@
       .main-scroll { overflow: visible; }
       .overlay-panel, #left-sidebar, #right-drawer { top: 8px; }
     }
+    /* ===== Mobile Wi-Fi LAN pairing modal, PIN overlay & <=768px layout ===== */
+    #btn-mobile-drawer, #btn-mobile-cols, #mobile-bottom-bar, #mobile-drawer, #mobile-drawer-backdrop, .remote-mobile-actions {
+      display: none;
+    }
+    #mobile-lan-dot { width: 8px; height: 8px; border-radius: 50%; background: #94a3b8; flex: 0 0 auto; }
+    #mobile-lan-dot.on { background: #22c55e; }
+    body.client-mobile-lan #btn-mobile-lan,
+    body.client-mobile-lan #firewall-badge,
+    body.client-mobile-lan #btn-firewall-repair,
+    body.client-mobile-lan #btn-pick-send-dir,
+    body.client-mobile-lan #btn-pick-collect-dir {
+      display: none !important;
+    }
+
+    #mobile-lan-modal { z-index: 220; padding: 12px; }
+    .mobile-lan-shell { width: min(calc(100vw - 24px), 520px); max-height: calc(100dvh - 24px); display: flex; flex-direction: column; overflow: hidden; background: #ffffff; border: 1px solid #cde3e9; border-radius: 16px; box-shadow: 0 22px 48px rgba(15, 23, 42, .28); }
+    .mobile-lan-head { background: #157a94; color: #ffffff; padding: 12px 16px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex: 0 0 auto; }
+    .mobile-lan-body { padding: 16px; overflow-y: auto; font-size: 13px; color: #1e293b; }
+    #mobile-qr-box { width: 220px; height: 220px; margin: 0 auto; padding: 8px; background: #ffffff; border: 2px solid #a6d9e5; border-radius: 14px; display: flex; align-items: center; justify-content: center; }
+    #mobile-qr-box svg { width: 100%; height: 100%; display: block; }
+    #mobile-pin-display { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 32px; font-weight: 900; letter-spacing: 0.28em; color: #0f4c5c; background: #e9f5f8; border: 2px dashed #209fbd; border-radius: 12px; padding: 8px 14px; text-align: center; }
+    .mobile-lan-fw-box { background: #fff8eb; border: 1px solid #fdb666; color: #9a4a00; border-radius: 10px; padding: 10px 12px; font-size: 12px; line-height: 1.45; }
+
+    #mobile-pin-overlay { z-index: 350; padding: 16px; background: linear-gradient(160deg, #157a94 0%, #209fbd 55%, #a6d9e5 100%); }
+    .mobile-pin-card { width: min(calc(100vw - 32px), 380px); background: #ffffff; border-radius: 20px; border: 1px solid #cde3e9; padding: 24px 20px; box-shadow: 0 24px 56px rgba(15, 23, 42, .3); text-align: center; }
+    .mobile-pin-input { width: 100%; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 30px; font-weight: 800; letter-spacing: 0.35em; text-align: center; border: 2px solid #a6d9e5; border-radius: 12px; padding: 10px 12px; color: #0f4c5c; background: #f8fbfc; outline: none; }
+    .mobile-pin-input:focus { border-color: #157a94; background: #ffffff; box-shadow: 0 0 0 3px rgba(32, 159, 189, .2); }
+    .mobile-pin-submit { width: 100%; min-height: 46px; border-radius: 12px; background: #157a94; color: #ffffff; font-size: 15px; font-weight: 800; cursor: pointer; }
+    .mobile-pin-submit:disabled { opacity: .6; cursor: not-allowed; }
+    .mobile-pin-error { min-height: 20px; font-size: 12.5px; color: #b91c1c; font-weight: 600; line-height: 1.4; }
+
+    @media (max-width: 768px) {
+      html, body { height: auto; min-height: 100dvh; }
+      body { overflow-y: auto; overflow-x: hidden; background: #eef6f8; }
+      .app-shell { height: auto; min-height: 100dvh; padding: 4px 4px 0; gap: 4px; }
+      .topbar { position: sticky; top: 4px; z-index: 65; flex-wrap: nowrap; gap: 6px; padding: 5px 8px; min-height: 46px; }
+      .brand { flex: 1 1 auto; gap: 6px; }
+      .logo-box { width: 30px; height: 30px; }
+      .brand h1 { display: none; }
+      .room-name { font-size: 13px; font-weight: 800; max-width: none; flex: 1 1 auto; }
+      #firewall-badge, #btn-rooms, #btn-settings, #btn-mobile-lan, #conn-badge, .topbar button.kpi-chip {
+        display: none !important;
+      }
+      .topbar .kpi-chip { display: inline-flex; padding: 3px 8px; font-size: 11.5px; }
+      #btn-mobile-drawer, #btn-mobile-cols {
+        display: inline-flex; align-items: center; justify-content: center;
+        min-width: 36px; min-height: 36px; padding: 0 8px; border-radius: 9px;
+        background: rgba(255, 255, 255, .18); color: #ffffff; font-size: 12px; font-weight: 800;
+        cursor: pointer; flex: 0 0 auto; white-space: nowrap; gap: 4px;
+      }
+      #btn-mobile-drawer:active, #btn-mobile-cols:active { background: rgba(255, 255, 255, .32); }
+
+      .commandbar, .statusbar, #btn-filter-edge, #hover-preview { display: none !important; }
+      .workspace { display: block; }
+      .main-scroll { overflow: visible; padding-right: 0; padding-bottom: 76px; }
+      #tab-monitor { padding: 4px; border-radius: 10px; }
+
+      .pc-card { padding: 5px; gap: 4px; border-radius: 10px; }
+      .card-head { height: auto; min-height: 28px; gap: 6px; }
+      .card-head input[type="checkbox"] { width: 22px; height: 22px; accent-color: #157a94; flex: 0 0 auto; }
+      .card-head .icon-btn { display: none !important; }
+      .card-user-name { font-size: 12.5px; }
+      .machine-number-big { font-size: .9rem; min-width: 1.7rem; }
+
+      #mobile-bottom-bar {
+        position: fixed; left: 0; right: 0; bottom: 0; z-index: 95;
+        display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px;
+        padding: 6px 6px calc(6px + env(safe-area-inset-bottom, 0px));
+        background: #ffffff; border-top: 1px solid #cde3e9;
+        box-shadow: 0 -6px 20px rgba(15, 76, 92, .14);
+      }
+      .mobile-bar-btn {
+        min-height: 46px; border-radius: 10px; padding: 4px 2px;
+        display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+        font-size: 10.5px; font-weight: 800; color: #0f4c5c; background: #f3f9fb; cursor: pointer;
+        border: 1px solid #e2eef1;
+      }
+      .mobile-bar-btn.bar-lock { background: #fdb666; color: #1e293b; border-color: #f59e0b; }
+      .mobile-bar-btn.bar-unlock { background: #a6d9e5; color: #0f4c5c; border-color: #7cc4d6; }
+      .mobile-bar-btn.bar-danger { background: #fff1f2; color: #9f1239; border-color: #fecdd3; }
+      .mobile-bar-btn .ic { width: 17px; height: 17px; }
+
+      #mobile-drawer-backdrop.open { display: block; position: fixed; inset: 0; z-index: 100; background: rgba(15, 23, 42, .45); }
+      #mobile-drawer.open {
+        display: flex; flex-direction: column; position: fixed; top: 0; left: 0; bottom: 0; z-index: 105;
+        width: min(86vw, 330px); background: #ffffff; box-shadow: 8px 0 30px rgba(15, 23, 42, .28);
+        padding-bottom: env(safe-area-inset-bottom, 0px);
+      }
+      .mobile-drawer-head { background: #157a94; color: #ffffff; padding: 12px 14px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+      .mobile-drawer-body { flex: 1 1 auto; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 14px; font-size: 13px; }
+      .mobile-drawer-sec-title { font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: .04em; color: #157a94; margin-bottom: 6px; }
+      .mobile-chip-grid { display: flex; flex-wrap: wrap; gap: 6px; }
+      .mobile-chip { min-height: 36px; padding: 5px 11px; border-radius: 999px; border: 1px solid #cde3e9; background: #f8fbfc; color: #1e293b; font-size: 12.5px; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; }
+      .mobile-chip.active { background: #157a94; border-color: #157a94; color: #ffffff; }
+      .mobile-action-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+      .mobile-action-btn { min-height: 42px; padding: 6px 8px; border-radius: 10px; border: 1px solid #d9ebf0; background: #f8fbfc; color: #0f4c5c; font-size: 12px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; gap: 5px; cursor: pointer; text-align: center; }
+      .mobile-action-btn.warn { background: #ffd467; border-color: #f5c342; color: #1e293b; }
+      .mobile-action-btn.danger { background: #fff1f2; border-color: #fecdd3; color: #9f1239; }
+
+      .overlay-panel, #rooms-panel, #right-drawer {
+        inset: 8px !important; top: 8px !important; right: 8px !important; left: 8px !important;
+        width: auto !important; max-width: none !important; max-height: calc(100dvh - 16px) !important; z-index: 115;
+      }
+
+      #remote-modal { padding: 0; }
+      #remote-modal .remote-shell { width: 100vw; height: 100dvh; max-height: 100dvh; border-radius: 0; border: 0; }
+      #remote-modal .remote-head { padding: 8px 10px; gap: 6px; }
+      #remote-modal .remote-body { padding: 8px; gap: 8px; }
+      #rm-viewport { height: 52dvh; min-height: 220px; }
+      #rm-viewport.remote-controlling { touch-action: none; }
+      .remote-mobile-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+      .remote-mobile-actions button { min-height: 38px; flex: 1 1 auto; justify-content: center; }
+    }
   </style>
 </head>
 <body class="min-h-screen antialiased m-0 p-0">
@@ -555,12 +668,17 @@
     <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M2.5 9a15 15 0 0 1 19 0M5.5 12.5a10.5 10.5 0 0 1 13 0M8.6 16a6 6 0 0 1 6.8 0M12 19.5h.01"/></symbol>
     <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.5"/></symbol>
     <symbol id="i-message-off" viewBox="0 0 24 24"><path d="M4 4h16a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H9l-5 4V5a1 1 0 0 1 1-1z" transform="translate(-.5 0)"/><path d="M4 4l16 16"/></symbol>
+    <symbol id="i-smartphone" viewBox="0 0 24 24"><rect x="6" y="2.5" width="12" height="19" rx="2"/><path d="M12 18h.01M9.5 5.5h5"/></symbol>
+    <symbol id="i-qrcode" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM20 14v.01M20 18v3h-3M14 20h1"/></symbol>
+    <symbol id="i-logout" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
   </svg>
   <input id="send-file-input" type="file" class="hidden" onchange="handleSendFileSelected(this)" />
   <div class="app-shell">
 
     <!-- 1. One-row banner: brand, room, Live/firewall, key counts, rooms + settings menu -->
     <header class="topbar card-shadow">
+      <button id="btn-mobile-drawer" type="button" onclick="toggleMobileDrawer()" aria-label="Mở menu điều khiển và bộ lọc" title="Mở menu điều khiển"><svg class="ic" aria-hidden="true"><use href="#i-menu"></use></svg></button>
       <div class="brand">
         <div class="logo-box"><svg class="ic" style="width:26px;height:26px" aria-hidden="true"><use href="#i-logo"></use></svg></div>
         <h1>QLPM-AI</h1>
@@ -573,6 +691,8 @@
       <button onclick="quickFilter('hand')" class="kpi-chip" title="Lọc các máy đang giơ tay"><svg class="ic " aria-hidden="true"><use href="#i-hand"></use></svg>Giơ tay <span id="kpi-hand" class="kpi-num">0</span></button>
       <button onclick="quickFilter('alert')" class="kpi-chip" title="Lọc các máy có cảnh báo"><svg class="ic " aria-hidden="true"><use href="#i-alert"></use></svg>Cảnh báo <span id="kpi-alert" class="kpi-num alert">0</span></button>
       <span style="flex:1"></span>
+      <button id="btn-mobile-cols" type="button" onclick="toggleMobileGridCols()" title="Đổi số cột lưới màn hình trên điện thoại (2 cột / 1 cột)">2 cột</button>
+      <button id="btn-mobile-lan" type="button" onclick="openMobileLanModal()" class="pill-btn" title="Bật/tắt điều khiển phòng máy từ Điện thoại cùng mạng Wi-Fi/LAN bằng QR + mã PIN"><span id="mobile-lan-dot"></span><svg class="ic " aria-hidden="true"><use href="#i-smartphone"></use></svg>Kết nối Điện thoại</button>
       <button id="btn-rooms" onclick="toggleRoomsPanel()" class="pill-btn" title="Hồ sơ nhiều phòng: bấm tên phòng để chuyển phòng không cần khởi động lại"><svg class="ic " aria-hidden="true"><use href="#i-building"></use></svg>Hồ sơ phòng</button>
       <div class="menu-wrap">
         <button id="btn-settings" data-menu-btn="settings-menu" aria-haspopup="true" aria-expanded="false" class="pill-btn" title="Cài đặt phòng và hiển thị"><svg class="ic " aria-hidden="true"><use href="#i-sliders"></use></svg>Cài đặt<svg class="ic ic-sm" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
@@ -1083,6 +1203,11 @@
             <button onclick="captureRemoteSnapshot()" title="Chụp và lưu ảnh màn hình máy học sinh đang xem" class="ribbon-btn px-3 py-1.5 rounded-lg bg-[#a6d9e5] text-[#0f4c5c] font-semibold cursor-pointer"><svg class="ic " aria-hidden="true"><use href="#i-camera"></use></svg>Chụp ảnh</button>
           </div>
         </div>
+        <div class="remote-mobile-actions">
+          <button type="button" onclick="remoteQuickAction('lock')" class="px-3 py-1.5 rounded-lg bg-[#fdb666] text-[#1e293b] font-bold text-xs cursor-pointer"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-lock"></use></svg>Khóa máy này</button>
+          <button type="button" onclick="remoteQuickAction('unlock')" class="px-3 py-1.5 rounded-lg bg-[#a6d9e5] text-[#0f4c5c] font-bold text-xs cursor-pointer"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-unlock"></use></svg>Mở khóa</button>
+          <button type="button" onclick="remoteQuickAction('hand-clear')" class="px-3 py-1.5 rounded-lg bg-[#ffffff] border border-[#cde3e9] text-[#136c82] font-bold text-xs cursor-pointer"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-hand"></use></svg>Hạ tay</button>
+        </div>
       </div>
     </div>
   </div>
@@ -1141,20 +1266,186 @@
       </div>
     </div>
   </div>
+
+  <!-- DESKTOP MOBILE WI-FI LAN PAIRING MODAL (OFF by default) -->
+  <div id="mobile-lan-modal" class="hidden fixed inset-0 bg-slate-900/60 flex items-center justify-center" role="dialog" aria-modal="true" aria-labelledby="mobile-lan-title" onclick="if (event.target === this) closeMobileLanModal()">
+    <div class="mobile-lan-shell">
+      <div class="mobile-lan-head">
+        <div id="mobile-lan-title" class="text-sm font-bold flex items-center gap-2"><svg class="ic" aria-hidden="true"><use href="#i-smartphone"></use></svg>Điều khiển qua Điện thoại (Wi-Fi LAN)</div>
+        <button type="button" onclick="closeMobileLanModal()" class="icon-btn" title="Đóng"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-x"></use></svg></button>
+      </div>
+      <div class="mobile-lan-body space-y-3">
+        <div id="mobile-lan-off-view" class="space-y-3">
+          <p class="text-[#334155] leading-relaxed">Mặc định tính năng này <strong>đang tắt</strong> để an toàn. Khi bật, thầy dùng điện thoại cùng mạng Wi-Fi/LAN quét mã QR (tạo hoàn toàn offline) và nhập mã <strong>PIN 6 số</strong> để theo dõi và điều khiển phòng máy.</p>
+          <div class="flex flex-wrap items-center gap-2">
+            <label for="mobile-ttl-select" class="font-semibold text-[#136c82]">Thời gian hiệu lực:</label>
+            <select id="mobile-ttl-select" class="rounded-lg border border-[#cde3e9] bg-[#f8fbfc] px-2.5 py-1.5 font-semibold text-[#1e293b]">
+              <option value="120" selected>2 giờ</option>
+              <option value="240">4 giờ</option>
+            </select>
+          </div>
+          <button type="button" onclick="enableMobileLan()" class="w-full py-2.5 px-4 rounded-xl bg-[#157a94] hover:bg-[#136c82] text-[#ffffff] font-bold cursor-pointer flex items-center justify-center gap-2"><svg class="ic" aria-hidden="true"><use href="#i-qrcode"></use></svg>Bật kết nối Điện thoại</button>
+        </div>
+
+        <div id="mobile-lan-on-view" class="hidden space-y-3">
+          <div id="mobile-ip-select-wrap" class="hidden space-y-1">
+            <label for="mobile-ip-select" class="text-xs font-bold text-[#136c82]">Chọn địa chỉ Wi-Fi / LAN (nếu máy có nhiều card mạng):</label>
+            <select id="mobile-ip-select" onchange="selectMobileInterface(this.value)" class="w-full rounded-lg border border-[#cde3e9] bg-[#f8fbfc] px-2.5 py-1.5 text-xs font-mono"></select>
+          </div>
+          <div id="mobile-qr-box" aria-label="Mã QR kết nối điện thoại LAN"></div>
+          <div class="flex items-center gap-2 bg-[#f3f9fb] border border-[#cde3e9] rounded-lg px-2.5 py-1.5">
+            <code id="mobile-url-text" class="flex-1 text-xs font-bold text-[#0f4c5c] break-all"></code>
+            <button type="button" onclick="copyMobileLanUrl()" class="px-2.5 py-1 rounded-md bg-[#ffffff] border border-[#cde3e9] text-[#136c82] text-xs font-bold cursor-pointer inline-flex items-center gap-1 shrink-0"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-copy"></use></svg>Sao chép</button>
+          </div>
+          <div class="space-y-1 text-center">
+            <div class="text-xs font-bold text-[#475569] uppercase tracking-wide">Mã PIN đăng nhập trên điện thoại</div>
+            <div id="mobile-pin-display">------</div>
+          </div>
+          <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-[#475569]">
+            <span id="mobile-expiry-text" class="font-semibold text-[#136c82]">Còn lại: --</span>
+            <span id="mobile-sessions-text" class="font-semibold">Đang đăng nhập: 0 thiết bị</span>
+          </div>
+          <div id="mobile-fw-box" class="hidden mobile-lan-fw-box space-y-2">
+            <div id="mobile-fw-text"></div>
+            <button id="btn-mobile-fw-repair" type="button" onclick="repairMobileFirewall()" class="px-3 py-1.5 rounded-lg bg-[#fdb666] text-[#1e293b] font-bold text-xs cursor-pointer inline-flex items-center gap-1.5"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-shield"></use></svg>Mở cổng tường lửa Mobile</button>
+          </div>
+          <div class="flex flex-wrap gap-2 pt-1">
+            <button type="button" onclick="rotateMobileLanPin()" class="flex-1 py-2 px-3 rounded-xl bg-[#a6d9e5] text-[#0f4c5c] font-bold text-xs cursor-pointer inline-flex items-center justify-center gap-1.5"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-refresh"></use></svg>Đổi mã PIN mới</button>
+            <button type="button" onclick="disableMobileLan()" class="flex-1 py-2 px-3 rounded-xl bg-[#dc2626] text-[#ffffff] font-bold text-xs cursor-pointer inline-flex items-center justify-center gap-1.5"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-power"></use></svg>Ngắt kết nối</button>
+          </div>
+        </div>
+        <div id="mobile-lan-status" class="text-xs font-semibold text-[#136c82] min-h-[16px]" role="status"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MOBILE LAN PIN LOGIN OVERLAY (Mobile LAN clients only) -->
+  <div id="mobile-pin-overlay" class="hidden fixed inset-0 flex items-center justify-center" role="dialog" aria-modal="true" aria-labelledby="mobile-pin-title">
+    <form class="mobile-pin-card space-y-4" onsubmit="submitMobilePin(event)">
+      <div class="flex justify-center">
+        <div class="logo-box" style="width:48px;height:48px;background:#e9f5f8;border:1.5px solid #a6d9e5"><svg class="ic" style="width:28px;height:28px" aria-hidden="true"><use href="#i-logo"></use></svg></div>
+      </div>
+      <div>
+        <h2 id="mobile-pin-title" class="text-base font-extrabold text-[#0f4c5c]">QLPM-AI — Điều khiển Điện thoại</h2>
+        <p class="text-xs text-[#475569] mt-1">Nhập mã PIN 6 số đang hiển thị trên màn hình máy giáo viên (sai 5 lần sẽ tạm khóa 5 phút).</p>
+      </div>
+      <input id="mobile-pin-input" class="mobile-pin-input" type="tel" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" placeholder="••••••" aria-label="Mã PIN 6 số" />
+      <div id="mobile-pin-error" class="mobile-pin-error" role="alert"></div>
+      <button id="mobile-pin-submit" type="submit" class="mobile-pin-submit">Đăng nhập</button>
+    </form>
+  </div>
+
+  <!-- MOBILE BOTTOM QUICK ACTION BAR (<=768px) -->
+  <nav id="mobile-bottom-bar" aria-label="Thao tác nhanh trên điện thoại">
+    <button type="button" class="mobile-bar-btn bar-lock" onclick="applyAction('lock')"><svg class="ic" aria-hidden="true"><use href="#i-lock"></use></svg><span>Khóa</span></button>
+    <button type="button" class="mobile-bar-btn bar-unlock" onclick="applyAction('unlock')"><svg class="ic" aria-hidden="true"><use href="#i-unlock"></use></svg><span>Mở khóa</span></button>
+    <button type="button" class="mobile-bar-btn" onclick="openLaunchFleetModal()"><svg class="ic" aria-hidden="true"><use href="#i-apps"></use></svg><span>Mở App</span></button>
+    <button type="button" class="mobile-bar-btn bar-danger" onclick="closeAllAppsFleet()"><svg class="ic" aria-hidden="true"><use href="#i-ban"></use></svg><span>Tắt App</span></button>
+    <button type="button" class="mobile-bar-btn" onclick="toggleMobileDrawer()"><svg class="ic" aria-hidden="true"><use href="#i-menu"></use></svg><span>Thêm</span></button>
+  </nav>
+
+  <!-- MOBILE SLIDE-OVER DRAWER (<=768px) -->
+  <div id="mobile-drawer-backdrop" onclick="closeMobileDrawer()"></div>
+  <aside id="mobile-drawer" aria-label="Menu điều khiển và bộ lọc trên điện thoại">
+    <div class="mobile-drawer-head">
+      <strong class="text-sm font-bold inline-flex items-center gap-2"><svg class="ic" aria-hidden="true"><use href="#i-sliders"></use></svg>Điều khiển &amp; Bộ lọc</strong>
+      <button type="button" onclick="closeMobileDrawer()" class="icon-btn" title="Đóng"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-x"></use></svg></button>
+    </div>
+    <div class="mobile-drawer-body">
+      <div>
+        <div class="mobile-drawer-sec-title">Phạm vi &amp; Chọn máy</div>
+        <div id="mobile-drawer-scope" class="text-xs font-bold text-[#0f4c5c] mb-2">Phạm vi: cả phòng</div>
+        <div class="mobile-action-grid">
+          <button type="button" class="mobile-action-btn" onclick="toggleSelectAll(); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-check"></use></svg>Chọn tất cả</button>
+          <button type="button" class="mobile-action-btn" onclick="clearSelection(); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-x"></use></svg>Bỏ chọn</button>
+        </div>
+      </div>
+
+      <div>
+        <div class="mobile-drawer-sec-title">Hồ sơ phòng</div>
+        <div id="mobile-rooms-list" class="mobile-chip-grid"></div>
+      </div>
+
+      <div>
+        <div class="mobile-drawer-sec-title">Bộ lọc giám sát</div>
+        <div id="mobile-filter-chips" class="mobile-chip-grid">
+          <button type="button" class="mobile-chip active" data-mfilter="all" onclick="mobileQuickFilter('all')">Tất cả</button>
+          <button type="button" class="mobile-chip" data-mfilter="hand" onclick="mobileQuickFilter('hand')">Giơ tay</button>
+          <button type="button" class="mobile-chip" data-mfilter="alert" onclick="mobileQuickFilter('alert')">Cảnh báo</button>
+          <button type="button" class="mobile-chip" data-mfilter="locked" onclick="mobileQuickFilter('locked')">Đang khóa</button>
+          <button type="button" class="mobile-chip" data-mfilter="message" onclick="mobileQuickFilter('message')">Tin nhắn</button>
+        </div>
+        <select id="mobile-row-select" onchange="mobileSelectRow(this.value)" class="w-full mt-2 rounded-lg border border-[#cde3e9] bg-[#f8fbfc] px-2.5 py-2 text-xs font-semibold text-[#1e293b]"></select>
+      </div>
+
+      <div>
+        <div class="mobile-drawer-sec-title">Lệnh phòng máy</div>
+        <div class="mobile-action-grid">
+          <button type="button" class="mobile-action-btn" onclick="pollLiveServer(true); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-refresh"></use></svg>Quét lại</button>
+          <button type="button" class="mobile-action-btn" onclick="clearHandScope(); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-hand"></use></svg>Hạ tay</button>
+          <button type="button" class="mobile-action-btn warn" onclick="setClassroomRule('internet_lock', true); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-globe"></use></svg>Khóa Net</button>
+          <button type="button" class="mobile-action-btn" onclick="setClassroomRule('internet_lock', false); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-wifi"></use></svg>Mở Net</button>
+          <button type="button" class="mobile-action-btn warn" onclick="setUsbLock(true); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-plug"></use></svg>Khóa USB</button>
+          <button type="button" class="mobile-action-btn" onclick="setUsbLock(false); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-plug"></use></svg>Mở USB</button>
+          <button type="button" class="mobile-action-btn" onclick="closeMobileDrawer(); focusRulesPanel();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-shield"></use></svg>Khóa PM/ND</button>
+          <button type="button" class="mobile-action-btn" onclick="closeMobileDrawer(); focusTeacherMessage();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-message"></use></svg>Thông báo</button>
+          <button type="button" class="mobile-action-btn" onclick="applyAction('checkin'); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-clipboard-check"></use></svg>Điểm danh</button>
+          <button type="button" class="mobile-action-btn" onclick="applyAction('clear_desktop'); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-monitor-off"></use></svg>Clear Desk</button>
+          <button type="button" class="mobile-action-btn" onclick="applyAction('wol_on'); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-zap"></use></svg>Bật (WOL)</button>
+          <button type="button" class="mobile-action-btn danger" onclick="applyAction('power_off'); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-power"></use></svg>Tắt máy</button>
+        </div>
+      </div>
+
+      <div id="mobile-drawer-logout-wrap" class="hidden pt-2 border-t border-[#e2eef1]">
+        <button type="button" class="mobile-action-btn danger w-full" onclick="logoutMobileLan()"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-logout"></use></svg>Đăng xuất Điện thoại</button>
+      </div>
+    </div>
+  </aside>
   <script>
     // --- 01-api.js ---
     const STORAGE_KEY = "qlpm_ai_custom_layout_v1";
     const LIVE_LAYOUT_KEY = "qlpm_ai_live_layout_v1";
+    const MOBILE_TOKEN_KEY = "qlpm_mobile_token_v1";
     const API_BASE = window.location.protocol.startsWith("http") ? "" : "http://127.0.0.1:8787";
-    // Per-run API token embedded by the teacher server when it serves this page.
-    const QLPM_TOKEN = (() => {
+    const CLIENT_MODE = (() => {
+      const m = "__QLPM_CLIENT_MODE__";
+      return m.startsWith("__QLPM") ? "desktop" : m;
+    })();
+    const IS_MOBILE_LAN = CLIENT_MODE === "mobile";
+
+    function safeSessionGet(key) {
+      try { return window.sessionStorage ? window.sessionStorage.getItem(key) : ""; } catch (e) { return ""; }
+    }
+    function safeSessionSet(key, value) {
+      try { if (window.sessionStorage) window.sessionStorage.setItem(key, value); } catch (e) {}
+    }
+    function safeSessionRemove(key) {
+      try { if (window.sessionStorage) window.sessionStorage.removeItem(key); } catch (e) {}
+    }
+
+    // Per-run API token embedded by the teacher server on desktop localhost only.
+    // On Mobile Wi-Fi LAN, the server strips this placeholder and requires PIN login.
+    const DESKTOP_QLPM_TOKEN = (() => {
+      if (IS_MOBILE_LAN) return "";
       const embedded = "__QLPM_TOKEN__";
       return embedded.startsWith("__QLPM") ? (window.QLPM_API_TOKEN || "") : embedded;
     })();
-    function authHeaders(extra = {}) {
-      return { ...extra, "X-QLPM-Token": QLPM_TOKEN };
-    }
+    let currentApiToken = IS_MOBILE_LAN ? (safeSessionGet(MOBILE_TOKEN_KEY) || "") : DESKTOP_QLPM_TOKEN;
 
+    function setApiToken(token) {
+      currentApiToken = String(token || "");
+      if (IS_MOBILE_LAN) {
+        if (currentApiToken) safeSessionSet(MOBILE_TOKEN_KEY, currentApiToken);
+        else safeSessionRemove(MOBILE_TOKEN_KEY);
+      }
+    }
+    function clearApiToken() {
+      currentApiToken = "";
+      if (IS_MOBILE_LAN) safeSessionRemove(MOBILE_TOKEN_KEY);
+    }
+    function authHeaders(extra = {}) {
+      return { ...extra, "X-QLPM-Token": currentApiToken };
+    }
 
     // --- 02-state.js ---
     const DEFAULT_ROWS = ["Dãy 1", "Dãy 2"];
@@ -1268,6 +1559,8 @@
       });
       if (exceptId !== "left-sidebar") setLeftSidebarVisible(false);
       if (exceptId !== "launch-fleet-modal") closeLaunchFleetModal();
+      if (exceptId !== "mobile-lan-modal" && typeof closeMobileLanModal === "function") closeMobileLanModal();
+      if (exceptId !== "mobile-drawer" && typeof closeMobileDrawer === "function") closeMobileDrawer();
       // Opening another menu/panel/modal (or pressing Escape) leaves
       // edit mode too: otherwise cards stayed draggable with edit bars
       // while the layout editor was gone. But a plain outside click
@@ -2183,6 +2476,7 @@
           ? `Bỏ chọn tất cả (${selectedUids.size})`
           : `Chọn tất cả (${selectedUids.size})`);
       }
+      if (typeof syncMobileDrawerUI === "function") syncMobileDrawerUI();
     }
 
     function clearSelection() {
@@ -2680,6 +2974,9 @@
       const timer = setTimeout(() => ctrl.abort(), timeoutMs);
       try {
         const res = await fetch(url, { cache: "no-store", signal: ctrl.signal, headers: authHeaders() });
+        if (res.status === 401 && IS_MOBILE_LAN && typeof handleMobileUnauthorized === "function") {
+          handleMobileUnauthorized();
+        }
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return await res.json();
       } finally {
@@ -2745,6 +3042,9 @@
         opts.body = JSON.stringify(body);
       }
       const res = await fetch(`${API_BASE}${path}`, opts);
+      if (res.status === 401 && IS_MOBILE_LAN && typeof handleMobileUnauthorized === "function") {
+        handleMobileUnauthorized();
+      }
       let data = {};
       try { data = await res.json(); } catch (e) { data = { ok: false, error: `HTTP ${res.status}` }; }
       if (!res.ok || data.ok === false) {
@@ -2875,6 +3175,7 @@
         updateConnectionBadge();
       }
       renderRooms();
+      if (typeof syncMobileDrawerUI === "function") syncMobileDrawerUI();
     }
 
     async function loadRooms() {
@@ -3234,6 +3535,7 @@
         liveMode = true;
         forceDemoPreview = false;
         serverInfo = info;
+        if (typeof updateMobileLanDot === "function") updateMobileLanDot(!!info.mobile_lan_enabled);
         // Learn the active room FIRST (app startup / reconnect):
         // loadServerLayout and the poll below persist the layout
         // locally, and with activeRoomId still null that wrote the
@@ -3262,6 +3564,9 @@
         // a non-ok state also writes one warning to the class log.
         updateFirewallBadge(info.firewall_state, info.firewall_message);
       } catch (err) {
+        if (IS_MOBILE_LAN && !currentApiToken) {
+          return;
+        }
         liveMode = false;
         serverInfo = null;
         if (pollTimer) {
@@ -3612,6 +3917,7 @@
           }
         } catch (err) {
           if (epoch !== roomSwitchEpoch) return;
+          if (IS_MOBILE_LAN && !currentApiToken) return;
           // Server may have restarted (new token): drop to offline state and
           // keep probing; a page reload is still needed for the new token,
           // so tell the teacher instead of silently freezing the grid.
@@ -3656,6 +3962,9 @@
         opts.body = body;
       }
       const res = await fetch(`${API_BASE}${path}`, opts);
+      if (res.status === 401 && IS_MOBILE_LAN && typeof handleMobileUnauthorized === "function") {
+        handleMobileUnauthorized();
+      }
       let data = {};
       try {
         data = await res.json();
@@ -4282,7 +4591,7 @@
     function renderGrid() {
       const checked = Array.from(document.querySelectorAll(".status-filter:checked")).map(i => i.value);
       const rowVal = document.getElementById("row-select").value || "all";
-      const cols = gridCols;
+      const cols = typeof effectiveGridCols === "function" ? effectiveGridCols() : gridCols;
       const root = document.getElementById("pc-grid-root");
       if (root) root.dataset.cols = String(cols);
 
@@ -4334,6 +4643,7 @@
         viewMode,
         editLayoutMode,
         cols,
+        mobile: typeof isMobileViewport === "function" && isMobileViewport(),
         rows: visibleRows,
         items: filtered.map(s => `${s.row}:${s.uid}`),
       });
@@ -4470,6 +4780,13 @@
         if (selectedUids.has(uid)) selectedUids.delete(uid);
         else selectedUids.add(uid);
         lastClickedUid = uid;
+      } else if (typeof isMobileViewport === "function" && isMobileViewport() && !editLayoutMode) {
+        selectedUids = new Set([uid]);
+        selectAllExplicit = false;
+        lastClickedUid = uid;
+        renderGrid();
+        if (s.status !== "offline") openRemoteModal(uid, false);
+        return;
       } else if (!editLayoutMode) {
         // Plain click: an unselected machine becomes the only selection;
         // clicking the sole selected machine again deselects it. Clicking
@@ -6678,6 +6995,527 @@
       });
     }
 
+    // --- 10b-mobile.js ---
+    // === Mobile Wi-Fi LAN Pairing, PIN Login & Responsive <=768px UI ===
+    const MOBILE_GRID_COLS_KEY = "qlpm_ai_mobile_cols_v1";
+    const mobileMediaQuery = window.matchMedia ? window.matchMedia("(max-width: 768px)") : null;
+    let mobileGridCols = (() => {
+      try {
+        const saved = Number(localStorage.getItem(MOBILE_GRID_COLS_KEY));
+        return saved === 1 ? 1 : 2;
+      } catch (e) {
+        return 2;
+      }
+    })();
+    let mobileLanStatusData = null;
+    let mobileLanCountdownTimer = null;
+    let mobileSelectedIfaceIdx = 0;
+    let mobilePinLockTimer = null;
+    let mobileAuthPromptShown = false;
+
+    function isMobileViewport() {
+      return mobileMediaQuery ? mobileMediaQuery.matches : window.innerWidth <= 768;
+    }
+
+    function effectiveGridCols() {
+      return isMobileViewport() ? mobileGridCols : gridCols;
+    }
+
+    function syncMobileColsButton() {
+      const btn = document.getElementById("btn-mobile-cols");
+      if (btn) {
+        btn.textContent = mobileGridCols === 1 ? "1 cột" : "2 cột";
+        btn.title = mobileGridCols === 1
+          ? "Đang xem 1 cột trên điện thoại — bấm để chuyển 2 cột"
+          : "Đang xem 2 cột trên điện thoại — bấm để chuyển 1 cột";
+      }
+    }
+
+    function toggleMobileGridCols() {
+      mobileGridCols = mobileGridCols === 2 ? 1 : 2;
+      try { localStorage.setItem(MOBILE_GRID_COLS_KEY, String(mobileGridCols)); } catch (e) {}
+      syncMobileColsButton();
+      renderGrid();
+    }
+
+    function updateMobileLanDot(enabled) {
+      const dot = document.getElementById("mobile-lan-dot");
+      if (dot) dot.classList.toggle("on", !!enabled);
+    }
+
+    function formatRemainingHms(secs) {
+      const s = Math.max(0, Math.floor(Number(secs) || 0));
+      const h = Math.floor(s / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      const rem = s % 60;
+      const pad = n => String(n).padStart(2, "0");
+      return h > 0 ? `${h}:${pad(m)}:${pad(rem)}` : `${m}:${pad(rem)}`;
+    }
+
+    function stopMobileLanCountdown() {
+      if (mobileLanCountdownTimer) {
+        clearInterval(mobileLanCountdownTimer);
+        mobileLanCountdownTimer = null;
+      }
+    }
+
+    function startMobileLanCountdown() {
+      stopMobileLanCountdown();
+      mobileLanCountdownTimer = setInterval(() => {
+        const modal = document.getElementById("mobile-lan-modal");
+        if (!modal || modal.classList.contains("hidden") || !mobileLanStatusData || !mobileLanStatusData.enabled) {
+          stopMobileLanCountdown();
+          return;
+        }
+        mobileLanStatusData.remaining_secs = Math.max(0, Number(mobileLanStatusData.remaining_secs || 0) - 1);
+        const expEl = document.getElementById("mobile-expiry-text");
+        if (expEl) expEl.textContent = `Còn lại: ${formatRemainingHms(mobileLanStatusData.remaining_secs)}`;
+        if (mobileLanStatusData.remaining_secs <= 0) {
+          stopMobileLanCountdown();
+          refreshMobileLanStatus();
+        }
+      }, 1000);
+    }
+
+    function renderMobileLanModal(data) {
+      mobileLanStatusData = data || { enabled: false };
+      updateMobileLanDot(!!mobileLanStatusData.enabled);
+      const offView = document.getElementById("mobile-lan-off-view");
+      const onView = document.getElementById("mobile-lan-on-view");
+      const statusEl = document.getElementById("mobile-lan-status");
+      if (!offView || !onView) return;
+
+      if (!mobileLanStatusData.enabled) {
+        offView.classList.remove("hidden");
+        onView.classList.add("hidden");
+        stopMobileLanCountdown();
+        if (statusEl) statusEl.textContent = "";
+        return;
+      }
+
+      offView.classList.add("hidden");
+      onView.classList.remove("hidden");
+
+      const interfaces = Array.isArray(mobileLanStatusData.interfaces) ? mobileLanStatusData.interfaces : [];
+      if (mobileSelectedIfaceIdx >= interfaces.length) mobileSelectedIfaceIdx = 0;
+
+      const selectEl = document.getElementById("mobile-ip-select");
+      const selectWrap = document.getElementById("mobile-ip-select-wrap");
+      if (selectEl && selectWrap) {
+        if (interfaces.length > 1) {
+          selectWrap.classList.remove("hidden");
+          selectEl.innerHTML = interfaces.map((iface, idx) =>
+            `<option value="${idx}"${idx === mobileSelectedIfaceIdx ? " selected" : ""}>${escapeHtml(iface.ip)} — ${escapeHtml(iface.url)}</option>`
+          ).join("");
+        } else {
+          selectWrap.classList.add("hidden");
+        }
+      }
+
+      const activeIface = interfaces[mobileSelectedIfaceIdx] || { ip: "127.0.0.1", url: `http://127.0.0.1:${mobileLanStatusData.port}/`, qr_svg: "" };
+      const qrBox = document.getElementById("mobile-qr-box");
+      if (qrBox) {
+        qrBox.innerHTML = activeIface.qr_svg && activeIface.qr_svg.startsWith("<svg ")
+          ? activeIface.qr_svg
+          : `<div class="text-xs text-[#64748b] p-3">Không tạo được mã QR</div>`;
+      }
+      const urlEl = document.getElementById("mobile-url-text");
+      if (urlEl) urlEl.textContent = activeIface.url;
+
+      const pinEl = document.getElementById("mobile-pin-display");
+      if (pinEl) pinEl.textContent = String(mobileLanStatusData.pin || "------");
+
+      const expEl = document.getElementById("mobile-expiry-text");
+      if (expEl) expEl.textContent = `Còn lại: ${formatRemainingHms(mobileLanStatusData.remaining_secs)}`;
+
+      const sessEl = document.getElementById("mobile-sessions-text");
+      if (sessEl) sessEl.textContent = `Đang đăng nhập: ${Number(mobileLanStatusData.sessions_count || 0)} thiết bị`;
+
+      const fwBox = document.getElementById("mobile-fw-box");
+      const fwText = document.getElementById("mobile-fw-text");
+      if (fwBox && fwText) {
+        const fwState = String(mobileLanStatusData.firewall_state || "ok");
+        if (fwState !== "ok") {
+          fwBox.classList.remove("hidden");
+          fwText.textContent = mobileLanStatusData.firewall_message || `Tường lửa chưa mở cổng TCP ${mobileLanStatusData.port} cho Điện thoại LAN.`;
+        } else {
+          fwBox.classList.add("hidden");
+        }
+      }
+
+      startMobileLanCountdown();
+    }
+
+    function selectMobileInterface(idx) {
+      mobileSelectedIfaceIdx = Math.max(0, Number(idx) || 0);
+      if (mobileLanStatusData) renderMobileLanModal(mobileLanStatusData);
+    }
+
+    async function refreshMobileLanStatus() {
+      if (IS_MOBILE_LAN) return;
+      const statusEl = document.getElementById("mobile-lan-status");
+      if (!liveMode || forceDemoPreview) {
+        renderMobileLanModal({ enabled: false });
+        if (statusEl) statusEl.textContent = "Cần kết nối Live Server trên máy giáo viên trước khi bật Điện thoại LAN.";
+        return;
+      }
+      try {
+        const data = await fetchJsonWithTimeout(`${API_BASE}/api/mobile/status`, 3000);
+        renderMobileLanModal(data);
+      } catch (err) {
+        if (statusEl) statusEl.textContent = `Không tải được trạng thái: ${err.message || err}`;
+      }
+    }
+
+    function openMobileLanModal() {
+      if (IS_MOBILE_LAN) return;
+      closeAllPopups("mobile-lan-modal");
+      const modal = document.getElementById("mobile-lan-modal");
+      if (!modal) return;
+      modal.classList.remove("hidden");
+      refreshMobileLanStatus();
+    }
+
+    function closeMobileLanModal() {
+      stopMobileLanCountdown();
+      const modal = document.getElementById("mobile-lan-modal");
+      if (modal) modal.classList.add("hidden");
+    }
+
+    async function enableMobileLan() {
+      if (!liveMode || forceDemoPreview) {
+        await showNoticeModal({
+          title: "Chưa kết nối Live Server",
+          message: "Thầy hãy chờ kết nối Live Server trên máy giáo viên trước khi bật Kết nối Điện thoại LAN.",
+        });
+        return;
+      }
+      const ttlSelect = document.getElementById("mobile-ttl-select");
+      const ttlMinutes = ttlSelect ? Number(ttlSelect.value) || 120 : 120;
+      const statusEl = document.getElementById("mobile-lan-status");
+      if (statusEl) statusEl.textContent = "Đang mở cổng Wi-Fi LAN & tạo mã QR…";
+      try {
+        const res = await fetch(`${API_BASE}/api/mobile/enable`, {
+          method: "POST",
+          headers: authHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({ ttl_minutes: ttlMinutes }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        mobileSelectedIfaceIdx = 0;
+        renderMobileLanModal(data);
+        if (statusEl) statusEl.textContent = "Đã bật! Dùng camera điện thoại cùng Wi-Fi quét mã QR và nhập mã PIN 6 số.";
+        addLog("info", `Đã bật điều khiển Điện thoại LAN (cổng ${data.port})`);
+      } catch (err) {
+        if (statusEl) statusEl.textContent = `Lỗi bật kết nối: ${err.message || err}`;
+      }
+    }
+
+    async function disableMobileLan() {
+      const ok = await showConfirmModal({
+        title: "Ngắt kết nối Điện thoại LAN",
+        message: "Tắt cổng Wi-Fi LAN và đăng xuất ngay tất cả điện thoại đang kết nối?",
+        confirmText: "Ngắt kết nối",
+        danger: true,
+      });
+      if (!ok) return;
+      const statusEl = document.getElementById("mobile-lan-status");
+      try {
+        const res = await fetch(`${API_BASE}/api/mobile/disable`, {
+          method: "POST",
+          headers: authHeaders(),
+        });
+        const data = await res.json().catch(() => ({ enabled: false }));
+        renderMobileLanModal(data);
+        if (statusEl) statusEl.textContent = "Đã tắt kết nối Điện thoại LAN.";
+        addLog("info", "Đã tắt điều khiển Điện thoại LAN");
+      } catch (err) {
+        if (statusEl) statusEl.textContent = `Lỗi ngắt kết nối: ${err.message || err}`;
+      }
+    }
+
+    async function rotateMobileLanPin() {
+      const ok = await showConfirmModal({
+        title: "Đổi mã PIN mới",
+        message: "Tạo mã PIN 6 số mới? Các điện thoại đang đăng nhập sẽ phải nhập lại mã PIN mới.",
+        confirmText: "Đổi PIN",
+      });
+      if (!ok) return;
+      const statusEl = document.getElementById("mobile-lan-status");
+      try {
+        const res = await fetch(`${API_BASE}/api/mobile/rotate-pin`, {
+          method: "POST",
+          headers: authHeaders(),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        renderMobileLanModal(data);
+        if (statusEl) statusEl.textContent = "Đã đổi mã PIN mới và ngắt các phiên cũ.";
+      } catch (err) {
+        if (statusEl) statusEl.textContent = `Lỗi đổi PIN: ${err.message || err}`;
+      }
+    }
+
+    async function repairMobileFirewall() {
+      const btn = document.getElementById("btn-mobile-fw-repair");
+      const statusEl = document.getElementById("mobile-lan-status");
+      if (btn) btn.disabled = true;
+      if (statusEl) statusEl.textContent = "Đang mở cổng tường lửa Windows (bấm Yes nếu hiện UAC)…";
+      try {
+        const res = await fetch(`${API_BASE}/api/mobile/firewall-repair`, {
+          method: "POST",
+          headers: authHeaders(),
+        });
+        const data = await res.json().catch(() => ({}));
+        const msg = data.message || data.error || (res.ok ? "Đã xử lý tường lửa." : `HTTP ${res.status}`);
+        if (statusEl) statusEl.textContent = msg;
+        if (mobileLanStatusData) {
+          mobileLanStatusData.firewall_state = data.firewall_state || mobileLanStatusData.firewall_state;
+          mobileLanStatusData.firewall_message = data.firewall_message || mobileLanStatusData.firewall_message;
+          renderMobileLanModal(mobileLanStatusData);
+        }
+        await showNoticeModal({ title: data.ok ? "Đã mở cổng tường lửa Mobile" : "Chưa mở được tường lửa Mobile", message: msg });
+      } catch (err) {
+        if (statusEl) statusEl.textContent = `Lỗi mở tường lửa: ${err.message || err}`;
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async function copyMobileLanUrl() {
+      const urlEl = document.getElementById("mobile-url-text");
+      const url = urlEl ? urlEl.textContent.trim() : "";
+      if (!url) return;
+      const statusEl = document.getElementById("mobile-lan-status");
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(url);
+        } else {
+          const ta = document.createElement("textarea");
+          ta.value = url;
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand("copy");
+          ta.remove();
+        }
+        if (statusEl) statusEl.textContent = `Đã sao chép địa chỉ: ${url}`;
+      } catch (e) {
+        if (statusEl) statusEl.textContent = `Thầy tự sao chép địa chỉ: ${url}`;
+      }
+    }
+
+    // --- Mobile PIN login screen (served on Mobile Wi-Fi LAN only) ---
+    function stopMobilePinLockTimer() {
+      if (mobilePinLockTimer) {
+        clearInterval(mobilePinLockTimer);
+        mobilePinLockTimer = null;
+      }
+    }
+
+    function showMobilePinOverlay(message = "") {
+      const overlay = document.getElementById("mobile-pin-overlay");
+      const errEl = document.getElementById("mobile-pin-error");
+      const input = document.getElementById("mobile-pin-input");
+      const btn = document.getElementById("mobile-pin-submit");
+      if (!overlay) return;
+      mobileAuthPromptShown = true;
+      closeMobileDrawer();
+      overlay.classList.remove("hidden");
+      if (errEl) errEl.textContent = message || "";
+      if (btn) btn.disabled = false;
+      if (input) {
+        input.value = "";
+        setTimeout(() => { try { input.focus(); } catch (e) {} }, 60);
+      }
+    }
+
+    function hideMobilePinOverlay() {
+      stopMobilePinLockTimer();
+      mobileAuthPromptShown = false;
+      const overlay = document.getElementById("mobile-pin-overlay");
+      if (overlay) overlay.classList.add("hidden");
+    }
+
+    function handleMobileUnauthorized() {
+      if (!IS_MOBILE_LAN) return;
+      clearApiToken();
+      liveMode = false;
+      serverInfo = null;
+      if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+      stopReconnect();
+      closeRemoteModal(true);
+      if (!mobileAuthPromptShown) {
+        showMobilePinOverlay("Phiên đăng nhập đã hết hạn hoặc máy giáo viên đã đổi mã PIN. Vui lòng nhập lại.");
+      }
+    }
+
+    async function submitMobilePin(ev) {
+      if (ev) ev.preventDefault();
+      const input = document.getElementById("mobile-pin-input");
+      const errEl = document.getElementById("mobile-pin-error");
+      const btn = document.getElementById("mobile-pin-submit");
+      const pin = input ? String(input.value || "").replace(/\D/g, "").slice(0, 6) : "";
+      if (input) input.value = pin;
+      if (pin.length !== 6) {
+        if (errEl) errEl.textContent = "Vui lòng nhập đủ 6 chữ số mã PIN trên màn hình máy giáo viên.";
+        return;
+      }
+      if (btn) btn.disabled = true;
+      if (errEl) errEl.textContent = "Đang xác thực…";
+      try {
+        const res = await fetch(`${API_BASE}/api/mobile/login`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ pin }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.ok && data.token) {
+          setApiToken(data.token);
+          hideMobilePinOverlay();
+          probeServerConnection(true);
+          return;
+        }
+        if (res.status === 429 && data.retry_after_secs) {
+          let remain = Number(data.retry_after_secs) || 300;
+          stopMobilePinLockTimer();
+          const renderLock = () => {
+            if (errEl) errEl.textContent = `Nhập sai quá 5 lần. Thử lại sau ${formatRemainingHms(remain)}.`;
+            if (btn) btn.disabled = remain > 0;
+          };
+          renderLock();
+          mobilePinLockTimer = setInterval(() => {
+            remain -= 1;
+            if (remain <= 0) {
+              stopMobilePinLockTimer();
+              if (errEl) errEl.textContent = "Đã hết thời gian tạm khóa. Vui lòng nhập lại mã PIN.";
+              if (btn) btn.disabled = false;
+            } else {
+              renderLock();
+            }
+          }, 1000);
+          return;
+        }
+        if (errEl) errEl.textContent = data.error || `Đăng nhập thất bại (HTTP ${res.status}).`;
+        if (input) { input.select(); input.focus(); }
+        if (btn) btn.disabled = false;
+      } catch (err) {
+        if (errEl) errEl.textContent = `Không kết nối được máy giáo viên: ${err.message || err}`;
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async function logoutMobileLan() {
+      if (!IS_MOBILE_LAN) return;
+      try {
+        await fetch(`${API_BASE}/api/mobile/logout`, { method: "POST", headers: authHeaders() });
+      } catch (e) {}
+      clearApiToken();
+      liveMode = false;
+      serverInfo = null;
+      if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+      stopReconnect();
+      closeRemoteModal(true);
+      closeMobileDrawer();
+      showMobilePinOverlay("Đã đăng xuất.");
+    }
+
+    // --- Mobile slide-over drawer (<=768px) ---
+    function openMobileDrawer() {
+      const drawer = document.getElementById("mobile-drawer");
+      const backdrop = document.getElementById("mobile-drawer-backdrop");
+      if (!drawer || !backdrop) return;
+      syncMobileDrawerUI();
+      backdrop.classList.add("open");
+      drawer.classList.add("open");
+    }
+
+    function closeMobileDrawer() {
+      const drawer = document.getElementById("mobile-drawer");
+      const backdrop = document.getElementById("mobile-drawer-backdrop");
+      if (drawer) drawer.classList.remove("open");
+      if (backdrop) backdrop.classList.remove("open");
+    }
+
+    function toggleMobileDrawer() {
+      const drawer = document.getElementById("mobile-drawer");
+      if (drawer && drawer.classList.contains("open")) closeMobileDrawer();
+      else openMobileDrawer();
+    }
+
+    function mobileQuickFilter(statusKey) {
+      document.querySelectorAll(".status-filter").forEach(i => {
+        i.checked = statusKey === "all" ? false : (i.value === statusKey);
+      });
+      syncMobileDrawerUI();
+      renderGrid();
+    }
+
+    function mobileSelectRow(rowVal) {
+      const sel = document.getElementById("row-select");
+      if (sel) sel.value = rowVal || "all";
+      renderGrid();
+    }
+
+    function syncMobileDrawerUI() {
+      const scopeEl = document.getElementById("mobile-drawer-scope");
+      if (scopeEl && typeof commandScopeText === "function") {
+        scopeEl.textContent = `Phạm vi: ${commandScopeText()}`;
+      }
+      const roomsBox = document.getElementById("mobile-rooms-list");
+      if (roomsBox && Array.isArray(roomsState)) {
+        roomsBox.innerHTML = roomsState.length
+          ? roomsState.map(r => `<button type="button" class="mobile-chip${r.active ? " active" : ""}" data-mobile-room-id="${escapeHtml(r.id)}">${escapeHtml(r.name)}${r.active ? " ✓" : ""}</button>`).join("")
+          : `<span class="text-xs text-[#64748b]">Chưa có hồ sơ phòng.</span>`;
+        roomsBox.querySelectorAll("[data-mobile-room-id]").forEach(btn => {
+          btn.onclick = () => {
+            const room = roomsState.find(x => x.id === btn.dataset.mobileRoomId);
+            if (room) {
+              closeMobileDrawer();
+              selectRoomProfile(room);
+            }
+          };
+        });
+      }
+      const checked = Array.from(document.querySelectorAll(".status-filter:checked")).map(i => i.value);
+      const activeKey = checked.length === 1 ? checked[0] : (checked.length === 0 ? "all" : "");
+      document.querySelectorAll("#mobile-filter-chips [data-mfilter]").forEach(btn => {
+        btn.classList.toggle("active", btn.dataset.mfilter === activeKey);
+      });
+      const mRowSel = document.getElementById("mobile-row-select");
+      const dRowSel = document.getElementById("row-select");
+      if (mRowSel && dRowSel) {
+        mRowSel.innerHTML = dRowSel.innerHTML;
+        mRowSel.value = dRowSel.value || "all";
+      }
+      const logoutWrap = document.getElementById("mobile-drawer-logout-wrap");
+      if (logoutWrap) logoutWrap.classList.toggle("hidden", !IS_MOBILE_LAN);
+    }
+
+    async function remoteQuickAction(action) {
+      const s = stations.find(x => x.uid === inspectedUid);
+      if (!s || !s.machineId || !liveMode || forceDemoPreview) return;
+      const target = encodeURIComponent(s.machineId);
+      try {
+        if (action === "lock") await postApi(`/api/action/lock?targets=${target}`);
+        else if (action === "unlock") await postApi(`/api/action/unlock?targets=${target}`);
+        else if (action === "hand-clear") await postApi(`/api/action/hand-clear?targets=${target}`);
+        addLog("info", `Đã gửi lệnh ${action} tới ${stationNumberLabel(s)}`);
+        pollSingleRemoteStation(s.machineId);
+      } catch (err) {
+        addLog("alert", `Lỗi gửi lệnh: ${err.message || err}`);
+      }
+    }
+
+    if (mobileMediaQuery) {
+      const onMqChange = () => {
+        syncMobileColsButton();
+        if (!isMobileViewport()) closeMobileDrawer();
+        renderGrid();
+      };
+      if (mobileMediaQuery.addEventListener) mobileMediaQuery.addEventListener("change", onMqChange);
+      else if (mobileMediaQuery.addListener) mobileMediaQuery.addListener(onMqChange);
+    }
+
     // --- 11-boot.js ---
     document.addEventListener("click", (ev) => {
       if (suppressNextGridClick && ev.target.closest("#pc-grid-root")) {
@@ -6695,7 +7533,7 @@
       if (ev.target.closest(".menu-panel")) {
         const item = ev.target.closest("button");
         if (item && !item.dataset.keepOpen) closeAllMenus();
-      } else if (!ev.target.closest(".menu-wrap, .overlay-panel, #rooms-panel, #right-drawer, #left-sidebar, #layout-editor, #btn-rooms, #btn-filter-edge, #remote-modal, #launch-fleet-modal")) {
+      } else if (!ev.target.closest(".menu-wrap, .overlay-panel, #rooms-panel, #right-drawer, #left-sidebar, #layout-editor, #btn-rooms, #btn-filter-edge, #remote-modal, #launch-fleet-modal, #mobile-lan-modal, #btn-mobile-lan, #mobile-drawer, #btn-mobile-drawer, #mobile-bottom-bar, #mobile-pin-overlay, #qlpm-dialog-modal")) {
         // Click outside every menu/panel closes the open one (only one
         // is ever open; see closeAllPopups). This includes clicks in
         // the machine grid / on a card: those close stray popups but
@@ -6814,6 +7652,8 @@
         // Escape is an explicit exit: it closes the layout editor
         // panel AND turns edit mode off (no keepEditLayout here).
         closeLaunchFleetModal();
+        if (typeof closeMobileLanModal === "function") closeMobileLanModal();
+        if (typeof closeMobileDrawer === "function") closeMobileDrawer();
         closeAllPopups();
       }
     });
@@ -6865,6 +7705,8 @@
       if (row) onDropRowContainer(row.dataset.rowContainer, ev);
     });
 
+    if (IS_MOBILE_LAN) document.body.classList.add("client-mobile-lan");
+    if (typeof syncMobileColsButton === "function") syncMobileColsButton();
     syncRowControls();
     bindRubberBandSelection();
     bindHoverPreview();
@@ -6876,7 +7718,11 @@
     syncGridColsUI(); // restore remembered column count (3-10)
     renderGrid();
     updateSelectionUI();
-    probeServerConnection(false);
+    if (IS_MOBILE_LAN && !currentApiToken) {
+      if (typeof showMobilePinOverlay === "function") showMobilePinOverlay();
+    } else {
+      probeServerConnection(false);
+    }
   </script>
 </body>
 </html>

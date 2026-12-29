@@ -1008,10 +1008,6 @@ mod win_telemetry {
         }
     }
 
-    pub fn foreground_app() -> Option<(String, String)> {
-        foreground_info().map(|(_, exe, label)| (exe, label))
-    }
-
     pub fn foreground_pid() -> Option<u32> {
         unsafe {
             let hwnd = GetForegroundWindow();

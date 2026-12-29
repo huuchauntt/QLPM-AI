@@ -55,7 +55,12 @@
 //! - `POST /api/rooms/<id>/edit` JSON `{name, code?}` -> edit (renaming requires re-entering the code)
 //! - `POST /api/rooms/<id>/delete` JSON `{confirm:true}` -> delete (UI confirms first)
 
+use crate::firewall::{mobile_firewall_status, repair_mobile_firewall};
 use crate::lan_server::{validate_machine_number, ConnectedStationSnapshot, TeacherServerHandle};
+use crate::mobile_lan::{
+    is_allowed_lan_peer, MobileLanManager, PinLoginOutcome, DEFAULT_MOBILE_HTTP_PORT,
+    MOBILE_DEFAULT_TTL_MINS,
+};
 use crate::records::{ActivityEntry, AttendanceEntry, ClassLogEntry, LocalDateTime};
 use crate::rooms::{RoomStore, RoomSummary};
 use qlpm_common::crypto::{ct_eq, hex_encode, random_bytes};
@@ -71,7 +76,7 @@ use qlpm_common::wire::{
 use qlpm_common::wol;
 use std::fs;
 use std::io::{self, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{IpAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -81,7 +86,15 @@ use std::time::Duration;
 const MAX_HTTP_HEADER_BYTES: usize = 64 * 1024;
 const MAX_HTTP_BODY_BYTES: usize = 16 * 1024 * 1024;
 const MAX_HTTP_CONNECTIONS: usize = 64;
+const MAX_MOBILE_HTTP_CONNECTIONS: usize = 32;
 const TOKEN_PLACEHOLDER: &str = "__QLPM_TOKEN__";
+const CLIENT_MODE_PLACEHOLDER: &str = "__QLPM_CLIENT_MODE__";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BridgeKind {
+    Desktop,
+    MobileLan,
+}
 
 mod actions;
 mod codec;
@@ -128,6 +141,46 @@ fn inject_api_token(html: &str, api_token: &str) -> String {
     }
 }
 
+fn strip_api_token_placeholder(html: &str) -> String {
+    let quoted = format!("\"{TOKEN_PLACEHOLDER}\"");
+    html.replace(&quoted, "\"\"")
+}
+
+fn inject_client_mode(html: &str, mode: &str) -> String {
+    let quoted = format!("\"{CLIENT_MODE_PLACEHOLDER}\"");
+    if html.contains(&quoted) {
+        html.replace(&quoted, &format!("\"{mode}\""))
+    } else {
+        html.to_string()
+    }
+}
+
+fn is_desktop_only_route(method: &str, path: &str) -> bool {
+    if matches!(
+        path,
+        "/api/mobile/status"
+            | "/api/mobile/enable"
+            | "/api/mobile/disable"
+            | "/api/mobile/rotate-pin"
+            | "/api/mobile/firewall-repair"
+            | "/api/action/firewall-repair"
+            | "/api/action/pick-folder"
+            | "/api/action/open-collected"
+    ) {
+        return true;
+    }
+    if method == "POST" && path == "/api/rooms" {
+        return true;
+    }
+    if method == "POST" && path.starts_with("/api/rooms/") {
+        let rest = &path["/api/rooms/".len()..];
+        if let Some((_, sub)) = rest.split_once('/') {
+            return sub == "edit" || sub == "delete";
+        }
+    }
+    false
+}
+
 /// Firewall status/repair callbacks supplied by the teacher binary so the
 /// UI can show control-port health and offer one-click repair (UAC).
 #[derive(Clone)]
@@ -147,6 +200,18 @@ pub struct RoomHooks {
     pub on_room_switched: Arc<dyn Fn(&str) + Send + Sync>,
 }
 
+#[derive(Clone)]
+struct BridgeCtx {
+    server: TeacherServerHandle,
+    ui_html_path: PathBuf,
+    next_req_id: Arc<AtomicU64>,
+    desktop_api_token: Arc<String>,
+    firewall_hooks: Option<FirewallHooks>,
+    room_hooks: Option<RoomHooks>,
+    mobile_lan: Arc<MobileLanManager>,
+    server_shutdown: Arc<AtomicBool>,
+}
+
 /// Start the lightweight HTTP/1.1 bridge on `bind_addr` (supports port `0` for ephemeral test binding).
 /// Returns `(bound_port, shutdown_flag)`.
 pub fn start_http_bridge(
@@ -155,6 +220,43 @@ pub fn start_http_bridge(
     ui_html_path: PathBuf,
     firewall_hooks: Option<FirewallHooks>,
     room_hooks: Option<RoomHooks>,
+) -> Result<(u16, Arc<AtomicBool>), String> {
+    start_http_bridge_impl(
+        bind_addr,
+        server,
+        ui_html_path,
+        firewall_hooks,
+        room_hooks,
+        MobileLanManager::new(),
+    )
+}
+
+#[cfg(test)]
+pub(super) fn start_http_bridge_with_mobile_port(
+    bind_addr: &str,
+    server: TeacherServerHandle,
+    ui_html_path: PathBuf,
+    firewall_hooks: Option<FirewallHooks>,
+    room_hooks: Option<RoomHooks>,
+    mobile_port: u16,
+) -> Result<(u16, Arc<AtomicBool>), String> {
+    start_http_bridge_impl(
+        bind_addr,
+        server,
+        ui_html_path,
+        firewall_hooks,
+        room_hooks,
+        MobileLanManager::new_with_port_override(mobile_port),
+    )
+}
+
+fn start_http_bridge_impl(
+    bind_addr: &str,
+    server: TeacherServerHandle,
+    ui_html_path: PathBuf,
+    firewall_hooks: Option<FirewallHooks>,
+    room_hooks: Option<RoomHooks>,
+    mobile_lan: MobileLanManager,
 ) -> Result<(u16, Arc<AtomicBool>), String> {
     let listener = TcpListener::bind(bind_addr)
         .map_err(|e| format!("Không mở được cổng HTTP bridge '{bind_addr}': {e}"))?;
@@ -167,10 +269,18 @@ pub fn start_http_bridge(
         .map_err(|e| format!("Không đặt được nonblocking cho HTTP listener: {e}"))?;
 
     let shutdown = Arc::new(AtomicBool::new(false));
+    let ctx = BridgeCtx {
+        server,
+        ui_html_path,
+        next_req_id: Arc::new(AtomicU64::new(1)),
+        // Fresh per-run API token, embedded into the served desktop HTML only.
+        desktop_api_token: Arc::new(hex_encode(&random_bytes(32))),
+        firewall_hooks,
+        room_hooks,
+        mobile_lan: Arc::new(mobile_lan),
+        server_shutdown: Arc::clone(&shutdown),
+    };
     let shutdown_clone = Arc::clone(&shutdown);
-    let next_req_id = Arc::new(AtomicU64::new(1));
-    // Fresh per-run API token, embedded into the served HTML only.
-    let api_token = Arc::new(hex_encode(&random_bytes(32)));
     let active_connections = Arc::new(AtomicUsize::new(0));
 
     thread::Builder::new()
@@ -178,7 +288,7 @@ pub fn start_http_bridge(
         .spawn(move || {
             while !shutdown_clone.load(Ordering::SeqCst) {
                 match listener.accept() {
-                    Ok((stream, _peer)) => {
+                    Ok((stream, peer)) => {
                         if active_connections.fetch_add(1, Ordering::SeqCst)
                             >= MAX_HTTP_CONNECTIONS
                         {
@@ -186,25 +296,18 @@ pub fn start_http_bridge(
                             let _ = stream.shutdown(std::net::Shutdown::Both);
                             continue;
                         }
-                        let srv = server.clone();
-                        let html_path = ui_html_path.clone();
-                        let req_counter = Arc::clone(&next_req_id);
-                        let token = Arc::clone(&api_token);
-                        let hooks = firewall_hooks.clone();
-                        let rooms = room_hooks.clone();
+                        let conn_ctx = ctx.clone();
                         let active = Arc::clone(&active_connections);
+                        let peer_ip = peer.ip();
                         let spawned = thread::Builder::new()
                             .name("qlpm-http-conn".to_string())
                             .spawn(move || {
                                 handle_http_connection(
                                     stream,
-                                    srv,
-                                    html_path,
-                                    req_counter,
-                                    token,
+                                    &conn_ctx,
                                     bound_port,
-                                    hooks,
-                                    rooms,
+                                    BridgeKind::Desktop,
+                                    peer_ip,
                                 );
                                 active.fetch_sub(1, Ordering::SeqCst);
                             });
@@ -223,25 +326,118 @@ pub fn start_http_bridge(
                     }
                 }
             }
+            ctx.mobile_lan.disable();
         })
         .map_err(|e| format!("Không khởi chạy được luồng HTTP bridge: {e}"))?;
 
     Ok((bound_port, shutdown))
 }
 
+fn spawn_mobile_lan_listener(
+    listener: TcpListener,
+    bound_port: u16,
+    stop_flag: Arc<AtomicBool>,
+    ctx: BridgeCtx,
+) -> Result<(), String> {
+    let active_connections = Arc::new(AtomicUsize::new(0));
+    thread::Builder::new()
+        .name("qlpm-mobile-http".to_string())
+        .spawn(move || {
+            while !stop_flag.load(Ordering::SeqCst)
+                && !ctx.server_shutdown.load(Ordering::SeqCst)
+                && !ctx.mobile_lan.is_expired_or_disabled()
+            {
+                match listener.accept() {
+                    Ok((stream, peer)) => {
+                        let peer_ip = peer.ip();
+                        if !is_allowed_lan_peer(peer_ip) {
+                            let _ = stream.shutdown(std::net::Shutdown::Both);
+                            continue;
+                        }
+                        if active_connections.fetch_add(1, Ordering::SeqCst)
+                            >= MAX_MOBILE_HTTP_CONNECTIONS
+                        {
+                            active_connections.fetch_sub(1, Ordering::SeqCst);
+                            let _ = stream.shutdown(std::net::Shutdown::Both);
+                            continue;
+                        }
+                        let conn_ctx = ctx.clone();
+                        let active = Arc::clone(&active_connections);
+                        let spawned = thread::Builder::new()
+                            .name("qlpm-mobile-conn".to_string())
+                            .spawn(move || {
+                                handle_http_connection(
+                                    stream,
+                                    &conn_ctx,
+                                    bound_port,
+                                    BridgeKind::MobileLan,
+                                    peer_ip,
+                                );
+                                active.fetch_sub(1, Ordering::SeqCst);
+                            });
+                        if spawned.is_err() {
+                            active_connections.fetch_sub(1, Ordering::SeqCst);
+                        }
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(25));
+                    }
+                    Err(_) => {
+                        if stop_flag.load(Ordering::SeqCst)
+                            || ctx.server_shutdown.load(Ordering::SeqCst)
+                        {
+                            break;
+                        }
+                        thread::sleep(Duration::from_millis(50));
+                    }
+                }
+            }
+        })
+        .map(|_| ())
+        .map_err(|e| format!("Không khởi chạy được luồng HTTP Điện thoại LAN: {e}"))
+}
+
+fn format_host_for_ip(ip: IpAddr, port: u16) -> String {
+    match ip {
+        IpAddr::V4(v4) => format!("{v4}:{port}"),
+        IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                format!("{mapped}:{port}")
+            } else {
+                format!("[{v6}]:{port}")
+            }
+        }
+    }
+}
+
 fn handle_http_connection(
     mut stream: TcpStream,
-    server: TeacherServerHandle,
-    ui_html_path: PathBuf,
-    next_req_id: Arc<AtomicU64>,
-    api_token: Arc<String>,
+    ctx: &BridgeCtx,
     bound_port: u16,
-    firewall_hooks: Option<FirewallHooks>,
-    room_hooks: Option<RoomHooks>,
+    kind: BridgeKind,
+    peer_ip: IpAddr,
 ) {
+    let server = &ctx.server;
+    let ui_html_path = &ctx.ui_html_path;
+    let next_req_id = &ctx.next_req_id;
+    let api_token = &ctx.desktop_api_token;
+    let firewall_hooks = &ctx.firewall_hooks;
+    let room_hooks = &ctx.room_hooks;
+    let mobile_lan = &ctx.mobile_lan;
+
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+
+    if kind == BridgeKind::MobileLan && !is_allowed_lan_peer(peer_ip) {
+        let _ = write_http_response(
+            &mut stream,
+            "403 Forbidden",
+            "application/json; charset=utf-8",
+            br#"{"ok":false,"error":"LAN peer not allowed"}"#,
+        );
+        return;
+    }
 
     let (request_head, body) = match read_http_request(&mut stream) {
         Ok(req) => req,
@@ -283,12 +479,18 @@ fn handle_http_connection(
         None => (raw_target, None),
     };
 
-    // Host must be the loopback address this bridge is bound to (blocks DNS
-    // rebinding); Origin, when present, must be exactly that origin.
-    let allowed_hosts = [
-        format!("127.0.0.1:{bound_port}"),
-        format!("localhost:{bound_port}"),
-    ];
+    // Host must match the exact interface this bridge accepted on (blocks DNS
+    // rebinding); Origin, when present, must match. No CORS headers are emitted.
+    let allowed_hosts: Vec<String> = match kind {
+        BridgeKind::Desktop => vec![
+            format!("127.0.0.1:{bound_port}"),
+            format!("localhost:{bound_port}"),
+        ],
+        BridgeKind::MobileLan => match stream.local_addr().ok().map(|a| a.ip()) {
+            Some(local_ip) => vec![format_host_for_ip(local_ip, bound_port)],
+            None => Vec::new(),
+        },
+    };
     let host_ok = header_value(&request_head, "host")
         .map(|h| allowed_hosts.iter().any(|a| a.eq_ignore_ascii_case(h.trim())))
         .unwrap_or(false);
@@ -327,27 +529,51 @@ fn handle_http_connection(
         return;
     }
 
-    // Every API call requires the per-run token embedded in the served HTML.
+    // Token isolation: Mobile LAN never accepts the desktop localhost token and
+    // only allows unauthenticated access to POST /api/mobile/login (PIN + lockout).
     if path.starts_with("/api/") {
-        let token_ok = header_value(&request_head, "x-qlpm-token")
-            .map(|t| ct_eq(t.trim().as_bytes(), api_token.as_bytes()))
-            .unwrap_or(false);
-        if !token_ok {
+        if kind == BridgeKind::MobileLan && is_desktop_only_route(method, path) {
             let _ = write_http_response(
                 &mut stream,
-                "401 Unauthorized",
+                "403 Forbidden",
                 "application/json; charset=utf-8",
-                br#"{"ok":false,"error":"Missing or invalid X-QLPM-Token"}"#,
+                r#"{"ok":false,"error":"Chức năng này chỉ thao tác trên máy giáo viên."}"#.as_bytes(),
             );
             return;
+        }
+        let is_mobile_login = kind == BridgeKind::MobileLan
+            && method == "POST"
+            && path == "/api/mobile/login";
+        if !is_mobile_login {
+            let token_hdr = header_value(&request_head, "x-qlpm-token").unwrap_or("");
+            let token_ok = match kind {
+                BridgeKind::Desktop => ct_eq(token_hdr.trim().as_bytes(), api_token.as_bytes()),
+                BridgeKind::MobileLan => mobile_lan.verify_session_token(token_hdr),
+            };
+            if !token_ok {
+                let _ = write_http_response(
+                    &mut stream,
+                    "401 Unauthorized",
+                    "application/json; charset=utf-8",
+                    br#"{"ok":false,"error":"Missing or invalid X-QLPM-Token"}"#,
+                );
+                return;
+            }
         }
     }
 
     match (method, path) {
-        ("GET", "/") => match fs::read(&ui_html_path) {
+        ("GET", "/") => match fs::read(ui_html_path) {
             Ok(bytes) => {
                 let html = String::from_utf8_lossy(&bytes).into_owned();
-                let html = inject_api_token(&html, &api_token);
+                let html = match kind {
+                    BridgeKind::Desktop => {
+                        inject_client_mode(&inject_api_token(&html, api_token), "desktop")
+                    }
+                    BridgeKind::MobileLan => {
+                        inject_client_mode(&strip_api_token_placeholder(&html), "mobile")
+                    }
+                };
                 let _ = write_http_response(
                     &mut stream,
                     "200 OK",
@@ -379,15 +605,21 @@ fn handle_http_connection(
                 .unwrap_or_else(|| ("unknown".to_string(), "Chưa kiểm chứng được tường lửa.".to_string()));
             let exe_path = std::env::current_exe()
                 .map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+            let client_mode = match kind {
+                BridgeKind::Desktop => "desktop",
+                BridgeKind::MobileLan => "mobile",
+            };
             let json = format!(
-                r#"{{"name":"QLPM-AI","version":"{}","room_name":"{}","tcp_port":{},"online_count":{},"firewall_state":"{}","firewall_message":"{}","exe_path":"{}"}}"#,
+                r#"{{"name":"QLPM-AI","version":"{}","room_name":"{}","tcp_port":{},"online_count":{},"firewall_state":"{}","firewall_message":"{}","exe_path":"{}","client_mode":"{}","mobile_lan_enabled":{}}}"#,
                 env!("CARGO_PKG_VERSION"),
                 json_escape(&server.room_name()),
                 server.bound_tcp_port(),
                 online_count,
                 json_escape(&fw_state),
                 json_escape(&fw_message),
-                json_escape(&exe_path)
+                json_escape(&exe_path),
+                client_mode,
+                mobile_lan.is_enabled()
             );
             let _ = write_http_response(
                 &mut stream,
@@ -1501,6 +1733,209 @@ fn handle_http_connection(
                 open_subdir: String::new(),
             };
             respond_action_result(&mut stream, req_id, dispatch_packet(&server, query, &packet));
+        }
+        ("GET", "/api/mobile/status") => {
+            let json = mobile_lan.status().to_json();
+            let _ = write_http_response(
+                &mut stream,
+                "200 OK",
+                "application/json; charset=utf-8",
+                json.as_bytes(),
+            );
+        }
+        ("POST", "/api/mobile/enable") => {
+            let ttl_minutes = if body.is_empty() {
+                MOBILE_DEFAULT_TTL_MINS
+            } else {
+                parse_flat_json(&body)
+                    .ok()
+                    .and_then(|f| f.get("ttl_minutes").and_then(|v| v.parse::<u64>().ok()))
+                    .unwrap_or(MOBILE_DEFAULT_TTL_MINS)
+            };
+            let spawn_ctx = ctx.clone();
+            match mobile_lan.enable(ttl_minutes, move |listener, port, stop_flag| {
+                spawn_mobile_lan_listener(listener, port, stop_flag, spawn_ctx)
+            }) {
+                Ok(snap) => {
+                    let mins = (snap.remaining_secs + 59) / 60;
+                    let _ = server.append_class_log(
+                        "info",
+                        &format!(
+                            "Đã bật điều khiển qua Điện thoại LAN (cổng {}, hiệu lực {} phút)",
+                            snap.port, mins
+                        ),
+                    );
+                    let json = snap.to_json();
+                    let _ = write_http_response(
+                        &mut stream,
+                        "200 OK",
+                        "application/json; charset=utf-8",
+                        json.as_bytes(),
+                    );
+                }
+                Err(message) => {
+                    let body = format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&message));
+                    let _ = write_http_response(
+                        &mut stream,
+                        "500 Internal Server Error",
+                        "application/json; charset=utf-8",
+                        body.as_bytes(),
+                    );
+                }
+            }
+        }
+        ("POST", "/api/mobile/disable") => {
+            let was_enabled = mobile_lan.disable();
+            if was_enabled {
+                let _ = server.append_class_log("info", "Đã tắt điều khiển qua Điện thoại LAN");
+            }
+            let json = mobile_lan.status().to_json();
+            let _ = write_http_response(
+                &mut stream,
+                "200 OK",
+                "application/json; charset=utf-8",
+                json.as_bytes(),
+            );
+        }
+        ("POST", "/api/mobile/rotate-pin") => match mobile_lan.rotate_pin() {
+            Ok(snap) => {
+                let _ = server.append_class_log(
+                    "info",
+                    "Đã đổi mã PIN Điện thoại LAN mới và ngắt các phiên cũ",
+                );
+                let json = snap.to_json();
+                let _ = write_http_response(
+                    &mut stream,
+                    "200 OK",
+                    "application/json; charset=utf-8",
+                    json.as_bytes(),
+                );
+            }
+            Err(message) => {
+                let body = format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&message));
+                let _ = write_http_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    "application/json; charset=utf-8",
+                    body.as_bytes(),
+                );
+            }
+        },
+        ("POST", "/api/mobile/firewall-repair") => {
+            let port = mobile_lan
+                .active_port()
+                .unwrap_or(DEFAULT_MOBILE_HTTP_PORT);
+            let (ok, message) = match repair_mobile_firewall(port) {
+                Ok(m) => (true, m),
+                Err(e) => (false, e),
+            };
+            let fw = mobile_firewall_status(port);
+            let json = format!(
+                r#"{{"ok":{},"message":"{}","firewall_state":"{}","firewall_message":"{}"}}"#,
+                ok,
+                json_escape(&message),
+                json_escape(fw.state),
+                json_escape(&fw.message)
+            );
+            let _ = write_http_response(
+                &mut stream,
+                "200 OK",
+                "application/json; charset=utf-8",
+                json.as_bytes(),
+            );
+        }
+        ("POST", "/api/mobile/login") => {
+            if kind != BridgeKind::MobileLan {
+                let _ = write_http_response(
+                    &mut stream,
+                    "403 Forbidden",
+                    "application/json; charset=utf-8",
+                    r#"{"ok":false,"error":"Chỉ dùng khi đăng nhập từ Điện thoại LAN."}"#.as_bytes(),
+                );
+                return;
+            }
+            let pin = match parse_flat_json(&body) {
+                Ok(fields) => fields.get("pin").cloned().unwrap_or_default(),
+                Err(_) => {
+                    respond_bad_request(&mut stream, "Cần gửi JSON {\"pin\":\"123456\"}.");
+                    return;
+                }
+            };
+            match mobile_lan.verify_pin_and_login(peer_ip, &pin) {
+                PinLoginOutcome::Ok {
+                    token,
+                    remaining_secs,
+                } => {
+                    let _ = server.append_class_log(
+                        "info",
+                        &format!("Điện thoại LAN {peer_ip} đã đăng nhập điều khiển phòng máy"),
+                    );
+                    let json = format!(
+                        r#"{{"ok":true,"token":"{}","expires_in_secs":{},"room_name":"{}"}}"#,
+                        json_escape(&token),
+                        remaining_secs,
+                        json_escape(&server.room_name())
+                    );
+                    let _ = write_http_response(
+                        &mut stream,
+                        "200 OK",
+                        "application/json; charset=utf-8",
+                        json.as_bytes(),
+                    );
+                }
+                PinLoginOutcome::InvalidPin { attempts_left } => {
+                    let msg = format!(
+                        "Mã PIN chưa đúng. Còn {attempts_left} lần thử trước khi tạm khóa 5 phút."
+                    );
+                    let json = format!(
+                        r#"{{"ok":false,"attempts_left":{attempts_left},"error":"{}"}}"#,
+                        json_escape(&msg)
+                    );
+                    let _ = write_http_response(
+                        &mut stream,
+                        "401 Unauthorized",
+                        "application/json; charset=utf-8",
+                        json.as_bytes(),
+                    );
+                }
+                PinLoginOutcome::LockedOut { retry_after_secs } => {
+                    let mins = (retry_after_secs + 59) / 60;
+                    let msg = format!(
+                        "Nhập sai mã PIN quá nhiều lần. Vui lòng thử lại sau khoảng {mins} phút."
+                    );
+                    let json = format!(
+                        r#"{{"ok":false,"locked":true,"retry_after_secs":{retry_after_secs},"error":"{}"}}"#,
+                        json_escape(&msg)
+                    );
+                    let _ = write_http_response(
+                        &mut stream,
+                        "429 Too Many Requests",
+                        "application/json; charset=utf-8",
+                        json.as_bytes(),
+                    );
+                }
+                PinLoginOutcome::Disabled => {
+                    let _ = write_http_response(
+                        &mut stream,
+                        "403 Forbidden",
+                        "application/json; charset=utf-8",
+                        r#"{"ok":false,"error":"Kết nối Điện thoại LAN đã tắt hoặc hết hạn."}"#.as_bytes(),
+                    );
+                }
+            }
+        }
+        ("POST", "/api/mobile/logout") => {
+            if kind == BridgeKind::MobileLan {
+                if let Some(tok) = header_value(&request_head, "x-qlpm-token") {
+                    mobile_lan.logout_session(tok);
+                }
+            }
+            let _ = write_http_response(
+                &mut stream,
+                "200 OK",
+                "application/json; charset=utf-8",
+                br#"{"ok":true}"#,
+            );
         }
         _ => {
             let _ = write_http_response(

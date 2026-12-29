@@ -328,9 +328,11 @@ pub(crate) fn block_rule_conflicts(output: &str, exe_path: &str, tcp_port: u16, 
         let program_match = values.iter()
             .filter_map(|v| extract_windows_path(v))
             .any(|p| windows_paths_match(&p, exe_path));
-        let port_match = (lower.iter().any(|v| v == "tcp")
+        let port_match = (tcp_port > 0
+                && lower.iter().any(|v| v == "tcp")
                 && values.iter().any(|v| v == &tcp_port.to_string()))
-            || (lower.iter().any(|v| v == "udp")
+            || (udp_port > 0
+                && lower.iter().any(|v| v == "udp")
                 && values.iter().any(|v| v == &udp_port.to_string()));
         if program_match || port_match { return true; }
     }
@@ -632,6 +634,186 @@ pub(crate) fn ensure_teacher_firewall(tcp_port: u16, udp_port: u16) {
 
 #[cfg(not(windows))]
 pub(crate) fn ensure_teacher_firewall(_tcp_port: u16, _udp_port: u16) {}
+
+pub const MOBILE_HTTP_RULE_NAME: &str = "QLPM_Teacher_Mobile_HTTP";
+
+#[cfg(windows)]
+const REMOVE_MOBILE_BLOCK_RULES_SCRIPT: &str = "$ErrorActionPreference='SilentlyContinue'; \
+    $exe=$env:QLPM_FW_EXE; $tcp=$env:QLPM_FW_TCP_PORT; \
+    Get-NetFirewallRule -Direction Inbound -Action Block -Enabled True | ForEach-Object { \
+      $r=$_; $app=$r|Get-NetFirewallApplicationFilter; $port=$r|Get-NetFirewallPortFilter; \
+      $proto=[string]$port.Protocol; \
+      $tcpBlock=(($proto -eq 'TCP') -or ($proto -eq '6') -or ($proto -eq 'Any')) -and ($port.LocalPort -contains $tcp); \
+      if (($app.Program -eq $exe) -or $tcpBlock) { \
+        $r|Remove-NetFirewallRule } }";
+
+/// Check Windows firewall status for the optional Mobile Wi-Fi LAN TCP port.
+#[cfg(windows)]
+pub fn mobile_firewall_status(mobile_port: u16) -> FirewallStatus {
+    let Ok(exe) = std::env::current_exe() else {
+        return FirewallStatus {
+            state: "unknown",
+            message: "Chưa kiểm chứng được tường lửa cho cổng Điện thoại LAN.".into(),
+        };
+    };
+    let exe = exe.to_string_lossy().into_owned();
+    let allow_ok = netsh_show_rule_verbose(MOBILE_HTTP_RULE_NAME)
+        .map(|out| firewall_rule_matches(&out, MOBILE_HTTP_RULE_NAME, "TCP", mobile_port, &exe))
+        .unwrap_or(false);
+    match netsh_show_all_rules_verbose() {
+        Some(all) => {
+            if block_rule_conflicts(&all, &exe, mobile_port, 0) {
+                FirewallStatus {
+                    state: "blocked",
+                    message: format!(
+                        "Tường lửa đang CHẶN cổng TCP {mobile_port} cho Điện thoại LAN. Bấm \"Mở cổng tường lửa Mobile\" (chọn Yes khi Windows hỏi UAC)."
+                    ),
+                }
+            } else if allow_ok {
+                FirewallStatus {
+                    state: "ok",
+                    message: format!(
+                        "Tường lửa đã mở cổng TCP {mobile_port} (chỉ trong mạng LAN) cho Điện thoại."
+                    ),
+                }
+            } else {
+                FirewallStatus {
+                    state: "missing",
+                    message: format!(
+                        "Tường lửa chưa mở cổng TCP {mobile_port} cho Điện thoại LAN. Nếu điện thoại quét QR không vào được, bấm \"Mở cổng tường lửa Mobile\"."
+                    ),
+                }
+            }
+        }
+        None => FirewallStatus {
+            state: "unknown",
+            message: format!(
+                "Chưa kiểm chứng được tường lửa cổng TCP {mobile_port}. Nếu điện thoại không vào được, bấm \"Mở cổng tường lửa Mobile\"."
+            ),
+        },
+    }
+}
+
+#[cfg(not(windows))]
+pub fn mobile_firewall_status(_mobile_port: u16) -> FirewallStatus {
+    FirewallStatus {
+        state: "ok",
+        message: "Không áp dụng tường lửa Windows trên hệ điều hành này.".into(),
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn setup_mobile_firewall(mobile_port: u16) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let _ = std::process::Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            REMOVE_MOBILE_BLOCK_RULES_SCRIPT,
+        ])
+        .env("QLPM_FW_EXE", exe.as_os_str())
+        .env("QLPM_FW_TCP_PORT", mobile_port.to_string())
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    let exe_str = exe.to_string_lossy().into_owned();
+    let _ = netsh(&[
+        "advfirewall",
+        "firewall",
+        "delete",
+        "rule",
+        &format!("name={MOBILE_HTTP_RULE_NAME}"),
+    ]);
+    let port_s = mobile_port.to_string();
+    let program = format!("program={exe_str}");
+    let localport = format!("localport={port_s}");
+    if !netsh(&[
+        "advfirewall",
+        "firewall",
+        "add",
+        "rule",
+        &format!("name={MOBILE_HTTP_RULE_NAME}"),
+        "dir=in",
+        "action=allow",
+        "protocol=TCP",
+        &localport,
+        &program,
+        "remoteip=LocalSubnet",
+        "profile=any",
+        "enable=yes",
+    ]) {
+        return Err(format!("Không tạo được rule tường lửa {MOBILE_HTTP_RULE_NAME}."));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn relaunch_elevated_mobile_setup(mobile_port: u16) -> Result<(), String> {
+    #[repr(C)]
+    struct ShellExecuteInfoW {
+        cb_size: u32, f_mask: u32, hwnd: *mut core::ffi::c_void,
+        lp_verb: *const u16, lp_file: *const u16, lp_parameters: *const u16,
+        lp_directory: *const u16, n_show: i32, h_inst_app: *mut core::ffi::c_void,
+        lp_id_list: *mut core::ffi::c_void, lp_class: *const u16, hkey_class: *mut core::ffi::c_void,
+        dw_hot_key: u32, h_icon_or_monitor: *mut core::ffi::c_void, h_process: *mut core::ffi::c_void,
+    }
+    #[link(name = "shell32")]
+    extern "system" { fn ShellExecuteExW(info: *mut ShellExecuteInfoW) -> i32; }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn WaitForSingleObject(h: *mut core::ffi::c_void, ms: u32) -> u32;
+        fn CloseHandle(h: *mut core::ffi::c_void) -> i32;
+    }
+    let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let verb = wide("runas");
+    let file = wide(&exe.to_string_lossy());
+    let params = wide(&format!("--setup-mobile-firewall {mobile_port}"));
+    let mut info = ShellExecuteInfoW {
+        cb_size: std::mem::size_of::<ShellExecuteInfoW>() as u32,
+        f_mask: 0x0000_0040,
+        hwnd: core::ptr::null_mut(), lp_verb: verb.as_ptr(), lp_file: file.as_ptr(),
+        lp_parameters: params.as_ptr(), lp_directory: core::ptr::null(),
+        n_show: 0, h_inst_app: core::ptr::null_mut(), lp_id_list: core::ptr::null_mut(),
+        lp_class: core::ptr::null(), hkey_class: core::ptr::null_mut(),
+        dw_hot_key: 0, h_icon_or_monitor: core::ptr::null_mut(), h_process: core::ptr::null_mut(),
+    };
+    unsafe {
+        if ShellExecuteExW(&mut info) == 0 || info.h_process.is_null() {
+            return Err("Windows chưa cấp quyền quản trị (có thể thầy đã bấm No). Thầy bấm lại nút Mở cổng tường lửa Mobile và chọn Yes giúp em.".into());
+        }
+        WaitForSingleObject(info.h_process, 60_000);
+        CloseHandle(info.h_process);
+    }
+    Ok(())
+}
+
+/// One-click repair for the optional Mobile Wi-Fi LAN firewall rule (UAC if needed).
+#[cfg(windows)]
+pub fn repair_mobile_firewall(mobile_port: u16) -> Result<String, String> {
+    if is_elevated() {
+        setup_mobile_firewall(mobile_port)?;
+    } else {
+        relaunch_elevated_mobile_setup(mobile_port)?;
+    }
+    let after = mobile_firewall_status(mobile_port);
+    if after.is_ok() {
+        Ok(format!("Đã mở cổng tường lửa cho Điện thoại LAN. {}", after.message))
+    } else {
+        Err(format!("Chưa xác nhận mở được cổng tường lửa Mobile: {}", after.message))
+    }
+}
+
+#[cfg(not(windows))]
+pub fn repair_mobile_firewall(_mobile_port: u16) -> Result<String, String> {
+    Ok("Không áp dụng tường lửa Windows trên hệ điều hành này.".into())
+}
 
 #[cfg(test)]
 mod tests {
