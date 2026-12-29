@@ -52,6 +52,20 @@ fn send_file_and_subdir_validation_rejects_traversal_and_devices() {
 }
 
 #[test]
+fn broadcast_audio_field_defaults_off_and_rejects_garbage() {
+    // Thiếu trường (client cũ) -> tắt tiếng, không lỗi.
+    assert_eq!(parse_broadcast_audio(None).unwrap(), false);
+    assert_eq!(parse_broadcast_audio(Some("")).unwrap(), false);
+    assert_eq!(parse_broadcast_audio(Some("false")).unwrap(), false);
+    assert_eq!(parse_broadcast_audio(Some("0")).unwrap(), false);
+    assert_eq!(parse_broadcast_audio(Some("true")).unwrap(), true);
+    assert_eq!(parse_broadcast_audio(Some(" TRUE ")).unwrap(), true);
+    assert_eq!(parse_broadcast_audio(Some("1")).unwrap(), true);
+    assert!(parse_broadcast_audio(Some("maybe")).is_err());
+    assert!(parse_broadcast_audio(Some("2")).is_err());
+}
+
+#[test]
 fn wol_broadcast_and_lan_subnet_validation() {
     assert_eq!(validate_wol_broadcast(None).unwrap(), "255.255.255.255");
     assert_eq!(
@@ -2289,6 +2303,11 @@ fn broadcast_and_monitors_http_endpoints() {
     assert!(started.contains(r#""active":true"#), "{started}");
     assert!(started.contains(r#""mode":2"#), "{started}");
     assert!(started.contains(r#""profile":"slide""#), "{started}");
+    // Không gửi trường audio -> mặc định tắt tiếng.
+    assert!(started.contains(r#""audio_enabled":false"#), "{started}");
+    assert!(started.contains(r#""audio_active":false"#), "{started}");
+    assert!(started.contains(r#""audio_packets_sent":0"#), "{started}");
+    assert!(started.contains(r#""audio_packets_dropped":0"#), "{started}");
 
     let info_active = authed_request(port, &token, "GET", "/api/info", b"");
     assert!(
@@ -2307,6 +2326,30 @@ fn broadcast_and_monitors_http_endpoints() {
     assert!(video.contains(r#""profile":"video""#), "{video}");
     assert!(video.contains(r#""fps":15"#), "{video}");
     assert!(video.contains(r#""machines":["#), "{video}");
+
+    // audio=true (bool JSON) với nguồn giáo viên: phiên nhận yêu cầu
+    // tiếng; trên máy không phải Windows/không có thiết bị, hình vẫn
+    // chiếu và audio_error báo rõ thay vì làm hỏng phiên.
+    let with_audio = authed_request(port, &token, "POST", "/api/broadcast/start", br#"{"kind":"teacher","monitor":"0","mode":"window","profile":"video","fps":"18","targets":"all","audio":true}"#);
+    assert!(with_audio.starts_with("HTTP/1.1 200 OK"), "{with_audio}");
+    assert!(with_audio.contains(r#""active":true"#), "{with_audio}");
+    assert!(with_audio.contains(r#""audio_enabled":true"#), "{with_audio}");
+    #[cfg(not(windows))]
+    {
+        let mut status_audio = String::new();
+        for _ in 0..50 {
+            status_audio = authed_request(port, &token, "GET", "/api/broadcast/status", b"");
+            if status_audio.contains("Windows") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(status_audio.contains(r#""audio_enabled":true"#), "{status_audio}");
+        assert!(status_audio.contains(r#""audio_active":false"#), "{status_audio}");
+        assert!(status_audio.contains("Windows"), "{status_audio}");
+    }
+    let bad_audio = authed_request(port, &token, "POST", "/api/broadcast/start", br#"{"kind":"teacher","audio":"maybe"}"#);
+    assert!(bad_audio.starts_with("HTTP/1.1 400"), "{bad_audio}");
 
     let stopped = authed_request(port, &token, "POST", "/api/broadcast/stop", b"");
     assert!(stopped.starts_with("HTTP/1.1 200 OK"), "{stopped}");

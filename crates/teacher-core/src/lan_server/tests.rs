@@ -2251,6 +2251,7 @@ fn teacher_broadcast_sends_start_frames_stop_and_skips_legacy_agent() {
             10,
             BroadcastProfile::Slide,
             None,
+            false,
             Some("Bài giảng Tin"),
         )
         .expect("start teacher broadcast");
@@ -2370,12 +2371,22 @@ fn exhibit_student_relays_raw_jpeg_without_reencoding_and_excludes_source() {
             10,
             BroadcastProfile::Slide,
             None,
+            // Yêu cầu tiếng khi chiếu bài mẫu: bỏ qua tiếng, báo rõ
+            // trong trạng thái, hình vẫn chiếu như thường.
+            true,
             None,
         )
         .expect("start exhibit broadcast");
     assert!(status.active);
     assert_eq!(status.kind, "student");
     assert_eq!(status.compatible_count, 1);
+    assert!(!status.audio_enabled);
+    assert!(!status.audio_active);
+    assert!(
+        status.audio_error.contains("bài mẫu"),
+        "{}",
+        status.audio_error
+    );
 
     // Source receives HD SetStreamMode, NOT BroadcastStart.
     c_src

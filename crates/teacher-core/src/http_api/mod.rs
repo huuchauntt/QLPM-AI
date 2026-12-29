@@ -48,6 +48,8 @@
 //! - `POST /api/action/hand-clear[?targets=...]` -> clear hand/help/done/message + confirmation ShowMessage
 //! - `POST /api/action/rules[?internet_lock=][&app_lock=][&sensitive_keywords=][&coccoc_lock=][&targets=...]` -> `TeacherPacket::SetRules` tag 118 (partial update merged per station)
 //! - `POST /api/action/wol?macs=AA:BB:CC:DD:EE:FF,...[&broadcast=255.255.255.255]` -> UDP Wake-on-LAN
+//! - `POST /api/broadcast/start` JSON `{kind,mode,profile,fps,targets,monitor|source,audio?}` -> chiếu màn hình; `audio` bool mặc định `false`, chỉ nguồn giáo viên mới kèm tiếng đầu ra máy GV
+//! - `GET /api/broadcast/status` / `POST /api/broadcast/stop` -> trạng thái chiếu gồm `audio_enabled/audio_active/audio_error/audio_packets_sent/audio_packets_dropped`
 //! - `POST /api/action/send-file?filename=<name>[&subdir=BaiTap][&targets=...][&open=none|folder|file]` (raw body) -> `TeacherPacket::PushFile` (open mặc định `folder`)
 //! - `GET /api/rooms` -> room profiles (`id`, `name`, `active` only — never the code or derived key)
 //! - `POST /api/rooms` JSON `{name, code}` -> create a room profile (does not switch)
@@ -2293,6 +2295,14 @@ fn handle_http_connection(
                 Some(list)
             };
             let custom_label = param("label");
+            // audio mặc định tắt khi client không gửi trường này.
+            let audio = match parse_broadcast_audio(param("audio").as_deref()) {
+                Ok(v) => v,
+                Err(msg) => {
+                    respond_bad_request(&mut stream, &msg);
+                    return;
+                }
+            };
             let req_id = next_req_id.fetch_add(1, Ordering::SeqCst);
             match server.start_broadcast(
                 req_id,
@@ -2301,6 +2311,7 @@ fn handle_http_connection(
                 fps,
                 profile,
                 targets_vec.as_deref(),
+                audio,
                 custom_label.as_deref(),
             ) {
                 Ok(snap) => {
@@ -2312,8 +2323,18 @@ fn handle_http_connection(
                     let _ = server.append_class_log(
                         "info",
                         &format!(
-                            "Bắt đầu chiếu: {} ({mode_txt}, hồ sơ {}, {fps} fps, {}/{} máy tương thích)",
-                            snap.label, profile.as_str(), snap.compatible_count, snap.target_count
+                            "Bắt đầu chiếu: {} ({mode_txt}, hồ sơ {}, {fps} fps, {}/{} máy tương thích{})",
+                            snap.label,
+                            profile.as_str(),
+                            snap.compatible_count,
+                            snap.target_count,
+                            if snap.audio_enabled {
+                                ", kèm âm thanh máy giáo viên"
+                            } else if audio {
+                                ", yêu cầu âm thanh đã bỏ qua (chỉ chiếu màn hình GV mới có tiếng)"
+                            } else {
+                                ""
+                            }
                         ),
                     );
                     let json = snap.to_json();

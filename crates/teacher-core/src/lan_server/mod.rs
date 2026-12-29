@@ -622,9 +622,20 @@ impl TeacherServerHandle {
         fps: u8,
         profile: BroadcastProfile,
         targets: Option<&[String]>,
+        audio: bool,
         label: Option<&str>,
     ) -> Result<BroadcastStatusSnapshot, String> {
-        start_broadcast_internal(&self.shared, req_id, source, mode, fps, profile, targets, label)
+        start_broadcast_internal(
+            &self.shared,
+            req_id,
+            source,
+            mode,
+            fps,
+            profile,
+            targets,
+            audio,
+            label,
+        )
     }
 
     pub fn stop_broadcast(&self, req_id: u64) -> BroadcastStatusSnapshot {

@@ -1461,8 +1461,9 @@ pub(super) fn run_command_loop(
             }
 
             TeacherPacket::BroadcastStop { request_id } => {
+                // viewer.stop() dừng cả âm thanh chiếu kèm theo.
                 crate::broadcast_viewer::shared_viewer().stop();
-                let summary = "Đã dừng chiếu màn hình".to_string();
+                let summary = "Đã dừng chiếu màn hình và âm thanh".to_string();
                 write_packet(
                     &writer,
                     &AgentPacket::ActionAck {
@@ -1472,6 +1473,69 @@ pub(super) fn run_command_loop(
                     },
                 )?;
                 push_log(log_lines, format!("[#{request_id}] BroadcastStop -> {summary}"));
+                commands_handled += 1;
+            }
+
+            TeacherPacket::BroadcastAudioStart {
+                request_id,
+                sample_rate,
+                channels,
+            } => {
+                // Mở thiết bị phát mặc định trên luồng riêng; máy không
+                // có thiết bị âm thanh thì ack ok=false kèm lý do rõ,
+                // chiếu hình vẫn chạy bình thường.
+                let (ok, summary) = match crate::broadcast_audio::shared_player().start(
+                    sample_rate,
+                    channels,
+                    options.execute_os_actions,
+                ) {
+                    Ok(summary) => (true, summary),
+                    Err(err) => (false, err),
+                };
+                write_packet(
+                    &writer,
+                    &AgentPacket::ActionAck {
+                        request_id,
+                        ok,
+                        summary: summary.clone(),
+                    },
+                )?;
+                push_log(
+                    log_lines,
+                    format!(
+                        "[#{request_id}] BroadcastAudioStart{} -> {summary}",
+                        if ok { "" } else { " FAILED" }
+                    ),
+                );
+                commands_handled += 1;
+            }
+
+            TeacherPacket::BroadcastAudio {
+                seq,
+                timestamp_ms,
+                pcm_bytes,
+            } => {
+                // Chunk âm thanh tần suất cao: không ack, đẩy vào hàng
+                // đợi jitter bounded non-blocking (đầy/quá cũ bỏ gói
+                // cũ) để không làm chậm xử lý khung hình.
+                crate::broadcast_audio::shared_player().push_chunk(seq, timestamp_ms, pcm_bytes);
+            }
+
+            TeacherPacket::BroadcastAudioStop { request_id } => {
+                crate::broadcast_audio::shared_player().stop();
+                let summary = "Đã dừng phát âm thanh chiếu".to_string();
+                write_packet(
+                    &writer,
+                    &AgentPacket::ActionAck {
+                        request_id,
+                        ok: true,
+                        summary: summary.clone(),
+                    },
+                )?;
+                push_log(
+                    log_lines,
+                    format!("[#{request_id}] BroadcastAudioStop -> {summary}"),
+                );
                 commands_handled += 1;
             }
         }

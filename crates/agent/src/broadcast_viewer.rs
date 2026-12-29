@@ -193,6 +193,10 @@ impl BroadcastViewer {
     }
 
     pub fn stop(&self) {
+        // Dừng viewer (BroadcastStop / mất kết nối / khóa màn hình) là
+        // dừng cả âm thanh chiếu ngay, kể cả khi giáo viên chưa gửi
+        // BroadcastAudioStop riêng.
+        crate::broadcast_audio::shared_player().stop();
         let was_active = {
             let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
             let prev = st.active;
@@ -1029,6 +1033,8 @@ mod win32 {
     }
 
     fn stop_and_notify() {
+        // Dừng chiếu khẩn cấp tại chỗ cũng dừng tiếng ngay.
+        crate::broadcast_audio::shared_player().stop();
         let (inner, cb) = {
             let Some(cell) = UI_STATE.get() else {
                 return;

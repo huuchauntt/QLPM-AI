@@ -12,8 +12,9 @@
 
 ### Chiếu màn hình giáo viên / chiếu bài bạn
 - Khung tối đa 1280×720, mã hóa một lần rồi phát cho các máy tương thích; máy cũ không hỗ trợ chiếu vẫn kết nối bình thường.
-- **Hai hồ sơ chiếu:** Slide / tiết kiệm băng thông (mặc định, 8/10/12 fps) và **Video mượt** (15/18/20 fps) cho video chuyển động. Video tự hạ nhịp, chất lượng JPEG và độ phân giải theo bậc khi rớt khung/máy ghi chậm, tăng lại thận trọng sau các cửa sổ ổn định; thống kê khung gửi/rớt theo từng máy. Chưa có tiếng ở máy học sinh.
+- **Hai hồ sơ chiếu:** Slide / tiết kiệm băng thông (mặc định, 8/10/12 fps) và **Video mượt** (15/18/20 fps) cho video chuyển động. Video tự hạ nhịp, chất lượng JPEG và độ phân giải theo bậc khi rớt khung/máy ghi chậm, tăng lại thận trọng sau các cửa sổ ổn định; thống kê khung gửi/rớt theo từng máy.
 - **Bỏ khung tĩnh:** màn hình không đổi chỉ gửi nhịp giữ khoảng 1 lần/giây thay vì gửi lại JPEG đầy đủ mỗi nhịp, tiết kiệm phần lớn băng thông giờ dạy slide.
+- **Âm thanh kèm hình chiếu** (mặc định tắt): tích ô trong hộp thoại chiếu màn hình giáo viên để phát tiếng đầu ra của máy GV tới máy học sinh đồng bộ với hình (mono 22050 Hz, khoảng **0,35 Mbps/máy**). Chỉ nguồn màn hình giáo viên mới có tiếng; chiếu bài mẫu học sinh không kèm tiếng. Máy Agent bản cũ vẫn nhận hình, không nhận tiếng. Không có thiết bị phát tiếng/thiết bị lỗi thì hình vẫn chiếu và trạng thái báo rõ lỗi tiếng; máy chậm tự bỏ gói tiếng, không kéo chậm hình.
 - **Máy chậm không kéo cả lớp:** máy ghi chậm hơn hai nhịp khung bị bỏ qua tạm thời 1 giây rồi tự nhận khung mới nhất; đổi nguồn chiếu giữa chừng không còn làm máy đứng hình vì khung cũ lọt sau gói bắt đầu mới.
 
 ### Điều khiển bằng điện thoại
@@ -30,7 +31,7 @@ Khung JPEG khoảng 100 KB ở 10 fps khi hình thay đổi liên tục, chưa g
 | 40 | khoảng 320 Mbps |
 | 50 | khoảng 400 Mbps |
 
-Slide đứng yên tốn ít hơn nhiều nhờ bỏ khung tĩnh. Hình động/video (khung khoảng 150 KB) ở 50 máy có thể tới khoảng 600 Mbps. Khuyến nghị mạng dây Gigabit cho cả phòng; switch/cổng 100 Mbps chỉ phù hợp khoảng 12–20 máy; máy giáo viên nối Wi-Fi không phù hợp để chiếu cả phòng. Mạng yếu: hạ 8 fps hoặc chiếu cho nhóm máy đã chọn.
+Slide đứng yên tốn ít hơn nhiều nhờ bỏ khung tĩnh. Bật âm thanh kèm hình chiếu cộng thêm khoảng 0,35 Mbps mỗi máy (30 máy khoảng 11 Mbps, 50 máy khoảng 18 Mbps). Hình động/video (khung khoảng 150 KB) ở 50 máy có thể tới khoảng 600 Mbps. Khuyến nghị mạng dây Gigabit cho cả phòng; switch/cổng 100 Mbps chỉ phù hợp khoảng 12–20 máy; máy giáo viên nối Wi-Fi không phù hợp để chiếu cả phòng. Mạng yếu: hạ 8 fps hoặc chiếu cho nhóm máy đã chọn.
 
 ## Lưu ý khi cập nhật
 - Cập nhật cả máy giáo viên và máy học sinh cùng một bản để dùng chiếu màn hình và lịch phòng đầy đủ.

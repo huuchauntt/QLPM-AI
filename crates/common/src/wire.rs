@@ -39,15 +39,27 @@ pub const MAX_DELETE_RELATIVE_PATH_CHARS: usize = 1024;
 pub const AGENT_CAP_DELETE_COLLECTED_CHECKS: u32 = 1 << 0;
 /// Agent hỗ trợ nhận chiếu màn hình (tags 121/122/123).
 pub const AGENT_CAP_BROADCAST_VIEWER: u32 = 1 << 1;
+/// Agent hỗ trợ phát âm thanh đồng bộ với chiếu màn hình (tags 124/125/126).
+/// Teacher chỉ gửi gói âm thanh cho agent quảng bá cờ này; agent cũ nhận
+/// tag lạ sẽ ngắt phiên nên không được gửi thử.
+pub const AGENT_CAP_BROADCAST_AUDIO: u32 = 1 << 2;
 /// Mọi khả năng bản agent hiện tại quảng bá trong Hello.
-pub const AGENT_CAPABILITIES_CURRENT: u32 =
-    AGENT_CAP_DELETE_COLLECTED_CHECKS | AGENT_CAP_BROADCAST_VIEWER;
+pub const AGENT_CAPABILITIES_CURRENT: u32 = AGENT_CAP_DELETE_COLLECTED_CHECKS
+    | AGENT_CAP_BROADCAST_VIEWER
+    | AGENT_CAP_BROADCAST_AUDIO;
 
 /// BroadcastStart.mode: 1 = toàn màn hình & khóa chuột/phím, 2 = cửa sổ thu phóng không tự đóng.
 pub const BROADCAST_MODE_LOCKED: u8 = 1;
 pub const BROADCAST_MODE_WINDOW: u8 = 2;
 pub const MAX_BROADCAST_LABEL_CHARS: usize = 120;
 pub const MAX_BROADCAST_JPEG_BYTES: usize = 2 * 1024 * 1024;
+/// Tần số lấy mẫu chuẩn của âm thanh chiếu: PCM16 little-endian, mono,
+/// chunk khoảng 100 ms (4 410 bytes). Decode vẫn nhận dải rộng hơn
+/// (8 000..=48 000 Hz, 1..=2 kênh) để hai phía nâng cấp lệch nhịp được.
+pub const BROADCAST_AUDIO_SAMPLE_RATE: u16 = 22_050;
+/// Giới hạn một chunk PCM của `BroadcastAudio` (tag 125). Vượt giới hạn
+/// thì gói bị từ chối khi decode, agent không phát phần nào của chunk đó.
+pub const MAX_BROADCAST_AUDIO_PCM_BYTES: usize = 32_768;
 /// Độ dài thẻ xác thực AEAD nối sau ciphertext khi `SecureSession::seal`.
 pub const AEAD_TAG_BYTES: usize = 16;
 
@@ -325,8 +337,32 @@ pub enum TeacherPacket {
         height: u16,
         jpeg_bytes: Vec<u8>,
     },
-    /// Kết thúc chiếu màn hình trên máy trạm (tag 123).
+    /// Kết thúc chiếu màn hình trên máy trạm (tag 123). Agent dừng cả
+    /// âm thanh chiếu kèm theo, kể cả khi chưa nhận `BroadcastAudioStop`.
     BroadcastStop {
+        request_id: u64,
+    },
+    /// Bắt đầu phát âm thanh đồng bộ với phiên chiếu (tag 124). Định dạng
+    /// chuẩn: PCM16 little-endian, mono, `BROADCAST_AUDIO_SAMPLE_RATE` Hz.
+    /// Agent ack kết quả mở thiết bị phát mặc định; máy không có thiết bị
+    /// âm thanh ack `ok=false` nhưng chiếu hình vẫn chạy bình thường.
+    BroadcastAudioStart {
+        request_id: u64,
+        sample_rate: u16,
+        channels: u8,
+    },
+    /// Một chunk PCM16 little-endian của phiên chiếu (tag 125, không ack,
+    /// khoảng 100 ms mỗi chunk). `seq` tăng dần theo chunk, `timestamp_ms`
+    /// là mốc thời gian phía giáo viên để agent bỏ chunk quá cũ thay vì
+    /// phát trễ dần khi mạng nghẽn.
+    BroadcastAudio {
+        seq: u64,
+        timestamp_ms: u64,
+        pcm_bytes: Vec<u8>,
+    },
+    /// Dừng phát âm thanh chiếu ngay (tag 126); chiếu hình vẫn tiếp tục
+    /// cho tới `BroadcastStop`.
+    BroadcastAudioStop {
         request_id: u64,
     },
 }
@@ -959,6 +995,33 @@ impl TeacherPacket {
                 e.u64(*request_id);
                 e.finish()
             }
+            Self::BroadcastAudioStart {
+                request_id,
+                sample_rate,
+                channels,
+            } => {
+                let mut e = Enc::new(124);
+                e.u64(*request_id);
+                e.u16(*sample_rate);
+                e.u8(*channels);
+                e.finish()
+            }
+            Self::BroadcastAudio {
+                seq,
+                timestamp_ms,
+                pcm_bytes,
+            } => {
+                let mut e = Enc::new(125);
+                e.u64(*seq);
+                e.u64(*timestamp_ms);
+                e.bytes(pcm_bytes);
+                e.finish()
+            }
+            Self::BroadcastAudioStop { request_id } => {
+                let mut e = Enc::new(126);
+                e.u64(*request_id);
+                e.finish()
+            }
         }
     }
 
@@ -1243,6 +1306,52 @@ impl TeacherPacket {
                 let request_id = d.u64()?;
                 d.finish("BroadcastStop")?;
                 Ok(Self::BroadcastStop { request_id })
+            }
+            124 => {
+                let request_id = d.u64()?;
+                let sample_rate = d.u16()?;
+                if !(8_000..=48_000).contains(&sample_rate) {
+                    return Err(format!(
+                        "BroadcastAudioStart.sample_rate phải trong 8000..=48000, nhận {sample_rate}"
+                    ));
+                }
+                let channels = d.u8()?;
+                if !(1..=2).contains(&channels) {
+                    return Err(format!(
+                        "BroadcastAudioStart.channels phải trong 1..=2, nhận {channels}"
+                    ));
+                }
+                d.finish("BroadcastAudioStart")?;
+                Ok(Self::BroadcastAudioStart {
+                    request_id,
+                    sample_rate,
+                    channels,
+                })
+            }
+            125 => {
+                let seq = d.u64()?;
+                let timestamp_ms = d.u64()?;
+                let pcm_bytes = d.bytes()?;
+                if pcm_bytes.is_empty()
+                    || pcm_bytes.len() % 2 != 0
+                    || pcm_bytes.len() > MAX_BROADCAST_AUDIO_PCM_BYTES
+                {
+                    return Err(format!(
+                        "BroadcastAudio.pcm_bytes phải chẵn và có 2..={MAX_BROADCAST_AUDIO_PCM_BYTES} bytes, nhận {}",
+                        pcm_bytes.len()
+                    ));
+                }
+                d.finish("BroadcastAudio")?;
+                Ok(Self::BroadcastAudio {
+                    seq,
+                    timestamp_ms,
+                    pcm_bytes,
+                })
+            }
+            126 => {
+                let request_id = d.u64()?;
+                d.finish("BroadcastAudioStop")?;
+                Ok(Self::BroadcastAudioStop { request_id })
             }
             tag => Err(format!("Mã gói TeacherPacket không hợp lệ: {tag}")),
         }
@@ -1889,6 +1998,97 @@ mod tests {
 
         let stop = TeacherPacket::BroadcastStop { request_id: 44 };
         assert_eq!(TeacherPacket::decode(&stop.encode()).unwrap(), stop);
+    }
+
+    #[test]
+    fn broadcast_audio_packets_roundtrip_and_validate() {
+        assert_ne!(AGENT_CAPABILITIES_CURRENT & AGENT_CAP_BROADCAST_AUDIO, 0);
+        assert_eq!(AGENT_CAP_BROADCAST_AUDIO, 1 << 2);
+        assert_eq!(BROADCAST_AUDIO_SAMPLE_RATE, 22_050);
+        assert_eq!(MAX_BROADCAST_AUDIO_PCM_BYTES, 32_768);
+
+        let start = TeacherPacket::BroadcastAudioStart {
+            request_id: 50,
+            sample_rate: BROADCAST_AUDIO_SAMPLE_RATE,
+            channels: 1,
+        };
+        assert_eq!(start.encode()[0], 124);
+        assert_eq!(TeacherPacket::decode(&start.encode()).unwrap(), start);
+
+        // Biên hợp lệ của sample_rate / channels.
+        for (sample_rate, channels) in [(8_000, 1), (48_000, 2)] {
+            let p = TeacherPacket::BroadcastAudioStart {
+                request_id: 51,
+                sample_rate,
+                channels,
+            };
+            assert_eq!(TeacherPacket::decode(&p.encode()).unwrap(), p);
+        }
+        for bad in [
+            TeacherPacket::BroadcastAudioStart {
+                request_id: 1,
+                sample_rate: 7_999,
+                channels: 1,
+            },
+            TeacherPacket::BroadcastAudioStart {
+                request_id: 1,
+                sample_rate: 48_001,
+                channels: 1,
+            },
+            TeacherPacket::BroadcastAudioStart {
+                request_id: 1,
+                sample_rate: BROADCAST_AUDIO_SAMPLE_RATE,
+                channels: 0,
+            },
+            TeacherPacket::BroadcastAudioStart {
+                request_id: 1,
+                sample_rate: BROADCAST_AUDIO_SAMPLE_RATE,
+                channels: 3,
+            },
+        ] {
+            assert!(TeacherPacket::decode(&bad.encode()).is_err(), "{bad:?}");
+        }
+
+        // Chunk chuẩn ~100 ms mono 22050 Hz = 2205 mẫu = 4410 bytes.
+        let chunk = TeacherPacket::BroadcastAudio {
+            seq: 7,
+            timestamp_ms: 1_700,
+            pcm_bytes: vec![0x34, 0x12].repeat(2_205),
+        };
+        assert_eq!(chunk.encode()[0], 125);
+        assert_eq!(TeacherPacket::decode(&chunk.encode()).unwrap(), chunk);
+
+        // Chunk tối đa hợp lệ, và các chunk không hợp lệ bị từ chối.
+        let max_chunk = TeacherPacket::BroadcastAudio {
+            seq: 8,
+            timestamp_ms: 1_800,
+            pcm_bytes: vec![0; MAX_BROADCAST_AUDIO_PCM_BYTES],
+        };
+        assert_eq!(
+            TeacherPacket::decode(&max_chunk.encode()).unwrap(),
+            max_chunk
+        );
+        for bad_pcm in [
+            Vec::new(),
+            vec![0u8; 3],
+            vec![0u8; MAX_BROADCAST_AUDIO_PCM_BYTES + 2],
+        ] {
+            let bad = TeacherPacket::BroadcastAudio {
+                seq: 9,
+                timestamp_ms: 1_900,
+                pcm_bytes: bad_pcm,
+            };
+            assert!(TeacherPacket::decode(&bad.encode()).is_err());
+        }
+
+        let stop = TeacherPacket::BroadcastAudioStop { request_id: 52 };
+        assert_eq!(stop.encode()[0], 126);
+        assert_eq!(TeacherPacket::decode(&stop.encode()).unwrap(), stop);
+
+        // Byte thừa sau gói âm thanh bị từ chối như các gói chiếu khác.
+        let mut trailing = stop.encode();
+        trailing.push(0);
+        assert!(TeacherPacket::decode(&trailing).is_err());
     }
 
     #[test]

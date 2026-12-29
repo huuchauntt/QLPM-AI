@@ -21,6 +21,7 @@
 //! Microsoft Edge WebView2 Runtime the app explains in Vietnamese and
 //! falls back to tray + browser. `--serve` stays for technicians.
 
+pub mod audio_capture;
 pub mod autostart;
 pub mod firewall;
 pub mod folder_picker;

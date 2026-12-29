@@ -1580,3 +1580,102 @@
     }
 
 
+    #[test]
+    fn broadcast_audio_packets_e2e_no_chunk_ack_and_broadcast_stop_stops_audio() {
+        let _session_guard = session_test_guard();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let workdir = temp_session_dir("broadcast_audio_e2e");
+
+        let server = thread::spawn(move || {
+            let (conn, _) = listener.accept().unwrap();
+            let mut teacher = StubTeacher::handshake(conn, true);
+            assert!(matches!(teacher.read(), AgentPacket::Heartbeat { .. }));
+            assert!(matches!(teacher.read(), AgentPacket::ScreenThumb { .. }));
+            assert!(matches!(
+                teacher.read(),
+                AgentPacket::UsbLockStatus { locked: false, .. }
+            ));
+
+            let expect_ack = |teacher: &mut StubTeacher, id: u64| match teacher.read() {
+                AgentPacket::ActionAck {
+                    request_id,
+                    ok,
+                    summary,
+                } => {
+                    assert_eq!(request_id, id, "ack không đúng thứ tự: {summary}");
+                    assert!(ok, "ack #{id} phải ok: {summary}");
+                    summary
+                }
+                other => panic!("Expected ActionAck #{id}, got {other:?}"),
+            };
+
+            teacher.send(TeacherPacket::BroadcastStart {
+                request_id: 60,
+                mode: qlpm_common::wire::BROADCAST_MODE_WINDOW,
+                label: "Bài giảng Tin 8".to_string(),
+                fps: 10,
+            });
+            expect_ack(&mut teacher, 60);
+
+            teacher.send(TeacherPacket::BroadcastAudioStart {
+                request_id: 61,
+                sample_rate: qlpm_common::wire::BROADCAST_AUDIO_SAMPLE_RATE,
+                channels: 1,
+            });
+            let summary = expect_ack(&mut teacher, 61);
+            assert!(summary.contains("22050"), "{summary}");
+
+            // Chunk âm thanh + khung hình: không ack nào được sinh ra,
+            // ack tiếp theo phải là của BroadcastAudioStop.
+            for seq in 1..=3u64 {
+                teacher.send(TeacherPacket::BroadcastAudio {
+                    seq,
+                    timestamp_ms: seq * 100,
+                    pcm_bytes: vec![0u8; 4_410],
+                });
+            }
+            teacher.send(TeacherPacket::BroadcastAudioStop { request_id: 62 });
+            expect_ack(&mut teacher, 62);
+
+            // Bật tiếng lại rồi dừng chiếu hình: BroadcastStop phải
+            // dừng cả âm thanh dù không có BroadcastAudioStop riêng.
+            teacher.send(TeacherPacket::BroadcastAudioStart {
+                request_id: 63,
+                sample_rate: qlpm_common::wire::BROADCAST_AUDIO_SAMPLE_RATE,
+                channels: 1,
+            });
+            expect_ack(&mut teacher, 63);
+            teacher.send(TeacherPacket::BroadcastAudio {
+                seq: 1,
+                timestamp_ms: 0,
+                pcm_bytes: vec![0u8; 4_410],
+            });
+            teacher.send(TeacherPacket::BroadcastStop { request_id: 64 });
+            let summary = expect_ack(&mut teacher, 64);
+            assert!(summary.contains("âm thanh"), "{summary}");
+
+            drop(teacher);
+        });
+
+        let result = run_agent_session(
+            &addr,
+            TEST_SECRET,
+            "MAY-02",
+            "Học Sinh Test",
+            "AA:BB:CC:DD:EE:02",
+            &workdir,
+            None,
+        )
+        .unwrap();
+        server.join().unwrap();
+
+        // BroadcastStart/AudioStart/AudioStop/AudioStart/BroadcastStop;
+        // chunk âm thanh không tính là lệnh có ack.
+        assert_eq!(result.commands_handled, 5);
+        assert!(
+            !crate::broadcast_audio::shared_player().snapshot().active,
+            "âm thanh phải dừng sau BroadcastStop/mất kết nối"
+        );
+        let _ = fs::remove_dir_all(&workdir);
+    }

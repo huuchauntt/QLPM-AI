@@ -10,11 +10,22 @@
 //!   raw JPEG `Arc<Vec<u8>>` bytes directly to target stations with ZERO re-encoding.
 //! - Only sends broadcast packets to agents advertising `AGENT_CAP_BROADCAST_VIEWER`
 //!   so older v1.1 agents stay safely connected without decode errors.
+//! - Âm thanh kèm hình (chỉ nguồn màn hình giáo viên, mặc định tắt): thu
+//!   tiếng đầu ra máy GV bằng WASAPI loopback (`crate::audio_capture`),
+//!   gửi PCM16 mono 22050 Hz chunk ~100 ms tới agent quảng bá
+//!   `AGENT_CAP_BROADCAST_AUDIO` qua cùng writer/session seal như khung
+//!   hình nhưng `try_lock` không chặn: máy chậm bị bỏ gói tiếng (đếm
+//!   `audio_packets_dropped`), không bao giờ kéo chậm hình. Thiết bị
+//!   lỗi/không phải Windows thì hình vẫn chiếu, lỗi hiện ở
+//!   `audio_error` trong trạng thái.
 
 use super::*;
 use crate::http_api::json_escape;
 use crate::screen_capture::TeacherScreenCapturer;
-use qlpm_common::wire::{AGENT_CAP_BROADCAST_VIEWER, BROADCAST_MODE_LOCKED, BROADCAST_MODE_WINDOW};
+use qlpm_common::wire::{
+    AGENT_CAP_BROADCAST_AUDIO, AGENT_CAP_BROADCAST_VIEWER, BROADCAST_AUDIO_SAMPLE_RATE,
+    BROADCAST_MODE_LOCKED, BROADCAST_MODE_WINDOW,
+};
 use std::sync::Condvar;
 
 const BROADCAST_MAX_W: u16 = 1280;
@@ -98,6 +109,18 @@ pub struct BroadcastStatusSnapshot {
     pub max_height: u16,
     pub adaptive_level: usize,
     pub machines: Vec<BroadcastMachineStat>,
+    /// Giáo viên đã bật "Âm thanh kèm hình chiếu" cho phiên này (chỉ
+    /// nguồn màn hình GV; chiếu bài mẫu học sinh luôn `false`).
+    pub audio_enabled: bool,
+    /// Luồng thu tiếng đang chạy thật (thiết bị đã mở thành công).
+    pub audio_active: bool,
+    /// Lỗi tiếng gần nhất (thiết bị/format/không phải Windows, hoặc
+    /// yêu cầu tiếng bị bỏ qua khi chiếu bài mẫu); rỗng khi không lỗi.
+    pub audio_error: String,
+    /// Tổng gói tiếng đã ghi thành công tới các máy (cộng theo máy).
+    pub audio_packets_sent: u64,
+    /// Tổng gói tiếng bị bỏ vì máy ghi chậm/lỗi ghi (cộng theo máy).
+    pub audio_packets_dropped: u64,
 }
 
 impl BroadcastStatusSnapshot {
@@ -122,19 +145,26 @@ impl BroadcastStatusSnapshot {
             max_height: BROADCAST_MAX_H,
             adaptive_level: 0,
             machines: Vec::new(),
+            audio_enabled: false,
+            audio_active: false,
+            audio_error: String::new(),
+            audio_packets_sent: 0,
+            audio_packets_dropped: 0,
         }
     }
 
     pub fn to_json(&self) -> String {
         let machines = self.machines.iter().map(|m| format!(r#"{{"machine_id":"{}","sent":{},"dropped":{}}}"#, json_escape(&m.machine_id), m.sent, m.dropped)).collect::<Vec<_>>().join(",");
         format!(
-            r#"{{"active":{},"kind":"{}","mode":{},"monitor_index":{},"source_machine_id":"{}","label":"{}","fps":{},"target_count":{},"compatible_count":{},"unsupported_count":{},"frames_sent":{},"frames_dropped":{},"profile":"{}","current_fps":{},"jpeg_quality":{},"max_width":{},"max_height":{},"adaptive_level":{},"machines":[{}]}}"#,
+            r#"{{"active":{},"kind":"{}","mode":{},"monitor_index":{},"source_machine_id":"{}","label":"{}","fps":{},"target_count":{},"compatible_count":{},"unsupported_count":{},"frames_sent":{},"frames_dropped":{},"profile":"{}","current_fps":{},"jpeg_quality":{},"max_width":{},"max_height":{},"adaptive_level":{},"machines":[{}],"audio_enabled":{},"audio_active":{},"audio_error":"{}","audio_packets_sent":{},"audio_packets_dropped":{}}}"#,
             self.active, json_escape(&self.kind), self.mode, self.monitor_index,
             json_escape(&self.source_machine_id), json_escape(&self.label), self.fps,
             self.target_count, self.compatible_count, self.unsupported_count,
             self.frames_sent, self.frames_dropped, json_escape(&self.profile),
             self.current_fps, self.jpeg_quality, self.max_width, self.max_height,
-            self.adaptive_level, machines
+            self.adaptive_level, machines,
+            self.audio_enabled, self.audio_active, json_escape(&self.audio_error),
+            self.audio_packets_sent, self.audio_packets_dropped
         )
     }
 }
@@ -174,6 +204,17 @@ struct ActiveBroadcast {
     adaptive: Arc<Mutex<AdaptiveState>>,
     started_ids: Arc<Mutex<HashSet<String>>>,
     machine_stats: Arc<Mutex<std::collections::HashMap<String, BroadcastMachineStat>>>,
+    audio_enabled: bool,
+    audio_active: Arc<AtomicBool>,
+    audio_error: Arc<Mutex<String>>,
+    audio_packets_sent: Arc<AtomicU64>,
+    audio_packets_dropped: Arc<AtomicU64>,
+    /// Máy đã nhận `BroadcastAudioStart` của phiên này, kèm danh tính
+    /// writer (chỉ luồng tiếng ghi vào, dưới khóa writer của từng máy,
+    /// nên Start luôn đứng trước gói tiếng đầu tiên của máy đó và chỉ
+    /// gửi một lần cho mỗi phiên kết nối; máy kết nối lại giữa phiên
+    /// chiếu có writer mới nên nhận lại AudioStart).
+    audio_started_ids: Arc<Mutex<std::collections::HashMap<String, usize>>>,
 }
 
 pub(super) struct BroadcastController {
@@ -311,6 +352,11 @@ impl BroadcastController {
             }
         };
         let _ = write_teacher_packet(writer, &start_pkt);
+        // Tiếng: máy mới ready (đủ cap audio) nhận BroadcastAudioStart
+        // đúng một lần ngay trước gói tiếng đầu tiên của nó, do luồng
+        // thu tiếng gửi trong AudioFanout::on_chunk (≤100 ms sau, kể cả
+        // khi im lặng nhờ chunk im lặng chèn) để Start/tiếng không bao
+        // giờ đảo thứ tự trên cùng writer.
     }
 
     pub(super) fn is_exhibit_source(&self, machine_id: &str) -> bool {
@@ -329,6 +375,25 @@ fn collect_broadcast_targets(
     target_ids: Option<&HashSet<String>>,
     exclude_source: Option<&str>,
 ) -> (Vec<(String, Arc<Mutex<StationWriter>>)>, usize) {
+    collect_targets_with_capabilities(
+        shared,
+        room_generation,
+        target_ids,
+        exclude_source,
+        AGENT_CAP_BROADCAST_VIEWER,
+    )
+}
+
+/// Như [`collect_broadcast_targets`] nhưng yêu cầu đủ mọi bit trong
+/// `required_capabilities`. Tiếng yêu cầu cả viewer lẫn audio: máy
+/// không xem hình chiếu thì không nhận tiếng của phiên chiếu đó.
+fn collect_targets_with_capabilities(
+    shared: &ServerShared,
+    room_generation: u64,
+    target_ids: Option<&HashSet<String>>,
+    exclude_source: Option<&str>,
+    required_capabilities: u32,
+) -> (Vec<(String, Arc<Mutex<StationWriter>>)>, usize) {
     let guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
     let mut compatible = Vec::new();
     let mut unsupported = 0usize;
@@ -344,13 +409,215 @@ fn collect_broadcast_targets(
                 continue;
             }
         }
-        if (st.agent_capabilities & AGENT_CAP_BROADCAST_VIEWER) != 0 {
+        if (st.agent_capabilities & required_capabilities) == required_capabilities {
             compatible.push((st.machine_id.clone(), Arc::clone(&st.writer)));
         } else {
             unsupported += 1;
         }
     }
     (compatible, unsupported)
+}
+
+fn collect_audio_targets(
+    shared: &ServerShared,
+    room_generation: u64,
+    target_ids: Option<&HashSet<String>>,
+    exclude_source: Option<&str>,
+) -> Vec<(String, Arc<Mutex<StationWriter>>)> {
+    collect_targets_with_capabilities(
+        shared,
+        room_generation,
+        target_ids,
+        exclude_source,
+        AGENT_CAP_BROADCAST_VIEWER | AGENT_CAP_BROADCAST_AUDIO,
+    )
+    .0
+}
+
+/// Ghi một gói plaintext đã mã hóa sẵn qua writer đang giữ khóa; lỗi
+/// ghi sau seal thì đóng kết nối (bộ đếm AEAD đã lệch) như fan-out hình.
+fn seal_and_write_locked(guard: &mut StationWriter, plaintext: &[u8]) -> bool {
+    if plaintext.len().saturating_add(AEAD_TAG_BYTES) > MAX_FRAME_BYTES {
+        return false;
+    }
+    let sealed = guard.session.seal(plaintext);
+    let ok = write_frame(&mut guard.stream, &sealed).is_ok() && guard.stream.flush().is_ok();
+    if !ok {
+        let _ = guard.stream.shutdown(std::net::Shutdown::Both);
+    }
+    ok
+}
+
+/// Trạng thái + kênh gửi tiếng của một phiên chiếu. Chỉ luồng thu tiếng
+/// gọi `on_ready`/`on_chunk`, nên `BroadcastAudioStart` và các gói
+/// tiếng của cùng một máy luôn theo đúng thứ tự trên cùng writer.
+#[derive(Clone)]
+struct AudioFanout {
+    shared: Arc<ServerShared>,
+    stop_flag: Arc<AtomicBool>,
+    room_generation: u64,
+    target_ids: Option<HashSet<String>>,
+    request_id: u64,
+    active: Arc<AtomicBool>,
+    error: Arc<Mutex<String>>,
+    packets_sent: Arc<AtomicU64>,
+    packets_dropped: Arc<AtomicU64>,
+    started_ids: Arc<Mutex<std::collections::HashMap<String, usize>>>,
+    next_seq: Arc<AtomicU64>,
+}
+
+impl AudioFanout {
+    fn audio_start_plaintext(&self) -> Vec<u8> {
+        TeacherPacket::BroadcastAudioStart {
+            request_id: self.request_id,
+            sample_rate: BROADCAST_AUDIO_SAMPLE_RATE,
+            channels: 1,
+        }
+        .encode()
+    }
+
+    /// Thiết bị đã mở: báo đang có tiếng và gửi AudioStart (không chặn)
+    /// tới các máy đủ cap hiện tại. Máy bận khóa ghi hoặc mới ready
+    /// giữa phiên sẽ nhận AudioStart ngay trước gói tiếng đầu tiên của
+    /// nó trong `on_chunk`, vẫn đúng một lần nhờ `started_ids`.
+    fn on_ready(&self) {
+        self.active.store(true, Ordering::SeqCst);
+        if self.stop_flag.load(Ordering::SeqCst) {
+            return;
+        }
+        let start_plaintext = self.audio_start_plaintext();
+        let targets = collect_audio_targets(
+            &self.shared,
+            self.room_generation,
+            self.target_ids.as_ref(),
+            None,
+        );
+        let stop_flag = Arc::clone(&self.stop_flag);
+        let started_ids = Arc::clone(&self.started_ids);
+        let _ = parallel_map_bounded(targets, BROADCAST_FANOUT_WORKERS, |(id, writer)| {
+            if let Ok(mut guard) = writer.try_lock() {
+                if stop_flag.load(Ordering::SeqCst) {
+                    return;
+                }
+                let writer_key = Arc::as_ptr(writer) as usize;
+                let already = started_ids
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(id)
+                    == Some(&writer_key);
+                if !already && seal_and_write_locked(&mut guard, &start_plaintext) {
+                    started_ids
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(id.clone(), writer_key);
+                }
+            }
+        });
+    }
+
+    /// Phát một chunk PCM16 ~100 ms. `try_lock` từng máy: máy đang ghi
+    /// hình/gói khác thì bỏ gói tiếng này cho máy đó (đếm dropped),
+    /// không chờ và không kéo chậm hình hay các máy còn lại.
+    fn on_chunk(&self, timestamp_ms: u64, pcm_bytes: Vec<u8>) {
+        if self.stop_flag.load(Ordering::SeqCst) {
+            return;
+        }
+        let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
+        let audio_plaintext = TeacherPacket::BroadcastAudio {
+            seq,
+            timestamp_ms,
+            pcm_bytes,
+        }
+        .encode();
+        if audio_plaintext.len().saturating_add(AEAD_TAG_BYTES) > MAX_FRAME_BYTES {
+            self.packets_dropped.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        let start_plaintext = self.audio_start_plaintext();
+        let targets = collect_audio_targets(
+            &self.shared,
+            self.room_generation,
+            self.target_ids.as_ref(),
+            None,
+        );
+        if targets.is_empty() {
+            return;
+        }
+        let stop_flag = Arc::clone(&self.stop_flag);
+        let started_ids = Arc::clone(&self.started_ids);
+        // Some(true)=đã gửi, Some(false)=bỏ gói, None=dừng phiên giữa chừng.
+        let outcomes = parallel_map_bounded(targets, BROADCAST_FANOUT_WORKERS, |(id, writer)| {
+            let Ok(mut guard) = writer.try_lock() else {
+                return Some(false);
+            };
+            // Kiểm tra lại stop SAU khi lấy khóa ghi: AudioStop ghi qua
+            // cùng khóa này, gói tiếng lọt sau AudioStop sẽ làm máy
+            // phát tiếng của phiên đã dừng.
+            if stop_flag.load(Ordering::SeqCst) {
+                return None;
+            }
+            let writer_key = Arc::as_ptr(writer) as usize;
+            let already_started = started_ids
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(id)
+                == Some(&writer_key);
+            if !already_started {
+                if !seal_and_write_locked(&mut guard, &start_plaintext) {
+                    return Some(false);
+                }
+                started_ids
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(id.clone(), writer_key);
+            }
+            Some(seal_and_write_locked(&mut guard, &audio_plaintext))
+        });
+        for outcome in outcomes {
+            match outcome {
+                Some(true) => {
+                    self.packets_sent.fetch_add(1, Ordering::Relaxed);
+                }
+                Some(false) => {
+                    self.packets_dropped.fetch_add(1, Ordering::Relaxed);
+                }
+                None => {}
+            }
+        }
+    }
+
+    /// Thu tiếng lỗi giữa chừng (thiết bị bị rút...): báo lỗi, tắt
+    /// trạng thái tiếng và gửi AudioStop cho máy đã nhận AudioStart.
+    /// Hình chiếu không bị ảnh hưởng.
+    fn on_error(&self, message: String) {
+        self.active.store(false, Ordering::SeqCst);
+        *self.error.lock().unwrap_or_else(|e| e.into_inner()) = message;
+        if self.stop_flag.load(Ordering::SeqCst) {
+            return;
+        }
+        let started: HashSet<String> = {
+            let mut guard = self.started_ids.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::take(&mut *guard).into_keys().collect()
+        };
+        if started.is_empty() {
+            return;
+        }
+        let targets: Vec<_> = collect_audio_targets(
+            &self.shared,
+            self.room_generation,
+            self.target_ids.as_ref(),
+            None,
+        )
+        .into_iter()
+        .filter(|(id, _)| started.contains(id))
+        .collect();
+        let stop_pkt = TeacherPacket::BroadcastAudioStop {
+            request_id: self.request_id,
+        };
+        let _ = parallel_map_bounded(targets, BROADCAST_FANOUT_WORKERS, |(_id, writer)| {
+            let _ = write_teacher_packet(writer, &stop_pkt);
+        });
+    }
 }
 
 pub(super) fn broadcast_status_snapshot(shared: &ServerShared) -> BroadcastStatusSnapshot {
@@ -374,6 +641,14 @@ pub(super) fn broadcast_status_snapshot(shared: &ServerShared) -> BroadcastStatu
                 a.frames_dropped.load(Ordering::Relaxed),
                 Arc::clone(&a.adaptive),
                 Arc::clone(&a.machine_stats),
+                a.audio_enabled,
+                a.audio_active.load(Ordering::Relaxed),
+                a.audio_error
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone(),
+                a.audio_packets_sent.load(Ordering::Relaxed),
+                a.audio_packets_dropped.load(Ordering::Relaxed),
             )
         })
     };
@@ -390,6 +665,11 @@ pub(super) fn broadcast_status_snapshot(shared: &ServerShared) -> BroadcastStatu
         frames_dropped,
         adaptive,
         machine_stats,
+        audio_enabled,
+        audio_active,
+        audio_error,
+        audio_packets_sent,
+        audio_packets_dropped,
     )) = active_meta
     else {
         return BroadcastStatusSnapshot::inactive();
@@ -426,6 +706,11 @@ pub(super) fn broadcast_status_snapshot(shared: &ServerShared) -> BroadcastStatu
         max_height: quality.max_h,
         adaptive_level,
         machines,
+        audio_enabled,
+        audio_active,
+        audio_error,
+        audio_packets_sent,
+        audio_packets_dropped,
     }
 }
 
@@ -437,6 +722,7 @@ pub(super) fn start_broadcast_internal(
     fps: u8,
     profile: BroadcastProfile,
     targets: Option<&[String]>,
+    audio: bool,
     custom_label: Option<&str>,
 ) -> Result<BroadcastStatusSnapshot, String> {
     if mode != BROADCAST_MODE_LOCKED && mode != BROADCAST_MODE_WINDOW {
@@ -545,6 +831,24 @@ pub(super) fn start_broadcast_internal(
     let adaptive = Arc::new(Mutex::new(AdaptiveState::new(profile, fps)));
     let machine_stats: Arc<Mutex<std::collections::HashMap<String, BroadcastMachineStat>>> = Arc::new(Mutex::new(std::collections::HashMap::new()));
 
+    // Tiếng chỉ kèm nguồn màn hình giáo viên (thu đầu ra máy GV).
+    // Chiếu bài mẫu học sinh mà yêu cầu tiếng: bỏ qua tiếng, chiếu hình
+    // như thường và báo rõ trong audio_error thay vì làm hỏng phiên.
+    let is_teacher_source = matches!(source, BroadcastSource::Teacher { .. });
+    let audio_enabled = audio && is_teacher_source;
+    let audio_active = Arc::new(AtomicBool::new(false));
+    let audio_error = Arc::new(Mutex::new(if audio && !is_teacher_source {
+        "Âm thanh kèm hình chỉ áp dụng khi chiếu màn hình giáo viên; \
+         chiếu bài mẫu học sinh không kèm tiếng nên yêu cầu tiếng đã được bỏ qua."
+            .to_string()
+    } else {
+        String::new()
+    }));
+    let audio_packets_sent = Arc::new(AtomicU64::new(0));
+    let audio_packets_dropped = Arc::new(AtomicU64::new(0));
+    let audio_started_ids: Arc<Mutex<std::collections::HashMap<String, usize>>> =
+        Arc::new(Mutex::new(std::collections::HashMap::new()));
+
     {
         let mut slot = shared
             .broadcast
@@ -582,6 +886,12 @@ pub(super) fn start_broadcast_internal(
             adaptive: Arc::clone(&adaptive),
             started_ids: Arc::clone(&started_ids),
             machine_stats: Arc::clone(&machine_stats),
+            audio_enabled,
+            audio_active: Arc::clone(&audio_active),
+            audio_error: Arc::clone(&audio_error),
+            audio_packets_sent: Arc::clone(&audio_packets_sent),
+            audio_packets_dropped: Arc::clone(&audio_packets_dropped),
+            audio_started_ids: Arc::clone(&audio_started_ids),
         });
     }
 
@@ -775,6 +1085,47 @@ pub(super) fn start_broadcast_internal(
             .map_err(|e| format!("Không khởi chạy được luồng chụp màn hình GV: {e}"))?;
     }
 
+    // Luồng thu tiếng đầu ra máy GV (WASAPI loopback). Lỗi thiết bị
+    // không làm hỏng phiên chiếu: ghi vào audio_error, hình vẫn chạy.
+    if audio_enabled {
+        let fanout = AudioFanout {
+            shared: Arc::clone(shared),
+            stop_flag: Arc::clone(&stop_flag),
+            room_generation: room.generation,
+            target_ids: target_set.clone(),
+            request_id: req_id,
+            active: Arc::clone(&audio_active),
+            error: Arc::clone(&audio_error),
+            packets_sent: Arc::clone(&audio_packets_sent),
+            packets_dropped: Arc::clone(&audio_packets_dropped),
+            started_ids: Arc::clone(&audio_started_ids),
+            next_seq: Arc::new(AtomicU64::new(1)),
+        };
+        let audio_stop = Arc::clone(&stop_flag);
+        let spawn_result = thread::Builder::new()
+            .name("qlpm-broadcast-audio".to_string())
+            .spawn(move || {
+                let ready_fanout = fanout.clone();
+                let chunk_fanout = fanout.clone();
+                let mut on_ready = move || ready_fanout.on_ready();
+                let mut sink = move |timestamp_ms: u64, pcm_bytes: Vec<u8>| {
+                    chunk_fanout.on_chunk(timestamp_ms, pcm_bytes);
+                };
+                match crate::audio_capture::capture_loopback(
+                    &audio_stop,
+                    &mut on_ready,
+                    &mut sink,
+                ) {
+                    Ok(()) => fanout.active.store(false, Ordering::SeqCst),
+                    Err(message) => fanout.on_error(message),
+                }
+            });
+        if let Err(e) = spawn_result {
+            *audio_error.lock().unwrap_or_else(|err| err.into_inner()) =
+                format!("Không khởi chạy được luồng thu tiếng: {e}");
+        }
+    }
+
     Ok(broadcast_status_snapshot(shared))
 }
 
@@ -809,7 +1160,42 @@ pub(super) fn stop_broadcast_internal(
     shared.broadcast.frame_cv.notify_all();
 
     if let Some(prev) = prev {
+        // stop_flag trước tiên: luồng thu tiếng thoát vòng lặp và gói
+        // tiếng đang chờ khóa ghi sẽ tự bỏ qua sau khi thấy cờ này.
         prev.stop_flag.store(true, Ordering::SeqCst);
+        prev.audio_active.store(false, Ordering::SeqCst);
+        if prev.audio_enabled {
+            // AudioStop trước BroadcastStop, chỉ tới máy đã nhận
+            // AudioStart của phiên này.
+            let started: HashSet<String> = {
+                let mut guard = prev
+                    .audio_started_ids
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                std::mem::take(&mut *guard).into_keys().collect()
+            };
+            if !started.is_empty() {
+                let audio_targets: Vec<_> = collect_audio_targets(
+                    shared,
+                    prev.room_generation,
+                    prev.target_ids.as_ref(),
+                    prev.source_machine_id.as_deref(),
+                )
+                .into_iter()
+                .filter(|(id, _)| started.contains(id))
+                .collect();
+                let audio_stop_pkt = TeacherPacket::BroadcastAudioStop {
+                    request_id: req_id,
+                };
+                let _ = parallel_map_bounded(
+                    audio_targets,
+                    BROADCAST_FANOUT_WORKERS,
+                    |(_id, writer)| {
+                        let _ = write_teacher_packet(writer, &audio_stop_pkt);
+                    },
+                );
+            }
+        }
         let (compat, _) = collect_broadcast_targets(
             shared,
             prev.room_generation,

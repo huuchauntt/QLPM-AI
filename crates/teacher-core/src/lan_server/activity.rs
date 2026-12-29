@@ -190,7 +190,10 @@ pub(super) fn teacher_command_activity(packet: &TeacherPacket) -> Option<(&'stat
         | TeacherPacket::SetBubble { .. }
         | TeacherPacket::BroadcastStart { .. }
         | TeacherPacket::BroadcastFrame { .. }
-        | TeacherPacket::BroadcastStop { .. } => None,
+        | TeacherPacket::BroadcastStop { .. }
+        | TeacherPacket::BroadcastAudioStart { .. }
+        | TeacherPacket::BroadcastAudio { .. }
+        | TeacherPacket::BroadcastAudioStop { .. } => None,
     }
 }
 

@@ -8,6 +8,7 @@
 
 #![allow(clashing_extern_declarations)]
 pub mod actions;
+pub mod broadcast_audio;
 pub mod broadcast_viewer;
 pub mod capture;
 pub mod classroom_ui;

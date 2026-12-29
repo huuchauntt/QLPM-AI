@@ -91,6 +91,22 @@ pub(super) fn parse_bool_param(query: Option<&str>, key: &str) -> Result<Option<
     }
 }
 
+/// Trường `audio` của `POST /api/broadcast/start`: thiếu trường thì
+/// mặc định tắt tiếng (client cũ không gửi vẫn chiếu hình như trước);
+/// chấp nhận bool JSON (`true`/`false` qua parse_flat_json) và dạng
+/// chuỗi/query `1/0/yes/no/on/off`. Giá trị lạ báo lỗi rõ thay vì đoán.
+pub(super) fn parse_broadcast_audio(raw: Option<&str>) -> Result<bool, String> {
+    match raw.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        None | Some("") => Ok(false),
+        Some("1" | "true" | "yes" | "on") => Ok(true),
+        Some("0" | "false" | "no" | "off") => Ok(false),
+        Some(_) => Err(
+            "Tham số audio phải là true hoặc false (âm thanh kèm hình chiếu, mặc định tắt)."
+                .to_string(),
+        ),
+    }
+}
+
 pub(super) fn parse_u16_param(query: Option<&str>, key: &str) -> Result<Option<u16>, String> {
     match query.and_then(|q| query_param(q, key)) {
         None => Ok(None),

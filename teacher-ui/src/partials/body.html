@@ -742,6 +742,13 @@
             <select id="bc-monitor-select" class="flex-1 rounded-lg border border-[#cde3e9] bg-[#f8fbfc] px-2.5 py-2 text-xs font-semibold text-[#1e293b]"></select>
             <button type="button" onclick="loadBroadcastMonitors()" class="px-2.5 py-2 rounded-lg border border-[#cde3e9] bg-[#f3f9fb] text-[#136c82] text-xs font-bold cursor-pointer inline-flex items-center gap-1" title="Quét lại danh sách màn hình"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-refresh"></use></svg>Làm mới</button>
           </div>
+          <label class="bc-mode-card" for="bc-audio-checkbox">
+            <input type="checkbox" id="bc-audio-checkbox" />
+            <div>
+              <strong>Âm thanh kèm hình chiếu</strong>
+              <span>Phát tiếng đầu ra của máy giáo viên (video, bài giảng có tiếng) tới máy học sinh. Mặc định tắt; chỉ áp dụng khi chiếu màn hình giáo viên, thêm khoảng 0,35 Mbps mỗi máy.</span>
+            </div>
+          </label>
         </div>
 
         <div id="bc-pane-student" class="hidden space-y-1.5">
@@ -780,7 +787,7 @@
             <input type="radio" name="bc-profile" value="video" onchange="syncBroadcastProfile()" />
             <div>
               <strong>Video mượt</strong>
-              <span>15–20 fps cho video chuyển động; tự hạ nhịp, chất lượng và độ phân giải khi quá tải rồi tăng lại thận trọng. Cần mạng dây Gigabit, chưa có tiếng ở máy học sinh.</span>
+              <span>15–20 fps cho video chuyển động; tự hạ nhịp, chất lượng và độ phân giải khi quá tải rồi tăng lại thận trọng. Cần mạng dây Gigabit; muốn có tiếng ở máy học sinh thì tích "Âm thanh kèm hình chiếu".</span>
             </div>
           </label>
         </fieldset>
@@ -796,6 +803,7 @@
 
         <div id="bc-scope-text" class="text-xs font-semibold text-[#0f4c5c] bg-[#f0f8fa] border border-[#cde3e9] rounded-lg px-2.5 py-2">Phạm vi nhận: cả phòng.</div>
         <div id="bc-stats-note" class="hidden text-xs font-semibold text-[#0f4c5c] bg-[#f0f8fa] border border-[#cde3e9] rounded-lg px-2.5 py-2"></div>
+        <div id="bc-audio-note" class="hidden text-xs font-semibold text-[#0f4c5c] bg-[#f0f8fa] border border-[#cde3e9] rounded-lg px-2.5 py-2" role="status"></div>
         <div id="bc-unsupported-note" class="hidden text-xs font-semibold text-[#92400e] bg-[#fffbeb] border border-[#fcd34d] rounded-lg px-2.5 py-2"></div>
         <div id="bc-status-text" class="text-xs font-semibold min-h-[16px] text-[#136c82]" role="status"></div>
 
