@@ -720,6 +720,7 @@ mod win32 {
         fn GetMessageW(lp_msg: *mut Msg, hwnd: HWND, min: u32, max: u32) -> i32;
         fn TranslateMessage(lp_msg: *const Msg) -> i32;
         fn DispatchMessageW(lp_msg: *const Msg) -> isize;
+        fn IsDialogMessageW(h_dlg: HWND, lp_msg: *mut Msg) -> i32;
         fn PostMessageW(hwnd: HWND, msg: u32, w_param: usize, l_param: isize) -> i32;
         fn PostQuitMessage(n_exit_code: i32);
         fn GetSystemMetrics(index: i32) -> i32;
@@ -1204,7 +1205,7 @@ mod win32 {
         match msg {
             WM_COMMAND => {
                 let id = w_param & 0xFFFF;
-                if id == ID_BTN_CANCEL {
+                if id == ID_BTN_CANCEL || id == 2 {
                     // Đang kiểm chứng thì không hủy/đóng được: hủy rồi
                     // mở lại prompt để thử chồng là đường lách throttle.
                     if verify_in_flight() {
@@ -1213,7 +1214,7 @@ mod win32 {
                     DestroyWindow(hwnd);
                     return 0;
                 }
-                if id == ID_BTN_OK {
+                if id == ID_BTN_OK || id == 1 {
                     if verify_in_flight() {
                         return 0;
                     }
@@ -1615,6 +1616,13 @@ mod win32 {
 
                 let mut msg: Msg = std::mem::zeroed();
                 while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+                    let prompt = GLOBAL_UI
+                        .get()
+                        .and_then(|c| c.lock().ok().map(|s| s.prompt_hwnd))
+                        .unwrap_or(0);
+                    if prompt != 0 && IsDialogMessageW(prompt as HWND, &mut msg) != 0 {
+                        continue;
+                    }
                     TranslateMessage(&msg);
                     DispatchMessageW(&msg);
                 }

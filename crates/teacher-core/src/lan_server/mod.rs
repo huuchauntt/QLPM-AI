@@ -1,0 +1,505 @@
+//! Thread-safe multi-client LAN TCP Server & UDP Auto-Discovery Beacon for QLPM-AI v1.1.
+//!
+//! Handles concurrent Student Agent connections, challenge-response handshake with encrypted session, live heartbeats,
+//! screen thumbnail caching, safe homework file collection with path-traversal protection,
+//! action acknowledgments, and automatic SafeGuard CSV violation logging.
+
+use crate::paths_settings::{
+    collect_root, load_paths_settings, save_paths_settings, validate_dir_value, PathsSettings,
+};
+use crate::records::{
+    ack_activity, is_windows_reserved_name, period_for_time, ActivityEntry, AttendanceEntry,
+    ClassLogEntry, LocalDateTime, RecordsStore,
+};
+use crate::violation_log;
+use qlpm_common::crypto::{ct_eq, hex_decode, hex_encode, random_bytes, sha256};
+use qlpm_common::discovery::{broadcast_targets, encode_room_announcement, is_discovery_probe, TeacherBeacon};
+use qlpm_common::protocol::{
+    clean_display_text, sanitize_limited_text, validate_machine_id, write_frame,
+    SafetyViolationEvent, ViolationCategory, MAX_COLLECT_BYTES, MAX_FRAME_BYTES,
+};
+use qlpm_common::wire::{
+    agent_proof, hello_capabilities, teacher_proof, AgentPacket, SecureSession, TeacherPacket,
+    AEAD_TAG_BYTES, AGENT_CAP_DELETE_COLLECTED_CHECKS, STUDENT_EVENT_CLEAR, STUDENT_EVENT_DONE,
+    STUDENT_EVENT_MESSAGE, STUDENT_EVENT_NEED_HELP, STUDENT_EVENT_RAISE_HAND,
+};
+use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::fs;
+use std::io::{self, Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream, UdpSocket};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const MAX_GLOBAL_ACKS: usize = 1_000;
+const MAX_CONNECTIONS: usize = 128;
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+const HEARTBEAT_DEADLINE: Duration = Duration::from_secs(30);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_RECENT_VIOLATIONS: usize = 200;
+const MAX_LAYOUT_JSON_BYTES: usize = 512 * 1024;
+/// Trần số tệp một phiên thu (khớp giới hạn gói xóa pha 2): chặn máy
+/// học sinh gửi vô hạn tệp rỗng làm đầy thư mục thu dù tổng dung lượng
+/// chưa chạm trần 500 MB.
+const MAX_COLLECT_FILES_PER_SESSION: usize = 10_000;
+/// Phiên thu chỉ "đang chờ" trong 1 giờ kể từ lệnh thu của giáo viên;
+/// FileCollected tới sau đó (hoặc không có lệnh thu nào) bị từ chối.
+const MAX_COLLECT_SESSION_AGE: Duration = Duration::from_secs(60 * 60);
+
+
+mod activity;
+mod collect;
+mod discovery;
+mod dispatch;
+mod persistence;
+mod session;
+mod state;
+#[cfg(test)]
+mod tests;
+
+pub use self::collect::{sanitize_basename, sanitize_machine_dir};
+pub use self::persistence::validate_machine_number;
+pub use self::state::{ConnectedStationSnapshot, ConnectionEvent};
+
+use self::activity::*;
+use self::collect::*;
+use self::discovery::*;
+use self::persistence::*;
+use self::session::*;
+use self::state::*;
+use self::dispatch::*;
+
+pub struct TeacherServer;
+
+#[derive(Clone)]
+pub struct TeacherServerHandle {
+    shared: Arc<ServerShared>,
+}
+
+impl TeacherServer {
+    /// Start the Teacher LAN TCP server (and optional UDP auto-discovery beacon when `udp_port > 0`).
+    pub fn start(
+        bind_ip: &str,
+        tcp_port: u16,
+        udp_port: u16,
+        room_secret: String,
+        data_dir: PathBuf,
+    ) -> Result<TeacherServerHandle, String> {
+        Self::start_with_room_name(bind_ip, tcp_port, udp_port, room_secret, "Phòng Tin học".to_string(), data_dir)
+    }
+
+    pub fn start_with_room_name(
+        bind_ip: &str,
+        tcp_port: u16,
+        udp_port: u16,
+        room_secret: String,
+        room_name: String,
+        data_dir: PathBuf,
+    ) -> Result<TeacherServerHandle, String> {
+        if room_secret.chars().count() < 24 || room_secret.eq_ignore_ascii_case("phongmay") {
+            return Err(
+                "room_secret không hợp lệ: cần ít nhất 24 ký tự và không được dùng giá trị mặc định cũ."
+                    .to_string(),
+            );
+        }
+        let bind_addr = format!("{bind_ip}:{tcp_port}");
+        let listener = TcpListener::bind(&bind_addr)
+            .map_err(|e| format!("Không mở được cổng TCP '{bind_addr}': {e}"))?;
+        let bound_tcp_port = listener
+            .local_addr()
+            .map_err(|e| format!("Không đọc được địa chỉ TCP cục bộ: {e}"))?
+            .port();
+        listener
+            .set_nonblocking(true)
+            .map_err(|e| format!("Không đặt được nonblocking cho TCP listener: {e}"))?;
+
+        let machine_numbers = load_machine_numbers(&data_dir);
+        let shared = Arc::new(ServerShared {
+            bound_tcp_port,
+            active_room: RwLock::new(ActiveRoom {
+                name: if room_name.trim().is_empty() { "Phòng Tin học".to_string() } else { room_name.trim().to_string() },
+                derived_key: room_secret,
+                generation: 1,
+            }),
+            active_connections: AtomicUsize::new(0),
+            data_dir: data_dir.clone(),
+            shutdown: AtomicBool::new(false),
+            next_conn_id: AtomicU64::new(1),
+            stations: Mutex::new(BTreeMap::new()),
+            global_acks: Mutex::new(Vec::new()),
+            recent_violations: Mutex::new(Vec::new()),
+            connection_events: Mutex::new(VecDeque::new()),
+            probe_seen: Mutex::new(BTreeMap::new()),
+            log_mutex: Mutex::new(()),
+            layout_mutex: Mutex::new(()),
+            latest_collected_dir: Mutex::new(None),
+            machine_numbers: Mutex::new(machine_numbers),
+            machine_numbers_seq: AtomicU64::new(0),
+            machine_numbers_persisted_seq: Mutex::new(0),
+            violation_dedupe: Mutex::new(BTreeMap::new()),
+            records: RecordsStore::new(data_dir.clone()),
+            records_mutex: Mutex::new(()),
+            paths_settings: Mutex::new(load_paths_settings(&data_dir)),
+            folder_ack_info: Mutex::new(BTreeMap::new()),
+        });
+
+        // Optional UDP discovery: periodic signed beacon broadcast plus a
+        // probe responder that answers student discovery probes unicast.
+        if udp_port > 0 {
+            let beacon_shared = Arc::clone(&shared);
+            thread::Builder::new()
+                .name("qlpm-udp-beacon".to_string())
+                .spawn(move || run_udp_beacon(beacon_shared, udp_port))
+                .map_err(|e| format!("Không khởi chạy được luồng UDP beacon: {e}"))?;
+            let probe_shared = Arc::clone(&shared);
+            thread::Builder::new()
+                .name("qlpm-udp-probe".to_string())
+                .spawn(move || run_udp_probe_responder(probe_shared, udp_port))
+                .map_err(|e| format!("Không khởi chạy được luồng trả lời dò máy giáo viên: {e}"))?;
+        }
+
+        // TCP accept loop
+        let accept_shared = Arc::clone(&shared);
+        thread::Builder::new()
+            .name("qlpm-tcp-accept".to_string())
+            .spawn(move || run_accept_loop(listener, accept_shared))
+            .map_err(|e| format!("Không khởi chạy được luồng chấp nhận TCP: {e}"))?;
+
+        Ok(TeacherServerHandle { shared })
+    }
+}
+
+impl TeacherServerHandle {
+    pub fn room_name(&self) -> String {
+        self.shared
+            .active_room
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .name
+            .clone()
+    }
+
+    pub fn bound_tcp_port(&self) -> u16 {
+        self.shared.bound_tcp_port
+    }
+
+    /// Switch the served room without restarting: beacon/announcement/
+    /// auth immediately use the new room, and every station of the old
+    /// room is disconnected safely (sockets shut down, grid cleared) so
+    /// only matching name+code students of the new room can connect and
+    /// show. Returns how many old-room stations were disconnected.
+    /// The derived key is never returned anywhere.
+    pub fn switch_room(&self, room_name: &str, derived_key: &str) -> Result<usize, String> {
+        let name = room_name.trim();
+        if name.is_empty() {
+            return Err("Tên phòng không được để trống.".to_string());
+        }
+        if derived_key.chars().count() < 24 || derived_key.eq_ignore_ascii_case("phongmay") {
+            return Err("Khóa phòng không hợp lệ: cần ít nhất 24 ký tự và không dùng giá trị mặc định cũ.".to_string());
+        }
+        let (old_name, generation) = {
+            let mut room = self
+                .shared
+                .active_room
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            if room.name == name && room.derived_key == derived_key {
+                return Ok(0); // already serving this exact room
+            }
+            let old_name = room.name.clone();
+            room.name = name.to_string();
+            room.derived_key = derived_key.to_string();
+            room.generation = room.generation.wrapping_add(1);
+            (old_name, room.generation)
+        };
+        // Disconnect old-room stations. The active room was swapped
+        // first, so a reconnect attempt racing this switch already has
+        // to authenticate against the new room.
+        let writers: Vec<Arc<Mutex<StationWriter>>> = {
+            let mut guard = self.shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+            let old: Vec<_> = guard
+                .values()
+                .filter(|st| st.room_generation != generation)
+                .map(|st| Arc::clone(&st.writer))
+                .collect();
+            guard.retain(|_, st| st.room_generation == generation);
+            old
+        };
+        let disconnected = writers.len();
+        for writer in writers {
+            if let Ok(guard) = writer.lock() {
+                let _ = guard.stream.shutdown(Shutdown::Both);
+            }
+        }
+        // Trạng thái tạm của phòng cũ không được lẫn sang phòng mới:
+        // nhật ký ack/vi phạm hiển thị, thư mục bài thu gần nhất, khóa
+        // chống trùng vi phạm và thông tin ack gửi thư mục đều thuộc
+        // phòng cũ. (Sơ đồ phòng lưu riêng từng phòng, xem layout.)
+        self.shared
+            .global_acks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.shared
+            .recent_violations
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        *self
+            .shared
+            .latest_collected_dir
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+        self.shared
+            .violation_dedupe
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.shared
+            .folder_ack_info
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        record_connection_event_kind(
+            &self.shared,
+            "",
+            "",
+            "room-switch",
+            &format!(
+                "Đã chuyển phòng từ '{old_name}' sang '{name}' (không cần khởi động lại); đã ngắt {disconnected} máy của phòng cũ. Máy học sinh của phòng mới sẽ tự dò và kết nối."
+            ),
+        );
+        Ok(disconnected)
+    }
+
+    pub fn connected_stations(&self) -> Vec<ConnectedStationSnapshot> {
+        // Lọc theo generation phòng đang phục vụ ở mọi đường đọc:
+        // chuyển phòng đổi generation trước khi dọn stations, nên
+        // trong khoảng đua đó snapshot (kể cả collected_dir của máy)
+        // của phòng cũ không được hiện sang phòng mới.
+        let generation = active_room_snapshot(&self.shared).generation;
+        let guard = self.shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .values()
+            .filter(|st| st.ready && st.room_generation == generation)
+            .map(StationState::snapshot)
+            .collect()
+    }
+
+    pub fn station_snapshot(&self, machine_id: &str) -> Option<ConnectedStationSnapshot> {
+        let generation = active_room_snapshot(&self.shared).generation;
+        let guard = self.shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .get(machine_id)
+            .filter(|st| st.ready && st.room_generation == generation)
+            .map(StationState::snapshot)
+    }
+
+    pub fn latest_thumb_shared(&self, machine_id: &str) -> Option<Arc<(String, Vec<u8>)>> {
+        let generation = active_room_snapshot(&self.shared).generation;
+        let guard = self.shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .get(machine_id)
+            .filter(|st| st.room_generation == generation)
+            .and_then(|st| st.latest_thumb.as_ref().map(Arc::clone))
+    }
+
+    pub fn latest_thumb(&self, machine_id: &str) -> Option<Vec<u8>> {
+        self.latest_thumb_shared(machine_id)
+            .map(|entry| entry.1.clone())
+    }
+
+    pub fn latest_thumb_with_format(&self, machine_id: &str) -> Option<(String, Vec<u8>)> {
+        self.latest_thumb_shared(machine_id)
+            .map(|entry| (entry.0.clone(), entry.1.clone()))
+    }
+
+    pub fn recent_acks(&self) -> Vec<(String, u64, bool, String)> {
+        // Chỉ ack của generation phòng đang phục vụ: gói phòng cũ ghi
+        // dở xong sau lúc chuyển phòng không lọt vào `/api/acks` của
+        // phòng mới (dù `switch_room` đã xóa danh sách, gói ghi sau
+        // thời điểm xóa vẫn phải bị lọc ở đường đọc này).
+        let generation = active_room_snapshot(&self.shared).generation;
+        let guard = self
+            .shared
+            .global_acks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard
+            .iter()
+            .filter(|(gen, ..)| *gen == generation)
+            .map(|(_, machine_id, request_id, ok, summary)| {
+                (machine_id.clone(), *request_id, *ok, summary.clone())
+            })
+            .collect()
+    }
+
+    pub fn connection_events(&self) -> Vec<ConnectionEvent> {
+        let guard = self.shared.connection_events.lock().unwrap_or_else(|e| e.into_inner());
+        guard.iter().cloned().collect()
+    }
+
+    pub fn recent_violations(&self) -> Vec<SafetyViolationEvent> {
+        let generation = active_room_snapshot(&self.shared).generation;
+        let guard = self
+            .shared
+            .recent_violations
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard
+            .iter()
+            .filter(|(gen, _)| *gen == generation)
+            .map(|(_, event)| event.clone())
+            .collect()
+    }
+
+    /// Attendance rows saved for one date (all rooms), from
+    /// `data_dir/DiemDanh/<phòng>/<date>.tsv`.
+    pub fn attendance_entries(&self, date: &str) -> Result<Vec<AttendanceEntry>, String> {
+        let _guard = self.shared.records_mutex.lock().unwrap_or_else(|e| e.into_inner());
+        self.shared.records.list_attendance(date)
+    }
+
+    pub fn attendance_csv(&self, date: &str) -> Result<Vec<u8>, String> {
+        let _guard = self.shared.records_mutex.lock().unwrap_or_else(|e| e.into_inner());
+        self.shared.records.attendance_csv(date)
+    }
+
+    /// Activity-log rows saved for one date (all rooms), from
+    /// `data_dir/NhatKyHoatDong/<phòng>/<date>.tsv`.
+    pub fn activity_entries(&self, date: &str) -> Result<Vec<ActivityEntry>, String> {
+        let _guard = self.shared.records_mutex.lock().unwrap_or_else(|e| e.into_inner());
+        self.shared.records.list_activity(date)
+    }
+
+    pub fn activity_csv(&self, date: &str) -> Result<Vec<u8>, String> {
+        let _guard = self.shared.records_mutex.lock().unwrap_or_else(|e| e.into_inner());
+        self.shared.records.activity_csv(date)
+    }
+
+    /// Today's classroom log for the active room (local date), merged
+    /// from server activity rows + UI-posted lines, so a page reload /
+    /// app-window reopen shows the whole lesson so far. See
+    /// `records::RecordsStore::class_log_entries`.
+    pub fn class_log_entries(&self) -> Result<Vec<ClassLogEntry>, String> {
+        let now = LocalDateTime::now_local();
+        let _guard = self.shared.records_mutex.lock().unwrap_or_else(|e| e.into_inner());
+        self.shared
+            .records
+            .class_log_entries(&self.room_name(), &now.date)
+    }
+
+    /// Append one UI-posted classroom-log line for the active room.
+    /// `Ok(None)` = routine screenshot/stream noise, filtered like the
+    /// activity log. The derived room key is redacted if it ever
+    /// appears in the text; the room code itself is never stored here.
+    pub fn append_class_log(
+        &self,
+        kind: &str,
+        text: &str,
+    ) -> Result<Option<ClassLogEntry>, String> {
+        let derived_key = active_room_snapshot(&self.shared).derived_key;
+        let text = if derived_key.len() >= 24 && text.contains(&derived_key) {
+            text.replace(&derived_key, "***")
+        } else {
+            text.to_string()
+        };
+        let now = LocalDateTime::now_local();
+        let _guard = self.shared.records_mutex.lock().unwrap_or_else(|e| e.into_inner());
+        self.shared
+            .records
+            .append_class_log(&self.room_name(), kind, &text, &now)
+    }
+
+    /// Teacher correction of a mistyped attendance name/class. When the
+    /// row is today's, in the active room, in the *current* period and
+    /// that station is online, its displayed `student_name` updates
+    /// immediately too. Sửa một dòng của tiết cũ trong ngày không được
+    /// ghi đè tên đang hiện của tiết hiện tại. The edit itself is
+    /// written to the activity log.
+    pub fn update_attendance(
+        &self,
+        id: &str,
+        student_name: Option<&str>,
+        class_name: Option<&str>,
+    ) -> Result<AttendanceEntry, String> {
+        let now = LocalDateTime::now_local();
+        let entry = {
+            let _guard = self.shared.records_mutex.lock().unwrap_or_else(|e| e.into_inner());
+            self.shared
+                .records
+                .update_attendance(id, student_name, class_name, &now)?
+        };
+        let active_room = active_room_snapshot(&self.shared);
+        if attendance_edit_updates_display(&entry, &now, &active_room.name) {
+            let display_name = if entry.class_name.is_empty() {
+                entry.student_name.clone()
+            } else {
+                format!("{} ({})", entry.student_name, entry.class_name)
+            };
+            let mut guard = self.shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(st) = guard.get_mut(&entry.machine_id) {
+                if st.ready && st.room_generation == active_room.generation {
+                    st.student_name = display_name;
+                }
+            }
+        }
+        log_activity(
+            &self.shared,
+            &entry.room,
+            &entry.machine_id,
+            &entry.machine_number,
+            &entry.student_name,
+            "attendance-updated",
+            format!(
+                "Giáo viên sửa điểm danh ngày {}: {} ({})",
+                entry.date, entry.student_name, entry.class_name
+            ),
+        );
+        Ok(entry)
+    }
+
+    /// Record a Wake-on-LAN send in the activity log (the machines are
+    /// offline by definition, so the row carries the MAC list instead of
+    /// a machine id / student name).
+    pub fn log_teacher_wol(&self, macs: &[String], sent: usize) {
+        if sent == 0 || macs.is_empty() {
+            return;
+        }
+        log_activity(
+            &self.shared,
+            &self.room_name(),
+            "",
+            "",
+            "",
+            "wol",
+            format!(
+                "Giáo viên bật máy qua mạng (Wake-on-LAN): {} (đã gửi {sent} gói)",
+                macs.join(", ")
+            ),
+        );
+    }
+
+    /// Sơ đồ phòng của phòng đang phục vụ (`layouts/<phòng>-<hash>.json`
+    /// trong thư mục dữ liệu): mỗi phòng một tệp riêng, chuyển phòng
+    /// không còn mang sơ đồ dãy/máy của phòng cũ sang phòng mới. Tệp
+    /// chung cũ `room_layout.json` (bản trước) được phòng đầu tiên mở
+    /// sau khi nâng cấp nhận về (di chuyển thành tệp của phòng đó) để
+    /// các phòng khác không nhận nhầm cùng một sơ đồ.
+
+    pub fn shutdown(&self) {
+        self.shared.shutdown.store(true, Ordering::SeqCst);
+        let writers: Vec<Arc<Mutex<StationWriter>>> = {
+            let guard = self.shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+            guard.values().map(|st| Arc::clone(&st.writer)).collect()
+        };
+        for writer in writers {
+            if let Ok(guard) = writer.lock() {
+                let _ = guard.stream.shutdown(Shutdown::Both);
+            }
+        }
+    }
+}
+

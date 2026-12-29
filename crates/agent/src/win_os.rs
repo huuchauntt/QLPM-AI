@@ -971,21 +971,21 @@ mod win_telemetry {
         list
     }
 
-    pub fn foreground_app() -> Option<(String, String)> {
+    pub fn foreground_info() -> Option<(u32, String, String)> {
         unsafe {
             let hwnd = GetForegroundWindow();
             if hwnd.is_null() {
+                return None;
+            }
+            let mut pid: u32 = 0;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            if pid == 0 {
                 return None;
             }
             let mut title_buf = [0u16; 256];
             let tlen = GetWindowTextW(hwnd, title_buf.as_mut_ptr(), 255).max(0) as usize;
             let title = String::from_utf16_lossy(&title_buf[..tlen]).trim().to_string();
 
-            let mut pid: u32 = 0;
-            GetWindowThreadProcessId(hwnd, &mut pid);
-            if pid == 0 {
-                return None;
-            }
             let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
             if handle.is_null() {
                 return None;
@@ -1004,8 +1004,12 @@ mod win_telemetry {
                 .unwrap_or(&full)
                 .to_string();
             let label = if title.is_empty() { exe.clone() } else { title };
-            Some((exe, label))
+            Some((pid, exe, label))
         }
+    }
+
+    pub fn foreground_app() -> Option<(String, String)> {
+        foreground_info().map(|(_, exe, label)| (exe, label))
     }
 
     pub fn foreground_pid() -> Option<u32> {
@@ -1048,15 +1052,20 @@ pub fn enumerate_live_processes() -> Vec<ProcessSnapshot> {
     }
 }
 
-pub fn get_foreground_app() -> Option<(String, String)> {
+/// Return `(pid, active_exe, window_title)` of the foreground window in one Win32 pass.
+pub fn get_foreground_info() -> Option<(u32, String, String)> {
     #[cfg(windows)]
     {
-        return win_telemetry::foreground_app();
+        return win_telemetry::foreground_info();
     }
     #[cfg(not(windows))]
     {
         None
     }
+}
+
+pub fn get_foreground_app() -> Option<(String, String)> {
+    get_foreground_info().map(|(_, exe, title)| (exe, title))
 }
 
 /// PID owning the foreground window (SafeGuard judges titles foreground-only, C7).

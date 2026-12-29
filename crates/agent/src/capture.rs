@@ -7,6 +7,8 @@
 //! to [`render_state_rgb`] reflecting the live workstation state (active app & lock status).
 
 use crate::jpeg::encode_rgb_to_jpeg;
+#[cfg(windows)]
+use crate::jpeg::encode_bgra_to_jpeg_into;
 
 const BMP_FILE_HEADER_SIZE: usize = 14;
 const BMP_INFO_HEADER_SIZE: usize = 40;
@@ -20,11 +22,13 @@ const COLOR_CYAN_CHROME: (u8, u8, u8) = (0xA6, 0xD9, 0xE5); // #a6d9e5
 const COLOR_WHITE_WORKSPACE: (u8, u8, u8) = (0xFF, 0xFF, 0xFF); // #ffffff
 const COLOR_DARK_ACCENT: (u8, u8, u8) = (0x1F, 0x3A, 0x4D); // #1f3a4d
 
-/// Native Windows GDI BitBlt/StretchBlt desktop capture returning top-down 24-bit RGB bytes.
+/// Reusable Win32 GDI `CreateDIBSection` capture cache that avoids reallocating GDI handles
+/// and multi-megabyte BGRA/RGB buffers on every frame.
 #[cfg(windows)]
-fn capture_windows_gdi_rgb(width: u16, height: u16) -> Option<Vec<u8>> {
+mod win_gdi {
     use std::ffi::c_void;
     use std::ptr::null_mut;
+    use std::sync::{Mutex, OnceLock};
 
     type HWND = *mut c_void;
     type HDC = *mut c_void;
@@ -74,7 +78,14 @@ fn capture_windows_gdi_rgb(width: u16, height: u16) -> Option<Vec<u8>> {
     extern "system" {
         fn CreateCompatibleDC(hdc: HDC) -> HDC;
         fn DeleteDC(hdc: HDC) -> i32;
-        fn CreateCompatibleBitmap(hdc: HDC, cx: i32, cy: i32) -> HBITMAP;
+        fn CreateDIBSection(
+            hdc: HDC,
+            pbmi: *const BitmapInfo,
+            usage: u32,
+            ppv_bits: *mut *mut c_void,
+            h_section: *mut c_void,
+            offset: u32,
+        ) -> HBITMAP;
         fn SelectObject(hdc: HDC, h: HGDIOBJ) -> HGDIOBJ;
         fn DeleteObject(ho: HGDIOBJ) -> i32;
         fn SetStretchBltMode(hdc: HDC, mode: i32) -> i32;
@@ -92,151 +103,225 @@ fn capture_windows_gdi_rgb(width: u16, height: u16) -> Option<Vec<u8>> {
             h_src: i32,
             rop: u32,
         ) -> i32;
-        fn GetDIBits(
-            hdc: HDC,
-            hbm: HBITMAP,
-            start: u32,
-            lines: u32,
-            lpv_bits: *mut c_void,
-            lpbmi: *mut BitmapInfo,
-            usage: u32,
-        ) -> i32;
+        fn GdiFlush() -> i32;
     }
 
-    if width == 0 || height == 0 {
-        return None;
-    }
+    struct ScreenDcGuard(HDC);
 
-    struct GdiGuard {
-        screen_dc: HDC,
-        mem_dc: HDC,
-        bmp: HBITMAP,
-        old_obj: HGDIOBJ,
-    }
-
-    impl Drop for GdiGuard {
+    impl Drop for ScreenDcGuard {
         fn drop(&mut self) {
-            unsafe {
-                if !self.mem_dc.is_null() && !self.old_obj.is_null() {
-                    SelectObject(self.mem_dc, self.old_obj);
-                }
-                if !self.bmp.is_null() {
-                    DeleteObject(self.bmp);
-                }
-                if !self.mem_dc.is_null() {
-                    DeleteDC(self.mem_dc);
-                }
-                if !self.screen_dc.is_null() {
-                    ReleaseDC(null_mut(), self.screen_dc);
+            if !self.0.is_null() {
+                unsafe {
+                    ReleaseDC(null_mut(), self.0);
                 }
             }
         }
     }
 
-    unsafe {
-        let mut src_x = GetSystemMetrics(SM_XVIRTUALSCREEN);
-        let mut src_y = GetSystemMetrics(SM_YVIRTUALSCREEN);
-        let mut src_w = GetSystemMetrics(SM_CXVIRTUALSCREEN);
-        let mut src_h = GetSystemMetrics(SM_CYVIRTUALSCREEN);
-        if src_w <= 0 || src_h <= 0 {
-            src_x = 0;
-            src_y = 0;
-            src_w = GetSystemMetrics(SM_CXSCREEN);
-            src_h = GetSystemMetrics(SM_CYSCREEN);
+    pub struct GdiCaptureCache {
+        mem_dc: HDC,
+        bmp: HBITMAP,
+        old_obj: HGDIOBJ,
+        bits_ptr: *mut u8,
+        width: u16,
+        height: u16,
+        pub jpeg_buf: Vec<u8>,
+    }
+
+    // SAFETY: Protected by a global `Mutex` and uses a memory DC created from the desktop DC
+    // (not tied to a thread-local window DC). All GDI operations happen while holding the mutex.
+    unsafe impl Send for GdiCaptureCache {}
+
+    impl GdiCaptureCache {
+        fn release_handles(&mut self) {
+            unsafe {
+                if !self.mem_dc.is_null() && !self.old_obj.is_null() {
+                    SelectObject(self.mem_dc, self.old_obj);
+                    self.old_obj = null_mut();
+                }
+                if !self.bmp.is_null() {
+                    DeleteObject(self.bmp);
+                    self.bmp = null_mut();
+                }
+                if !self.mem_dc.is_null() {
+                    DeleteDC(self.mem_dc);
+                    self.mem_dc = null_mut();
+                }
+            }
+            self.bits_ptr = null_mut();
+            self.width = 0;
+            self.height = 0;
         }
-        if src_w <= 0 || src_h <= 0 {
+
+        fn ensure_size(&mut self, screen_dc: HDC, width: u16, height: u16) -> bool {
+            if !self.mem_dc.is_null()
+                && !self.bmp.is_null()
+                && !self.bits_ptr.is_null()
+                && self.width == width
+                && self.height == height
+            {
+                return true;
+            }
+            self.release_handles();
+
+            let pixel_count = match (width as usize).checked_mul(height as usize) {
+                Some(n) if n > 0 => n,
+                _ => return false,
+            };
+            let byte_len = match pixel_count.checked_mul(4) {
+                Some(n) if n <= u32::MAX as usize => n,
+                _ => return false,
+            };
+
+            unsafe {
+                let mem_dc = CreateCompatibleDC(screen_dc);
+                if mem_dc.is_null() {
+                    return false;
+                }
+                self.mem_dc = mem_dc;
+
+                let bmi = BitmapInfo {
+                    bmi_header: BitmapInfoHeader {
+                        bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
+                        bi_width: i32::from(width),
+                        bi_height: -(i32::from(height)), // negative = top-down
+                        bi_planes: 1,
+                        bi_bit_count: 32,
+                        bi_compression: BI_RGB,
+                        bi_size_image: byte_len as u32,
+                        bi_x_pels_per_meter: 0,
+                        bi_y_pels_per_meter: 0,
+                        bi_clr_used: 0,
+                        bi_clr_important: 0,
+                    },
+                    bmi_colors: [0],
+                };
+                let mut ppv_bits: *mut c_void = null_mut();
+                let bmp = CreateDIBSection(
+                    mem_dc,
+                    &bmi,
+                    DIB_RGB_COLORS,
+                    &mut ppv_bits,
+                    null_mut(),
+                    0,
+                );
+                if bmp.is_null() || ppv_bits.is_null() {
+                    if !bmp.is_null() {
+                        DeleteObject(bmp);
+                    }
+                    self.release_handles();
+                    return false;
+                }
+                let old_obj = SelectObject(mem_dc, bmp);
+                if old_obj.is_null() {
+                    DeleteObject(bmp);
+                    self.release_handles();
+                    return false;
+                }
+                SetStretchBltMode(mem_dc, HALFTONE);
+                SetBrushOrgEx(mem_dc, 0, 0, null_mut());
+
+                self.bmp = bmp;
+                self.old_obj = old_obj;
+                self.bits_ptr = ppv_bits as *mut u8;
+                self.width = width;
+                self.height = height;
+                true
+            }
+        }
+    }
+
+    impl Drop for GdiCaptureCache {
+        fn drop(&mut self) {
+            self.release_handles();
+        }
+    }
+
+    fn cache() -> &'static Mutex<GdiCaptureCache> {
+        static CACHE: OnceLock<Mutex<GdiCaptureCache>> = OnceLock::new();
+        CACHE.get_or_init(|| {
+            Mutex::new(GdiCaptureCache {
+                mem_dc: null_mut(),
+                bmp: null_mut(),
+                old_obj: null_mut(),
+                bits_ptr: null_mut(),
+                width: 0,
+                height: 0,
+                jpeg_buf: Vec::new(),
+            })
+        })
+    }
+
+    pub fn with_captured_bgra<R, F>(width: u16, height: u16, f: F) -> Option<R>
+    where
+        F: FnOnce(&[u8], &mut Vec<u8>) -> R,
+    {
+        if width == 0 || height == 0 {
             return None;
         }
+        let byte_len = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
+        let mut guard = cache().lock().ok()?;
 
-        let screen_dc = GetDC(null_mut());
-        if screen_dc.is_null() {
-            return None;
+        unsafe {
+            let mut src_x = GetSystemMetrics(SM_XVIRTUALSCREEN);
+            let mut src_y = GetSystemMetrics(SM_YVIRTUALSCREEN);
+            let mut src_w = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+            let mut src_h = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+            if src_w <= 0 || src_h <= 0 {
+                src_x = 0;
+                src_y = 0;
+                src_w = GetSystemMetrics(SM_CXSCREEN);
+                src_h = GetSystemMetrics(SM_CYSCREEN);
+            }
+            if src_w <= 0 || src_h <= 0 {
+                return None;
+            }
+
+            let screen_dc = GetDC(null_mut());
+            if screen_dc.is_null() {
+                return None;
+            }
+            let dc_guard = ScreenDcGuard(screen_dc);
+
+            if !guard.ensure_size(screen_dc, width, height) {
+                return None;
+            }
+            let blt_ok = StretchBlt(
+                guard.mem_dc,
+                0,
+                0,
+                i32::from(width),
+                i32::from(height),
+                screen_dc,
+                src_x,
+                src_y,
+                src_w,
+                src_h,
+                SRCCOPY,
+            );
+            GdiFlush();
+            drop(dc_guard);
+            if blt_ok == 0 || guard.bits_ptr.is_null() {
+                return None;
+            }
+            let bgra = std::slice::from_raw_parts(guard.bits_ptr, byte_len);
+            let res = f(bgra, &mut guard.jpeg_buf);
+            Some(res)
         }
-        let mut guard = GdiGuard {
-            screen_dc,
-            mem_dc: null_mut(),
-            bmp: null_mut(),
-            old_obj: null_mut(),
-        };
+    }
+}
 
-        let mem_dc = CreateCompatibleDC(screen_dc);
-        if mem_dc.is_null() {
-            return None;
-        }
-        guard.mem_dc = mem_dc;
-
-        let bmp = CreateCompatibleBitmap(screen_dc, i32::from(width), i32::from(height));
-        if bmp.is_null() {
-            return None;
-        }
-        guard.bmp = bmp;
-
-        let old_obj = SelectObject(mem_dc, bmp);
-        if old_obj.is_null() {
-            return None;
-        }
-        guard.old_obj = old_obj;
-
-        SetStretchBltMode(mem_dc, HALFTONE);
-        SetBrushOrgEx(mem_dc, 0, 0, null_mut());
-
-        let blt_ok = StretchBlt(
-            mem_dc,
-            0,
-            0,
-            i32::from(width),
-            i32::from(height),
-            screen_dc,
-            src_x,
-            src_y,
-            src_w,
-            src_h,
-            SRCCOPY,
-        );
-        if blt_ok == 0 {
-            return None;
-        }
-
-        let pixel_count = (width as usize) * (height as usize);
-        let mut bgra = vec![0u8; pixel_count * 4];
-        let mut bmi = BitmapInfo {
-            bmi_header: BitmapInfoHeader {
-                bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
-                bi_width: i32::from(width),
-                bi_height: -(i32::from(height)), // negative = top-down
-                bi_planes: 1,
-                bi_bit_count: 32,
-                bi_compression: BI_RGB,
-                bi_size_image: (pixel_count * 4) as u32,
-                bi_x_pels_per_meter: 0,
-                bi_y_pels_per_meter: 0,
-                bi_clr_used: 0,
-                bi_clr_important: 0,
-            },
-            bmi_colors: [0],
-        };
-
-        let copied = GetDIBits(
-            mem_dc,
-            bmp,
-            0,
-            u32::from(height),
-            bgra.as_mut_ptr() as *mut c_void,
-            &mut bmi,
-            DIB_RGB_COLORS,
-        );
-        if copied <= 0 {
-            return None;
-        }
-
-        let mut rgb = Vec::with_capacity(pixel_count * 3);
+#[cfg(windows)]
+fn capture_windows_gdi_rgb(width: u16, height: u16) -> Option<Vec<u8>> {
+    win_gdi::with_captured_bgra(width, height, |bgra, _| {
+        let mut rgb = Vec::with_capacity((width as usize) * (height as usize) * 3);
         for px in bgra.chunks_exact(4) {
             rgb.push(px[2]); // R
             rgb.push(px[1]); // G
             rgb.push(px[0]); // B
         }
-        Some(rgb)
-    }
+        rgb
+    })
 }
 
 /// Capture top-down 24-bit RGB screen buffer (real Windows desktop via GDI or synthesized state image).
@@ -252,7 +337,9 @@ pub fn capture_screen_rgb(width: u16, height: u16, active_app: &str, locked: boo
     render_state_rgb(width, height, active_app, locked)
 }
 
-/// Capture screen and encode as Baseline DCT JPEG (`image/jpeg`).
+/// Capture screen and encode as Baseline DCT JPEG (`image/jpeg`, YCbCr 4:2:0).
+/// On Windows, encodes directly from the cached `CreateDIBSection` BGRA buffer with no intermediate
+/// RGB copy.
 pub fn capture_screen_jpeg(
     width: u16,
     height: u16,
@@ -260,7 +347,20 @@ pub fn capture_screen_jpeg(
     locked: bool,
     quality: u8,
 ) -> Vec<u8> {
-    let rgb = capture_screen_rgb(width, height, active_app, locked);
+    #[cfg(windows)]
+    {
+        if !locked {
+            if let Some(bytes) = win_gdi::with_captured_bgra(width, height, |bgra, jpeg_buf| {
+                encode_bgra_to_jpeg_into(width, height, bgra, quality, jpeg_buf);
+                jpeg_buf.clone()
+            }) {
+                if !bytes.is_empty() {
+                    return bytes;
+                }
+            }
+        }
+    }
+    let rgb = render_state_rgb(width, height, active_app, locked);
     encode_rgb_to_jpeg(width, height, &rgb, quality)
 }
 

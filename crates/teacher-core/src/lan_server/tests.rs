@@ -1,0 +1,1739 @@
+    use super::*;
+    use qlpm_common::protocol::{read_frame, write_frame};
+    use qlpm_common::wire::{encode_hello_with_capabilities, AGENT_CAPABILITIES_CURRENT};
+
+    const TEST_SECRET: &str = "test-room-secret-0123456789abcdef";
+
+    fn temp_data_dir(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!("qlpm_lan_server_{tag}_{nanos}"))
+    }
+
+    fn wait_until<F: Fn() -> bool>(timeout_ms: u64, cond: F) -> bool {
+        // Floor of 5 s: on a loaded Windows CI runner (parallel tests,
+        // Defender scanning fresh binaries/temp files) a 1 s deadline for
+        // a localhost packet to be processed can expire spuriously. The
+        // condition itself is unchanged; only the deadline grows.
+        let steps = (timeout_ms.max(5_000) / 10).max(1);
+        for _ in 0..steps {
+            if cond() {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        cond()
+    }
+
+    /// Perform the full challenge-response handshake as a current agent
+    /// (advertises AGENT_CAPABILITIES_CURRENT in Hello).
+    fn connect_agent(
+        port: u16,
+        secret: &str,
+        machine_id: &str,
+        student_name: &str,
+    ) -> (TcpStream, SecureSession) {
+        connect_agent_with_capabilities(
+            port,
+            secret,
+            machine_id,
+            student_name,
+            AGENT_CAPABILITIES_CURRENT,
+        )
+    }
+
+    /// Handshake with explicit Hello capabilities; 0 simulates an old
+    /// agent that predates capability negotiation.
+    fn connect_agent_with_capabilities(
+        port: u16,
+        secret: &str,
+        machine_id: &str,
+        student_name: &str,
+        capabilities: u32,
+    ) -> (TcpStream, SecureSession) {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let server_nonce = match TeacherPacket::read_from(&mut stream).unwrap() {
+            TeacherPacket::Challenge { server_nonce } => server_nonce,
+            other => panic!("Expected Challenge, got {other:?}"),
+        };
+        let agent_nonce = hex_encode(&random_bytes(16));
+        let hello = AgentPacket::Hello {
+            machine_id: machine_id.into(),
+            hostname: format!("PC-{machine_id}"),
+            student_name: student_name.into(),
+            mac_address: "AA:BB:CC:DD:EE:01".into(),
+            agent_nonce: agent_nonce.clone(),
+            proof: agent_proof(secret, &agent_nonce, &server_nonce, machine_id),
+        };
+        if capabilities == 0 {
+            hello.write_to(&mut stream).unwrap();
+        } else {
+            let frame = encode_hello_with_capabilities(&hello, capabilities).unwrap();
+            write_frame(&mut stream, &frame).unwrap();
+        }
+        stream.flush().unwrap();
+        match TeacherPacket::read_from(&mut stream).unwrap() {
+            TeacherPacket::Welcome {
+                accepted,
+                server_nonce: welcome_nonce,
+                proof,
+                ..
+            } => {
+                assert!(accepted, "handshake must be accepted");
+                assert_eq!(welcome_nonce, server_nonce);
+                assert_eq!(
+                    proof,
+                    teacher_proof(secret, &agent_nonce, &server_nonce, machine_id)
+                );
+            }
+            other => panic!("Expected Welcome, got {other:?}"),
+        }
+        let session = SecureSession::new(secret, &agent_nonce, &server_nonce, false);
+        (stream, session)
+    }
+
+    fn send_agent(stream: &mut TcpStream, session: &mut SecureSession, packet: &AgentPacket) {
+        let sealed = session.seal(&packet.encode());
+        write_frame(stream, &sealed).unwrap();
+        stream.flush().unwrap();
+    }
+
+    fn recv_teacher(stream: &mut TcpStream, session: &mut SecureSession) -> TeacherPacket {
+        // Skip the automatic SetBubble pushed on (re)connect.
+        loop {
+            let frame = read_frame(stream).unwrap();
+            let pt = session.open(&frame).unwrap();
+            let packet = TeacherPacket::decode(&pt).unwrap();
+            if !matches!(packet, TeacherPacket::SetBubble { .. }) {
+                return packet;
+            }
+        }
+    }
+
+    #[test]
+    fn handshake_failure_reasons_distinguish_timeout_closed_and_garbage() {
+        let timeout = handshake_failure_reason("Quá hạn chờ khung dữ liệu/heartbeat");
+        assert!(timeout.contains("handshake timeout"), "{timeout}");
+        assert!(timeout.contains("10 giây"), "{timeout}");
+        let closed = handshake_failure_reason("Kết nối đã đóng");
+        assert!(closed.contains("trước khi gửi Hello"), "{closed}");
+        assert_ne!(timeout, closed);
+        assert!(handshake_failure_reason("Từ chối khung quá lớn: 99999999 bytes")
+            .contains("quá lớn"));
+        assert!(handshake_failure_reason("Lỗi đọc TCP: reset").contains("reset"));
+    }
+
+    #[test]
+    fn start_rejects_weak_or_default_secret() {
+        let dir = temp_data_dir("weaksecret");
+        assert!(TeacherServer::start("127.0.0.1", 0, 0, "phongmay".into(), dir.clone()).is_err());
+        assert!(TeacherServer::start("127.0.0.1", 0, 0, "short".into(), dir.clone()).is_err());
+        assert!(
+            TeacherServer::start("127.0.0.1", 0, 0, "12345678901234567890123".into(), dir.clone())
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn handshake_wrong_proof_invalid_id_duplicate_and_encrypted_command() {
+        let dir = temp_data_dir("handshake");
+        let server =
+            TeacherServer::start("127.0.0.1", 0, 0, TEST_SECRET.into(), dir.clone()).unwrap();
+        let port = server.bound_tcp_port();
+        assert!(port > 0);
+
+        // 1. Wrong proof -> disconnected, no Welcome, not registered.
+        let mut bad = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        bad.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let server_nonce = match TeacherPacket::read_from(&mut bad).unwrap() {
+            TeacherPacket::Challenge { server_nonce } => server_nonce,
+            other => panic!("Expected Challenge, got {other:?}"),
+        };
+        let agent_nonce = hex_encode(&random_bytes(16));
+        AgentPacket::Hello {
+            machine_id: "MAY01".into(),
+            hostname: "PC-01".into(),
+            student_name: "Nguyễn Văn A".into(),
+            mac_address: "AA:BB:CC:DD:EE:01".into(),
+            agent_nonce: agent_nonce.clone(),
+            proof: agent_proof("wrong-secret-0123456789abcdef00", &agent_nonce, &server_nonce, "MAY01"),
+        }
+        .write_to(&mut bad)
+        .unwrap();
+        bad.flush().unwrap();
+        assert!(
+            TeacherPacket::read_from(&mut bad).is_err(),
+            "wrong proof must be disconnected without Welcome"
+        );
+        assert!(server.connected_stations().is_empty());
+
+        // 2. Invalid machine_id (XSS payload) with a correct proof -> rejected.
+        let mut xss = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        xss.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let server_nonce = match TeacherPacket::read_from(&mut xss).unwrap() {
+            TeacherPacket::Challenge { server_nonce } => server_nonce,
+            other => panic!("Expected Challenge, got {other:?}"),
+        };
+        let agent_nonce = hex_encode(&random_bytes(16));
+        let evil_id = "x');alert(1);//";
+        AgentPacket::Hello {
+            machine_id: evil_id.into(),
+            hostname: "PC-X".into(),
+            student_name: "Evil".into(),
+            mac_address: "AA:BB:CC:DD:EE:99".into(),
+            agent_nonce: agent_nonce.clone(),
+            proof: agent_proof(TEST_SECRET, &agent_nonce, &server_nonce, evil_id),
+        }
+        .write_to(&mut xss)
+        .unwrap();
+        xss.flush().unwrap();
+        assert!(TeacherPacket::read_from(&mut xss).is_err());
+        assert!(server.connected_stations().is_empty());
+
+        // 3. Correct handshake registers the station.
+        let (mut good, mut good_session) = connect_agent(port, TEST_SECRET, "MAY02", "Trần Thị B");
+        assert!(wait_until(1000, || server.connected_stations().len() == 1));
+        assert_eq!(server.connected_stations()[0].machine_id, "MAY02");
+        assert_eq!(server.connected_stations()[0].student_name, "Trần Thị B");
+
+        // 4. Duplicate machine_id is rejected; the original stays online.
+        let mut dup = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        dup.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let server_nonce = match TeacherPacket::read_from(&mut dup).unwrap() {
+            TeacherPacket::Challenge { server_nonce } => server_nonce,
+            other => panic!("Expected Challenge, got {other:?}"),
+        };
+        let agent_nonce = hex_encode(&random_bytes(16));
+        AgentPacket::Hello {
+            machine_id: "MAY02".into(),
+            hostname: "PC-FAKE".into(),
+            student_name: "Giả mạo".into(),
+            mac_address: "AA:BB:CC:DD:EE:02".into(),
+            agent_nonce: agent_nonce.clone(),
+            proof: agent_proof(TEST_SECRET, &agent_nonce, &server_nonce, "MAY02"),
+        }
+        .write_to(&mut dup)
+        .unwrap();
+        dup.flush().unwrap();
+        match TeacherPacket::read_from(&mut dup).unwrap() {
+            TeacherPacket::Welcome { accepted, proof, .. } => {
+                assert!(!accepted, "duplicate must be rejected");
+                assert_eq!(
+                    proof,
+                    teacher_proof(TEST_SECRET, &agent_nonce, &server_nonce, "MAY02")
+                );
+            }
+            other => panic!("Expected Welcome(false), got {other:?}"),
+        }
+        assert_eq!(server.connected_stations().len(), 1);
+        assert_eq!(server.connected_stations()[0].student_name, "Trần Thị B");
+
+        // 4b. Every attempt above is in connection_events with a distinct,
+        // teacher-readable reason (wrong room code vs invalid machine_id
+        // vs duplicate vs accepted) instead of a silently empty grid.
+        let events = server.connection_events();
+        let reasons: Vec<(&str, bool, &str)> = events
+            .iter()
+            .map(|e| (e.machine_id.as_str(), e.accepted, e.reason.as_str()))
+            .collect();
+        assert!(
+            reasons.iter().any(|(id, ok, r)| *id == "MAY01" && !ok && r.contains("Sai mã phòng")),
+            "wrong-proof event missing: {reasons:?}"
+        );
+        assert!(
+            reasons.iter().any(|(_, ok, r)| !ok && r.contains("không hợp lệ")),
+            "invalid machine_id event missing: {reasons:?}"
+        );
+        assert!(
+            reasons.iter().any(|(id, ok, r)| *id == "MAY02" && *ok && r.contains("thành công")),
+            "accepted event missing: {reasons:?}"
+        );
+        assert!(
+            reasons.iter().any(|(id, ok, r)| *id == "MAY02" && !ok && r.contains("Trùng mã máy")),
+            "duplicate event missing: {reasons:?}"
+        );
+
+        // 4c. A peer that connects TCP then vanishes before Hello is also
+        // recorded (previously a silent return).
+        {
+            let mut ghost = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            ghost.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            // Read the Challenge so the server is parked waiting for Hello,
+            // then vanish: deterministic closed-before-Hello path.
+            let _ = TeacherPacket::read_from(&mut ghost).unwrap();
+            drop(ghost);
+        }
+        assert!(
+            wait_until(2000, || server
+                .connection_events()
+                .iter()
+                .any(|e| !e.accepted && e.reason.contains("trước khi gửi Hello"))),
+            "closed-before-Hello event missing: {:?}",
+            server.connection_events()
+        );
+
+        // 5. Commands arrive encrypted and decrypt with the agent session.
+        let cmd = TeacherPacket::SetScreenLock {
+            request_id: 77,
+            locked: true,
+            message: "Chú ý nghe giảng".into(),
+        };
+        server.send_to_station("MAY02", &cmd).unwrap();
+        assert_eq!(recv_teacher(&mut good, &mut good_session), cmd);
+
+        server.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn encrypted_heartbeat_thumb_file_violation_and_replay_rejection() {
+        let dir = temp_data_dir("fullflow");
+        let server =
+            TeacherServer::start("127.0.0.1", 0, 0, TEST_SECRET.into(), dir.clone()).unwrap();
+        let port = server.bound_tcp_port();
+        let (mut client, mut session) = connect_agent(port, TEST_SECRET, "MAY04", "Phạm Gia Huy");
+
+        send_agent(
+            &mut client,
+            &mut session,
+            &AgentPacket::Heartbeat {
+                active_app: "WINWORD.EXE".into(),
+                window_title: "BaiTapTin7.docx - Word".into(),
+                cpu_pct: 37,
+                ram_pct: 64,
+                locked: false,
+                running_apps: vec!["WINWORD.EXE".into(), "chrome.exe".into()],
+            },
+        );
+        let bmp_bytes = vec![0x42, 0x4D, 0x36, 0x00, 0x00, 0x00, 0xAB, 0xCD];
+        send_agent(
+            &mut client,
+            &mut session,
+            &AgentPacket::ScreenThumb {
+                width: 160,
+                height: 90,
+                format: "bmp".into(),
+                image_bytes: bmp_bytes.clone(),
+            },
+        );
+        // Giáo viên yêu cầu thu trước; tệp không thuộc yêu cầu đang chờ
+        // sẽ bị từ chối (xem test riêng).
+        assert!(wait_until(1000, || server.connected_stations().len() == 1));
+        server
+            .send_collect(
+                Some(&["MAY04".to_string()]),
+                &TeacherPacket::CollectFiles {
+                    request_id: 10,
+                    source_dir: "NopBai".into(),
+                    max_bytes: 1_000_000,
+                },
+                false,
+            )
+            .unwrap();
+        let file_payload = b"PK\x03\x04REAL_STUDENT_DOCX_DATA".to_vec();
+        send_agent(
+            &mut client,
+            &mut session,
+            &AgentPacket::FileCollected {
+                request_id: 10,
+                relative_path: "../../etc/../../BaiLam_Huy.docx".into(),
+                data: file_payload.clone(),
+            },
+        );
+        send_agent(
+            &mut client,
+            &mut session,
+            &AgentPacket::ActionAck {
+                request_id: 10,
+                ok: true,
+                summary: "Đã gửi 1 tệp bài làm".into(),
+            },
+        );
+        send_agent(
+            &mut client,
+            &mut session,
+            &AgentPacket::SafetyViolation {
+                category_code: 3,
+                matched_rule: "robloxplayerbeta.exe".into(),
+                detail: "Phát hiện Roblox -> Tự đóng và khóa máy".into(),
+                auto_locked: true,
+            },
+        );
+
+        assert!(wait_until(1500, || {
+            server
+                .connected_stations()
+                .first()
+                .is_some_and(|s| s.violations_count == 1 && !s.collected_files.is_empty() && s.has_thumb)
+        }));
+        let snap = &server.connected_stations()[0];
+        assert_eq!(snap.active_app, "WINWORD.EXE");
+        assert_eq!(snap.cpu_pct, 37);
+        assert!(snap.locked);
+        assert_eq!(server.latest_thumb("MAY04"), Some(bmp_bytes));
+        assert_eq!(snap.last_ack, Some((10, true, "Đã gửi 1 tệp bài làm".to_string())));
+
+        // Collected into BaiDaThu/<room>/<YYYY-MM-DD>/<HHmmss>_MAY04/ with
+        // the traversal in relative_path stripped to the basename.
+        assert!(
+            snap.collected_dir.contains("BaiDaThu"),
+            "collected_dir: {}",
+            snap.collected_dir
+        );
+        assert!(snap.collected_dir.ends_with("_MAY04"), "{}", snap.collected_dir);
+        assert!(
+            snap.last_collect_summary.contains("Đã thu 1 tệp"),
+            "{}",
+            snap.last_collect_summary
+        );
+        let expected_file = PathBuf::from(&snap.collected_dir)
+            .join("etc")
+            .join("BaiLam_Huy.docx");
+        assert!(expected_file.exists(), "{}", expected_file.display());
+        assert_eq!(fs::read(&expected_file).unwrap(), file_payload);
+        assert_eq!(
+            server.collected_open_target(),
+            PathBuf::from(&snap.collected_dir)
+        );
+        // Nhật ký vi phạm tách theo ngày, không còn tệp gộp "live".
+        let log_names: Vec<String> = fs::read_dir(dir.join("logs"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            log_names
+                .iter()
+                .any(|n| n.starts_with("violations_2") && n.ends_with(".csv")),
+            "{log_names:?}"
+        );
+        assert!(!log_names.iter().any(|n| n == "violations_live.csv"));
+
+        // Replay: re-sending an already-used sealed frame disconnects the station.
+        let heartbeat = AgentPacket::Heartbeat {
+            active_app: "WINWORD.EXE".into(),
+            window_title: "x".into(),
+            cpu_pct: 1,
+            ram_pct: 1,
+            locked: false,
+            running_apps: vec![],
+        };
+        let sealed = session.seal(&heartbeat.encode());
+        write_frame(&mut client, &sealed).unwrap();
+        client.flush().unwrap();
+        thread::sleep(Duration::from_millis(100));
+        write_frame(&mut client, &sealed).unwrap();
+        client.flush().unwrap();
+        assert!(
+            wait_until(2000, || server.connected_stations().is_empty()),
+            "replayed frame must disconnect the station"
+        );
+
+        server.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn traversal_sanitization_and_multi_client_broadcast() {
+        assert_eq!(sanitize_basename("../../etc/passwd"), "passwd");
+        assert_eq!(sanitize_basename(r"..\..\Windows\System32\cmd.exe"), "cmd.exe");
+        assert_eq!(sanitize_basename("../../.."), "collected_file.bin");
+        assert_eq!(sanitize_basename(""), "collected_file.bin");
+        assert_eq!(sanitize_machine_dir("../MAY:01/..\\bad"), "__MAY_01___bad");
+        assert_eq!(sanitize_machine_dir(".."), "unknown_station");
+        // Tên thiết bị Windows không bao giờ thành thư mục/tệp nguyên văn.
+        assert_eq!(sanitize_basename("CON.docx"), "_CON.docx");
+        assert_eq!(sanitize_machine_dir("NUL"), "_NUL");
+        assert_eq!(room_dir_name("COM1"), "_COM1");
+        assert_eq!(room_dir_name("Phòng Tin 1"), "Phòng Tin 1");
+
+        let dir = temp_data_dir("broadcast");
+        let server =
+            TeacherServer::start("127.0.0.1", 0, 0, TEST_SECRET.into(), dir.clone()).unwrap();
+        let port = server.bound_tcp_port();
+
+        let (mut c1, mut s1) = connect_agent(port, TEST_SECRET, "MAY01", "HS MAY01");
+        let (mut c2, mut s2) = connect_agent(port, TEST_SECRET, "MAY02", "HS MAY02");
+        assert!(wait_until(1000, || server.connected_stations().len() == 2));
+
+        let pkt = TeacherPacket::CloseAllStudentApps {
+            request_id: 55,
+            extra_preserve: vec![],
+            force: true,
+        };
+        assert_eq!(server.send_to_all(&pkt).unwrap(), 2);
+        assert_eq!(recv_teacher(&mut c1, &mut s1), pkt);
+        assert_eq!(recv_teacher(&mut c2, &mut s2), pkt);
+
+        server.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn switch_room_disconnects_old_stations_and_authenticates_new_room_only() {
+        const KEY2: &str = "derived-key-phong-2-0123456789abcdef";
+        let dir = temp_data_dir("switchroom");
+        let server = TeacherServer::start_with_room_name(
+            "127.0.0.1", 0, 0, TEST_SECRET.into(),
+            "Phòng Tin học 1".into(), dir.clone(),
+        ).unwrap();
+        let port = server.bound_tcp_port();
+        let (mut old_client, _old_session) =
+            connect_agent(port, TEST_SECRET, "MAY01", "HS Phòng 1");
+        assert!(wait_until(1000, || server.connected_stations().len() == 1));
+
+        // Student scan payloads (probe reply + periodic announcement)
+        // name the active room, and the signed beacon verifies only
+        // with the active room's key.
+        let scan_payloads = |server: &TeacherServerHandle| {
+            (
+                announcement_payload(&server.shared),
+                signed_beacon_payload(&server.shared),
+            )
+        };
+        let (announce, beacon) = scan_payloads(&server);
+        assert_eq!(
+            qlpm_common::discovery::decode_room_announcement(&announce).unwrap().room_name,
+            "Phòng Tin học 1"
+        );
+        assert!(TeacherBeacon::decode_and_verify(&beacon, TEST_SECRET).is_some());
+        assert!(TeacherBeacon::decode_and_verify(&beacon, KEY2).is_none());
+
+        // Switch without restart: old station disconnected + grid cleared.
+        let disconnected = server.switch_room("Phòng Tin học 2", KEY2).unwrap();
+        assert_eq!(disconnected, 1);
+        assert_eq!(server.room_name(), "Phòng Tin học 2");
+        assert!(server.connected_stations().is_empty());
+        old_client.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        // Drain any queued frame (auto SetBubble), then the socket must
+        // reach EOF/error: the switch closed it.
+        let mut closed = false;
+        let mut buf = [0u8; 4096];
+        for _ in 0..10 {
+            match old_client.read(&mut buf) {
+                Ok(0) | Err(_) => {
+                    closed = true;
+                    break;
+                }
+                Ok(_) => continue,
+            }
+        }
+        assert!(closed, "old-room station socket must be closed by the switch");
+        assert!(server.connection_events().iter().any(|e| e.kind == "room-switch"));
+
+        // Scan now sees only the new room; beacon verifies with new key.
+        let (announce, beacon) = scan_payloads(&server);
+        assert_eq!(
+            qlpm_common::discovery::decode_room_announcement(&announce).unwrap().room_name,
+            "Phòng Tin học 2"
+        );
+        assert!(TeacherBeacon::decode_and_verify(&beacon, KEY2).is_some());
+        assert!(TeacherBeacon::decode_and_verify(&beacon, TEST_SECRET).is_none());
+
+        // Old-room student (old name+code => old key) is rejected...
+        let mut stale = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stale.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let server_nonce = match TeacherPacket::read_from(&mut stale).unwrap() {
+            TeacherPacket::Challenge { server_nonce } => server_nonce,
+            other => panic!("Expected Challenge, got {other:?}"),
+        };
+        let agent_nonce = hex_encode(&random_bytes(16));
+        AgentPacket::Hello {
+            machine_id: "MAY01".into(),
+            hostname: "PC-MAY01".into(),
+            student_name: "HS Phòng 1".into(),
+            mac_address: "AA:BB:CC:DD:EE:01".into(),
+            agent_nonce: agent_nonce.clone(),
+            proof: agent_proof(TEST_SECRET, &agent_nonce, &server_nonce, "MAY01"),
+        }.write_to(&mut stale).unwrap();
+        stale.flush().unwrap();
+        assert!(TeacherPacket::read_from(&mut stale).is_err());
+        assert!(server.connected_stations().is_empty());
+
+        // ...while the same machine with the new room's key connects.
+        let (_new_client, _new_session) = connect_agent(port, KEY2, "MAY01", "HS Phòng 2");
+        assert!(wait_until(1000, || server.connected_stations().len() == 1));
+        assert_eq!(server.connected_stations()[0].student_name, "HS Phòng 2");
+
+        // Switching to the room already served is a no-op (no disconnect).
+        assert_eq!(server.switch_room("Phòng Tin học 2", KEY2).unwrap(), 0);
+        assert_eq!(server.connected_stations().len(), 1);
+        assert!(server.switch_room("Phòng X", "short").is_err());
+        assert_eq!(server.room_name(), "Phòng Tin học 2");
+
+        server.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn routine_ack_noise_filter_keeps_errors_and_important_events() {
+        // Screenshot/stream/remote-input successes are log noise...
+        assert!(ack_is_routine_noise(true, "Đã chụp và gửi ảnh màn hình 320x180 JPEG (1234 bytes)"));
+        assert!(ack_is_routine_noise(true, "Đã chuyển chế độ ảnh sang HD 1280x720 (q=72, 700ms, 999 bytes)"));
+        assert!(ack_is_routine_noise(true, "RequestThumb ok"));
+        assert!(ack_is_routine_noise(true, "SetStreamMode ok"));
+        assert!(ack_is_routine_noise(true, "RemoteInput: di chuyển chuột"));
+        // ...but failures and important commands always reach the log.
+        assert!(!ack_is_routine_noise(false, "Đã chụp và gửi ảnh màn hình thất bại"));
+        assert!(!ack_is_routine_noise(false, "SetStreamMode lỗi"));
+        assert!(!ack_is_routine_noise(true, "Đã khóa màn hình"));
+        assert!(!ack_is_routine_noise(true, "Đã thu 3 tệp (100 bytes) từ 'NopBai'"));
+        assert!(!ack_is_routine_noise(true, "Đã mở khóa khẩn cấp tại chỗ bằng mật khẩu giáo viên"));
+        assert!(!ack_is_routine_noise(true, "Điểm danh: Nguyễn Văn A (7A9)"));
+    }
+
+    #[test]
+    fn attendance_and_activity_log_persist_filter_noise_and_allow_name_fix() {
+        let dir = temp_data_dir("records");
+        let server = TeacherServer::start_with_room_name(
+            "127.0.0.1", 0, 0, TEST_SECRET.into(), "Phòng Tin 1".into(), dir.clone(),
+        )
+        .unwrap();
+        let port = server.bound_tcp_port();
+        let today = LocalDateTime::now_local().date;
+        let (mut client, mut session) = connect_agent(port, TEST_SECRET, "MAY01", "HS07");
+        assert!(wait_until(1000, || server.connected_stations().len() == 1));
+        server.assign_machine_number("MAY01", "07").unwrap();
+
+        // Student checks in with a mistyped name.
+        send_agent(&mut client, &mut session, &AgentPacket::StudentCheckIn {
+            student_name: "Nguyen Van A".into(),
+            class_name: "7A9".into(),
+        });
+        assert!(wait_until(1000, || {
+            server.attendance_entries(&today).map(|v| v.len() == 1).unwrap_or(false)
+        }));
+        let entry = server.attendance_entries(&today).unwrap()[0].clone();
+        assert_eq!(entry.room, "Phòng Tin 1");
+        assert_eq!(entry.machine_number, "07");
+        assert_eq!(entry.user_name, "HS07");
+        assert_eq!(entry.student_name, "Nguyen Van A");
+        assert!(dir.join("DiemDanh").join("Phòng Tin 1").join(format!("{today}.tsv")).exists());
+
+        // Hand raise/lower, a routine screenshot ack (noise), a violation,
+        // teacher lock + chat open: only meaningful events are logged.
+        send_agent(&mut client, &mut session, &AgentPacket::StudentEvent {
+            kind: STUDENT_EVENT_RAISE_HAND, text: String::new(),
+        });
+        send_agent(&mut client, &mut session, &AgentPacket::StudentEvent {
+            kind: STUDENT_EVENT_CLEAR, text: String::new(),
+        });
+        send_agent(&mut client, &mut session, &AgentPacket::ActionAck {
+            request_id: 41, ok: true,
+            summary: "Đã chụp và gửi ảnh màn hình 320x180 JPEG (1234 bytes)".into(),
+        });
+        send_agent(&mut client, &mut session, &AgentPacket::SafetyViolation {
+            category_code: 5,
+            matched_rule: "tiktok.com".into(),
+            detail: "Mở trang bị cấm".into(),
+            auto_locked: false,
+        });
+        server.send_to_station("MAY01", &TeacherPacket::SetScreenLock {
+            request_id: 42, locked: true, message: "Khóa màn hình".into(),
+        }).unwrap();
+        server.send_bubble(Some(&["MAY01".to_string()]), 43, true, false, None, true).unwrap();
+        server.send_to_station("MAY01", &TeacherPacket::RequestThumb { request_id: 44 }).unwrap();
+        server.send_to_station("MAY01", &TeacherPacket::SetStreamMode {
+            request_id: 45, hd: true, width: 1280, height: 720, interval_ms: 700, quality: 72,
+        }).unwrap();
+
+        let kinds = |server: &TeacherServerHandle| -> Vec<String> {
+            server.activity_entries(&today).unwrap().iter().map(|e| e.kind.clone()).collect()
+        };
+        assert!(wait_until(1000, || {
+            let logged = kinds(&server);
+            ["connected", "checkin", "hand-raise", "hand-lower", "violation", "lock", "chat-open"]
+                .iter()
+                .all(|expected| logged.iter().any(|k| k == expected))
+        }));
+        let logged = kinds(&server);
+        for expected in ["connected", "checkin", "hand-raise", "hand-lower", "violation", "lock", "chat-open"] {
+            assert!(logged.iter().any(|k| k == expected), "missing {expected} in {logged:?}");
+        }
+        let details: Vec<String> = server.activity_entries(&today).unwrap()
+            .iter().map(|e| e.detail.clone()).collect();
+        assert!(
+            !details.iter().any(|d| d.contains("chụp và gửi ảnh") || d.contains("RequestThumb")),
+            "routine screenshot/stream noise must not be logged: {details:?}"
+        );
+        assert!(!details.iter().any(|d| d.contains(TEST_SECRET)), "room secret must never be logged");
+
+        // Teacher fixes the name: saved row + online station display update.
+        let fixed = server
+            .update_attendance(&entry.id, Some("Nguyễn Văn An"), Some("7A10"))
+            .unwrap();
+        assert_eq!(fixed.id, entry.id);
+        assert_eq!(server.connected_stations()[0].student_name, "Nguyễn Văn An (7A10)");
+        assert_eq!(server.attendance_entries(&today).unwrap()[0].student_name, "Nguyễn Văn An");
+        assert!(kinds(&server).iter().any(|k| k == "attendance-updated"));
+
+        // Disconnect is logged too, and everything survives on disk.
+        drop(client);
+        assert!(wait_until(1000, || kinds(&server).contains(&"disconnected".to_string())));
+        assert!(dir.join("NhatKyHoatDong").join("Phòng Tin 1").join(format!("{today}.tsv")).exists());
+        let csv = server.attendance_csv(&today).unwrap();
+        assert_eq!(&csv[..3], &[0xEF, 0xBB, 0xBF]);
+        assert!(String::from_utf8_lossy(&csv).contains("Nguyễn Văn An"));
+
+        server.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn collected_paths_sanitize_and_group_by_session() {
+        assert_eq!(
+            sanitize_relative_segments("Nhom1/BaiLam.docx"),
+            vec!["Nhom1".to_string(), "BaiLam.docx".to_string()]
+        );
+        assert_eq!(
+            sanitize_relative_segments("../../etc/passwd"),
+            vec!["etc".to_string(), "passwd".to_string()]
+        );
+        assert_eq!(
+            sanitize_relative_segments(r"C:\Windows\..\Bai.docx"),
+            vec!["C_".to_string(), "Windows".to_string(), "Bai.docx".to_string()]
+        );
+        assert_eq!(sanitize_relative_segments(""), vec!["collected_file.bin".to_string()]);
+        assert_eq!(sanitize_relative_segments("CON.docx"), vec!["_CON.docx".to_string()]);
+
+        // collect_root đã gồm BaiDaThu (mặc định) hoặc là thư mục giáo
+        // viên chọn: phiên thu nằm thẳng dưới gốc, không lồng BaiDaThu.
+        let base = temp_data_dir("collectpath").join("BaiDaThu");
+        let session = collected_session_dir(&base, "Phòng Tin/1", "MAY01", "2026-12-26", "093015");
+        assert_eq!(
+            session,
+            base.join("Phòng Tin_1")
+                .join("2026-12-26")
+                .join("093015_MAY01")
+        );
+        let saved = save_collected_file_to(&session, "../Nhom2/Bai.docx", b"data").unwrap();
+        assert_eq!(saved, session.join("Nhom2").join("Bai.docx"));
+        assert_eq!(fs::read(&saved).unwrap(), b"data");
+        let _ = fs::remove_dir_all(&base);
+
+        // 0-file and failure summaries.
+        let empty = CollectSession::new(true, "NopBai".to_string());
+        let (ok, summary) = collect_ack_summary(true, "Đã thu 0 tệp (0 bytes) từ 'NopBai'", &empty);
+        assert!(!ok && summary.contains("⚠") && summary.contains("0 tệp"), "{summary}");
+        let (ok, summary) = collect_ack_summary(false, "Không tìm thấy thư mục", &empty);
+        assert!(!ok && summary.contains("thất bại"), "{summary}");
+        assert_eq!(parse_collect_ack_count("Đã thu 12 tệp (3 bytes) từ 'NopBai'"), Some(12));
+        assert_eq!(parse_collect_ack_count("Đã khóa màn hình"), None);
+    }
+
+    #[test]
+    fn student_event_checkin_pending_log_filter_and_collect_grouping() {
+        let dir = temp_data_dir("classroom");
+        let server = TeacherServer::start_with_room_name(
+            "127.0.0.1", 0, 0, TEST_SECRET.into(), "Phòng Tin 1".into(), dir.clone(),
+        )
+        .unwrap();
+        let port = server.bound_tcp_port();
+        let (mut client, mut session) = connect_agent(port, TEST_SECRET, "MAY01", "HS MAY01");
+        assert!(wait_until(1000, || server.connected_stations().len() == 1));
+        let snap = |server: &TeacherServerHandle| server.connected_stations()[0].clone();
+
+        // Check-in: pending on send, cleared by StudentCheckIn.
+        server
+            .send_to_station("MAY01", &TeacherPacket::RequestCheckIn { request_id: 1, prompt: "Tên?".into() })
+            .unwrap();
+        assert!(snap(&server).checkin_pending);
+        assert!(matches!(recv_teacher(&mut client, &mut session), TeacherPacket::RequestCheckIn { .. }));
+        send_agent(&mut client, &mut session, &AgentPacket::StudentCheckIn {
+            student_name: "Nguyễn Văn A".into(),
+            class_name: "7A9".into(),
+        });
+        assert!(wait_until(1000, || !snap(&server).checkin_pending
+            && snap(&server).student_name.contains("Nguyễn Văn A")));
+        // Check-in must not lose the Windows user name from Hello.
+        assert_eq!(snap(&server).user_name, "HS MAY01");
+        assert!(wait_until(1000, || server.recent_acks().iter().any(|(_, _, ok, s)| *ok && s.contains("Điểm danh"))));
+
+        // Check-in again, then cancel: pending cleared on cancel send.
+        server
+            .send_to_station("MAY01", &TeacherPacket::RequestCheckIn { request_id: 2, prompt: "Tên?".into() })
+            .unwrap();
+        assert!(snap(&server).checkin_pending);
+        server
+            .send_to_station("MAY01", &TeacherPacket::CancelCheckIn { request_id: 3 })
+            .unwrap();
+        assert!(!snap(&server).checkin_pending);
+        let _ = recv_teacher(&mut client, &mut session);
+        assert!(matches!(recv_teacher(&mut client, &mut session), TeacherPacket::CancelCheckIn { .. }));
+
+        // Chat defaults off: message dropped with a light warning, but
+        // hand-raise is always accepted (attached text ignored).
+        assert!(!snap(&server).chat_enabled && snap(&server).bubble_enabled);
+        send_agent(&mut client, &mut session, &AgentPacket::StudentEvent {
+            kind: STUDENT_EVENT_MESSAGE,
+            text: "Tin nhan khi chat tat".into(),
+        });
+        assert!(wait_until(1000, || server
+            .recent_acks()
+            .iter()
+            .any(|(_, _, ok, text)| !ok && text.contains("giao tiếp đang tắt"))));
+        assert!(snap(&server).student_message.is_empty());
+        send_agent(&mut client, &mut session, &AgentPacket::StudentEvent {
+            kind: STUDENT_EVENT_RAISE_HAND,
+            text: "text khi chat tat".into(),
+        });
+        assert!(wait_until(1000, || snap(&server).hand));
+        assert!(snap(&server).student_message.is_empty());
+        // Teacher enables chat, then clears the hand via hand-clear.
+        server.send_bubble(Some(&["MAY01".to_string()]), 50, true, false, None, true).unwrap();
+        assert!(snap(&server).chat_enabled);
+        server.clear_hand_and_notify(Some(&["MAY01".to_string()]), 51).unwrap();
+        assert!(!snap(&server).hand);
+        // Drain bubble + confirmation packets (recv_teacher skips bubble).
+        assert!(matches!(recv_teacher(&mut client, &mut session), TeacherPacket::ShowMessage { .. }));
+
+        // StudentEvent: hand/help/done/message state + log, then clear.
+        send_agent(&mut client, &mut session, &AgentPacket::StudentEvent {
+            kind: STUDENT_EVENT_RAISE_HAND,
+            text: "Em chưa hiểu bài 3".into(),
+        });
+        assert!(wait_until(1000, || {
+            let s = snap(&server);
+            s.hand && s.student_message == "Em chưa hiểu bài 3" && !s.student_event_at.is_empty()
+        }));
+        assert!(server.recent_acks().iter().any(|(_, _, _, s)| s.contains("Giơ tay")));
+        send_agent(&mut client, &mut session, &AgentPacket::StudentEvent { kind: STUDENT_EVENT_NEED_HELP, text: String::new() });
+        send_agent(&mut client, &mut session, &AgentPacket::StudentEvent { kind: STUDENT_EVENT_DONE, text: String::new() });
+        send_agent(&mut client, &mut session, &AgentPacket::StudentEvent {
+            kind: STUDENT_EVENT_MESSAGE,
+            text: "Em nộp bài rồi ạ".into(),
+        });
+        assert!(wait_until(1000, || {
+            let s = snap(&server);
+            s.help && s.done && s.student_message == "Em nộp bài rồi ạ"
+        }));
+        send_agent(&mut client, &mut session, &AgentPacket::StudentEvent { kind: STUDENT_EVENT_CLEAR, text: String::new() });
+        assert!(wait_until(1000, || {
+            let s = snap(&server);
+            !s.hand && !s.help && !s.done && s.student_message.is_empty()
+        }));
+
+        // Routine thumb ack: last_ack updates, classroom log does not.
+        let log_len = server.recent_acks().len();
+        send_agent(&mut client, &mut session, &AgentPacket::ActionAck {
+            request_id: 0,
+            ok: true,
+            summary: "Đã chụp và gửi ảnh màn hình 320x180 JPEG (100 bytes)".into(),
+        });
+        assert!(wait_until(1000, || snap(&server).last_ack.as_ref().map(|a| a.0) == Some(0)));
+        assert_eq!(server.recent_acks().len(), log_len, "thumb ack must not enter the log");
+        // The same summary as a failure does enter the log.
+        send_agent(&mut client, &mut session, &AgentPacket::ActionAck {
+            request_id: 9,
+            ok: false,
+            summary: "Chụp ảnh màn hình thất bại".into(),
+        });
+        assert!(wait_until(1000, || server.recent_acks().len() == log_len + 1));
+
+        // Collect: two files of one request share one session directory.
+        server
+            .send_to_station("MAY01", &TeacherPacket::CollectFiles {
+                request_id: 42,
+                source_dir: "NopBai".into(),
+                max_bytes: 1_000_000,
+            })
+            .unwrap();
+        let _ = recv_teacher(&mut client, &mut session);
+        send_agent(&mut client, &mut session, &AgentPacket::FileCollected {
+            request_id: 42,
+            relative_path: "Nhom1/Bai1.docx".into(),
+            data: b"abc".to_vec(),
+        });
+        send_agent(&mut client, &mut session, &AgentPacket::FileCollected {
+            request_id: 42,
+            relative_path: "../../Bai2.docx".into(),
+            data: b"de".to_vec(),
+        });
+        send_agent(&mut client, &mut session, &AgentPacket::ActionAck {
+            request_id: 42,
+            ok: true,
+            summary: "Đã thu 2 tệp (5 bytes) từ 'NopBai'".into(),
+        });
+        assert!(wait_until(1500, || snap(&server).last_collect_summary.contains("Đã thu 2 tệp")));
+        let s = snap(&server);
+        assert!(s.collected_dir.contains("BaiDaThu"), "{}", s.collected_dir);
+        assert!(s.collected_dir.contains("Phòng Tin 1"), "{}", s.collected_dir);
+        assert!(s.collected_dir.ends_with("_MAY01"), "{}", s.collected_dir);
+        assert!(s.last_collect_summary.contains("5 bytes"), "{}", s.last_collect_summary);
+        assert!(s.last_collect_summary.contains(&s.collected_dir), "{}", s.last_collect_summary);
+        assert!(PathBuf::from(&s.collected_dir).join("Nhom1").join("Bai1.docx").exists());
+        assert!(PathBuf::from(&s.collected_dir).join("Bai2.docx").exists());
+        assert_eq!(server.collected_open_target(), PathBuf::from(&s.collected_dir));
+
+        // Collect with 0 files: clear warning, previous dir kept.
+        server
+            .send_to_station("MAY01", &TeacherPacket::CollectFiles {
+                request_id: 43,
+                source_dir: "NopBai".into(),
+                max_bytes: 1_000_000,
+            })
+            .unwrap();
+        let _ = recv_teacher(&mut client, &mut session);
+        send_agent(&mut client, &mut session, &AgentPacket::ActionAck {
+            request_id: 43,
+            ok: true,
+            summary: "Đã thu 0 tệp (0 bytes) từ 'NopBai'".into(),
+        });
+        assert!(wait_until(1000, || snap(&server).last_collect_summary.contains("0 tệp")));
+        let s2 = snap(&server);
+        assert!(s2.last_collect_summary.contains("⚠"), "{}", s2.last_collect_summary);
+        assert_eq!(s2.collected_dir, s.collected_dir);
+        assert!(server
+            .recent_acks()
+            .iter()
+            .any(|(_, id, ok, text)| *id == 43 && !ok && text.contains("0 tệp")));
+
+        server.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn exam_collect_two_phase_deletes_only_after_verified_receipt() {
+        let dir = temp_data_dir("examcollect");
+        // Giáo viên chọn thư mục thu riêng: bài nằm thẳng dưới đó.
+        let collect_dir = dir.join("BaiKiemTra");
+        let server = TeacherServer::start_with_room_name(
+            "127.0.0.1", 0, 0, TEST_SECRET.into(), "Phòng Tin 1".into(), dir.clone(),
+        )
+        .unwrap();
+        server
+            .update_paths_settings(None, Some(collect_dir.to_string_lossy().into_owned()))
+            .unwrap();
+        let port = server.bound_tcp_port();
+        let (mut client, mut session) = connect_agent(port, TEST_SECRET, "MAY01", "HS MAY01");
+        assert!(wait_until(1000, || server.connected_stations().len() == 1));
+        let snap = |server: &TeacherServerHandle| server.connected_stations()[0].clone();
+        let recv_until = |client: &mut TcpStream,
+                          session: &mut SecureSession,
+                          want: &str|
+         -> TeacherPacket {
+            for _ in 0..20 {
+                let packet = recv_teacher(client, session);
+                let name = format!("{packet:?}");
+                if name.starts_with(want) {
+                    return packet;
+                }
+            }
+            panic!("không nhận được gói {want}");
+        };
+
+
+        // Không có gói xóa nào tới: chỉ chấp nhận RequestThumb keepalive
+        // chen ngang, mọi gói khác đều là lỗi.
+        fn assert_no_delete_packet(client: &mut TcpStream, session: &mut SecureSession) {
+            client
+                .set_read_timeout(Some(Duration::from_millis(400)))
+                .unwrap();
+            for _ in 0..3 {
+                match read_frame(client) {
+                    Err(_) => break,
+                    Ok(frame) => {
+                        let packet =
+                            TeacherPacket::decode(&session.open(&frame).unwrap()).unwrap();
+                        assert!(
+                            matches!(packet, TeacherPacket::RequestThumb { .. }),
+                            "không được gửi gói xóa, nhận: {packet:?}"
+                        );
+                    }
+                }
+            }
+            client
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+        }
+
+        // USB status từ agent cập nhật snapshot.
+        send_agent(&mut client, &mut session, &AgentPacket::UsbLockStatus {
+            locked: true,
+            error: "chưa ghi được USBSTOR".into(),
+        });
+        assert!(wait_until(1000, || snap(&server).usb_locked
+            && snap(&server).usb_lock_error.contains("USBSTOR")));
+
+        // Pha 1: thu kiểm tra 2 tệp, ack khớp số tệp/dung lượng.
+        server
+            .send_collect(
+                Some(&["MAY01".to_string()]),
+                &TeacherPacket::CollectFiles {
+                    request_id: 50,
+                    source_dir: "NopBai".into(),
+                    max_bytes: 1_000_000,
+                },
+                true,
+            )
+            .unwrap();
+        let _ = recv_until(&mut client, &mut session, "CollectFiles");
+        send_agent(&mut client, &mut session, &AgentPacket::FileCollected {
+            request_id: 50,
+            relative_path: "BaiLam.docx".into(),
+            data: b"12345".to_vec(),
+        });
+        send_agent(&mut client, &mut session, &AgentPacket::FileCollected {
+            request_id: 50,
+            relative_path: "Nhom1/Bai2.py".into(),
+            data: b"abc".to_vec(),
+        });
+        send_agent(&mut client, &mut session, &AgentPacket::ActionAck {
+            request_id: 50,
+            ok: true,
+            summary: "Đã thu 2 tệp (8 bytes) từ 'NopBai'".into(),
+        });
+        // Pha 2: chỉ lúc này gói xóa mới được gửi, đúng danh sách đã thu.
+        match recv_until(&mut client, &mut session, "DeleteCollectedFiles") {
+            TeacherPacket::DeleteCollectedFiles {
+                request_id,
+                source_dir,
+                relative_paths,
+                checks,
+            } => {
+                assert_eq!(request_id, 50 | (1u64 << 63));
+                assert_eq!(source_dir, "NopBai");
+                assert_eq!(relative_paths, vec!["BaiLam.docx", "Nhom1/Bai2.py"]);
+                // checks song song: size + SHA-256 dữ liệu đã nhận.
+                assert_eq!(
+                    checks,
+                    vec![
+                        (5, hex_encode(&sha256(b"12345"))),
+                        (3, hex_encode(&sha256(b"abc"))),
+                    ]
+                );
+            }
+            other => panic!("Expected DeleteCollectedFiles, got {other:?}"),
+        }
+        let s = snap(&server);
+        assert!(
+            s.collected_dir.starts_with(&collect_dir.to_string_lossy().into_owned()),
+            "{}",
+            s.collected_dir
+        );
+        assert!(!s.collected_dir.contains("BaiDaThu"), "{}", s.collected_dir);
+        assert!(s.last_collect_summary.contains("kiểm chứng đủ 2 tệp"), "{}", s.last_collect_summary);
+        assert_eq!(server.collected_open_target(), PathBuf::from(&s.collected_dir));
+        // Agent ack đã xóa: nhật ký ghi rõ.
+        send_agent(&mut client, &mut session, &AgentPacket::ActionAck {
+            request_id: 50 | (1u64 << 63),
+            ok: true,
+            summary: "Chế độ kiểm tra: đã xóa 2/2 tệp đã thu trong Desktop\\NopBai".into(),
+        });
+        assert!(wait_until(1000, || server
+            .recent_acks()
+            .iter()
+            .any(|(_, _, ok, text)| *ok && text.contains("đã xóa 2/2 tệp"))));
+
+        // Thu rỗng ở chế độ kiểm tra: tuyệt đối không gửi gói xóa.
+        server
+            .send_collect(
+                Some(&["MAY01".to_string()]),
+                &TeacherPacket::CollectFiles {
+                    request_id: 51,
+                    source_dir: "NopBai".into(),
+                    max_bytes: 1_000_000,
+                },
+                true,
+            )
+            .unwrap();
+        let _ = recv_until(&mut client, &mut session, "CollectFiles");
+        send_agent(&mut client, &mut session, &AgentPacket::ActionAck {
+            request_id: 51,
+            ok: false,
+            summary: "Học sinh chưa đặt file vào Desktop\\NopBai — chưa thu được tệp nào".into(),
+        });
+        assert!(wait_until(1000, || snap(&server)
+            .last_collect_summary
+            .contains("KHÔNG xóa bài")));
+        assert_no_delete_packet(&mut client, &mut session);
+
+        // Số liệu ack lệch với tệp đã lưu: không xóa.
+        server
+            .send_collect(
+                Some(&["MAY01".to_string()]),
+                &TeacherPacket::CollectFiles {
+                    request_id: 52,
+                    source_dir: "NopBai".into(),
+                    max_bytes: 1_000_000,
+                },
+                true,
+            )
+            .unwrap();
+        let _ = recv_until(&mut client, &mut session, "CollectFiles");
+        send_agent(&mut client, &mut session, &AgentPacket::FileCollected {
+            request_id: 52,
+            relative_path: "Bai3.docx".into(),
+            data: b"xyz".to_vec(),
+        });
+        send_agent(&mut client, &mut session, &AgentPacket::ActionAck {
+            request_id: 52,
+            ok: true,
+            summary: "Đã thu 2 tệp (99 bytes) từ 'NopBai'".into(),
+        });
+        assert!(wait_until(1000, || snap(&server)
+            .last_collect_summary
+            .contains("KHÔNG xóa bài")));
+        assert_no_delete_packet(&mut client, &mut session);
+
+        server.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn exam_delete_decision_rejects_every_unverified_case() {
+        let dir = temp_data_dir("examdecision");
+        fs::create_dir_all(&dir).unwrap();
+        let saved = dir.join("Bai.docx");
+        fs::write(&saved, b"1234").unwrap();
+        let mut session = CollectSession::new(true, "NopBai".to_string());
+        session.file_count = 1;
+        session.total_bytes = 4;
+        session.files.push(CollectedFileRecord {
+            relative_path: "Bai.docx".into(),
+            saved_path: saved.clone(),
+            bytes: 4,
+            sha256_hex: hex_encode(&sha256(b"1234")),
+        });
+        assert_eq!(
+            exam_delete_decision(true, "Đã thu 1 tệp (4 bytes) từ 'NopBai'", &session).unwrap(),
+            (
+                vec!["Bai.docx".to_string()],
+                vec![(4, hex_encode(&sha256(b"1234")))]
+            )
+        );
+        // Ack lỗi, thu rỗng, lệch dung lượng, lưu lỗi, sai thư mục nguồn.
+        assert!(exam_delete_decision(false, "Đã thu 1 tệp (4 bytes)", &session).is_err());
+        assert!(exam_delete_decision(true, "Đã thu 1 tệp (9 bytes)", &session).is_err());
+        assert!(exam_delete_decision(true, "không rõ", &session).is_err());
+        let mut empty = CollectSession::new(true, "NopBai".to_string());
+        assert!(exam_delete_decision(true, "Đã thu 0 tệp (0 bytes)", &empty).is_err());
+        empty.save_error = true;
+        assert!(exam_delete_decision(true, "Đã thu 0 tệp (0 bytes)", &empty).is_err());
+        let mut wrong_dir = session.clone();
+        wrong_dir.source_dir = "BaiTap".to_string();
+        assert!(exam_delete_decision(true, "Đã thu 1 tệp (4 bytes)", &wrong_dir).is_err());
+        // Tệp đã lưu bị mất/sai dung lượng trên máy giáo viên.
+        fs::write(&saved, b"12").unwrap();
+        assert!(exam_delete_decision(true, "Đã thu 1 tệp (4 bytes)", &session).is_err());
+        // Cùng dung lượng nhưng khác nội dung cũng bị từ chối (SHA-256).
+        fs::write(&saved, b"9999").unwrap();
+        assert!(exam_delete_decision(true, "Đã thu 1 tệp (4 bytes)", &session).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn file_collected_only_for_pending_request_of_that_station_and_capped() {
+        let dir = temp_data_dir("collectguard");
+        let server = TeacherServer::start_with_room_name(
+            "127.0.0.1", 0, 0, TEST_SECRET.into(), "Phòng Tin 1".into(), dir.clone(),
+        )
+        .unwrap();
+        let port = server.bound_tcp_port();
+        let (mut c1, mut s1) = connect_agent(port, TEST_SECRET, "MAY01", "HS 1");
+        let (mut c2, mut s2) = connect_agent(port, TEST_SECRET, "MAY02", "HS 2");
+        assert!(wait_until(1000, || server.connected_stations().len() == 2));
+
+        // Chưa có lệnh thu nào: tệp tự gửi bị từ chối, không ghi đĩa.
+        send_agent(&mut c1, &mut s1, &AgentPacket::FileCollected {
+            request_id: 999,
+            relative_path: "TuGui.docx".into(),
+            data: b"evil".to_vec(),
+        });
+        assert!(wait_until(1000, || server
+            .recent_acks()
+            .iter()
+            .any(|(_, id, ok, text)| *id == 999 && !ok && text.contains("không thuộc yêu cầu"))));
+        assert!(server
+            .connected_stations()
+            .iter()
+            .all(|st| st.collected_files.is_empty()));
+
+        // Giáo viên chỉ thu của MAY01 (request 60): MAY02 gửi cùng
+        // request_id vẫn bị từ chối vì không phải phiên của máy đó.
+        server
+            .send_collect(
+                Some(&["MAY01".to_string()]),
+                &TeacherPacket::CollectFiles {
+                    request_id: 60,
+                    source_dir: "NopBai".into(),
+                    max_bytes: MAX_COLLECT_BYTES,
+                },
+                false,
+            )
+            .unwrap();
+        send_agent(&mut c2, &mut s2, &AgentPacket::FileCollected {
+            request_id: 60,
+            relative_path: "SaiMay.docx".into(),
+            data: b"evil".to_vec(),
+        });
+        assert!(wait_until(1000, || server
+            .recent_acks()
+            .iter()
+            .filter(|(_, id, ok, _)| *id == 60 && !ok)
+            .count()
+            >= 1));
+        assert!(server
+            .connected_stations()
+            .iter()
+            .all(|st| st.collected_files.is_empty()));
+
+        // Trần 500 MB mỗi phiên: giả lập đã nhận gần trần, tệp vượt bị
+        // từ chối + báo, tệp vừa đúng trần thì nhận.
+        {
+            let mut guard = server.shared.stations.lock().unwrap();
+            let session = guard
+                .get_mut("MAY01")
+                .unwrap()
+                .collect_sessions
+                .get_mut(&60)
+                .unwrap();
+            session.total_bytes = MAX_COLLECT_BYTES - 2;
+        }
+        send_agent(&mut c1, &mut s1, &AgentPacket::FileCollected {
+            request_id: 60,
+            relative_path: "VuotTran.docx".into(),
+            data: b"123".to_vec(),
+        });
+        assert!(wait_until(1000, || server
+            .recent_acks()
+            .iter()
+            .any(|(_, id, ok, text)| *id == 60 && !ok && text.contains("vượt trần"))));
+        send_agent(&mut c1, &mut s1, &AgentPacket::FileCollected {
+            request_id: 60,
+            relative_path: "VuaTran.docx".into(),
+            data: b"12".to_vec(),
+        });
+        assert!(wait_until(1000, || server
+            .connected_stations()
+            .iter()
+            .find(|st| st.machine_id == "MAY01")
+            .map(|st| st.collected_files.len() == 1)
+            .unwrap_or(false)));
+        {
+            let guard = server.shared.stations.lock().unwrap();
+            let session = guard
+                .get("MAY01")
+                .unwrap()
+                .collect_sessions
+                .get(&60)
+                .unwrap();
+            assert_eq!(session.total_bytes, MAX_COLLECT_BYTES);
+            assert_eq!(session.files.len(), 1);
+            assert_eq!(session.files[0].sha256_hex, hex_encode(&sha256(b"12")));
+        }
+
+        server.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn attendance_edit_only_updates_display_for_current_period_and_room() {
+        let now = LocalDateTime::new("2026-12-29", "09:00:00").unwrap();
+        let mut entry = AttendanceEntry {
+            id: "x".into(),
+            room: "Phòng Tin 1".into(),
+            class_name: "7A9".into(),
+            date: "2026-12-29".into(),
+            period: period_for_time(9, 0),
+            machine_id: "MAY01".into(),
+            machine_number: "1".into(),
+            user_name: "hs".into(),
+            student_name: "Nguyễn Văn A".into(),
+            checked_at: "2026-12-29T09:00:00".into(),
+            updated_at: String::new(),
+        };
+        assert!(attendance_edit_updates_display(&entry, &now, "Phòng Tin 1"));
+        // Tiết cũ cùng ngày/phòng: không ghi đè tên tiết hiện tại.
+        entry.period = period_for_time(7, 0);
+        assert!(!attendance_edit_updates_display(&entry, &now, "Phòng Tin 1"));
+        // Đúng tiết nhưng phòng khác / ngày khác: cũng không.
+        entry.period = period_for_time(9, 0);
+        assert!(!attendance_edit_updates_display(&entry, &now, "Phòng Tin 2"));
+        entry.date = "2026-12-28".into();
+        assert!(!attendance_edit_updates_display(&entry, &now, "Phòng Tin 1"));
+    }
+
+    #[test]
+    fn exam_collect_with_old_agent_sends_legacy_delete_without_checks() {
+        // Agent cũ (Hello không cờ khả năng): teacher mới vẫn thu kiểm
+        // tra được, gói xóa gửi dạng cũ không checks (agent cũ decode
+        // được, xóa theo đường dẫn) thay vì byte thừa ngắt phiên.
+        let dir = temp_data_dir("examoldagent");
+        fs::create_dir_all(&dir).unwrap();
+        let server = TeacherServer::start_with_room_name(
+            "127.0.0.1", 0, 0, TEST_SECRET.into(), "Phòng Tin 1".into(), dir.clone(),
+        )
+        .unwrap();
+        let port = server.bound_tcp_port();
+        let (mut client, mut session) =
+            connect_agent_with_capabilities(port, TEST_SECRET, "MAY01", "HS MAY01", 0);
+        assert!(wait_until(1000, || server.connected_stations().len() == 1));
+        server
+            .send_collect(
+                Some(&["MAY01".to_string()]),
+                &TeacherPacket::CollectFiles {
+                    request_id: 70,
+                    source_dir: "NopBai".into(),
+                    max_bytes: 1_000_000,
+                },
+                true,
+            )
+            .unwrap();
+        // Bỏ qua CollectFiles (+ SetBubble/keepalive chen ngang).
+        loop {
+            if matches!(recv_teacher(&mut client, &mut session), TeacherPacket::CollectFiles { .. }) {
+                break;
+            }
+        }
+        send_agent(&mut client, &mut session, &AgentPacket::FileCollected {
+            request_id: 70,
+            relative_path: "BaiLam.txt".into(),
+            data: b"bai lam".to_vec(),
+        });
+        send_agent(&mut client, &mut session, &AgentPacket::ActionAck {
+            request_id: 70,
+            ok: true,
+            summary: "Đã thu 1 tệp (7 bytes) từ 'NopBai'".into(),
+        });
+        loop {
+            match recv_teacher(&mut client, &mut session) {
+                TeacherPacket::DeleteCollectedFiles { relative_paths, checks, .. } => {
+                    assert_eq!(relative_paths, vec!["BaiLam.txt"]);
+                    assert!(checks.is_empty(), "agent cũ không được nhận checks: {checks:?}");
+                    break;
+                }
+                TeacherPacket::RequestThumb { .. } => continue,
+                other => panic!("Expected DeleteCollectedFiles, got {other:?}"),
+            }
+        }
+        // Phiên còn nguyên sau gói xóa dạng cũ.
+        assert!(wait_until(1000, || server
+            .connected_stations()
+            .iter()
+            .any(|st| st.last_collect_summary.contains("agent cũ"))));
+        server.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn oversized_teacher_packet_is_rejected_before_seal_counter_advances() {
+        // Gói vượt MAX_FRAME_BYTES phải bị từ chối trước seal(): counter
+        // AEAD không tăng nên gói hợp lệ gửi ngay sau vẫn xác thực được
+        // phía agent (không lệch counter, không ngắt phiên).
+        let dir = temp_data_dir("oversizepacket");
+        fs::create_dir_all(&dir).unwrap();
+        let server = TeacherServer::start_with_room_name(
+            "127.0.0.1", 0, 0, TEST_SECRET.into(), "Phòng Tin 1".into(), dir.clone(),
+        )
+        .unwrap();
+        let port = server.bound_tcp_port();
+        let (mut client, mut session) = connect_agent(port, TEST_SECRET, "MAY01", "HS MAY01");
+        assert!(wait_until(1000, || server.connected_stations().len() == 1));
+        let huge = TeacherPacket::PushFile {
+            request_id: 1,
+            dest_subdir: String::new(),
+            filename: "big.bin".into(),
+            data: vec![0u8; MAX_FRAME_BYTES],
+            open_mode: 0,
+            open_subdir: String::new(),
+        };
+        let err = server.send_to_station("MAY01", &huge).unwrap_err();
+        assert!(err.contains("vượt quá giới hạn"), "{err}");
+        // Gói nhỏ gửi tiếp phải tới nơi và giải mã được (counter khớp).
+        server
+            .send_to_station("MAY01", &TeacherPacket::RequestThumb { request_id: 42 })
+            .unwrap();
+        loop {
+            match recv_teacher(&mut client, &mut session) {
+                TeacherPacket::RequestThumb { request_id: 42 } => break,
+                TeacherPacket::RequestThumb { .. } => continue,
+                other => panic!("Expected RequestThumb 42, got {other:?}"),
+            }
+        }
+        server.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn layout_is_per_room_legacy_migrates_and_switch_clears_room_state() {
+        const KEY2: &str = "derived-key-phong-2-0123456789abcdef";
+        let dir = temp_data_dir("layoutrooms");
+        fs::create_dir_all(&dir).unwrap();
+        // Sơ đồ chung của bản cũ.
+        fs::write(dir.join("room_layout.json"), "{\"rows\":[\"cu\"]}").unwrap();
+        let server = TeacherServer::start_with_room_name(
+            "127.0.0.1", 0, 0, TEST_SECRET.into(), "Phòng Tin 1".into(), dir.clone(),
+        )
+        .unwrap();
+        // Phòng đầu tiên nhận sơ đồ cũ về tệp riêng của mình.
+        assert_eq!(server.load_layout_json().as_deref(), Some("{\"rows\":[\"cu\"]}"));
+        assert!(!dir.join("room_layout.json").exists(), "tệp chung cũ đã migrate");
+        assert!(layout_path(&dir, "Phòng Tin 1").exists());
+        server.save_layout_json("{\"rows\":[\"phong1\"]}").unwrap();
+
+        // Trạng thái tạm của phòng 1.
+        let room1_generation = active_room_snapshot(&server.shared).generation;
+        push_classroom_log(&server.shared, room1_generation, "MAY01", 1, true, "ack phòng 1".into());
+        assert_eq!(server.recent_acks().len(), 1);
+        *server.shared.latest_collected_dir.lock().unwrap() =
+            Some((room1_generation, dir.join("BaiDaThu").join("Phòng Tin 1")));
+        server
+            .shared
+            .recent_violations
+            .lock()
+            .unwrap()
+            .push((room1_generation, SafetyViolationEvent {
+                timestamp_iso: "2026-12-29T07:00:00Z".into(),
+                machine_id: "MAY01".into(),
+                student_name: "A".into(),
+                category: ViolationCategory::BlockedGame,
+                matched_rule: "game".into(),
+                detail: "x".into(),
+                auto_locked: false,
+                process_terminated: false,
+            }));
+
+        // Chuyển phòng: trạng thái tạm bị xóa, sơ đồ phòng 2 trống
+        // (không mang sơ đồ phòng 1 sang).
+        server.switch_room("Phòng Tin 2", KEY2).unwrap();
+        assert!(server.recent_acks().is_empty());
+        assert!(server.recent_violations().is_empty());
+        assert!(server
+            .shared
+            .latest_collected_dir
+            .lock()
+            .unwrap()
+            .is_none());
+        assert_eq!(server.load_layout_json(), None);
+        // Gói FileCollected/SafetyViolation của phòng 1 ghi xong SAU khi
+        // đã chuyển phòng (gắn generation cũ) không được hiện trong
+        // phòng 2: recent_violations lọc theo generation, thư mục thu
+        // gần nhất của phòng cũ không thành của phòng mới.
+        server
+            .shared
+            .recent_violations
+            .lock()
+            .unwrap()
+            .push((room1_generation, SafetyViolationEvent {
+                timestamp_iso: "2026-12-29T07:01:00Z".into(),
+                machine_id: "MAY01".into(),
+                student_name: "A".into(),
+                category: ViolationCategory::BlockedGame,
+                matched_rule: "game".into(),
+                detail: "gói ghi dở của phòng cũ".into(),
+                auto_locked: false,
+                process_terminated: false,
+            }));
+        assert!(server.recent_violations().is_empty());
+        // Ack của phòng 1 ghi xong SAU khi đã chuyển phòng (gói xử lý
+        // dở, gắn generation cũ) không lọt vào /api/acks phòng 2;
+        // ack đúng generation phòng 2 thì hiện bình thường.
+        push_classroom_log(&server.shared, room1_generation, "MAY01", 2, true, "ack ghi dở của phòng cũ".into());
+        assert!(server.recent_acks().is_empty(), "ack phòng cũ không hiện trong phòng mới");
+        let room2_generation = active_room_snapshot(&server.shared).generation;
+        push_classroom_log(&server.shared, room2_generation, "MAY02", 3, true, "ack phòng 2".into());
+        let acks = server.recent_acks();
+        assert_eq!(acks.len(), 1);
+        assert_eq!(acks[0].3, "ack phòng 2");
+        let stale_dir = dir.join("BaiDaThu").join("Phòng Tin 1").join("cu");
+        fs::create_dir_all(&stale_dir).unwrap();
+        *server.shared.latest_collected_dir.lock().unwrap() =
+            Some((room1_generation, stale_dir.clone()));
+        assert_ne!(server.collected_open_target(), stale_dir);
+        server.save_layout_json("{\"rows\":[\"phong2\"]}").unwrap();
+        assert_ne!(
+            layout_path(&dir, "Phòng Tin 1"),
+            layout_path(&dir, "Phòng Tin 2")
+        );
+
+        // Quay lại phòng 1: sơ đồ phòng 1 còn nguyên.
+        server.switch_room("Phòng Tin 1", TEST_SECRET).unwrap();
+        assert_eq!(
+            server.load_layout_json().as_deref(),
+            Some("{\"rows\":[\"phong1\"]}")
+        );
+
+        server.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn machine_number_persists_per_room_and_bubble_pushed_on_reconnect() {
+        let dir = temp_data_dir("machinenum");
+        let server = TeacherServer::start_with_room_name(
+            "127.0.0.1", 0, 0, TEST_SECRET.into(), "Phòng Tin 1".into(), dir.clone(),
+        )
+        .unwrap();
+        let port = server.bound_tcp_port();
+
+        // Assign while offline: saved, nothing sent.
+        assert_eq!(server.assign_machine_number("MAY07", "07").unwrap(), 0);
+        assert!(server.assign_machine_number("MAY07", "").is_err());
+        assert!(server.assign_machine_number("MAY07", "07<script>").is_err());
+        assert!(dir.join("machine_numbers.tsv").exists());
+
+        // Connect: bubble auto-pushed with saved number, chat off.
+        let (mut client, mut session) = connect_agent(port, TEST_SECRET, "MAY07", "HS MAY07");
+        assert!(wait_until(1000, || server.connected_stations().len() == 1));
+        let frame = read_frame(&mut client).unwrap();
+        let packet = TeacherPacket::decode(&session.open(&frame).unwrap()).unwrap();
+        assert_eq!(
+            packet,
+            TeacherPacket::SetBubble {
+                request_id: 0,
+                enabled: true,
+                locked: false,
+                machine_number: "07".into(),
+                chat_enabled: false,
+            }
+        );
+        let snap = server.connected_stations()[0].clone();
+        assert_eq!(snap.machine_number, "07");
+        assert!(snap.bubble_enabled && !snap.chat_enabled);
+        // Rule defaults mirror always-on SafeGuard.
+        assert!(!snap.internet_lock && snap.app_lock && snap.sensitive_keywords && snap.coccoc_lock);
+
+        // Edit while online: pushed immediately, snapshot updated.
+        assert_eq!(server.assign_machine_number("MAY07", "07B").unwrap(), 1);
+        let frame = read_frame(&mut client).unwrap();
+        let packet = TeacherPacket::decode(&session.open(&frame).unwrap()).unwrap();
+        assert!(matches!(packet, TeacherPacket::SetBubble { ref machine_number, .. } if machine_number == "07B"));
+        assert_eq!(server.connected_stations()[0].machine_number, "07B");
+
+        // Rules: partial update merges into one full SetRules (tag 118)
+        // per station; stored state follows what was sent.
+        server
+            .send_rules(Some(&["MAY07".to_string()]), 60, Some(true), None, Some(false), None)
+            .unwrap();
+        let frame = read_frame(&mut client).unwrap();
+        let packet = TeacherPacket::decode(&session.open(&frame).unwrap()).unwrap();
+        assert_eq!(
+            packet,
+            TeacherPacket::SetRules {
+                request_id: 60,
+                internet_lock: true,
+                app_lock: true,
+                sensitive_keywords: false,
+                coccoc_lock: true,
+            }
+        );
+        let snap = server.connected_stations()[0].clone();
+        assert!(snap.internet_lock && !snap.sensitive_keywords && snap.app_lock && snap.coccoc_lock);
+        // Toggling the remaining rules works the same way.
+        server
+            .send_rules(Some(&["MAY07".to_string()]), 61, None, Some(false), None, Some(false))
+            .unwrap();
+        let frame = read_frame(&mut client).unwrap();
+        let packet = TeacherPacket::decode(&session.open(&frame).unwrap()).unwrap();
+        assert_eq!(
+            packet,
+            TeacherPacket::SetRules {
+                request_id: 61,
+                internet_lock: true,
+                app_lock: false,
+                sensitive_keywords: false,
+                coccoc_lock: false,
+            }
+        );
+        let snap = server.connected_stations()[0].clone();
+        assert!(snap.internet_lock && !snap.app_lock && !snap.sensitive_keywords && !snap.coccoc_lock);
+
+        // Persistence survives a fresh load from disk, scoped by room.
+        let loaded = load_machine_numbers(&dir);
+        assert_eq!(
+            loaded.get(&("Phòng Tin 1".to_string(), "MAY07".to_string())).map(|v| v.as_str()),
+            Some("07B")
+        );
+        assert!(!loaded.contains_key(&("Phòng Khác".to_string(), "MAY07".to_string())));
+
+        server.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn machine_number_stale_snapshot_does_not_overwrite_newer() {
+        // Ghi đĩa ngoài khóa: bản chụp cũ (seq 1) ghi chậm, commit sau
+        // bản mới (seq 2) thì bị bỏ, không ghi ngược mất số máy mới.
+        let dir = temp_data_dir("machinenumseq");
+        fs::create_dir_all(&dir).unwrap();
+        let persisted = Mutex::new(0u64);
+        let map = |number: &str| {
+            BTreeMap::from([(
+                ("Phòng Tin 1".to_string(), "MAY01".to_string()),
+                number.to_string(),
+            )])
+        };
+        let tmp_old = write_machine_numbers_tmp(&dir, &map("01"), 1).unwrap();
+        let tmp_new = write_machine_numbers_tmp(&dir, &map("02"), 2).unwrap();
+        assert!(commit_machine_numbers_tmp(&dir, &tmp_new, 2, &persisted).unwrap());
+        assert!(!commit_machine_numbers_tmp(&dir, &tmp_old, 1, &persisted).unwrap());
+        assert!(!tmp_old.exists(), "tệp tạm bản cũ được dọn");
+        let loaded = load_machine_numbers(&dir);
+        assert_eq!(
+            loaded
+                .get(&("Phòng Tin 1".to_string(), "MAY01".to_string()))
+                .map(|v| v.as_str()),
+            Some("02")
+        );
+        // Rename lỗi (đích nằm dưới một tệp thường, không phải thư
+        // mục): tệp tạm `.tmp.{seq}` phải được dọn và seq đã lưu
+        // không tăng, để lần lưu sau thử lại được.
+        let not_a_dir = dir.join("khong-phai-thu-muc");
+        fs::write(&not_a_dir, b"x").unwrap();
+        let tmp_fail = write_machine_numbers_tmp(&dir, &map("03"), 3).unwrap();
+        assert!(commit_machine_numbers_tmp(&not_a_dir, &tmp_fail, 3, &persisted).is_err());
+        assert!(!tmp_fail.exists(), "tệp tạm được dọn khi rename lỗi");
+        assert_eq!(*persisted.lock().unwrap(), 2, "seq đã lưu không tăng khi rename lỗi");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn collected_open_target_and_snapshot_follow_room_generation() {
+        const KEY2: &str = "derived-key-phong-2-0123456789abcdef";
+        let dir = temp_data_dir("collectgen");
+        // Thư mục thu phòng 2 tạo trước, phòng 1 tạo sau (mtime mới
+        // hơn): sau khi chuyển sang phòng 2, quét đĩa vẫn chỉ được
+        // trả thư mục của phòng 2.
+        let room2_session = dir
+            .join("BaiDaThu")
+            .join("Phòng Tin 2")
+            .join("2026-12-29")
+            .join("090000_MAY01");
+        fs::create_dir_all(&room2_session).unwrap();
+        let room1_session = dir
+            .join("BaiDaThu")
+            .join("Phòng Tin 1")
+            .join("2026-12-29")
+            .join("100000_MAY01");
+        fs::create_dir_all(&room1_session).unwrap();
+
+        let server = TeacherServer::start_with_room_name(
+            "127.0.0.1", 0, 0, TEST_SECRET.into(), "Phòng Tin 1".into(), dir.clone(),
+        )
+        .unwrap();
+        assert_eq!(server.collected_open_target(), room1_session);
+        server.switch_room("Phòng Tin 2", KEY2).unwrap();
+        assert_eq!(server.collected_open_target(), room2_session);
+
+        // Máy thuộc generation cũ còn sót trong map (khoảng đua lúc
+        // chuyển phòng) không hiện trong snapshot/thumb phòng mới.
+        let port = server.bound_tcp_port();
+        let (_client, _session) = connect_agent(port, KEY2, "MAY01", "HS MAY01");
+        assert!(wait_until(1000, || server.connected_stations().len() == 1));
+        {
+            let mut guard = server.shared.stations.lock().unwrap();
+            let st = guard.get_mut("MAY01").unwrap();
+            st.collected_dir = room1_session.to_string_lossy().into_owned();
+            st.room_generation -= 1;
+        }
+        assert!(server.connected_stations().is_empty());
+        assert!(server.latest_thumb("MAY01").is_none());
+
+        server.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parallel_fanout_does_not_block_fast_stations_and_preserves_counts() {
+        let dir = temp_data_dir("parallel_fanout");
+        let server = TeacherServer::start_with_room_name(
+            "127.0.0.1",
+            0,
+            0,
+            TEST_SECRET.into(),
+            "Phòng Song Song".into(),
+            dir.clone(),
+        )
+        .unwrap();
+        let port = server.bound_tcp_port();
+
+        let (mut c1, mut s1) = connect_agent(port, TEST_SECRET, "MAY01", "HS 1");
+        let (mut c2, mut s2) = connect_agent(port, TEST_SECRET, "MAY02", "HS 2");
+        let (mut c3, mut s3) = connect_agent(port, TEST_SECRET, "MAY03", "HS 3");
+        let (c4, mut s4) = connect_agent(port, TEST_SECRET, "MAY04", "HS 4");
+        assert!(wait_until(2000, || server.connected_stations().len() == 4));
+
+        // single-station snapshot
+        let snap2 = server.station_snapshot("MAY02").expect("MAY02 snapshot");
+        assert_eq!(snap2.machine_id, "MAY02");
+        assert_eq!(snap2.student_name, "HS 2");
+        assert!(server.station_snapshot("MAY99").is_none());
+
+        // zero-copy Arc sharing for latest_thumb_shared
+        let img = vec![0xFFu8, 0xD8, 0xFF, 0xD9];
+        send_agent(
+            &mut c1,
+            &mut s1,
+            &AgentPacket::ScreenThumb {
+                width: 16,
+                height: 16,
+                format: "jpeg".to_string(),
+                image_bytes: img.clone(),
+            },
+        );
+        assert!(wait_until(1000, || server.latest_thumb_shared("MAY01").is_some()));
+        let t_a = server.latest_thumb_shared("MAY01").unwrap();
+        let t_b = server.latest_thumb_shared("MAY01").unwrap();
+        assert!(Arc::ptr_eq(&t_a, &t_b));
+        assert_eq!(t_a.0, "jpeg");
+        assert_eq!(t_a.1, img);
+
+        // Close c4 to simulate a broken socket; other 3 stations still receive cleanly
+        let _ = c4.shutdown(Shutdown::Both);
+        drop(c4);
+
+        let pkt = TeacherPacket::RequestThumb { request_id: 777 };
+        let ids = vec![
+            "MAY01".to_string(),
+            "MAY02".to_string(),
+            "MAY01".to_string(), // duplicate ignored
+            "MAY99".to_string(), // offline ignored
+            "MAY03".to_string(),
+        ];
+        let sent_targets = server.send_to_targets(&ids, &pkt).expect("send_to_targets");
+        assert_eq!(sent_targets, 3);
+        for (c, s) in [(&mut c1, &mut s1), (&mut c2, &mut s2), (&mut c3, &mut s3)] {
+            c.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let got = recv_teacher(c, s);
+            assert!(matches!(got, TeacherPacket::RequestThumb { request_id: 777 }));
+        }
+        let _ = &mut s4;
+
+        let sent_all = server
+            .send_to_all(&TeacherPacket::RequestThumb { request_id: 778 })
+            .expect("send_to_all");
+        assert!(sent_all >= 3);
+        for (c, s) in [(&mut c1, &mut s1), (&mut c2, &mut s2), (&mut c3, &mut s3)] {
+            let got = recv_teacher(c, s);
+            assert!(matches!(got, TeacherPacket::RequestThumb { request_id: 778 }));
+        }
+
+        // Verify parallel_map_bounded preserves order and executes concurrently
+        let active = AtomicUsize::new(0);
+        let peak = AtomicUsize::new(0);
+        let out = parallel_map_bounded(vec![0, 1, 2, 3], 4, |v| {
+            let cur = active.fetch_add(1, Ordering::SeqCst) + 1;
+            let mut prev = peak.load(Ordering::SeqCst);
+            while cur > prev {
+                match peak.compare_exchange_weak(prev, cur, Ordering::SeqCst, Ordering::SeqCst) {
+                    Ok(_) => break,
+                    Err(p) => prev = p,
+                }
+            }
+            thread::sleep(Duration::from_millis(60));
+            active.fetch_sub(1, Ordering::SeqCst);
+            *v * 10
+        });
+        assert_eq!(out, vec![0, 10, 20, 30]);
+        assert!(peak.load(Ordering::SeqCst) >= 2, "expected concurrent execution");
+
+        server.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
+

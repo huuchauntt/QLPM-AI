@@ -30,6 +30,9 @@ jobs:
           "APP_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           Write-Host "Phiên bản phát hành: v$ver"
 
+      - name: Kiểm tra bundle Teacher UI (offline & JS syntax)
+        run: node teacher-ui/build.mjs --check
+
       - name: Cài Rust stable (MSVC)
         run: |
           rustup toolchain install stable --profile minimal

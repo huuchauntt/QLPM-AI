@@ -3,6 +3,7 @@
 pub mod agent_status;
 pub mod crypto;
 pub mod discovery;
+pub mod jpeg;
 pub mod password;
 pub mod protocol;
 pub mod wire;

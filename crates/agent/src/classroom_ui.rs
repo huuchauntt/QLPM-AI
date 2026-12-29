@@ -856,6 +856,7 @@ mod win32 {
         fn GetMessageW(lp_msg: *mut Msg, hwnd: HWND, min: u32, max: u32) -> i32;
         fn TranslateMessage(lp_msg: *const Msg) -> i32;
         fn DispatchMessageW(lp_msg: *const Msg) -> isize;
+        fn IsDialogMessageW(h_dlg: HWND, lp_msg: *mut Msg) -> i32;
         fn PostMessageW(hwnd: HWND, msg: u32, w_param: usize, l_param: isize) -> i32;
         fn SendMessageW(hwnd: HWND, msg: u32, w_param: usize, l_param: isize) -> isize;
         fn GetSystemMetrics(index: i32) -> i32;
@@ -1202,6 +1203,23 @@ mod win32 {
 
             let mut msg: Msg = std::mem::zeroed();
             while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+                let h = hwnds();
+                let mut handled = false;
+                for w in [h.checkin, h.panel] {
+                    if w != 0 {
+                        let dlg = w as HWND;
+                        if IsWindowVisible(dlg) != 0
+                            && (msg.hwnd == dlg || IsChild(dlg, msg.hwnd) != 0)
+                            && IsDialogMessageW(dlg, &mut msg) != 0
+                        {
+                            handled = true;
+                            break;
+                        }
+                    }
+                }
+                if handled {
+                    continue;
+                }
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
