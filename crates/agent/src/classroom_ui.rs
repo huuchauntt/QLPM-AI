@@ -642,6 +642,17 @@ pub fn clear_session_callbacks(execute_os: bool) {
     let _ = execute_os;
 }
 
+/// Đánh thức luồng giao diện lớp học ngay khi trạng thái khóa/mở khóa
+/// màn hình thay đổi (không tạo luồng mới nếu UI lớp học chưa chạy).
+pub fn notify_screen_lock_changed() {
+    #[cfg(windows)]
+    {
+        if win32::thread_started() {
+            let _ = win32::post_sync_if_started();
+        }
+    }
+}
+
 #[cfg(windows)]
 mod win32 {
     use super::{
@@ -986,6 +997,17 @@ mod win32 {
             return Err("Không gửi được yêu cầu hiển thị giao diện lớp học".to_string());
         }
         Ok(())
+    }
+
+    pub fn post_sync_if_started() -> bool {
+        if !thread_started() {
+            return false;
+        }
+        let bubble = hwnds().bubble;
+        if bubble == 0 {
+            return false;
+        }
+        unsafe { PostMessageW(bubble as HWND, WM_QLPM_SYNC, 0, 0) != 0 }
     }
 
     #[allow(clippy::too_many_arguments)]

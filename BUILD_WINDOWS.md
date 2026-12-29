@@ -41,7 +41,7 @@ Gói phát hành gồm: `QLPM_AI_Server.exe`, `MayTram.exe`, `CaiDat_QLPM_AI.exe
   server=AUTO
   password=<mật khẩu giáo viên >= 10 ký tự>
   ```
-- Cách truyền qua `ROOM=... PASSWORD=...` trên dòng lệnh vẫn chạy để tương thích, nhưng khi đó bí mật hiện trong danh sách tiến trình lúc cài và có thể bị ghi lại bởi script/lịch sử lệnh. Chỉ dùng khi không dùng được file tham số.
+- **MSI (`QLPM-AI-Student-v1.1.1.msi`) chỉ chấp nhận `PARAMSFILE`** (truyền thẳng `ROOM=`/`PASSWORD=` trên dòng lệnh `msiexec` bị `<Launch>` chặn để tránh lộ mật khẩu và lỗi dấu `"`/`\`).
 
 ## Chạy nhanh trên máy giáo viên & máy học sinh
 1. **Máy giáo viên** (giữ `QLPM_AI_Server.exe` và thư mục `teacher-ui` nằm cạnh nhau): nhấp đúp `QLPM_AI_Server.exe` để mở **cửa sổ chương trình QLPM-AI** (không mở trình duyệt; đóng cửa sổ vẫn chạy nền ở khay hệ thống, nhấp biểu tượng khay để mở lại, **Thoát** trong menu khay mới dừng hẳn). Cửa sổ chương trình cần Microsoft Edge WebView2 Runtime (có sẵn trên Windows 11 và hầu hết Windows 10 đã cập nhật); máy chưa có, chương trình báo rõ và tạm mở giao diện bằng trình duyệt. `--serve --open` là cách dòng lệnh cho kỹ thuật viên.
@@ -51,7 +51,7 @@ Gói phát hành gồm: `QLPM_AI_Server.exe`, `MayTram.exe`, `CaiDat_QLPM_AI.exe
    ```powershell
    msiexec /i QLPM-AI-Student-v1.1.1.msi /qn PARAMSFILE=C:\QLPM-Setup\params.txt
    ```
-   *(Đổi `server=AUTO` trong file tham số thành IP máy GV nếu mạng chặn UDP broadcast. Cài mới thiếu `PARAMSFILE` và thiếu `ROOM`/`PASSWORD` sẽ thất bại, không tự dùng giá trị mặc định.)*
+   *(Đổi `server=AUTO` trong file tham số thành IP máy GV nếu mạng chặn UDP broadcast. Cài mới thiếu `PARAMSFILE` sẽ thất bại; truyền trực tiếp `ROOM`/`PASSWORD` qua dòng lệnh MSI cũng bị chặn.)*
 
 3. **Máy học sinh — Hoặc cài bằng `CaiDat_QLPM_AI.exe`:**
    ```powershell
@@ -59,9 +59,9 @@ Gói phát hành gồm: `QLPM_AI_Server.exe`, `MayTram.exe`, `CaiDat_QLPM_AI.exe
    ```
    - `--dry-run`: chỉ in kế hoạch, **tuyệt đối không ghi/xóa file hay sửa hệ thống** (file tham số cũng không bị xóa khi dry-run).
    - `--quiet`: chạy im lặng.
-   - Agent tự khởi động ở **lần đăng nhập tiếp theo** của học sinh qua Scheduled Task duy nhất `QLPM_MayTram_AutoStart`. Thêm `--start-now` nếu muốn yêu cầu task chạy ngay sau khi cài tay.
+   - Agent tự khởi động ở **lần đăng nhập tiếp theo** của học sinh qua Scheduled Task `QLPM_MayTram_AutoStart` (kèm HKLM Run dự phòng). Thêm `--start-now` nếu muốn yêu cầu task chạy ngay sau khi cài tay.
 
-4. **Nâng cấp / sửa chữa:** chạy lại `.msi` bản mới. Không truyền `ROOM`/`PASSWORD` thì giữ nguyên secret + mật khẩu cũ (truyền `SERVER` mới vẫn áp dụng); truyền `PARAMSFILE` hoặc cả `ROOM`+`PASSWORD` thì áp dụng thông tin mới. Bộ cài dừng agent đang chạy trước khi thay file.
+4. **Nâng cấp / sửa chữa:** chạy lại `.msi` bản mới. Không truyền `PARAMSFILE` thì giữ nguyên secret + mật khẩu cũ (truyền `SERVER` mới vẫn áp dụng); truyền `PARAMSFILE` thì áp dụng thông tin mới. Bộ cài dừng agent theo 2 lớp (`StopAgentImmediate` trước `InstallValidate` + `StopAgentBeforeInstallFiles` quyền SYSTEM trước `InstallFiles`) trước khi thay file.
 
 5. **Gỡ cài đặt trên máy học sinh (yêu cầu mật khẩu GV):**
    ```powershell
@@ -73,7 +73,7 @@ Gói phát hành gồm: `QLPM_AI_Server.exe`, `MayTram.exe`, `CaiDat_QLPM_AI.exe
    # Cách 2: gỡ thẳng bằng MSI kèm file tham số chứa password
    msiexec /x QLPM-AI-Student-v1.1.1.msi /qn PARAMSFILE=C:\QLPM-Setup\params.txt
    ```
-   Thêm `PURGEARCHIVE=1` (MSI) hoặc `--purge-archive` (exe) nếu muốn xóa cả thư mục `Archive` của Clear Desktop; mặc định giữ nguyên. Gỡ qua **Apps and Features** không mật khẩu sẽ **bị chặn**; chỉ quản trị viên mới gỡ được không mật khẩu bằng cờ tường minh `QLPM_ADMIN_FORCE_UNINSTALL=1` / `--admin-force-uninstall`. Khi gỡ, bộ cài dừng agent/watchdog, xóa Scheduled Task + Run key cũ, rule Firewall, config/secret, và hoàn nguyên policy trình duyệt, Fast Startup, hibernate, WOL theo bản sao lưu lúc cài.
+   Thêm `PURGEARCHIVE=1` (MSI) hoặc `--purge-archive` (exe) nếu muốn xóa cả thư mục `Archive` của Clear Desktop; mặc định giữ nguyên. Gỡ qua **Apps and Features** không mật khẩu sẽ **bị chặn**; chỉ quản trị viên mới gỡ được không mật khẩu bằng cờ tường minh `QLPM_ADMIN_FORCE_UNINSTALL=1` / `--admin-force-uninstall`. Khi gỡ, bộ cài dừng agent/watchdog, xóa Scheduled Task + Run key, rule Firewall, config/secret, và hoàn nguyên policy trình duyệt, Fast Startup, hibernate, WOL theo bản sao lưu lúc cài.
 
 > [!IMPORTANT]
 > **Thử trước trên 1 máy cô lập** (không nối vào phòng đang dạy) trọn vòng: cài mới → đăng nhập lại kiểm tra agent lên server → nâng cấp/repair → đổi mật khẩu → gỡ sai mật khẩu (phải bị chặn) → gỡ đúng mật khẩu → cài lại. Chỉ triển khai cả phòng khi vòng thử này đạt trên đúng bản Windows/tài khoản học sinh (standard user hay admin) của phòng.
@@ -81,6 +81,6 @@ Gói phát hành gồm: `QLPM_AI_Server.exe`, `MayTram.exe`, `CaiDat_QLPM_AI.exe
 > [!NOTE]
 > - Bộ cài cần chạy **Run as administrator** để ghi Registry/Firewall/`schtasks`/WOL/ACL.
 > - Cấu hình tách hai file trong `C:\ProgramData\QLPM-AI\`: `agent_config.conf` (không bí mật) và `agent_secret.conf` (secret phòng + hash PBKDF2-HMAC-SHA256 600.000 vòng của mật khẩu GV). ACL: `SYSTEM`/`Administrators` toàn quyền, `Users` chỉ đọc (không sửa/xóa được). Vì agent chạy trong phiên đăng nhập của học sinh nên tài khoản học sinh vẫn *đọc* được file secret; đây là tồn dư đã biết cho tới khi lõi agent chuyển thành Windows Service + helper theo phiên (xem README).
-> - Firewall máy học sinh chỉ mở **UDP discovery từ mạng con cục bộ** (`remoteip=LocalSubnet`, Private/Domain); không mở TCP inbound vì agent tự kết nối ra máy giáo viên.
+> - Firewall máy học sinh chỉ mở **UDP discovery từ mạng con cục bộ** (`remoteip=LocalSubnet`, `profile=any`); không mở TCP inbound vì agent tự kết nối ra máy giáo viên.
 > - **Watchdog** không khóa Task Manager (`DisableTaskMgr`), mà tự chạy lại `MayTram.exe` nếu bị tắt và báo `TamperAttempt` về máy giáo viên. Học sinh có quyền Admin vẫn có thể can thiệp sâu vào hệ thống; QLPM-AI không hứa hẹn chống được quản trị viên cục bộ.
 > - **Mở khóa khẩn cấp cục bộ** trên máy học sinh: nhấn **`Ctrl+Alt+Shift+U`** rồi nhập mật khẩu giáo viên.

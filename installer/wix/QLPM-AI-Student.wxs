@@ -95,22 +95,26 @@
       <ComponentRef Id="CaiDatComponent" />
     </Feature>
 
-    <!-- Dừng agent đang chạy trước khi gỡ bản cũ/thay file
-         (nâng cấp/repair, kể cả bản cài bằng .exe trước đó) để tránh
-         file bị khóa và hai watchdog. Execute=deferred +
-         Impersonate=no: chạy trong script cài đặt với quyền SYSTEM
-         (không impersonate người dùng). Gói này là 64-bit (wix build
-         -arch x64, .exe x64) nên taskkill lấy theo [System64Folder]
-         tuyệt đối (System32 thật), không phải [SystemFolder]
-         (SysWOW64 trong gói 64-bit). Return=ignore vì "không có
-         tiến trình" là trạng thái bình thường.
-         BẮT BUỘC thử nâng cấp trên Windows thật (1 máy HS cô lập:
-         cài bản cũ -> agent đang chạy -> nâng cấp MSI bản mới ->
-         kiểm tra agent mới lên, không còn tiến trình cũ, cấu hình
-         giữ nguyên) trước khi triển khai cả phòng: thứ tự
-         StopAgent -> RemoveExistingProducts -> InstallFiles chỉ
-         kiểm chứng thật được trên Windows/MSI, không suy ra từ mã
-         nguồn. -->
+    <!-- Dừng agent đang chạy theo 2 lớp trước khi gỡ bản cũ/thay file:
+         1) StopAgentImmediate (immediate, Before=InstallValidate): ở cài/
+            nâng cấp im lặng có sẵn quyền Admin, taskkill chạy NGAY trong
+            pha immediate để dừng MayTram.exe trước cả InstallValidate
+            (tránh cảnh báo FilesInUse) và trước RemoveExistingProducts
+            (khi MajorUpgrade Schedule=afterInstallInitialize chạy gỡ bản cũ).
+         2) StopAgentBeforeInstallFiles (deferred, Impersonate=no,
+            Before=InstallFiles): nằm sau RemoveExistingProducts (đúng quy
+            tắc Windows Installer cho Schedule=afterInstallInitialize), chạy
+            dưới quyền SYSTEM trước lúc chép file mới để vẫn dừng được agent
+            trong trường hợp người dùng gọi MSI không nâng quyền sẵn (nhờ UAC).
+         Gói 64-bit (wix build -arch x64) nên dùng [System64Folder]
+         (System32 thật), không dùng [SystemFolder] (SysWOW64). Return=ignore
+         vì không có tiến trình MayTram.exe đang chạy là trạng thái bình thường. -->
+    <CustomAction
+      Id="StopAgentImmediate"
+      Directory="System64Folder"
+      ExeCommand='"[System64Folder]taskkill.exe" /F /T /IM MayTram.exe'
+      Execute="immediate"
+      Return="ignore" />
     <CustomAction
       Id="StopAgentBeforeInstallFiles"
       Directory="System64Folder"
@@ -183,14 +187,14 @@
       Return="check" />
 
     <InstallExecuteSequence>
-      <!-- Dừng agent TRƯỚC RemoveExistingProducts: với
-           Schedule=afterInstallInitialize, RemoveExistingProducts nằm
-           ngay sau InstallInitialize nên action deferred xếp ngay
-           trước nó vẫn nằm trong cửa sổ deferred hợp lệ
-           (InstallInitialize..InstallFinalize), đồng thời agent đã
-           dừng trước khi file bản cũ bị gỡ và file mới được cài.
-           Cần thử nâng cấp Windows thật như ghi ở CustomAction. -->
-      <Custom Action="StopAgentBeforeInstallFiles" Before="RemoveExistingProducts"
+      <!-- Hai lớp dừng agent: StopAgentImmediate (immediate) chạy trước
+           InstallValidate để tránh FilesInUse và dừng bản cũ trước khi
+           RemoveExistingProducts chạy; StopAgentBeforeInstallFiles (deferred,
+           SYSTEM) chạy sau RemoveExistingProducts và trước InstallFiles để
+           xử lý cả trường hợp người dùng gọi MSI không nâng quyền sẵn (UAC). -->
+      <Custom Action="StopAgentImmediate" Before="InstallValidate"
+              Condition="NOT (REMOVE=&quot;ALL&quot;)" />
+      <Custom Action="StopAgentBeforeInstallFiles" Before="InstallFiles"
               Condition="NOT (REMOVE=&quot;ALL&quot;)" />
       <Custom Action="ProvisionWithParamsFile" After="InstallFiles"
               Condition="NOT (REMOVE=&quot;ALL&quot;) AND PARAMSFILE" />

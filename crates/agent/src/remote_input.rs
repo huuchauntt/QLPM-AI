@@ -140,6 +140,11 @@ pub fn release_key_vks(held: &HeldInputs) -> Vec<u16> {
 }
 
 static HELD_INPUTS: std::sync::Mutex<Option<HeldInputs>> = std::sync::Mutex::new(None);
+static INPUT_EXEC_LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+
+fn input_exec_lock() -> &'static std::sync::Mutex<()> {
+    INPUT_EXEC_LOCK.get_or_init(|| std::sync::Mutex::new(()))
+}
 
 #[cfg_attr(not(windows), allow(dead_code))]
 fn note_plan_sent(plan: &RemoteInputPlan, fully_sent: bool) {
@@ -300,20 +305,27 @@ pub fn plan_remote_input(
     }
 }
 
-/// Thực thi kế hoạch. `screen_locked` = overlay khóa QLPM-AI đang hiện:
-/// từ chối mọi thao tác và nêu rõ lý do (không điều khiển khi đang khóa).
-pub fn execute_remote_input(
+/// Thực thi kế hoạch dưới khóa `INPUT_EXEC_LOCK`, kiểm tra lại
+/// `is_locked()` ngay trong khóa để loại bỏ race với `release_all_inputs()`
+/// khi SafeGuard/GV khóa màn hình đồng thời từ luồng khác.
+pub fn execute_remote_input_checked<F>(
     plan: &RemoteInputPlan,
-    screen_locked: bool,
-) -> Result<String, String> {
-    if screen_locked {
+    is_locked: F,
+) -> Result<String, String>
+where
+    F: Fn() -> bool,
+{
+    let _exec_guard = input_exec_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if is_locked() {
         // Thả phím/nút từ xa đang giữ (kể cả phím phải) trước khi
         // từ chối — nhưng CHỈ khi thật có phím/nút đang giữ. Thả vô
         // điều kiện ở mỗi gói (move tới liên tục) là spam 14
         // SendInput nhả phím, và nhả luôn Ctrl/Alt/Shift học sinh/
         // giáo viên đang giữ tay thật để bấm Ctrl+Alt+Shift+U mở
         // khóa khẩn cấp, làm tổ hợp mở khóa đứt giữa chừng.
-        release_all_inputs_if_held();
+        release_all_inputs_if_held_locked();
         return Err(
             "Từ chối điều khiển từ xa: màn hình máy học sinh đang bị khóa. \
              Giáo viên mở khóa màn hình trước rồi điều khiển lại."
@@ -332,11 +344,38 @@ pub fn execute_remote_input(
     }
 }
 
+/// Thực thi kế hoạch. `screen_locked` = overlay khóa QLPM-AI đang hiện:
+/// từ chối mọi thao tác và nêu rõ lý do (không điều khiển khi đang khóa).
+pub fn execute_remote_input(
+    plan: &RemoteInputPlan,
+    screen_locked: bool,
+) -> Result<String, String> {
+    execute_remote_input_checked(plan, || screen_locked)
+}
+
+fn release_all_inputs_if_held_locked() -> bool {
+    let Some(held) = take_held_inputs_if_any() else {
+        return false;
+    };
+    #[cfg(windows)]
+    {
+        win32::release_all(&held);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = held;
+    }
+    true
+}
+
 /// Nhả mọi nút chuột + phím (thường và bổ trợ) đang bị giữ bởi điều
 /// khiển từ xa. Gọi khi khóa màn hình và khi phiên kết thúc để học
 /// sinh không bị kẹt phím/nút chuột nếu giáo viên mất kết nối hoặc
 /// khóa máy giữa chừng một tổ hợp phím.
 pub fn release_all_inputs() {
+    let _exec_guard = input_exec_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let held = take_held_inputs();
     #[cfg(windows)]
     {
@@ -354,18 +393,10 @@ pub fn release_all_inputs() {
 /// move tới liên tục): không có gì đang giữ thì không spam nhả
 /// phím và không phá tổ hợp Ctrl+Alt+Shift+U đang giữ tay thật.
 pub fn release_all_inputs_if_held() -> bool {
-    let Some(held) = take_held_inputs_if_any() else {
-        return false;
-    };
-    #[cfg(windows)]
-    {
-        win32::release_all(&held);
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = held;
-    }
-    true
+    let _exec_guard = input_exec_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    release_all_inputs_if_held_locked()
 }
 
 #[cfg(windows)]
@@ -856,4 +887,24 @@ mod tests {
         assert!(vks.contains(&0xA3) && vks.contains(&0xA5));
     }
 
+    #[test]
+    fn checked_remote_input_releases_held_when_locked_without_deadlock() {
+        let mut held = HeldInputs::default();
+        held.note_plan(
+            &RemoteInputPlan::Key {
+                key_code: 0x41,
+                down: true,
+                modifiers: MOD_CTRL,
+            },
+            true,
+        );
+        if let Ok(mut slot) = HELD_INPUTS.lock() {
+            *slot = Some(held);
+        }
+        let move_plan = RemoteInputPlan::Move { nx: 100, ny: 100 };
+        let err = execute_remote_input_checked(&move_plan, || true).unwrap_err();
+        assert!(err.contains("đang bị khóa"), "{err}");
+        assert!(take_held_inputs_if_any().is_none());
+        assert!(!release_all_inputs_if_held());
+    }
 }

@@ -2123,7 +2123,12 @@ pub fn run_agent_session_with_options(
                                 screen_lock.is_locked(),
                             );
                             if screen_locked || options.execute_os_actions {
-                                match remote_input::execute_remote_input(&plan, screen_locked) {
+                                match remote_input::execute_remote_input_checked(&plan, || {
+                                    remote_input::screen_locked_for_remote(
+                                        screen_lock.desired_locked(),
+                                        screen_lock.is_locked(),
+                                    )
+                                }) {
                                     Ok(summary) => (true, summary),
                                     Err(err) => (false, err),
                                 }

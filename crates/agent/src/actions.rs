@@ -95,18 +95,24 @@ pub fn verbatim_wide_path(raw: &[u16]) -> Vec<u16> {
     let raw = trim_trailing_separators_wide(raw);
     let backslash = b'\\' as u16;
     let slash = b'/' as u16;
-    let is_unc = raw.len() >= 2 && raw[0] == backslash && raw[1] == backslash;
+    let is_sep = |c: u16| c == backslash || c == slash;
     let is_verbatim = raw.len() >= 3
-        && raw[0] == backslash
-        && raw[1] == backslash
+        && is_sep(raw[0])
+        && is_sep(raw[1])
         && raw[2] == b'?' as u16;
+    let is_device = raw.len() >= 4
+        && is_sep(raw[0])
+        && is_sep(raw[1])
+        && raw[2] == b'.' as u16
+        && is_sep(raw[3]);
+    let is_unc = raw.len() >= 2 && is_sep(raw[0]) && is_sep(raw[1]) && !is_verbatim && !is_device;
     let is_drive_absolute = raw.len() >= 3
         && raw[0] < 128
         && (raw[0] as u8).is_ascii_alphabetic()
         && raw[1] == b':' as u16
-        && (raw[2] == backslash || raw[2] == slash);
+        && is_sep(raw[2]);
     let mut wide: Vec<u16> = Vec::with_capacity(raw.len() + 8);
-    if raw.len() > 240 && !is_verbatim && (is_unc || is_drive_absolute) {
+    if raw.len() > 240 && !is_verbatim && !is_device && (is_unc || is_drive_absolute) {
         if is_unc {
             wide.extend(r"\\?\UNC\".encode_utf16());
             wide.extend(raw[2..].iter().map(|c| if *c == slash { backslash } else { *c }));
@@ -114,9 +120,9 @@ pub fn verbatim_wide_path(raw: &[u16]) -> Vec<u16> {
             wide.extend(r"\\?\".encode_utf16());
             wide.extend(raw.iter().map(|c| if *c == slash { backslash } else { *c }));
         }
-    } else if is_verbatim {
-        // Đã verbatim sẵn mà còn `/` thì cũng đổi, nếu không API
-        // từ chối đường dẫn.
+    } else if is_verbatim || is_device {
+        // Đã verbatim/device sẵn mà còn `/` thì cũng đổi, nếu không API
+        // từ chối đường dẫn (và không bao giờ ghép nhầm thành \\?\UNC\.\).
         wide.extend(raw.iter().map(|c| if *c == slash { backslash } else { *c }));
     } else {
         wide.extend_from_slice(raw);
@@ -1530,7 +1536,7 @@ pub fn is_anchored_profile_windowsapps_path(normalized_path: &str) -> bool {
     // đoạn neo đầu nhưng thật ra chạy ngoài WindowsApps.
     let path = normalize_windows_path(normalized_path);
     let seg = path_segments(&path);
-    seg.len() >= 8
+    seg.len() == 8
         && !seg.iter().any(|s| matches!(*s, "." | ".."))
         && seg[0].len() == 2
         && seg[0].ends_with(':')
@@ -3034,6 +3040,7 @@ mod tests {
             r"c:\users\hocsinh\appdata\local\microsoft\windowsapps\..\..\evil\notepad.exe",
             r"c:\users\hocsinh\appdata\local\microsoft\windowsapps\.\notepad.exe",
             r"c:\users\..\appdata\local\microsoft\windowsapps\notepad.exe",
+            r"c:\users\hocsinh\appdata\local\microsoft\windowsapps\evil\notepad.exe",
             "c:/users/hocsinh/appdata/local/microsoft/windowsapps/../../evil/notepad.exe",
         ] {
             assert!(!is_anchored_profile_windowsapps_path(fake), "{fake}");
@@ -3064,10 +3071,19 @@ mod tests {
             text(&format!("C:/Users/hocsinh/{long_dir}/bai.txt")),
             format!(r"\\?\C:\Users\hocsinh\{long_dir}\bai.txt")
         );
-        // UNC >240: \\?\UNC\ + đổi dấu.
+        // UNC >240 (kể cả //server/share): \\?\UNC\ + đổi dấu.
         assert_eq!(
             text(&format!("\\\\server/share/{long_dir}/bai.txt")),
             format!(r"\\?\UNC\server\share\{long_dir}\bai.txt")
+        );
+        assert_eq!(
+            text(&format!("//server/share/{long_dir}/bai.txt")),
+            format!(r"\\?\UNC\server\share\{long_dir}\bai.txt")
+        );
+        // Device path >240 (\\.\ hoặc //./): giữ nguyên tiền tố thiết bị, đổi / thành \.
+        assert_eq!(
+            text(&format!(r"\\.\pipe/{long_dir}/chan")),
+            format!(r"\\.\pipe\{long_dir}\chan")
         );
         // Đã verbatim sẵn: chỉ đổi dấu, không ghép thêm tiền tố.
         assert_eq!(

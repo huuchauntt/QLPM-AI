@@ -322,6 +322,7 @@ impl LockInner {
             if self.enable_os_ui.load(Ordering::SeqCst) {
                 win32::notify_state_changed(self, false);
             }
+            crate::classroom_ui::notify_screen_lock_changed();
             // Clone the callback out and drop the mutex before invoking it: the
             // callback does network IO and must never run under our lock.
             let cb = self
@@ -427,11 +428,15 @@ impl ScreenLockController {
                     .to_string(),
             );
         }
-        self.inner.locked.store(locked, Ordering::SeqCst);
+        let was_locked = self.inner.locked.swap(locked, Ordering::SeqCst);
         if locked {
             // Thả mọi phím (thường + bổ trợ)/chuột điều khiển từ xa
             // đang giữ để học sinh không bị kẹt phím dưới overlay khóa.
-            crate::remote_input::release_all_inputs();
+            if !was_locked {
+                crate::remote_input::release_all_inputs();
+            } else {
+                crate::remote_input::release_all_inputs_if_held();
+            }
         }
         if !message.trim().is_empty() {
             if let Ok(mut msg) = self.inner.message.lock() {
@@ -443,6 +448,7 @@ impl ScreenLockController {
             win32::ensure_lock_thread(Arc::clone(&self.inner));
             win32::notify_state_changed(&self.inner, locked);
         }
+        crate::classroom_ui::notify_screen_lock_changed();
         Ok(())
     }
 
@@ -862,6 +868,9 @@ mod win32 {
         };
         GetClientRect(hwnd, &mut rc);
 
+        let dpi = prompt_dpi(hwnd);
+        let scale = |v: i32| super::scale_for_dpi(v, dpi);
+
         // BGR: #1f3a4d dark navy-teal background
         let bg = CreateSolidBrush(0x004D_3A1F);
         FillRect(hdc, &rc, bg);
@@ -872,19 +881,21 @@ mod win32 {
             left: 0,
             top: 0,
             right: rc.right,
-            bottom: 14,
+            bottom: scale(14),
         };
         let teal = CreateSolidBrush(0x00BD_9F20);
         FillRect(hdc, &top_bar, teal);
         DeleteObject(teal);
 
         // BGR: #fdb666 amber center bar
-        let mid_top = (rc.bottom / 2) - 110;
+        let card_h = scale(220);
+        let margin_v = scale(40);
+        let mid_top = (rc.bottom / 2) - (card_h / 2);
         let card = Rect {
-            left: (rc.right / 6).max(20),
-            top: mid_top.max(40),
-            right: (rc.right - (rc.right / 6)).max(300),
-            bottom: (mid_top + 220).min(rc.bottom - 40),
+            left: (rc.right / 6).max(scale(20)),
+            top: mid_top.max(margin_v),
+            right: (rc.right - (rc.right / 6)).max(scale(300)),
+            bottom: (mid_top + card_h).min(rc.bottom - margin_v),
         };
         let amber = CreateSolidBrush(0x0066_B6FD);
         FillRect(hdc, &card, amber);
@@ -897,37 +908,38 @@ mod win32 {
             .unwrap_or_else(|| "Giáo viên đã khóa màn hình.".to_string());
 
         let font_name = to_wide("Segoe UI");
-        let title_font = CreateFontW(38, 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 0, 0, font_name.as_ptr());
-        let body_font = CreateFontW(24, 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 0, 0, font_name.as_ptr());
+        let title_font = CreateFontW(scale(38), 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 0, 0, font_name.as_ptr());
+        let body_font = CreateFontW(scale(24), 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 0, 0, font_name.as_ptr());
         SetBkMode(hdc, TRANSPARENT);
         SetTextColor(hdc, 0x003B_291E);
 
         let old_font = SelectObject(hdc, title_font);
         let mut title_rc = Rect {
-            left: card.left + 20,
-            top: card.top + 28,
-            right: card.right - 20,
-            bottom: card.top + 86,
+            left: card.left + scale(20),
+            top: card.top + scale(28),
+            right: card.right - scale(20),
+            bottom: card.top + scale(86),
         };
-        let title_w = to_wide("QLPM-AI v1.1 — MÀN HÌNH ĐÃ KHÓA");
+        let title_str = format!("QLPM-AI v{} — MÀN HÌNH ĐÃ KHÓA", env!("CARGO_PKG_VERSION"));
+        let title_w = to_wide(&title_str);
         DrawTextW(hdc, title_w.as_ptr(), -1, &mut title_rc, DT_CENTER | DT_WORDBREAK);
 
         SelectObject(hdc, body_font);
         let mut body_rc = Rect {
-            left: card.left + 24,
-            top: card.top + 96,
-            right: card.right - 24,
-            bottom: card.bottom - 52,
+            left: card.left + scale(24),
+            top: card.top + scale(96),
+            right: card.right - scale(24),
+            bottom: card.bottom - scale(52),
         };
         let msg_w = to_wide(&msg_text);
         DrawTextW(hdc, msg_w.as_ptr(), -1, &mut body_rc, DT_CENTER | DT_WORDBREAK);
 
         SetTextColor(hdc, 0x0000_4A9A);
         let mut hint_rc = Rect {
-            left: card.left + 24,
-            top: card.bottom - 44,
-            right: card.right - 24,
-            bottom: card.bottom - 12,
+            left: card.left + scale(24),
+            top: card.bottom - scale(44),
+            right: card.right - scale(24),
+            bottom: card.bottom - scale(12),
         };
         let hint_w = to_wide("GV mở khóa khẩn cấp: Ctrl+Alt+Shift+U");
         DrawTextW(hdc, hint_w.as_ptr(), -1, &mut hint_rc, DT_CENTER);
@@ -1070,6 +1082,9 @@ mod win32 {
         );
         if let Ok(mut state) = cell.lock() {
             state.prompt_hwnd = dlg as isize;
+            if state.prompt_font != 0 {
+                DeleteObject(state.prompt_font as HGDIOBJ);
+            }
             state.prompt_font = font as isize;
             state.prompt_verify.begin_prompt();
         }
@@ -1608,7 +1623,10 @@ mod win32 {
                     if let Ok(mut state) = c.lock() {
                         state.overlay_hwnd = 0;
                         state.prompt_hwnd = 0;
-                        state.prompt_font = 0;
+                        let old_font = std::mem::take(&mut state.prompt_font);
+                        if old_font != 0 {
+                            DeleteObject(old_font as HGDIOBJ);
+                        }
                         state.hook_handle = 0;
                         state.prompt_verify.destroy_prompt();
                     }

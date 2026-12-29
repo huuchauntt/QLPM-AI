@@ -12,6 +12,24 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Xác định & kiểm tra phiên bản từ Cargo.toml
+        shell: pwsh
+        run: |
+          $cargo = Get-Content Cargo.toml -Raw
+          if ($cargo -notmatch '(?ms)^\[workspace\.package\].*?^version\s*=\s*"([^"]+)"') {
+            Write-Error "Không đọc được [workspace.package] version từ Cargo.toml"
+            exit 1
+          }
+          $ver = $matches[1].Trim()
+          $wxs = Get-Content installer/wix/QLPM-AI-Student.wxs -Raw
+          $expectedWxs = "Version=`"$ver.0`""
+          if ($wxs -notmatch [regex]::Escape($expectedWxs)) {
+            Write-Error "Version trong installer/wix/QLPM-AI-Student.wxs không khớp $expectedWxs (theo Cargo.toml: $ver)"
+            exit 1
+          }
+          "APP_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Phiên bản phát hành: v$ver"
+
       - name: Cài Rust stable (MSVC)
         run: |
           rustup toolchain install stable --profile minimal
@@ -31,7 +49,7 @@ jobs:
             dotnet tool install --global wix --version 5.0.2
           }
           New-Item -ItemType Directory -Force dist_win | Out-Null
-          wix build -arch x64 installer/wix/QLPM-AI-Student.wxs -d BinDir=target\release -o dist_win/QLPM-AI-Student-v1.1.msi
+          wix build -arch x64 installer/wix/QLPM-AI-Student.wxs -d BinDir=target\release -o "dist_win/QLPM-AI-Student-v$env:APP_VERSION.msi"
 
       - name: Gom gói phát hành
         shell: pwsh
@@ -47,5 +65,5 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: QLPM-AI-v1.1-windows-x64
+          name: QLPM-AI-v${{ env.APP_VERSION }}-windows-x64
           path: dist_win/
