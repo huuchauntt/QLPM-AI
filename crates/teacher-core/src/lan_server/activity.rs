@@ -280,3 +280,45 @@ pub(super) fn local_date_time_strings() -> (String, String) {
     let now = LocalDateTime::now_local();
     (now.date, now.time.replace(':', ""))
 }
+
+/// Important app/tab changes derived from heartbeat diffs. Mouse/key
+/// activity never reaches here. System shell/agent entries are ignored;
+/// first sample after connect is baseline, not a flood of app-open rows.
+pub(super) fn app_activity_events(
+    prev_apps: &[String],
+    prev_title: &str,
+    prev_active: &str,
+    new_apps: &[String],
+    new_title: &str,
+    new_active: &str,
+) -> Vec<(&'static str, String)> {
+    fn ignored(app: &str) -> bool {
+        let a = app.to_ascii_lowercase();
+        a.is_empty()
+            || matches!(a.as_str(), "explorer.exe" | "maytram.exe" | "desktop sạch" | "desktop sach" | "shellexperiencehost.exe" | "startmenuexperiencehost.exe" | "searchhost.exe" | "textinputhost.exe" | "applicationframehost.exe" | "systemsettings.exe")
+    }
+    let mut out = Vec::new();
+    if prev_apps.is_empty() && prev_active.is_empty() {
+        return out;
+    }
+    for app in new_apps {
+        if !ignored(app) && !prev_apps.iter().any(|p| p.eq_ignore_ascii_case(app)) {
+            out.push(("app-open", format!("Mở ứng dụng: {app}")));
+        }
+    }
+    for app in prev_apps {
+        if !ignored(app) && !new_apps.iter().any(|p| p.eq_ignore_ascii_case(app)) {
+            out.push(("app-close", format!("Tắt ứng dụng: {app}")));
+        }
+    }
+    let browser = ["chrome.exe", "msedge.exe", "browser.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe"];
+    if browser.iter().any(|b| new_active.eq_ignore_ascii_case(b))
+        && !new_title.trim().is_empty()
+        && new_title != prev_title
+        && !prev_title.is_empty()
+    {
+        out.push(("tab-open", format!("Mở/đổi tab: {}", new_title.chars().take(160).collect::<String>())));
+    }
+    out.truncate(12);
+    out
+}

@@ -647,6 +647,26 @@ fn routine_ack_noise_filter_keeps_errors_and_important_events() {
         "Đã mở khóa khẩn cấp tại chỗ bằng mật khẩu giáo viên"
     ));
     assert!(!ack_is_routine_noise(true, "Điểm danh: Nguyễn Văn A (7A9)"));
+    // Mouse/key acks and unknown routine acks never enter the log.
+    assert!(ack_is_routine_noise(true, "Đã nhấn nút chuột trái từ xa"));
+    assert!(ack_is_routine_noise(true, "Đã nhả nút chuột trái từ xa"));
+    assert!(ack_is_routine_noise(true, "Đã gõ phím từ xa"));
+    assert!(ack_activity(true, "Đã nhấn nút chuột trái từ xa").is_none());
+    assert!(ack_activity(true, "Thao tác thường xong").is_none());
+    assert!(ack_activity(true, "Đã khóa Internet").is_some());
+    assert!(ack_activity(false, "Lỗi lạ").is_some());
+    // App/tab diff events.
+    let ev = app_activity_events(
+        &["WINWORD.EXE".into()],
+        "Trang cũ - Google Chrome",
+        "chrome.exe",
+        &["WINWORD.EXE".into(), "Scratch 3.exe".into()],
+        "Trang mới - Google Chrome",
+        "chrome.exe",
+    );
+    assert!(ev.iter().any(|(k, _)| *k == "app-open"));
+    assert!(ev.iter().any(|(k, _)| *k == "tab-open"));
+    assert!(app_activity_events(&[], "", "", &["WINWORD.EXE".into()], "x", "WINWORD.EXE").is_empty());
 }
 
 #[test]

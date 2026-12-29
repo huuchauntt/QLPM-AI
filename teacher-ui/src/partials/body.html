@@ -164,6 +164,7 @@
           <button class="menu-item primary" data-action="poll-live" title="Quét lại trạng thái và ảnh màn hình của cả phòng ngay"><svg class="ic " aria-hidden="true"><use href="#i-refresh"></use></svg>Quét lại ngay</button>
           <div class="menu-sep"></div>
           <button id="btn-edit-layout" onclick="toggleEditLayout()" class="menu-item" title="Sắp xếp dãy, vị trí và số máy trên sơ đồ cả phòng"><svg class="ic " aria-hidden="true"><use href="#i-layout"></use></svg>Sắp xếp dãy &amp; số máy</button>
+          <button onclick="openAppsPanel()" class="menu-item" title="Liệt kê từng máy đang mở ứng dụng nào, ứng dụng đang dùng và tiêu đề cửa sổ"><svg class="ic " aria-hidden="true"><use href="#i-apps"></use></svg>Ứng dụng đang mở theo máy</button>
           <button onclick="toggleSelectAll()" id="btn-select-all" class="menu-item" title="Chọn tất cả máy trực tuyến trong phòng, hoặc nhấn Ctrl+A (bấm lại để bỏ chọn tất cả)"><svg class="ic " aria-hidden="true"><use href="#i-check"></use></svg>Chọn tất cả (0)</button>
           <button onclick="clearSelection()" id="btn-clear-selection" class="menu-item" title="Bỏ chọn mọi máy; lệnh tiếp theo áp dụng cho cả phòng"><svg class="ic " aria-hidden="true"><use href="#i-x"></use></svg>Bỏ chọn · Cả phòng</button>
         </div>
@@ -409,8 +410,45 @@
       <div id="attendance-status" class="panel-status" role="status" aria-live="polite"></div>
       <h2 style="margin-top:.6rem">Bảng điểm danh <span class="panel-note">(sửa Họ tên / Lớp rồi bấm Lưu từng dòng)</span></h2>
       <div class="att-scroll"><div id="attendance-table">Chưa tải dữ liệu.</div></div>
-      <h2 style="margin-top:.7rem">Nhật ký hoạt động</h2>
+      <h2 style="margin-top:.7rem">Nhật ký hoạt động quan trọng</h2>
+      <div class="panel-actions" style="margin-top:0">
+        <label style="flex-direction:row;align-items:center;gap:.4rem">Máy
+          <input id="log-filter-machine" type="text" placeholder="Số máy / tên HS" oninput="renderActivityLog()" title="Lọc nhật ký theo số máy, mã máy hoặc tên học sinh" style="border:1px solid #cde3e9;border-radius:.55rem;background:#f8fbfc;padding:.4rem .55rem" />
+        </label>
+        <label style="flex-direction:row;align-items:center;gap:.4rem">Loại
+          <select id="log-filter-kind" onchange="renderActivityLog()" title="Lọc nhật ký theo loại hoạt động" style="border:1px solid #cde3e9;border-radius:.55rem;background:#f8fbfc;padding:.4rem .55rem">
+            <option value="">Tất cả</option>
+            <option value="violation">Vi phạm / cảnh báo</option>
+            <option value="hand">Giơ tay / báo cáo</option>
+            <option value="app-">Mở / tắt ứng dụng</option>
+            <option value="tab-open">Mở / đổi tab</option>
+            <option value="power">Tắt / khởi động lại máy</option>
+            <option value="lock">Khóa / mở khóa</option>
+            <option value="checkin">Điểm danh</option>
+            <option value="collect">Thu bài</option>
+            <option value="connected">Kết nối / ngắt</option>
+          </select>
+        </label>
+        <label style="flex-direction:row;align-items:center;gap:.4rem">Tìm
+          <input id="log-filter-q" type="text" placeholder="Từ khóa" oninput="renderActivityLog()" title="Tìm trong chi tiết nhật ký" style="border:1px solid #cde3e9;border-radius:.55rem;background:#f8fbfc;padding:.4rem .55rem" />
+        </label>
+      </div>
       <div class="att-scroll"><div id="activity-log-table">Chưa tải dữ liệu.</div></div>
+    </section>
+
+    <section id="apps-panel" class="teacher-panel overlay-panel hidden" aria-label="Ứng dụng đang mở theo máy">
+      <div class="overlay-head">
+        <strong>Ứng dụng đang mở theo máy</strong>
+        <button class="overlay-close" onclick="closeOverlayPanel('apps-panel')" title="Đóng danh sách ứng dụng đang mở">Đóng</button>
+      </div>
+      <div class="panel-actions" style="margin-top:0">
+        <label style="flex-direction:row;align-items:center;gap:.4rem">Tìm ứng dụng / máy
+          <input id="apps-filter-q" type="text" placeholder="Ví dụ: chrome, Word, số máy" oninput="renderAppsPanel()" title="Lọc theo tên ứng dụng, tiêu đề cửa sổ, số máy hoặc học sinh" style="border:1px solid #cde3e9;border-radius:.55rem;background:#f8fbfc;padding:.4rem .55rem;min-width:220px" />
+        </label>
+        <button class="panel-btn panel-btn-primary" onclick="renderAppsPanel()" title="Làm mới danh sách từ trạng thái máy mới nhất">Làm mới</button>
+      </div>
+      <div id="apps-status" class="panel-status" role="status" aria-live="polite"></div>
+      <div class="att-scroll"><div id="apps-table">Chưa có dữ liệu.</div></div>
     </section>
 
     <!-- 3. Workspace: filter sidebar (flex, pushes grid) + machine grid -->

@@ -80,10 +80,21 @@ const BROWSER_RULE_LABELS: &[&str] = &[
     "CocCoc_PF",
     "CocCoc_PF86",
     "Chrome",
+    "Chrome_PF86",
     "Chrome_User",
     "Edge",
+    "Edge_PF",
+    "Edge_User",
     "Firefox",
+    "Firefox_PF86",
+    "Firefox_User",
     "Brave",
+    "Brave_User",
+    "Opera",
+    "OperaGX",
+    "Vivaldi",
+    "Vivaldi_PF",
+    "Yandex",
 ];
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -593,14 +604,25 @@ fn uninstall_commands() -> Vec<OsCommand> {
     ];
     for label in BROWSER_RULE_LABELS {
         for proto in ["TCP", "UDP"] {
-            cmds.push(OsCommand::new(
-                "Xóa rule Firewall chặn trình duyệt",
-                "netsh.exe",
-                &["advfirewall", "firewall", "delete", "rule",
-                  &format!("name=QLPM_Block_Browser_{label}_{proto}")],
-                false,
-            ));
+            for prefix in ["QLPM_Block_Browser_", "QLPM_Block_CocCocOnly_"] {
+                cmds.push(OsCommand::new(
+                    "Xóa rule Firewall chặn trình duyệt",
+                    "netsh.exe",
+                    &["advfirewall", "firewall", "delete", "rule",
+                      &format!("name={prefix}{label}_{proto}")],
+                    false,
+                ));
+            }
         }
+    }
+    for suffix in ["All_TCP", "All_UDP", "All_TCP6", "All_UDP6"] {
+        cmds.push(OsCommand::new(
+            "Xóa rule Firewall khóa Internet toàn bộ",
+            "netsh.exe",
+            &["advfirewall", "firewall", "delete", "rule",
+              &format!("name=QLPM_Block_Internet_{suffix}")],
+            false,
+        ));
     }
     // Browser policy values / URLBlocklist and Fast Startup / hibernate /
     // WOL are restored from the backup at uninstall time (see

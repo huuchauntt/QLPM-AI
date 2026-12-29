@@ -37,3 +37,9 @@ Slide đứng yên tốn ít hơn nhiều nhờ bỏ khung tĩnh. Bật âm than
 - Cập nhật cả máy giáo viên và máy học sinh cùng một bản để dùng chiếu màn hình và lịch phòng đầy đủ.
 - Thử trọn vòng trên **một máy học sinh cô lập** trước khi cài cả phòng: cài/nâng cấp, kết nối, khóa/mở, gửi/thu bài, chiếu, lịch phòng, gỡ đúng/sai mật khẩu, cài lại.
 - Gói tải: `QLPM-AI-v1.2.0-windows-x64` trong mục Artifacts của lần build Windows trên GitHub Actions. File chưa ký số có thể bị Chrome chặn; tải bằng Edge và chọn Keep/Keep anyway cho đúng gói đã đối chiếu.
+
+## Bổ sung sau thử máy thật 29/12/2026 (khóa/nhật ký/giám sát)
+
+- Khóa Internet chặn mọi chương trình ra ngoài LAN (IPv4 + IPv6 toàn cầu), kiểm chứng rule tồn tại và Windows Firewall đang bật; lỗi quyền/tường lửa tắt được báo rõ.
+- Nhật ký chỉ lưu hoạt động quan trọng, bỏ nhấp chuột/gõ phím/xác nhận thường; thêm mở/tắt ứng dụng, mở/đổi tab; lọc theo máy/loại/từ khóa, xuất CSV đã lọc.
+- Giám sát bổ sung danh sách ứng dụng đang mở theo từng máy.

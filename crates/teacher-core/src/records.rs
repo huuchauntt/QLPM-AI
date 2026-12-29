@@ -1117,6 +1117,17 @@ pub fn ack_is_routine_noise(ok: bool, summary: &str) -> bool {
         "điều khiển chuột",
         "điều khiển bàn phím",
         "di chuyển chuột",
+        "nhấn nút chuột",
+        "nhả nút chuột",
+        "nhấp chuột",
+        "cuộn chuột",
+        "gõ phím",
+        "nhấn phím",
+        "nhả phím",
+        "phím tắt",
+        "remote input",
+        "heartbeat",
+        "ping",
     ];
     NOISE_MARKERS.iter().any(|m| lower.contains(m))
 }
@@ -1162,8 +1173,18 @@ pub fn ack_activity(ok: bool, summary: &str) -> Option<(&'static str, String)> {
         "send-file"
     } else if lower.contains("điểm danh") {
         "checkin"
+    } else if lower.contains("internet") || lower.contains("cốc cốc") || lower.contains("quy tắc") {
+        "rules"
+    } else if lower.contains("ứng dụng") || lower.contains("desktop") {
+        "teacher-command"
+    } else if lower.contains("chiếu") || lower.contains("âm thanh") {
+        "broadcast"
+    } else if lower.contains("vi phạm") || lower.contains("cảnh báo") {
+        "violation"
     } else {
-        "ack"
+        // Allowlist: unknown successful acks (mouse/key/routine) are
+        // not important activity and must not flood the log.
+        return None;
     };
     Some((kind, summary.to_string()))
 }

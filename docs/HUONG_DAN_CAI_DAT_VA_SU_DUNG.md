@@ -222,7 +222,7 @@ Mọi vi phạm **SafeGuard** (từ khóa nhạy cảm/18+/bạo lực, giả l�
 Nhấp đúp máy hoặc bấm **Xem & Điều khiển HD** để mở màn hình lớn. Chọn **Chỉ xem** hoặc **Điều khiển**; ở chế độ Điều khiển, chuột và bàn phím giáo viên điều khiển máy học sinh trong LAN. Bấm **Thoát** để đóng và trả ảnh lưới về chế độ gọn. Nhật ký lớp học chỉ ghi kết nối/ngắt, lệnh, lỗi, cảnh báo, điểm danh, gửi/thu bài và giơ tay; không ghi từng lần chụp ảnh bình thường.
 
 ### 3.8. Quy tắc lớp học
-Giáo viên bật/tắt từng quy tắc bằng nhấp chuột cho máy đã chọn/cả phòng: **Khóa Internet**, **Khóa phần mềm/ứng dụng**, **Từ khóa nhạy cảm**, **Khóa nền/trình duyệt Cốc Cốc**. Ứng dụng học tập chỉ cảnh báo để tránh giết nhầm bài đang làm; chỉ tiến trình cấm rõ ràng mới bị chặn khi quy tắc tương ứng bật. Vi phạm hiện trên lưới/nhật ký và ghi CSV. Cần thử trên máy Windows thật với Word/Excel/Scratch/trình duyệt học tập trước khi áp dụng cả phòng, nhất là khóa Internet/Cốc Cốc vì liên quan firewall/policy và IPv6.
+Giáo viên bật/tắt từng quy tắc bằng nhấp chuột cho máy đã chọn/cả phòng: **Khóa Internet**, **Khóa phần mềm/ứng dụng**, **Từ khóa nhạy cảm**, **Khóa nền/trình duyệt Cốc Cốc**. Ứng dụng học tập chỉ cảnh báo để tránh giết nhầm bài đang làm; chỉ tiến trình cấm rõ ràng mới bị chặn khi quy tắc tương ứng bật. Vi phạm hiện trên lưới/nhật ký và ghi CSV. Cần thử trên máy Windows thật với Word/Excel/Scratch/trình duyệt học tập trước khi áp dụng cả phòng, nhất là khóa Internet/Cốc Cốc vì liên quan firewall/policy; khóa Internet chặn cả app học tập cần Internet ngoài LAN, mở khóa khi bài học cần mạng.
 
 ---
 
@@ -247,8 +247,9 @@ Giáo viên bật/tắt từng quy tắc bằng nhấp chuột cho máy đã ch�
 ### 3.9. Chọn nhiều máy, điểm danh và nhật ký tiết (bản sửa 27/12/2026)
 - Kéo chuột trên lưới để khoanh chọn nhiều khung máy học sinh (Ctrl+kéo để cộng thêm); bấm từng máy hoặc nút **Chọn dãy** vẫn dùng được. Mọi nút lệnh có mô tả khi đưa chuột vào.
 - Nút mũi tên ở mép trái mở/ẩn menu bộ lọc; khi mở, vùng giám sát được đẩy sang phải, không bị che.
-- **Điểm danh & Nhật ký tiết**: xem danh sách điểm danh theo ngày, sửa họ tên/lớp khi học sinh gõ sai, xuất CSV; xem và xuất nhật ký hoạt động trong tiết. Dữ liệu lưu tại `server_data\DiemDanh\` và `server_data\NhatKyHoatDong\` cạnh chương trình giáo viên.
-- SafeGuard chạy nền, từ khóa nhạy cảm, chặn giả lập/game và khóa Cốc Cốc mặc định luôn khóa, không hỏi; giáo viên tắt được từng quy tắc trong panel Quy tắc khi cần. **Khóa Internet / Mở Internet** nằm ngay trong menu **Khóa**. Lưu ý giới hạn: khóa Internet/Cốc Cốc chỉ bao phủ trình duyệt đã biết qua IPv4; Cốc Cốc đang mở từ trước không bị đóng ngay khi agent khởi động để tránh mất bài chưa lưu, kết nối mới ngoài LAN bị chặn.
+- **Điểm danh & Nhật ký tiết**: xem danh sách điểm danh theo ngày, sửa họ tên/lớp khi học sinh gõ sai, xuất CSV; nhật ký chỉ lưu hoạt động quan trọng (vi phạm, giơ tay/báo cáo, mở/tắt ứng dụng, mở/đổi tab, tắt/khởi động lại máy, khóa/mở, điểm danh, gửi/thu bài), không lưu nhấp chuột/gõ phím; lọc theo máy, loại, từ khóa và xuất CSV đúng phần đã lọc.
+- **Giám sát → Ứng dụng đang mở theo máy**: liệt kê từng máy, ứng dụng đang dùng, tiêu đề cửa sổ và mọi ứng dụng đang mở; tìm/lọc theo ứng dụng hoặc máy. Dữ liệu lưu tại `server_data\DiemDanh\` và `server_data\NhatKyHoatDong\` cạnh chương trình giáo viên.
+- SafeGuard chạy nền, từ khóa nhạy cảm, chặn giả lập/game và khóa Cốc Cốc mặc định luôn khóa, không hỏi; giáo viên tắt được từng quy tắc trong panel Quy tắc khi cần. **Khóa Internet / Mở Internet** nằm ngay trong menu **Khóa**. Lưu ý giới hạn: khóa Internet chặn mọi chương trình ra ngoài LAN (IPv4 ngoài subnet + IPv6 toàn cầu), khóa Cốc Cốc chặn riêng Cốc Cốc gồm IPv6; cần Windows Firewall đang bật và quyền quản trị, nếu không app báo lỗi thay vì báo khóa giả; Cốc Cốc đang mở từ trước không bị đóng ngay khi agent khởi động để tránh mất bài chưa lưu, kết nối mới ngoài LAN bị chặn.
 
 ### 3.10. Khóa USB, thư mục gửi/thu bài và thu bài kiểm tra
 

@@ -336,3 +336,4 @@
     .schedule-form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: .55rem; }
     .schedule-form-grid select, .schedule-form-grid input { width: 100%; border: 1px solid #cde3e9; border-radius: .55rem; background: #f8fbfc; padding: .48rem .6rem; color: #1e293b; font-weight: 400; }
     .schedule-error { color: #b91c1c; font-weight: 700; }
+.app-chip{display:inline-block;margin:.1rem;padding:.12rem .45rem;border-radius:999px;background:#e6f4f8;color:#0f4c5c;font-weight:600}

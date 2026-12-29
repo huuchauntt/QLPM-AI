@@ -229,6 +229,29 @@ struct BridgeCtx {
 
 /// Start the lightweight HTTP/1.1 bridge on `bind_addr` (supports port `0` for ephemeral test binding).
 /// Returns `(bound_port, shutdown_flag)`.
+fn filter_activity(
+    entries: Vec<crate::records::ActivityEntry>,
+    query: Option<&str>,
+) -> Vec<crate::records::ActivityEntry> {
+    let q = query.unwrap_or("");
+    let machine = query_param(q, "machine").unwrap_or_default().trim().to_lowercase();
+    let kind = query_param(q, "kind").unwrap_or_default().trim().to_lowercase();
+    let text = query_param(q, "q").unwrap_or_default().trim().to_lowercase();
+    entries
+        .into_iter()
+        .filter(|e| {
+            (machine.is_empty()
+                || e.machine_number.to_lowercase() == machine
+                || e.machine_id.to_lowercase().contains(&machine)
+                || e.student_name.to_lowercase().contains(&machine))
+                && (kind.is_empty() || e.kind.to_lowercase().contains(&kind))
+                && (text.is_empty()
+                    || e.detail.to_lowercase().contains(&text)
+                    || e.kind.to_lowercase().contains(&text))
+        })
+        .collect()
+}
+
 pub fn start_http_bridge(
     bind_addr: &str,
     server: TeacherServerHandle,
@@ -800,7 +823,7 @@ fn handle_http_connection(
         }
         ("GET", "/api/activity-log") => {
             let date = query_date(query);
-            match server.activity_entries(&date) {
+            match server.activity_entries(&date).map(|e| filter_activity(e, query)) {
                 Ok(entries) => {
                     let json = serialize_activity_json(&date, &entries);
                     let _ = write_http_response(
@@ -815,7 +838,10 @@ fn handle_http_connection(
         }
         ("GET", "/api/activity-log/export") => {
             let date = query_date(query);
-            match server.activity_csv(&date) {
+            match server
+                .activity_entries(&date)
+                .map(|e| crate::records::activity_csv_bytes(&filter_activity(e, query)))
+            {
                 Ok(csv) => {
                     let filename = format!("NhatKyHoatDong_{date}.csv");
                     let disposition = format!("attachment; filename=\"{filename}\"");

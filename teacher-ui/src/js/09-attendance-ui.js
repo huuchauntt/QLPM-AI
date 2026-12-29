@@ -279,6 +279,66 @@
       return String(value || "").replace("T", " ").slice(0, 19);
     }
 
+    let activityLogEntries = [];
+    function logKindLabel(kind) {
+      const map = {"app-open":"Mở ứng dụng","app-close":"Tắt ứng dụng","tab-open":"Mở/đổi tab","violation":"Vi phạm","hand":"Giơ tay","hand-clear":"Đã tiếp nhận","power-shutdown":"Tắt máy","power-restart":"Khởi động lại","lock":"Khóa màn hình","unlock":"Mở khóa","checkin":"Điểm danh","collect":"Thu bài","connected":"Kết nối","disconnected":"Ngắt kết nối","internet-lock":"Khóa Internet","internet-unlock":"Mở Internet","usb-lock":"Khóa USB","usb-unlock":"Mở USB","rules":"Quy tắc khóa"};
+      return map[kind] || kind || "";
+    }
+    function filteredActivityLog() {
+      const machine = String((document.getElementById("log-filter-machine")||{}).value || "").trim().toLowerCase();
+      const kind = String((document.getElementById("log-filter-kind")||{}).value || "").trim().toLowerCase();
+      const q = String((document.getElementById("log-filter-q")||{}).value || "").trim().toLowerCase();
+      return activityLogEntries.filter(e => {
+        const m = `${e.machine_number||""} ${e.machine_id||""} ${e.student_name||""}`.toLowerCase();
+        const k = String(e.kind||"").toLowerCase();
+        const d = `${e.detail||""} ${logKindLabel(e.kind)}`.toLowerCase();
+        return (!machine || m.includes(machine)) && (!kind || k.includes(kind)) && (!q || d.includes(q));
+      });
+    }
+    function renderActivityLog() {
+      const logBox = document.getElementById("activity-log-table");
+      if (!logBox) return;
+      const logEntries = filteredActivityLog();
+      logBox.innerHTML = logEntries.length ? `<table class="att-table"><thead><tr>
+          <th>Thời gian</th><th>Máy</th><th>Học sinh</th><th>Loại</th><th>Chi tiết</th>
+          </tr></thead><tbody>${logEntries.map(e => `<tr>
+            <td>${escapeHtml(formatAttTime(e.at))}</td>
+            <td>${escapeHtml(e.machine_number || e.machine_id || "")}</td>
+            <td>${escapeHtml(e.student_name || "")}</td>
+            <td>${escapeHtml(logKindLabel(e.kind))}</td>
+            <td>${escapeHtml(e.detail || "")}</td>
+          </tr>`).join("")}</tbody></table>`
+          : `<div class="panel-note">Không có nhật ký khớp bộ lọc. Chỉ hoạt động quan trọng mới được lưu; nhấp chuột/gõ phím không ghi.</div>`;
+    }
+    function openAppsPanel() {
+      openOverlayPanel("apps-panel");
+      renderAppsPanel();
+    }
+    function renderAppsPanel() {
+      const box = document.getElementById("apps-table");
+      const status = document.getElementById("apps-status");
+      if (!box) return;
+      const q = String((document.getElementById("apps-filter-q")||{}).value || "").trim().toLowerCase();
+      const rows = (Array.isArray(stations) ? stations : [])
+        .filter(st => st && st.status !== "offline")
+        .map(st => {
+          const apps = Array.isArray(st.runningApps) ? st.runningApps : [];
+          return { st, apps };
+        })
+        .filter(({st, apps}) => !q || `${st.machine_number||""} ${st.id||""} ${st.student||""} ${st.user_name||""} ${st.appName||""} ${st.app||""} ${apps.join(" ")}`.toLowerCase().includes(q));
+      if (status) status.textContent = `${rows.length} máy đang kết nối. Cột Đang dùng là cửa sổ phía trước; cột Đang mở liệt kê ứng dụng có cửa sổ trên máy.`;
+      box.innerHTML = rows.length ? `<table class="att-table"><thead><tr>
+          <th>Máy</th><th>Học sinh / User</th><th>Đang dùng</th><th>Tiêu đề cửa sổ</th><th>Ứng dụng đang mở</th>
+          </tr></thead><tbody>${rows.map(({st, apps}) => `<tr>
+            <td>${escapeHtml(st.machine_number || st.id || "")}</td>
+            <td>${escapeHtml(st.student || st.user_name || "")}</td>
+            <td><strong>${escapeHtml(st.appName || "")}</strong></td>
+            <td>${escapeHtml(st.app || "")}</td>
+            <td>${apps.length ? apps.map(a => `<span class="app-chip">${escapeHtml(a)}</span>`).join(" ") : "—"}</td>
+          </tr>`).join("")}</tbody></table>`
+          : `<div class="panel-note">Chưa có máy nào khớp bộ lọc hoặc chưa kết nối.</div>`;
+    }
+
     async function loadAttendancePanel() {
       const date = attendanceDateValue();
       const attBox = document.getElementById("attendance-table");
@@ -302,17 +362,9 @@
             <td><button class="panel-btn panel-btn-primary" data-action="attendance-save" data-id="${escapeHtml(e.id)}" title="Lưu họ tên và lớp đã sửa cho bản ghi điểm danh này">Lưu</button></td>
           </tr>`).join("")}</tbody></table>`
           : `<div class="panel-note">Chưa có bản ghi điểm danh nào ngày ${escapeHtml(date)}.</div>`;
-        const logEntries = Array.isArray(log.entries) ? log.entries : [];
-        logBox.innerHTML = logEntries.length ? `<table class="att-table"><thead><tr>
-          <th>Thời gian</th><th>Máy</th><th>Học sinh</th><th>Loại</th><th>Chi tiết</th>
-          </tr></thead><tbody>${logEntries.map(e => `<tr>
-            <td>${escapeHtml(formatAttTime(e.at))}</td>
-            <td>${escapeHtml(e.machine_number || e.machine_id || "")}</td>
-            <td>${escapeHtml(e.student_name || "")}</td>
-            <td>${escapeHtml(e.kind || "")}</td>
-            <td>${escapeHtml(e.detail || "")}</td>
-          </tr>`).join("")}</tbody></table>`
-          : `<div class="panel-note">Chưa có nhật ký hoạt động nào ngày ${escapeHtml(date)}.</div>`;
+        activityLogEntries = Array.isArray(log.entries) ? log.entries : [];
+        renderActivityLog();
+        const logEntries = activityLogEntries;
         setPanelStatus("attendance-status",
           `Ngày ${date}: ${entries.length} bản ghi điểm danh, ${logEntries.length} dòng nhật ký.`, "ok");
       } catch (err) {
@@ -343,7 +395,7 @@
       const isAtt = kind === "attendance";
       try {
         const res = await fetch(
-          `${API_BASE}/api/${isAtt ? "attendance" : "activity-log"}/export?date=${encodeURIComponent(date)}`,
+          `${API_BASE}/api/${isAtt ? "attendance" : "activity-log"}/export?date=${encodeURIComponent(date)}${isAtt ? "" : `&machine=${encodeURIComponent(String((document.getElementById("log-filter-machine")||{}).value||""))}&kind=${encodeURIComponent(String((document.getElementById("log-filter-kind")||{}).value||""))}&q=${encodeURIComponent(String((document.getElementById("log-filter-q")||{}).value||""))}`}`,
           { headers: authHeaders(), cache: "no-store" });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const blob = await res.blob();

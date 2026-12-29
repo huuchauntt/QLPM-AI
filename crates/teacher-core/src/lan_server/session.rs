@@ -565,21 +565,48 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                 running_apps,
             } => {
                 last_heartbeat = Instant::now();
-                let mut guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(st) = guard.get_mut(&machine_id) {
-                    if st.conn_id == conn_id {
-                        st.active_app = clean_display_text(&active_app, 128);
-                        st.window_title = clean_display_text(&window_title, 512);
-                        st.cpu_pct = cpu_pct.min(100);
-                        st.ram_pct = ram_pct.min(100);
-                        st.locked = locked;
-                        st.running_apps = running_apps
-                            .iter()
-                            .take(128)
-                            .map(|a| clean_display_text(a, 128))
-                            .filter(|a| !a.is_empty())
-                            .collect();
+                let mut app_events: Vec<(&'static str, String)> = Vec::new();
+                let mut log_identity = (String::new(), String::new());
+                {
+                    let mut guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(st) = guard.get_mut(&machine_id) {
+                        if st.conn_id == conn_id {
+                            let new_active = clean_display_text(&active_app, 128);
+                            let new_title = clean_display_text(&window_title, 512);
+                            let new_apps: Vec<String> = running_apps
+                                .iter()
+                                .take(128)
+                                .map(|a| clean_display_text(a, 128))
+                                .filter(|a| !a.is_empty())
+                                .collect();
+                            app_events = app_activity_events(
+                                &st.running_apps,
+                                &st.window_title,
+                                &st.active_app,
+                                &new_apps,
+                                &new_title,
+                                &new_active,
+                            );
+                            log_identity = (st.machine_number.clone(), st.student_name.clone());
+                            st.active_app = new_active;
+                            st.window_title = new_title;
+                            st.cpu_pct = cpu_pct.min(100);
+                            st.ram_pct = ram_pct.min(100);
+                            st.locked = locked;
+                            st.running_apps = new_apps;
+                        }
                     }
+                }
+                for (kind, detail) in app_events {
+                    log_activity(
+                        &shared,
+                        &room.name,
+                        &machine_id,
+                        &log_identity.0,
+                        &log_identity.1,
+                        kind,
+                        detail,
+                    );
                 }
             }
             AgentPacket::ScreenThumb {
