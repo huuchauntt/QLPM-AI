@@ -922,7 +922,7 @@
         <button id="btn-settings" data-menu-btn="settings-menu" aria-haspopup="true" aria-expanded="false" class="pill-btn" title="Cài đặt phòng và hiển thị"><svg class="ic " aria-hidden="true"><use href="#i-sliders"></use></svg>Cài đặt<svg class="ic ic-sm" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
         <div id="settings-menu" class="menu-panel menu-right hidden" role="menu" aria-label="Cài đặt">
           <button id="btn-room-secret" onclick="copyRoomSecret()" class="menu-item" title="Tên phòng và mã phòng do thầy tự chọn"><svg class="ic " aria-hidden="true"><use href="#i-key"></use></svg>Mã phòng</button>
-          <button id="btn-pairing" onclick="togglePairingPanel()" class="menu-item" title="Đặt mật khẩu giáo viên một lần trên máy này và tạo mã ghép nối 6 số để cài máy học sinh không cần gõ mật khẩu"><svg class="ic " aria-hidden="true"><use href="#i-key"></use></svg>Mật khẩu GV &amp; ghép nối</button>
+          <button id="btn-pairing" onclick="togglePairingPanel()" class="menu-item" title="Đặt mật khẩu giáo viên một lần trên máy này và tạo mã ghép nối 6 số để cài máy học sinh không cần gõ mật khẩu"><svg class="ic " aria-hidden="true"><use href="#i-key"></use></svg>Mật khẩu GV &amp; cài máy HS</button>
           <button id="btn-firewall-repair" onclick="repairFirewall()" class="menu-item" title="Mở cổng điều khiển trên tường lửa Windows của máy giáo viên (có thể hiện hộp thoại quyền UAC, hãy bấm Yes)"><svg class="ic " aria-hidden="true"><use href="#i-shield"></use></svg>Sửa tường lửa</button>
           <div class="menu-sep"></div>
           <button id="btn-focus" onclick="toggleFocusMode()" class="menu-item" title="Ẩn các bảng phụ để mở rộng tối đa lưới giám sát"><svg class="ic " aria-hidden="true"><use href="#i-eye"></use></svg>Tập trung giám sát</button>
@@ -955,7 +955,7 @@
         <label>Tên phòng
           <input id="room-name-input" type="text" maxlength="80" placeholder="Ví dụ: Phòng Tin học 2" autocomplete="off" />
         </label>
-        <label><span id="room-code-label">Mã phòng (ít nhất 8 ký tự, không khoảng trắng)</span>
+        <label><span id="room-code-label">Mã phòng (đúng 4 ký tự chữ/số)</span>
           <input id="room-code-input" type="password" placeholder="Mã do thầy tự chọn" autocomplete="new-password" />
         </label>
         <label>Nhập lại mã phòng
@@ -975,13 +975,13 @@
     <!-- Mật khẩu giáo viên + mã ghép nối một lần để cài máy học sinh -->
     <section id="pairing-panel" class="overlay-panel hidden" aria-label="Cài máy học sinh: mật khẩu giáo viên và mã ghép nối">
       <div class="pairing-hero">
-        <strong><svg class="ic" aria-hidden="true"><use href="#i-key"></use></svg> Cài máy HS — Mật khẩu GV &amp; ghép nối</strong>
+        <strong><svg class="ic" aria-hidden="true"><use href="#i-key"></use></svg> Cài máy HS — Mật khẩu GV &amp; cài máy HS</strong>
         <span>Đặt mật khẩu một lần tại máy giáo viên, cài máy học sinh bằng mã 6 số — không gõ mật khẩu tại máy học sinh.</span>
         <span style="flex:1"></span>
         <button class="overlay-close" onclick="togglePairingPanel()" title="Đóng bảng mật khẩu và ghép nối"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-x"></use></svg>Đóng</button>
       </div>
       <div class="pairing-card pairing-legend-card">
-        <div class="pairing-card-title">Ba mã khác nhau — đừng nhầm</div>
+        <div class="pairing-card-title">Hai mã khác nhau — đừng nhầm</div>
         <div class="pairing-legend">
           <div class="pairing-legend-item">
             <strong>1 · Mã phòng</strong>
@@ -3831,7 +3831,7 @@
       document.getElementById("room-code-input").value = "";
       document.getElementById("room-code-confirm-input").value = "";
       document.getElementById("room-code-label").textContent =
-"Mã phòng (ít nhất 8 ký tự, không khoảng trắng)";
+"Mã phòng (đúng 4 ký tự chữ/số)";
       setBtnLabel(document.getElementById("btn-room-save"), "plus", "Tạo phòng");
       document.getElementById("btn-room-cancel-edit").classList.add("hidden");
       setRoomsStatus("");
@@ -3858,7 +3858,7 @@
         ? roomsState.find(r => r.id === editingRoomId)
         : null;
       if (!editing && !code) {
-        setRoomsStatus("Thầy nhập mã phòng cho phòng mới giúp em (ít nhất 8 ký tự, không khoảng trắng).", true);
+        setRoomsStatus("Thầy nhập mã phòng 4 ký tự cho phòng mới giúp em (ví dụ: A1B2).", true);
         return;
       }
       if (editing && name !== editing.name && !code) {
@@ -3866,8 +3866,8 @@
         return;
       }
       if (code) {
-        if (code.length < 8 || /\s/.test(code)) {
-          setRoomsStatus("Mã phòng cần dài ít nhất 8 ký tự và không chứa khoảng trắng (ví dụ: phongtin2-2026).", true);
+        if (!/^[A-Za-z0-9]{4}$/.test(code)) {
+          setRoomsStatus("Mã phòng gồm đúng 4 ký tự chữ hoặc số, không khoảng trắng (ví dụ: A1B2).", true);
           return;
         }
         if (code !== confirmCode) {
@@ -9381,6 +9381,10 @@
               }
             }, 30);
           } },
+        { sep: true },
+        { label: "Xóa máy này khỏi phòng (thu hồi)", icon: "ban", danger: true,
+          title: "Ngắt kết nối và chặn khóa thiết bị cũ; máy muốn vào lại phải cài lại + nhập mã phòng",
+          run: () => revokeStation(uid) },
         { pair: [
           { label: "Bật máy (WOL)", icon: "zap", disabled: !offline,
             title: offline
@@ -9443,6 +9447,30 @@
     window.addEventListener("resize", closeCtxMenu);
     window.addEventListener("blur", closeCtxMenu);
     document.addEventListener("dragstart", closeCtxMenu);
+
+    async function revokeStation(uid) {
+      const s = stations.find(st => st.uid === uid);
+      if (!s || !s.machineId) { await showNoticeModal({ title: "Xóa máy khỏi phòng", message: "Chưa xác định được máy cần xóa." }); return; }
+      const label = stationNumberLabel(s);
+      const ok = await showConfirmModal({
+        title: `Xóa ${label} khỏi phòng?`,
+        message: "Máy sẽ bị ngắt ngay, khóa thiết bị cũ bị chặn kể cả đổi tên/IP. Muốn vào lại phải cài lại chương trình máy học sinh và nhập đúng mã phòng 4 ký tự. Thao tác này không gỡ cài đặt trên máy học sinh.",
+        confirmText: "Xóa và thu hồi", danger: true,
+      });
+      if (!ok) return;
+      try {
+        const res = await fetch(`${API_BASE}/api/stations/revoke`, {
+          method: "POST", cache: "no-store",
+          headers: authHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({ machine_id: s.machineId }),
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data || data.ok === false) throw new Error((data && data.error) || `Máy giáo viên trả lỗi HTTP ${res.status}.`);
+        if (typeof removeStation === "function") removeStation(uid);
+        await showNoticeModal({ title: "Đã xóa máy khỏi phòng", message: `Đã xóa ${label} khỏi phòng và thu hồi quyền.` });
+        if (typeof pollLiveServer === "function") pollLiveServer(true);
+      } catch (e) { await showNoticeModal({ title: "Chưa xóa được máy", message: e.message || "Chưa xóa được máy." }); }
+    }
 
     // --- 10f-pairing.js ---
     // === TEACHER PASSWORD + ONE-TIME PAIRING CODE ===

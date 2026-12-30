@@ -325,6 +325,21 @@ pub(super) fn handle_pairing_claim(
         .unwrap_or_else(|e| e.into_inner());
     guard.expire_pairing();
     let stored_hash = guard.hash.clone();
+    // Luồng mới 30/12/2026: chọn đúng phòng + mã phòng 4 ký tự là tự
+    // vào, không cần mã ghép nối/phê duyệt. Bộ cài chứng minh biết khóa
+    // phòng dẫn xuất; máy giáo viên trả chỉ bản băm mật khẩu đã niêm
+    // phong. Sai mã bị chống dò theo IP ở tầng session.
+    if let Some(hash) = stored_hash.clone() {
+        let verifier = PairingClaimVerifier::new(
+            &room.derived_key, &room.derived_key, client_nonce, server_nonce);
+        if verifier.verify(claim_id, proof) {
+            let sealed = verifier.seal_password_hash(&hash);
+            let (packet, accepted) = result(true, PAIRING_OK, 0,
+                "Đúng phòng, đúng mã phòng. Bộ cài đã nhận cấu hình mật khẩu giáo viên.".to_string(), sealed);
+            return (packet, accepted,
+                "Máy học sinh vào phòng bằng mã phòng 4 ký tự; đã gửi bản băm mật khẩu giáo viên.".to_string());
+        }
+    }
     let Some(active) = guard.pairing.as_mut() else {
         let (packet, accepted) = result(
             false,

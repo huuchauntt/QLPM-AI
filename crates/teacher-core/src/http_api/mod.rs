@@ -188,6 +188,7 @@ fn is_desktop_only_route(method: &str, path: &str) -> bool {
     }
     // Mật khẩu giáo viên + mã ghép nối: chỉ thao tác trên máy giáo viên,
     // điện thoại LAN không đặt lại mật khẩu/tạo mã được kể cả đã đăng nhập PIN.
+    if path == "/api/stations/revoke" { return true; }
     if path == "/api/settings/teacher-password" || path.starts_with("/api/settings/pairing-code") {
         return true;
     }
@@ -738,6 +739,24 @@ fn handle_http_connection(
                             "application/json; charset=utf-8",
                             br#"{"error":"station_not_found"}"#,
                         );
+                    }
+                }
+            }
+        }
+        ("POST", "/api/stations/revoke") => {
+            let machine_id = parse_flat_json(&body).ok().and_then(|f| f.get("machine_id").cloned()).unwrap_or_default();
+            if machine_id.is_empty() || !validate_machine_id(&machine_id) {
+                let _ = write_http_response(&mut stream, "400 Bad Request", "application/json; charset=utf-8",
+                    r#"{"ok":false,"error":"Thiếu mã máy cần xóa."}"#.as_bytes());
+            } else {
+                match server.revoke_station(&machine_id) {
+                    Ok(revoked) => {
+                        let json = format!(r#"{{"ok":true,"revoked":{revoked}}}"#);
+                        let _ = write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", json.as_bytes());
+                    }
+                    Err(e) => {
+                        let json = format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e));
+                        let _ = write_http_response(&mut stream, "400 Bad Request", "application/json; charset=utf-8", json.as_bytes());
                     }
                 }
             }

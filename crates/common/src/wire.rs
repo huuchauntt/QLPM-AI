@@ -801,10 +801,37 @@ pub fn hello_capabilities(frame: &[u8]) -> u32 {
         return 0;
     };
     let base_len = packet.encode().len();
-    match frame.get(base_len..) {
+    match frame.get(base_len..base_len + 4) {
         Some([a, b, c, d]) => u32::from_be_bytes([*a, *b, *c, *d]),
         _ => 0,
     }
+}
+
+/// Hello kèm khóa thiết bị riêng (hex 64 ký tự) nối sau cờ khả năng:
+/// `[capabilities u32][len u16][token bytes]`. Teacher cũ bỏ qua byte
+/// thừa; teacher mới dùng token để đăng ký/thu hồi từng máy. Token là
+/// bí mật của riêng máy đó, sinh mới mỗi lần cài lại.
+pub fn encode_hello_with_device(packet: &AgentPacket, capabilities: u32, device_token: &str) -> Option<Vec<u8>> {
+    let mut frame = encode_hello_with_capabilities(packet, capabilities)?;
+    let token = device_token.trim();
+    if token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()) {
+        frame.extend_from_slice(&(token.len() as u16).to_be_bytes());
+        frame.extend_from_slice(token.as_bytes());
+    }
+    Some(frame)
+}
+
+pub fn hello_device_token(frame: &[u8]) -> String {
+    let Ok(packet @ AgentPacket::Hello { .. }) = AgentPacket::decode(frame) else {
+        return String::new();
+    };
+    let base_len = packet.encode().len();
+    let Some(rest) = frame.get(base_len + 4..) else { return String::new() };
+    if rest.len() < 2 { return String::new() }
+    let len = u16::from_be_bytes([rest[0], rest[1]]) as usize;
+    if len != 64 || rest.len() < 2 + len { return String::new() }
+    let token = String::from_utf8_lossy(&rest[2..2 + len]).into_owned();
+    if token.bytes().all(|b| b.is_ascii_hexdigit()) { token.to_ascii_lowercase() } else { String::new() }
 }
 
 impl TeacherPacket {

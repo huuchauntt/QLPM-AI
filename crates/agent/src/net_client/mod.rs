@@ -127,6 +127,7 @@ pub struct AgentSessionOptions {
     /// Automatically disabled when `max_commands.is_some()` for deterministic test packet ordering.
     pub enable_background_loop: bool,
     pub password_hash: String,
+    pub device_token: String,
     pub workdir_override: Option<PathBuf>,
     pub initial_tamper_count: u32,
     /// Legacy install-time flag, kept for config compatibility only. The
@@ -154,6 +155,7 @@ impl Default for AgentSessionOptions {
             execute_os_actions: false,
             enable_background_loop: false,
             password_hash: String::new(),
+            device_token: String::new(),
             workdir_override: None,
             initial_tamper_count: 0,
             always_on_safeguard: true,

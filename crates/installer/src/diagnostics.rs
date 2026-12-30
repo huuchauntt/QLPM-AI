@@ -23,6 +23,7 @@ pub struct HeardRoom {
     pub room_name: String,
     pub teacher_ip: String,
     pub tcp_port: u16,
+    pub teacher_label: String,
 }
 
 /// Listen briefly for room announcements (and probe actively) so the
@@ -51,12 +52,15 @@ pub fn discover_rooms(timeout: Duration) -> Vec<HeardRoom> {
             if let Ok((n, src)) = sock.recv_from(&mut buf) {
                 if let Ok(text) = std::str::from_utf8(&buf[..n]) {
                     if let Some(ann) = decode_room_announcement(text) {
+                        // Trùng tên phòng: khóa theo tên + IP máy giáo
+                        // viên, không gộp mất phòng thứ hai.
                         rooms.insert(
-                            ann.room_name.clone(),
+                            format!("{}|{}", ann.room_name, src.ip()),
                             HeardRoom {
                                 room_name: ann.room_name,
                                 teacher_ip: src.ip().to_string(),
                                 tcp_port: ann.tcp_port,
+                                teacher_label: ann.teacher_label,
                             },
                         );
                     }
@@ -237,7 +241,14 @@ pub fn claim_pairing_password_hash(
     pairing_code_raw: &str,
     preferred_addr: Option<&str>,
 ) -> Result<(String, String), String> {
-    let pairing_code = normalize_pairing_code(pairing_code_raw)?;
+    // "ROOMCODE-AUTO": luồng mặc định mới — đúng tên phòng + mã phòng
+    // 4 ký tự là tự vào, không nhập mã ghép nối. Chứng minh bằng khóa
+    // phòng dẫn xuất, nhận chỉ bản băm mật khẩu giáo viên.
+    let pairing_code = if pairing_code_raw.trim() == "ROOMCODE-AUTO" {
+        room_key.to_string()
+    } else {
+        normalize_pairing_code(pairing_code_raw)?
+    };
     if room_key.chars().count() < 24 {
         return Err(
             "Khóa phòng chưa hợp lệ nên chưa ghép nối được. Thầy chọn đúng tên phòng và nhập đúng mã phòng trước."

@@ -14,14 +14,14 @@ use crate::records::{
 use crate::violation_log;
 use qlpm_common::crypto::{ct_eq, hex_decode, hex_encode, random_bytes, sha256};
 use qlpm_common::discovery::{
-    broadcast_targets, encode_room_announcement, is_discovery_probe, TeacherBeacon,
+    broadcast_targets, encode_room_announcement_with_teacher, is_discovery_probe, TeacherBeacon,
 };
 use qlpm_common::protocol::{
     clean_display_text, sanitize_limited_text, validate_machine_id, write_frame,
     SafetyViolationEvent, ViolationCategory, MAX_COLLECT_BYTES, MAX_FRAME_BYTES,
 };
 use qlpm_common::wire::{
-    agent_proof, hello_capabilities, teacher_proof, AgentPacket, SecureSession, TeacherPacket,
+    agent_proof, hello_capabilities, hello_device_token, teacher_proof, AgentPacket, SecureSession, TeacherPacket,
     AEAD_TAG_BYTES, AGENT_CAP_DELETE_COLLECTED_CHECKS, STUDENT_EVENT_CLEAR, STUDENT_EVENT_DONE,
     STUDENT_EVENT_MESSAGE, STUDENT_EVENT_NEED_HELP, STUDENT_EVENT_RAISE_HAND,
 };
@@ -54,6 +54,7 @@ mod activity;
 mod broadcast;
 mod collect;
 mod discovery;
+mod device_registry;
 mod dispatch;
 mod pairing;
 mod persistence;
@@ -72,6 +73,7 @@ use self::activity::*;
 use self::broadcast::*;
 use self::collect::*;
 use self::discovery::*;
+use self::device_registry::{DeviceRegistry, JoinRateLimiter};
 use self::dispatch::*;
 use self::pairing::{handle_pairing_claim, TeacherPasswordState};
 use self::persistence::*;
@@ -165,6 +167,8 @@ impl TeacherServer {
             room_schedule: crate::room_schedule::RoomScheduleStore::new(&data_dir),
             room_schedule_mutex: Mutex::new(()),
             teacher_password: Mutex::new(TeacherPasswordState::load(&data_dir)),
+            device_registry: Mutex::new(DeviceRegistry::load(&data_dir)),
+            join_rate_limiter: Mutex::new(JoinRateLimiter::default()),
         });
 
         // Optional UDP discovery: periodic signed beacon broadcast plus a
@@ -310,6 +314,42 @@ impl TeacherServerHandle {
             ),
         );
         Ok(disconnected)
+    }
+
+    /// Xóa một máy khỏi phòng: thu hồi khóa thiết bị bền vững, ngắt kết
+    /// nối hiện tại. Khóa cũ không vào lại được; cài lại (khóa mới) +
+    /// đúng mã phòng 4 ký tự mới vào lại. Máy cũ chưa có khóa thiết bị
+    /// chỉ ngắt kết nối được, cần cập nhật/cài lại để thu hồi thật.
+    pub fn revoke_station(&self, machine_id: &str) -> Result<bool, String> {
+        let room = active_room_snapshot(&self.shared);
+        let (token_hash, writer) = {
+            let mut guard = self.shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+            match guard.remove(machine_id) {
+                Some(st) => (st.device_token_hash.clone(), Some(Arc::clone(&st.writer))),
+                None => (String::new(), None),
+            }
+        };
+        // Máy đang offline: tìm khóa đã đăng ký theo machine_id.
+        let token_hash = if token_hash.is_empty() {
+            let reg = self.shared.device_registry.lock().unwrap_or_else(|e| e.into_inner());
+            reg.records.iter()
+                .find(|r| r.room_name == room.name && r.machine_id == machine_id && !r.revoked)
+                .map(|r| r.token_hash.clone())
+                .unwrap_or_default()
+        } else { token_hash };
+        if token_hash.is_empty() && writer.is_none() {
+            return Err("Không tìm thấy máy này trong phòng hiện tại (máy cũ chưa có khóa thiết bị thì cập nhật/cài lại rồi xóa).".to_string());
+        }
+        let revoked = self.shared.device_registry.lock().unwrap_or_else(|e| e.into_inner())
+            .revoke(&self.shared.data_dir, &room.name, &token_hash, machine_id);
+        if let Some(writer) = writer {
+            if let Ok(guard) = writer.lock() {
+                let _ = guard.stream.shutdown(Shutdown::Both);
+            }
+        }
+        record_connection_event_kind(&self.shared, "", machine_id, "revoked",
+            "Giáo viên đã xóa máy khỏi phòng và thu hồi khóa thiết bị; máy muốn vào lại phải cài lại bằng mã phòng.");
+        Ok(revoked)
     }
 
     pub fn connected_stations(&self) -> Vec<ConnectedStationSnapshot> {

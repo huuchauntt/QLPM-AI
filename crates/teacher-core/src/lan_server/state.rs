@@ -108,6 +108,7 @@ pub(super) struct StationState {
     /// teacher có gửi `checks` kèm gói xóa bài kiểm tra hay gửi gói dạng
     /// cũ mà agent cũ decode được.
     pub(super) agent_capabilities: u32,
+    pub(super) device_token_hash: String,
     /// Room generation this station authenticated under. A room switch
     /// bumps the generation and disconnects every older station.
     pub(super) room_generation: u64,
@@ -296,6 +297,8 @@ pub(super) struct ServerShared {
     /// Hash mật khẩu giáo viên (lưu `server_data/teacher_password.conf`)
     /// + mã ghép nối một lần đang chờ (chỉ bộ nhớ). Xem `pairing.rs`.
     pub(super) teacher_password: Mutex<super::pairing::TeacherPasswordState>,
+    pub(super) device_registry: Mutex<super::device_registry::DeviceRegistry>,
+    pub(super) join_rate_limiter: Mutex<super::device_registry::JoinRateLimiter>,
 }
 
 #[derive(Debug, Clone)]

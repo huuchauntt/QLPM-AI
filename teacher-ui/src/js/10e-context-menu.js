@@ -348,6 +348,10 @@
               }
             }, 30);
           } },
+        { sep: true },
+        { label: "Xóa máy này khỏi phòng (thu hồi)", icon: "ban", danger: true,
+          title: "Ngắt kết nối và chặn khóa thiết bị cũ; máy muốn vào lại phải cài lại + nhập mã phòng",
+          run: () => revokeStation(uid) },
         { pair: [
           { label: "Bật máy (WOL)", icon: "zap", disabled: !offline,
             title: offline
@@ -410,3 +414,27 @@
     window.addEventListener("resize", closeCtxMenu);
     window.addEventListener("blur", closeCtxMenu);
     document.addEventListener("dragstart", closeCtxMenu);
+
+    async function revokeStation(uid) {
+      const s = stations.find(st => st.uid === uid);
+      if (!s || !s.machineId) { await showNoticeModal({ title: "Xóa máy khỏi phòng", message: "Chưa xác định được máy cần xóa." }); return; }
+      const label = stationNumberLabel(s);
+      const ok = await showConfirmModal({
+        title: `Xóa ${label} khỏi phòng?`,
+        message: "Máy sẽ bị ngắt ngay, khóa thiết bị cũ bị chặn kể cả đổi tên/IP. Muốn vào lại phải cài lại chương trình máy học sinh và nhập đúng mã phòng 4 ký tự. Thao tác này không gỡ cài đặt trên máy học sinh.",
+        confirmText: "Xóa và thu hồi", danger: true,
+      });
+      if (!ok) return;
+      try {
+        const res = await fetch(`${API_BASE}/api/stations/revoke`, {
+          method: "POST", cache: "no-store",
+          headers: authHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({ machine_id: s.machineId }),
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data || data.ok === false) throw new Error((data && data.error) || `Máy giáo viên trả lỗi HTTP ${res.status}.`);
+        if (typeof removeStation === "function") removeStation(uid);
+        await showNoticeModal({ title: "Đã xóa máy khỏi phòng", message: `Đã xóa ${label} khỏi phòng và thu hồi quyền.` });
+        if (typeof pollLiveServer === "function") pollLiveServer(true);
+      } catch (e) { await showNoticeModal({ title: "Chưa xóa được máy", message: e.message || "Chưa xóa được máy." }); }
+    }

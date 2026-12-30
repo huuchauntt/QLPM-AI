@@ -43,6 +43,7 @@ pub struct AgentConfig {
     pub always_on_safeguard: bool,
     pub auto_lock_on_violation: bool,
     pub mac_address: String,
+    pub device_token: String,
 }
 
 impl fmt::Debug for AgentConfig {
@@ -65,6 +66,7 @@ impl fmt::Debug for AgentConfig {
             .field("always_on_safeguard", &self.always_on_safeguard)
             .field("auto_lock_on_violation", &self.auto_lock_on_violation)
             .field("mac_address", &self.mac_address)
+            .field("device_token", &if self.device_token.is_empty() { "<not set>" } else { "<redacted>" })
             .finish()
     }
 }
@@ -198,8 +200,8 @@ impl AgentConfig {
             self.mac_address,
         );
         let secret_body = format!(
-            "room_key={}\nuninstall_password_hash={}\n",
-            self.room_key, self.uninstall_password_hash
+            "room_key={}\nuninstall_password_hash={}\ndevice_token={}\n",
+            self.room_key, self.uninstall_password_hash, self.device_token
         );
         write_atomic(&Self::secret_path_for(path), &secret_body)?;
         write_atomic(path, &public_body)
@@ -225,6 +227,7 @@ impl AgentConfig {
             always_on_safeguard: true,
             auto_lock_on_violation: true,
             mac_address: String::new(),
+            device_token: String::new(),
         };
         apply_key_values(&mut cfg, &raw, path)?;
 
@@ -295,6 +298,7 @@ fn apply_key_values(cfg: &mut AgentConfig, raw: &str, path: &Path) -> Result<(),
                 })?;
             }
             "uninstall_password_hash" => cfg.uninstall_password_hash = v.to_string(),
+            "device_token" => cfg.device_token = v.trim().to_ascii_lowercase(),
             "watchdog_enabled" => cfg.watchdog_enabled = parse_bool(v, "watchdog_enabled", path)?,
             "always_on_safeguard" => {
                 cfg.always_on_safeguard = parse_bool(v, "always_on_safeguard", path)?
@@ -337,6 +341,7 @@ mod tests {
             always_on_safeguard: true,
             auto_lock_on_violation: true,
             mac_address: "AA:BB:CC:DD:EE:FF".to_string(),
+            device_token: "a".repeat(64),
         }
     }
 

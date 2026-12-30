@@ -58,3 +58,12 @@ Hồ sơ H.264 bậc cao nhất khoảng 2,4 Mbps/máy ở 24 fps và 3,0 Mbps/m
 - Trình chiếu gom một menu cả desktop và điện thoại; Giám sát > App đang mở liệt kê phần mềm từng máy đang mở; ô sửa số máy bỏ nhãn thừa, hiện rõ số.
 - Tắt hết App đóng thêm cửa sổ thư mục/ổ đĩa File Explorer bằng lệnh đóng cửa sổ, không tắt thanh tác vụ/màn hình nền.
 - Bộ cài và hộp thoại thiết lập phòng dùng giao diện Windows hiện đại, nét theo tỉ lệ màn hình; ô mã ghép nối dán được dạng `123 456`.
+
+## Cập nhật 30/12/2026 — Mã phòng 4 ký tự, tự vào, xóa máy thu hồi
+
+- Mã phòng mới gồm **đúng 4 ký tự** chữ/số (ví dụ `A1B2`). Phòng cũ mã dài vẫn chạy; khi sửa/tạo phòng mới phải đặt mã 4 ký tự.
+- Cài máy học sinh: chọn đúng tên phòng trong danh sách quét (phòng trùng tên phân biệt bằng tên máy giáo viên + địa chỉ IP), nhập mã phòng 4 ký tự, bấm Cài đặt. Đúng phòng, đúng mã là tự kết nối, không cần thầy phê duyệt, không nhập mã ghép nối, không gõ mật khẩu giáo viên tại máy học sinh.
+- Máy học sinh chỉ nhận **bản băm** mật khẩu giáo viên đã niêm phong để kiểm tra khi gỡ cài đặt/mở khóa khẩn cấp; mật khẩu gốc không rời máy giáo viên. Đổi mật khẩu chỉ ghi nhật ký thời điểm/số máy đã cập nhật, không ghi mật khẩu cũ hay mới.
+- Sai mã phòng nhiều lần từ một máy sẽ bị tạm khóa gia nhập 5 phút (chống dò mã).
+- Mỗi lần cài máy học sinh tạo một khóa thiết bị riêng. Thầy chuột phải vào máy > **Xóa máy này khỏi phòng (thu hồi)**: máy bị ngắt ngay, khóa cũ bị chặn kể cả đổi tên/IP/khởi động lại; muốn vào lại phải cài lại và nhập đúng mã phòng. Xóa không gỡ cài đặt trên máy học sinh.
+- Mã ghép nối 6 số cũ vẫn dùng được như cách dự phòng, không còn bắt buộc.

@@ -424,7 +424,7 @@ fn run_install(cli: &Cli, dir: PathBuf) -> i32 {
     let non_empty = |v: Option<String>| v.filter(|s| !s.is_empty());
     let mut room = non_empty(cli.room.clone()).or(params.room);
     let mut password = non_empty(cli.password.clone()).or(params.password);
-    let pairing_code = non_empty(cli.pairing_code.clone()).or(params.pairing_code);
+    let mut pairing_code = non_empty(cli.pairing_code.clone()).or(params.pairing_code);
     let room_name = non_empty(cli.room_name.clone()).or(params.room_name);
     let server = non_empty(cli.server.clone()).or(params.server);
     // Khi thầy truyền tên phòng + mã phòng (cách ghép nối/GUI), khóa
@@ -471,6 +471,11 @@ fn run_install(cli: &Cli, dir: PathBuf) -> i32 {
         }
     };
 
+    // Cài mới chỉ với tên phòng + mã phòng 4 ký tự: tự nhận bản băm
+    // mật khẩu giáo viên, không cần mã ghép nối hay gõ mật khẩu.
+    if room.is_some() && password.is_none() && pairing_code.is_none() {
+        pairing_code = Some("ROOMCODE-AUTO".to_string());
+    }
     let (spec, plan) = match (room, password, pairing_code) {
         (Some(room_key), None, Some(pairing_code)) => {
             // Ghép nối: nhận hash mật khẩu giáo viên từ máy giáo viên,
@@ -506,7 +511,7 @@ fn run_install(cli: &Cli, dir: PathBuf) -> i32 {
                         .filter(|v| !v.eq_ignore_ascii_case("AUTO"))
                 });
                 if !cli.quiet {
-                    println!("Đang ghép nối với máy giáo viên bằng mã 6 số một lần...");
+                    println!("Đang kết nối máy giáo viên bằng mã phòng...");
                 }
                 match diagnostics::claim_pairing_password_hash(
                     &room_key,

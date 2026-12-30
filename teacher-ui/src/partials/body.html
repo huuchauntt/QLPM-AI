@@ -24,7 +24,7 @@
         <button id="btn-settings" data-menu-btn="settings-menu" aria-haspopup="true" aria-expanded="false" class="pill-btn" title="Cài đặt phòng và hiển thị"><svg class="ic " aria-hidden="true"><use href="#i-sliders"></use></svg>Cài đặt<svg class="ic ic-sm" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
         <div id="settings-menu" class="menu-panel menu-right hidden" role="menu" aria-label="Cài đặt">
           <button id="btn-room-secret" onclick="copyRoomSecret()" class="menu-item" title="Tên phòng và mã phòng do thầy tự chọn"><svg class="ic " aria-hidden="true"><use href="#i-key"></use></svg>Mã phòng</button>
-          <button id="btn-pairing" onclick="togglePairingPanel()" class="menu-item" title="Đặt mật khẩu giáo viên một lần trên máy này và tạo mã ghép nối 6 số để cài máy học sinh không cần gõ mật khẩu"><svg class="ic " aria-hidden="true"><use href="#i-key"></use></svg>Mật khẩu GV &amp; ghép nối</button>
+          <button id="btn-pairing" onclick="togglePairingPanel()" class="menu-item" title="Đặt mật khẩu giáo viên một lần trên máy này và tạo mã ghép nối 6 số để cài máy học sinh không cần gõ mật khẩu"><svg class="ic " aria-hidden="true"><use href="#i-key"></use></svg>Mật khẩu GV &amp; cài máy HS</button>
           <button id="btn-firewall-repair" onclick="repairFirewall()" class="menu-item" title="Mở cổng điều khiển trên tường lửa Windows của máy giáo viên (có thể hiện hộp thoại quyền UAC, hãy bấm Yes)"><svg class="ic " aria-hidden="true"><use href="#i-shield"></use></svg>Sửa tường lửa</button>
           <div class="menu-sep"></div>
           <button id="btn-focus" onclick="toggleFocusMode()" class="menu-item" title="Ẩn các bảng phụ để mở rộng tối đa lưới giám sát"><svg class="ic " aria-hidden="true"><use href="#i-eye"></use></svg>Tập trung giám sát</button>
@@ -57,7 +57,7 @@
         <label>Tên phòng
           <input id="room-name-input" type="text" maxlength="80" placeholder="Ví dụ: Phòng Tin học 2" autocomplete="off" />
         </label>
-        <label><span id="room-code-label">Mã phòng (ít nhất 8 ký tự, không khoảng trắng)</span>
+        <label><span id="room-code-label">Mã phòng (đúng 4 ký tự chữ/số)</span>
           <input id="room-code-input" type="password" placeholder="Mã do thầy tự chọn" autocomplete="new-password" />
         </label>
         <label>Nhập lại mã phòng
@@ -77,13 +77,13 @@
     <!-- Mật khẩu giáo viên + mã ghép nối một lần để cài máy học sinh -->
     <section id="pairing-panel" class="overlay-panel hidden" aria-label="Cài máy học sinh: mật khẩu giáo viên và mã ghép nối">
       <div class="pairing-hero">
-        <strong><svg class="ic" aria-hidden="true"><use href="#i-key"></use></svg> Cài máy HS — Mật khẩu GV &amp; ghép nối</strong>
+        <strong><svg class="ic" aria-hidden="true"><use href="#i-key"></use></svg> Cài máy HS — Mật khẩu GV &amp; cài máy HS</strong>
         <span>Đặt mật khẩu một lần tại máy giáo viên, cài máy học sinh bằng mã 6 số — không gõ mật khẩu tại máy học sinh.</span>
         <span style="flex:1"></span>
         <button class="overlay-close" onclick="togglePairingPanel()" title="Đóng bảng mật khẩu và ghép nối"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-x"></use></svg>Đóng</button>
       </div>
       <div class="pairing-card pairing-legend-card">
-        <div class="pairing-card-title">Ba mã khác nhau — đừng nhầm</div>
+        <div class="pairing-card-title">Hai mã khác nhau — đừng nhầm</div>
         <div class="pairing-legend">
           <div class="pairing-legend-item">
             <strong>1 · Mã phòng</strong>

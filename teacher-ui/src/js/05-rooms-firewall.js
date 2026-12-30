@@ -351,7 +351,7 @@
       document.getElementById("room-code-input").value = "";
       document.getElementById("room-code-confirm-input").value = "";
       document.getElementById("room-code-label").textContent =
-"Mã phòng (ít nhất 8 ký tự, không khoảng trắng)";
+"Mã phòng (đúng 4 ký tự chữ/số)";
       setBtnLabel(document.getElementById("btn-room-save"), "plus", "Tạo phòng");
       document.getElementById("btn-room-cancel-edit").classList.add("hidden");
       setRoomsStatus("");
@@ -378,7 +378,7 @@
         ? roomsState.find(r => r.id === editingRoomId)
         : null;
       if (!editing && !code) {
-        setRoomsStatus("Thầy nhập mã phòng cho phòng mới giúp em (ít nhất 8 ký tự, không khoảng trắng).", true);
+        setRoomsStatus("Thầy nhập mã phòng 4 ký tự cho phòng mới giúp em (ví dụ: A1B2).", true);
         return;
       }
       if (editing && name !== editing.name && !code) {
@@ -386,8 +386,8 @@
         return;
       }
       if (code) {
-        if (code.length < 8 || /\s/.test(code)) {
-          setRoomsStatus("Mã phòng cần dài ít nhất 8 ký tự và không chứa khoảng trắng (ví dụ: phongtin2-2026).", true);
+        if (!/^[A-Za-z0-9]{4}$/.test(code)) {
+          setRoomsStatus("Mã phòng gồm đúng 4 ký tự chữ hoặc số, không khoảng trắng (ví dụ: A1B2).", true);
           return;
         }
         if (code !== confirmCode) {

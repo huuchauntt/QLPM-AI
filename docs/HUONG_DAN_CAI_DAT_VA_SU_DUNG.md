@@ -312,3 +312,12 @@ Giáo viên bật/tắt từng quy tắc bằng nhấp chuột cho máy đã ch�
 - Bấm **Kết nối Điện thoại** trên máy giáo viên để bật (mặc định tắt), quét mã QR hiện trên máy giáo viên và nhập mã PIN 6 số. Mã QR/PIN chỉ hiện trên máy giáo viên.
 - Điện thoại điều khiển được các lệnh lớp học thường dùng và xem lịch phòng; các thao tác quản trị nhạy cảm (bật/tắt kết nối điện thoại, đổi PIN, sửa tường lửa, hồ sơ phòng, thư mục gửi/thu bài, xếp/xóa lịch) chỉ làm trên máy giáo viên.
 - Dùng xong bấm tắt kết nối điện thoại. Chỉ bật khi thầy cần điều khiển và điện thoại cùng mạng Wi-Fi/LAN với phòng máy.
+
+## Cập nhật 30/12/2026 — Mã phòng 4 ký tự, tự vào, xóa máy thu hồi
+
+- Mã phòng mới gồm **đúng 4 ký tự** chữ/số (ví dụ `A1B2`). Phòng cũ mã dài vẫn chạy; khi sửa/tạo phòng mới phải đặt mã 4 ký tự.
+- Cài máy học sinh: chọn đúng tên phòng trong danh sách quét (phòng trùng tên phân biệt bằng tên máy giáo viên + địa chỉ IP), nhập mã phòng 4 ký tự, bấm Cài đặt. Đúng phòng, đúng mã là tự kết nối, không cần thầy phê duyệt, không nhập mã ghép nối, không gõ mật khẩu giáo viên tại máy học sinh.
+- Máy học sinh chỉ nhận **bản băm** mật khẩu giáo viên đã niêm phong để kiểm tra khi gỡ cài đặt/mở khóa khẩn cấp; mật khẩu gốc không rời máy giáo viên. Đổi mật khẩu chỉ ghi nhật ký thời điểm/số máy đã cập nhật, không ghi mật khẩu cũ hay mới.
+- Sai mã phòng nhiều lần từ một máy sẽ bị tạm khóa gia nhập 5 phút (chống dò mã).
+- Mỗi lần cài máy học sinh tạo một khóa thiết bị riêng. Thầy chuột phải vào máy > **Xóa máy này khỏi phòng (thu hồi)**: máy bị ngắt ngay, khóa cũ bị chặn kể cả đổi tên/IP/khởi động lại; muốn vào lại phải cài lại và nhập đúng mã phòng. Xóa không gỡ cài đặt trên máy học sinh.
+- Mã ghép nối 6 số cũ vẫn dùng được như cách dự phòng, không còn bắt buộc.

@@ -537,15 +537,15 @@ fn rooms_api_token_auth_crud_switch_and_no_code_or_key_leak() {
         &token,
         "POST",
         "/api/rooms",
-        r#"{"name":"Phòng Tin học 2","code":"phongtin2-2026"}"#.as_bytes(),
+        r#"{"name":"Phòng Tin học 2","code":"P2B2"}"#.as_bytes(),
     );
     assert!(created.starts_with("HTTP/1.1 200 OK"), "{created}");
     assert!(created.contains("Phòng Tin học 2"), "{created}");
     assert!(
-        !created.contains("phongtin2-2026"),
+        !created.contains("P2B2"),
         "code must never be returned: {created}"
     );
-    let derived2 = qlpm_common::discovery::derive_room_key("Phòng Tin học 2", "phongtin2-2026");
+    let derived2 = qlpm_common::discovery::derive_room_key("Phòng Tin học 2", "P2B2");
     assert!(
         !created.contains(&derived2),
         "derived key must never be returned"
@@ -595,7 +595,7 @@ fn rooms_api_token_auth_crud_switch_and_no_code_or_key_leak() {
         &token,
         "POST",
         &format!("/api/rooms/{id2}/edit"),
-        r#"{"name":"Phòng Tin học 2B","code":"phongtin2-2026"}"#.as_bytes(),
+        r#"{"name":"Phòng Tin học 2B","code":"P2B2"}"#.as_bytes(),
     );
     assert!(edited.starts_with("HTTP/1.1 200 OK"), "{edited}");
     assert_eq!(server.room_name(), "Phòng Tin học 2B");

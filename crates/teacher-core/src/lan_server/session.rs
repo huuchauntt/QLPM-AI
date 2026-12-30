@@ -173,8 +173,26 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
         proof,
     }) = AgentPacket::decode(&hello_frame)
     {
-        let (result, accepted, log_reason) =
-            handle_pairing_claim(&shared, &claim_id, &client_nonce, &proof, &server_nonce);
+        let peer_ip = peer_addr.rsplit_once(':').map(|(ip, _)| ip.to_string()).unwrap_or_else(|| peer_addr.clone());
+        let locked_secs = shared.join_rate_limiter.lock().unwrap_or_else(|e| e.into_inner()).locked_for(&peer_ip);
+        let (result, accepted, log_reason) = if locked_secs > 0 {
+            (TeacherPacket::PairingResult {
+                accepted: false,
+                reason_code: qlpm_common::pairing::PAIRING_WRONG_CODE,
+                attempts_left: 0,
+                message: format!("Nhập sai mã phòng nhiều lần. Thầy chờ {locked_secs} giây rồi thử lại."),
+                server_nonce: server_nonce.clone(),
+                sealed_password_hash: Vec::new(),
+            }, false, "Tạm khóa gia nhập do sai mã nhiều lần.".to_string())
+        } else {
+            let out = handle_pairing_claim(&shared, &claim_id, &client_nonce, &proof, &server_nonce);
+            if out.1 {
+                shared.join_rate_limiter.lock().unwrap_or_else(|e| e.into_inner()).record_success(&peer_ip);
+            } else {
+                shared.join_rate_limiter.lock().unwrap_or_else(|e| e.into_inner()).record_failure(&peer_ip);
+            }
+            out
+        };
         let sent = result.write_to(&mut writer_stream).is_ok() && writer_stream.flush().is_ok();
         record_connection_event_kind(
             &shared,
@@ -234,8 +252,24 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
     // teacher switches rooms mid-handshake, the generation check below
     // rejects this connection instead of letting an old-room student in.
     let room = active_room_snapshot(&shared);
+    let peer_ip = peer_addr.rsplit_once(':').map(|(ip, _)| ip.to_string()).unwrap_or_else(|| peer_addr.clone());
+    // Chống dò mã phòng 4 ký tự: sai proof nhiều lần từ một IP thì khóa
+    // tạm thời việc gia nhập từ IP đó (máy đã cài đúng mã không bị ảnh
+    // hưởng vì proof đúng không tính là lần sai).
+    let locked_secs = shared.join_rate_limiter.lock().unwrap_or_else(|e| e.into_inner()).locked_for(&peer_ip);
+    if locked_secs > 0 {
+        record_connection_event(&shared, &peer_addr, &machine_id, false,
+            &format!("Tạm khóa gia nhập từ địa chỉ này {locked_secs} giây do nhập sai mã phòng nhiều lần."));
+        let _ = writer_stream.shutdown(Shutdown::Both);
+        return;
+    }
     let expected_proof = agent_proof(&room.derived_key, &agent_nonce, &server_nonce, &machine_id);
     let proof_ok = ct_eq(proof.as_bytes(), expected_proof.as_bytes());
+    if proof_ok {
+        shared.join_rate_limiter.lock().unwrap_or_else(|e| e.into_inner()).record_success(&peer_ip);
+    } else if validate_machine_id(&machine_id) {
+        shared.join_rate_limiter.lock().unwrap_or_else(|e| e.into_inner()).record_failure(&peer_ip);
+    }
 
     if !validate_machine_id(&machine_id)
         || hostname.is_none()
@@ -268,6 +302,32 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
     // Last known display name for the disconnect activity row (the
     // station entry itself may already be gone after a room switch).
     let mut display_name = student_name.clone();
+    // Khóa thiết bị riêng: máy đã bị giáo viên xóa (thu hồi) không vào
+    // lại được bằng khóa cũ; máy mới/cài lại nhận khóa mới khi đúng mã.
+    let device_token = hello_device_token(&hello_frame);
+    let device_token_hash = if machine_id.starts_with("DIAG-") {
+        String::new()
+    } else {
+        match shared.device_registry.lock().unwrap_or_else(|e| e.into_inner())
+            .check_and_register(&shared.data_dir, &room.name, &machine_id, &device_token)
+        {
+            Ok(hash) => hash,
+            Err(reason) => {
+                record_connection_event(&shared, &peer_addr, &machine_id, false, &reason);
+                let reject = TeacherPacket::Welcome {
+                    accepted: false,
+                    message: reason,
+                    thumb_interval_ms: 0,
+                    server_nonce: server_nonce.clone(),
+                    proof: teacher_proof(&room.derived_key, &agent_nonce, &server_nonce, &machine_id),
+                };
+                let _ = reject.write_to(&mut writer_stream);
+                let _ = writer_stream.flush();
+                let _ = writer_stream.shutdown(Shutdown::Both);
+                return;
+            }
+        }
+    };
 
     // Installer diagnostics authenticate with a throwaway DIAG identity.
     // They prove network + room code only; registering them as a station
@@ -323,6 +383,7 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                 StationState {
                     conn_id,
                     agent_capabilities,
+                    device_token_hash: device_token_hash.clone(),
                     room_generation: room.generation,
                     machine_id: machine_id.clone(),
                     hostname,

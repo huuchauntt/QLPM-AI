@@ -88,6 +88,7 @@ fn load_agent_config_optional(path: &PathBuf) -> AgentConfig {
         always_on_safeguard: true,
         auto_lock_on_violation: true,
         mac_address: String::new(),
+        device_token: String::new(),
     })
 }
 
@@ -418,6 +419,7 @@ fn run_worker(args: &[String]) {
             execute_os_actions: true,
             enable_background_loop: true,
             password_hash: cfg.uninstall_password_hash.clone(),
+            device_token: cfg.device_token.clone(),
             workdir_override: None,
             initial_tamper_count: pending_tamper,
             always_on_safeguard: cfg.always_on_safeguard,
@@ -806,6 +808,7 @@ fn main() {
             execute_os_actions: !dry_run_os,
             enable_background_loop: live_loop,
             password_hash: cfg.uninstall_password_hash.clone(),
+            device_token: cfg.device_token.clone(),
             workdir_override: workdir_arg.map(PathBuf::from),
             initial_tamper_count: tamper_alert,
             always_on_safeguard: cfg.always_on_safeguard,

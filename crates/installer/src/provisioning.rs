@@ -896,10 +896,14 @@ pub fn write_student_config(spec: &StudentInstallSpec, plan: &ProvisioningPlan) 
         DEFAULT_TCP_PORT,
         DEFAULT_UDP_DISCOVERY_PORT,
     );
+    // Khóa thiết bị riêng: sinh mới mỗi lần cài, máy giáo viên đăng ký
+    // bản băm của khóa này; xóa máy = thu hồi khóa, cài lại mới vào lại.
+    let device_token = qlpm_common::crypto::hex_encode(&qlpm_common::crypto::random_bytes(32));
     let secret_body = format!(
-        "room_key={}\nuninstall_password_hash={}\n",
+        "room_key={}\nuninstall_password_hash={}\ndevice_token={}\n",
         spec.room_key.trim(),
-        plan.password_hash
+        plan.password_hash,
+        device_token
     );
     write_atomic(&plan.secret_config_path, &secret_body)?;
     write_atomic(&plan.config_path, &public_body)

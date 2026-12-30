@@ -39,11 +39,15 @@ pub fn validate_gui_form_mode(
     let code = qlpm_common::discovery::normalize_room_secret(room_code);
     let legacy = code.len() == 64 && code.chars().all(|c| c.is_ascii_hexdigit());
     if !legacy {
-        qlpm_common::discovery::validate_room_code(&code)?;
+        qlpm_common::discovery::validate_room_code_input(&code)?;
     }
     match mode {
         GuiInstallMode::Pairing => {
-            normalize_pairing_input(pairing_code)?;
+            // Để trống = tự vào bằng mã phòng 4 ký tự (mặc định mới);
+            // nhập mã 6 số vẫn dùng được như cách cũ.
+            if !pairing_code.trim().is_empty() {
+                normalize_pairing_input(pairing_code)?;
+            }
         }
         GuiInstallMode::ManualPassword => {
             if password.chars().count() < 10 {
@@ -1079,10 +1083,17 @@ mod win {
                     let list = GetDlgItem(hwnd, ID_ROOMLIST as i32);
                     SendMessageW(list, 0x0184, 0, 0); // LB_RESETCONTENT
                     for room in rooms {
-                        let text = format!("{} ({})", room.room_name, room.teacher_ip);
+                        let text = if room.teacher_label.trim().is_empty() {
+                            format!("{} ({})", room.room_name, room.teacher_ip)
+                        } else {
+                            format!("{} — máy GV {} ({})", room.room_name, room.teacher_label, room.teacher_ip)
+                        };
                         SendMessageW(list, 0x0180, 0, wide(&text).as_ptr() as isize); // LB_ADDSTRING
                     }
-                    if let Some(first) = rooms.first() {
+                    // Chỉ tự chọn khi đúng một phòng; nhiều phòng
+                    // (kể cả trùng tên) thầy nhấp chọn đúng dòng.
+                    if rooms.len() == 1 {
+                        let first = &rooms[0];
                         SendMessageW(list, 0x0186, 0, 0); // LB_SETCURSEL
                         SetWindowTextW(GetDlgItem(hwnd, ID_ROOM as i32), wide(&first.room_name).as_ptr());
                     }
@@ -1229,7 +1240,7 @@ mod win {
             control(
                 hwnd,
                 "STATIC",
-                "Cài đặt máy học sinh — ghép nối nhanh, không gõ mật khẩu",
+                "Cài đặt máy học sinh — chọn phòng, nhập mã 4 ký tự",
                 0,
                 28,
                 52,
@@ -1251,12 +1262,12 @@ mod win {
             label("Tên phòng (tự điền khi chọn ở danh sách trên, hoặc thầy tự nhập):", 196, 22);
             let room_edit = edit_control(hwnd, "", "Ví dụ: Phòng Tin học 1", 0, 8, 28, 220, 564, 32, ID_ROOM, font);
             step("Bước 2 · Mã phòng (mã dài thầy tự đặt khi thiết lập phòng)", 262, ID_STEP2);
-            edit_control(hwnd, "", "Mã phòng thầy đã đặt trên máy giáo viên — không phải mã ghép nối 6 số ở Bước 3", ES_PASSWORD, 8, 28, 290, 564, 32, ID_CODE, font);
-            step("Bước 3 · Mã ghép nối 6 số (khuyến nghị) hoặc mật khẩu giáo viên", 332, ID_STEP3);
+            edit_control(hwnd, "", "Mã phòng đúng 4 ký tự thầy đã đặt trên máy giáo viên", ES_PASSWORD, 8, 28, 290, 564, 32, ID_CODE, font);
+            step("Bước 3 · Tự kết nối bằng mã phòng (không cần nhập thêm)", 332, ID_STEP3);
             control(
                 hwnd,
                 "BUTTON",
-                "Ghép nối bằng mã 6 số lấy trên máy giáo viên (khuyến nghị — không gõ mật khẩu tại máy này)",
+                "Tự vào phòng bằng mã phòng 4 ký tự ở Bước 2 (khuyến nghị)",
                 WS_TABSTOP | WS_GROUP | BS_AUTORADIOBUTTON,
                 28,
                 360,
@@ -1285,7 +1296,7 @@ mod win {
             control(
                 hwnd,
                 "STATIC",
-                "Lấy mã trên máy giáo viên: Cài đặt > Mật khẩu GV & ghép nối. Dán 123 456 cũng được; mã một lần, ~10 phút.",
+                "Để trống ô này: đúng phòng, đúng mã 4 ký tự là tự vào. Chỉ nhập mã 6 số nếu thầy muốn dùng cách cũ.",
                 0,
                 262,
                 388,
@@ -1368,7 +1379,7 @@ mod tests {
         // Thủ công: như trước.
         assert!(validate_gui_form("Phòng Tin học 1", "phongtin1-2026", "matkhau123", "matkhau123").is_ok());
         assert!(validate_gui_form("", "phongtin1-2026", "matkhau123", "matkhau123").is_err());
-        assert!(validate_gui_form("Phòng Tin học 1", "ngan", "matkhau123", "matkhau123").is_err());
+        assert!(validate_gui_form("Phòng Tin học 1", "nga", "matkhau123", "matkhau123").is_err());
         assert!(validate_gui_form("Phòng Tin học 1", "phongtin1-2026", "ngan", "ngan").is_err());
         assert!(validate_gui_form("Phòng Tin học 1", "phongtin1-2026", "matkhau123", "matkhau124").is_err());
         // Ghép nối: chỉ cần tên phòng + mã phòng + mã 6 số, không mật khẩu.
@@ -1390,7 +1401,11 @@ mod tests {
             ""
         )
         .is_ok());
-        for bad_code in ["", "12345", "1234567", "abcdef"] {
+        // Để trống mã ghép nối = tự vào bằng mã phòng 4 ký tự.
+        assert!(validate_gui_form_mode(
+            "Phòng Tin học 1", "A1B2", GuiInstallMode::Pairing, "", "", ""
+        ).is_ok());
+        for bad_code in ["12345", "1234567", "abcdef"] {
             assert!(validate_gui_form_mode(
                 "Phòng Tin học 1",
                 "phongtin1-2026",
@@ -1410,7 +1425,7 @@ mod tests {
         // Ghép nối vẫn bắt buộc mã phòng hợp lệ.
         assert!(validate_gui_form_mode(
             "Phòng Tin học 1",
-            "ngan",
+            "nga",
             GuiInstallMode::Pairing,
             "123456",
             "",

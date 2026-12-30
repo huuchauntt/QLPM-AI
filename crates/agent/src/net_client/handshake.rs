@@ -100,7 +100,7 @@ pub fn run_agent_session_with_options(
     // H.264 khi có bộ giải mã Media Foundation thật) để teacher mới
     // gửi đúng dạng gói; teacher cũ bỏ qua 4 byte cuối, proof giữ
     // nguyên công thức cũ.
-    let hello_frame = encode_hello_with_capabilities(&hello, advertised_capabilities())
+    let hello_frame = qlpm_common::wire::encode_hello_with_device(&hello, advertised_capabilities(), &options.device_token)
         .ok_or_else(|| "Không mã hóa được gói Hello kèm cờ khả năng".to_string())?;
     write_frame(&mut read_stream, &hello_frame)?;
     read_stream

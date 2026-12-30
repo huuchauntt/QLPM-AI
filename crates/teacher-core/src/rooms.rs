@@ -592,17 +592,17 @@ mod tests {
         .unwrap();
 
         // Create derives the key; the code itself is nowhere on disk.
-        let created = store.create("Phòng Tin học 2", "phongtin2-2026").unwrap();
+        let created = store.create("Phòng Tin học 2", "P2B2").unwrap();
         assert!(!created.active, "creating must not switch the live room");
         let on_disk = std::fs::read_to_string(&rooms).unwrap();
         assert!(
-            !on_disk.contains("phongtin2-2026"),
+            !on_disk.contains("P2B2"),
             "code must never be stored"
         );
-        assert!(on_disk.contains(&derive_room_key("Phòng Tin học 2", "phongtin2-2026")));
+        assert!(on_disk.contains(&derive_room_key("Phòng Tin học 2", "P2B2")));
         // Duplicate name (any case) and weak code are refused.
-        assert!(store.create("phòng tin học 2", "phongtin2-2026").is_err());
-        assert!(store.create("Phòng Tin học 3", "ngan").is_err());
+        assert!(store.create("phòng tin học 2", "P2B2").is_err());
+        assert!(store.create("Phòng Tin học 3", "nga").is_err());
         assert!(store.create("Phòng | xấu", "phongtin3-2026").is_err());
 
         // Select switches active + persists + syncs legacy config.
@@ -621,18 +621,18 @@ mod tests {
         // rename with the code re-derives and flags the active change.
         assert!(store.edit(&created.id, "Phòng Tin học 2B", None).is_err());
         let (summary, active_changed) = store
-            .edit(&created.id, "Phòng Tin học 2B", Some("phongtin2-2026"))
+            .edit(&created.id, "Phòng Tin học 2B", Some("P2B2"))
             .unwrap();
         assert!(summary.active && active_changed);
         assert_eq!(
             store.active().unwrap().derived_key,
-            derive_room_key("Phòng Tin học 2B", "phongtin2-2026")
+            derive_room_key("Phòng Tin học 2B", "P2B2")
         );
 
         // Editing a non-active room does not flag a server switch.
         let first_id = store.summaries()[0].id.clone();
         let (_, changed) = store
-            .edit(&first_id, "Phòng Tin học 1", Some("phongtin1-2026"))
+            .edit(&first_id, "Phòng Tin học 1", Some("P1A1"))
             .unwrap();
         assert!(!changed);
 

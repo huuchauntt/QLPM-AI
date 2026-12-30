@@ -987,11 +987,11 @@ mod win {
                 ID_NAME,
                 font,
             );
-            step("2. Mã phòng do thầy tự chọn (ít nhất 8 ký tự, không khoảng trắng — khác mã ghép nối 6 số tạo sau):", 202, 40);
+            step("2. Mã phòng do thầy tự chọn (đúng 4 ký tự chữ/số, ví dụ A1B2):", 202, 40);
             edit_control(
                 hwnd,
                 "",
-                "Mã phòng thầy tự đặt, ví dụ phongtin1-2026 (không phải mã ghép nối 6 số)",
+                "Mã phòng 4 ký tự thầy tự đặt, ví dụ A1B2",
                 ES_PASSWORD,
                 28,
                 244,
