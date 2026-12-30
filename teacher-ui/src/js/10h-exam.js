@@ -1081,7 +1081,7 @@
         if (box) box.innerHTML = "";
         return;
       }
-      const stateLabel = { running: "Đang làm bài", paused: "ĐANG TẠM DỪNG", expired: "Hết giờ", finished: "Đã kết thúc" }[session.state] || session.state;
+      const stateLabel = { running: "Đang làm bài", paused: "ĐANG TẠM DỪNG (ứng dụng thực hành đóng băng)", expired: "Hết giờ - đang thu bài", closing: "ĐANG THU VÀ KIỂM CHỨNG BÀI - máy vẫn giữ khóa", finished: "Đã kết thúc" }[session.state] || session.state;
       const sum = session.summary || {};
       if (summaryEl) {
         summaryEl.innerHTML =
@@ -1178,17 +1178,27 @@
     }
 
     async function examFinish() {
+      if (!examRequireLive()) return;
+      const closing = examState.session && examState.session.state === "closing";
       const ok = await showConfirmModal({
-        title: "Kết thúc ca kiểm tra",
-        message: "Kết thúc ca kiểm tra? Sau đó không phát đề/gia hạn được nữa; bài niêm phong gửi chậm vẫn được nhận. Thầy xuất Excel ở mục 4, xem vi phạm ở mục 5 và chấm tự luận ở mục 6.",
-        confirmText: "Kết thúc ca",
+        title: closing ? "Ép kết thúc khi chưa thu đủ" : "Kết thúc ca kiểm tra",
+        message: closing
+          ? "Ca đang thu và kiểm chứng bài, máy học sinh vẫn giữ khóa Internet/USB/ứng dụng. Chỉ ép kết thúc khi máy hỏng/mất kết nối và thầy chấp nhận bài chưa thu đủ vẫn nằm trên máy học sinh. Tiếp tục ép kết thúc?"
+          : "Kết thúc ca kiểm tra? Hệ thống sẽ thu và kiểm chứng đủ bài trước, chỉ mở khóa Internet/USB/ứng dụng khi từng máy đã thu đủ. Nếu còn máy chưa thu đủ, ca chuyển sang Đang thu và kiểm chứng bài.",
+        confirmText: closing ? "Ép kết thúc" : "Thu đủ rồi kết thúc",
         cancelText: "Hủy",
         danger: true,
       });
-      if (ok && await examAction("/api/exam/finish", {}, "Đã kết thúc ca kiểm tra.")) {
-        addLog("info", " Đã kết thúc ca kiểm tra");
+      if (!ok) return;
+      try {
+        const data = await examApi("/api/exam/finish", { force: !!closing });
+        examSetStatus(data.message || (data.finished ? "Đã kết thúc ca kiểm tra." : "Đang thu và kiểm chứng bài."), !data.finished);
+        addLog("info", data.finished ? " Đã kết thúc ca kiểm tra" : ` Đang thu/kiểm chứng bài của ${data.pending || 0} học sinh trước khi mở khóa`);
+        await loadExamStatus();
         await loadExamEssay();
         await loadExamPractical();
+      } catch (err) {
+        examSetStatus(`Không kết thúc được ca: ${err.message}`, true);
       }
     }
 
@@ -1199,7 +1209,7 @@
     async function examReopen(machineId) {
       const ok = await showConfirmModal({
         title: "Mở lại bài đã nộp",
-        message: `Mở lại bài của máy ${machineId} để học sinh sửa và nộp lại? Ca đã hết giờ/kết thúc sẽ chạy lại với tối thiểu 5 phút.`,
+        message: `Mở lại bài của máy ${machineId} để học sinh sửa và nộp lại? Điểm chấm tay tự luận/thực hành cũ sẽ bị xóa để chấm lại bản nộp mới. Ca đã hết giờ/kết thúc sẽ chạy lại với tối thiểu 5 phút.`,
         confirmText: "Mở lại",
         cancelText: "Hủy",
       });
@@ -1240,7 +1250,7 @@
         confirmText: "Tạm dừng ca",
         cancelText: "Hủy",
       });
-      if (ok) await examAction("/api/exam/pause", {}, "Đã tạm dừng ca kiểm tra. Bấm Tiếp tục ca khi sẵn sàng.");
+      if (ok) await examAction("/api/exam/pause", {}, "Đã tạm dừng ca kiểm tra và đóng băng ứng dụng thực hành đang mở. Bấm Tiếp tục ca khi sẵn sàng.");
     }
 
     async function examResume() {
@@ -1266,23 +1276,48 @@
       const toMachineId = select.value;
       const ok = await showConfirmModal({
         title: "Chuyển bài sang máy khác",
-        message: `Chuyển bài từ máy ${fromMachineId} sang máy ${toMachineId}? Học sinh giữ nguyên đề đã đảo, câu đã làm và thời gian còn lại; cửa sổ bài ở máy cũ đóng lại.`,
-        confirmText: "Chuyển máy",
+        message: `Chuyển bài từ máy ${fromMachineId} sang máy ${toMachineId}? Hệ thống thu và kiểm chứng phần sửa mới nhất ở máy cũ trước, đủ mới chốt chuyển; học sinh giữ nguyên đề đã đảo, câu đã làm và thời gian còn lại.`,
+        confirmText: "Thu đủ rồi chuyển",
         cancelText: "Hủy",
       });
       if (!ok) return;
+      examSetStatus(`Đang thu và kiểm chứng bài mới nhất từ máy ${fromMachineId} trước khi chuyển...`);
       try {
         const data = await examApi("/api/exam/transfer", {
           from_machine_id: fromMachineId,
           to_machine_id: toMachineId,
           reason: "Chuyển máy theo quyết định của giáo viên",
+          force: false,
         });
         examSetStatus(`Đã chuyển bài của ${data.student_name || "học sinh"} sang máy ${toMachineId}.` +
-          (data.not_ready && data.not_ready.length ? ` Máy chưa nhận được đề: ${data.not_ready.join(", ")} — kiểm tra máy đích trực tuyến/bản v1.5.0.` : ""),
+          (data.not_ready && data.not_ready.length ? ` Máy chưa nhận được đề: ${data.not_ready.join(", ")} — kiểm tra máy đích trực tuyến/phiên bản.` : ""),
           !!(data.not_ready && data.not_ready.length));
         await loadExamStatus();
       } catch (err) {
-        examSetStatus(`Không chuyển được bài: ${err.message}`, true);
+        const force = await showConfirmModal({
+          title: "Chưa thu đủ bài từ máy cũ",
+          message: `${err.message}\n\nChỉ chuyển cưỡng bức khi máy cũ hỏng và thầy chấp nhận khôi phục tới lần tự sao lưu cuối, phần sửa sau đó có thể mất.`,
+          confirmText: "Chuyển cưỡng bức",
+          cancelText: "Giữ máy cũ",
+          danger: true,
+        });
+        if (!force) {
+          examSetStatus(`Chưa chuyển bài: ${err.message}`, true);
+          await loadExamStatus();
+          return;
+        }
+        try {
+          const data = await examApi("/api/exam/transfer", {
+            from_machine_id: fromMachineId,
+            to_machine_id: toMachineId,
+            reason: "Chuyển cưỡng bức vì máy cũ hỏng/chưa thu đủ",
+            force: true,
+          });
+          examSetStatus(`Đã chuyển cưỡng bức bài của ${data.student_name || "học sinh"} sang máy ${toMachineId}; chỉ khôi phục tới lần sao lưu cuối.`, true);
+          await loadExamStatus();
+        } catch (forceErr) {
+          examSetStatus(`Không chuyển cưỡng bức được bài: ${forceErr.message}`, true);
+        }
       }
     }
 

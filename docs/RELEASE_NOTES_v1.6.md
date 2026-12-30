@@ -34,3 +34,15 @@
 - Lệnh thực hành kiểm đúng ca; manifest trùng đường dẫn/loại thu sai bị từ chối; giới hạn lượt thu chưa hoàn tất.
 - Ghi file phía giáo viên đồng bộ đĩa trước khi cho xóa bản học sinh.
 - Máy nối lại sau khi nộp lý thuyết/hết giờ được phát lại thực hành và thu lại.
+
+
+## v1.6.2 — Sửa lỗi còn lại trước khi thử máy thật
+
+- Kết thúc ca chuyển sang trạng thái **Đang thu và kiểm chứng bài** nếu còn học sinh chưa nộp/thu đủ; chỉ mở khóa Internet/USB/ứng dụng cho từng máy sau khi lý thuyết đã niêm phong và thực hành đã lưu/kiểm chứng đủ. Ép kết thúc chỉ dùng khi máy hỏng/mất kết nối và giữ nguyên bản chưa thu trên máy học sinh.
+- Tạm dừng đóng băng ứng dụng thực hành đang mở (Word/Excel/PowerPoint/Scratch/LibreOffice đúng đường dẫn cài đặt), tiếp tục/mở lại/kết thúc/chuyển máy sẽ tiếp tục các tiến trình đã đóng băng. Ứng dụng ngoài danh sách vẫn bị chặn khi tạm dừng.
+- Mở lại bài và nộp lại xóa điểm chấm tay tự luận/thực hành cũ cùng đánh giá tự động cũ để chấm lại bản mới.
+- Không chấp nhận điểm tự động thực hành khi bản tự sao lưu/thu bài còn thiếu file bắt buộc, trạng thái chưa thu đủ hoặc file đã lưu không còn khớp SHA-256.
+- Chuyển máy hai pha: máy cũ vẫn trong danh sách lớp để thu/kiểm chứng phần sửa mới nhất; đủ mới chốt sang máy đích và đóng/mở khóa máy cũ. Thu không đủ thì hủy chuyển, mở lại máy cũ; chuyển cưỡng bức chỉ khôi phục tới lần tự sao lưu cuối và phải xác nhận nguy cơ mất phần sửa sau đó.
+- Thu file lớn đồng loạt dùng file tạm trên đĩa, khoảng byte đã nhận, giới hạn lượt thu và dọn lượt bỏ dở; máy học sinh gửi/khôi phục/xóa kiểm chứng theo luồng, không nạp toàn bộ file vào RAM. File thay đổi giữa lúc thu bị báo chưa hoàn tất, không xóa bản học sinh.
+- Giảm chấm tự động sai: tiêu đề Word theo style/outline thật, bảng cấp ngoài cùng, ảnh đếm một lần, danh sách theo numId, công thức Excel khớp biên tên hàm/ô, định dạng theo đoạn, Scratch chỉ khớp opcode thật hoặc nội dung chuỗi, bỏ text xóa/chú thích ẩn và nối đúng chữ chia run.
+- Chưa kiểm chứng trên Windows/máy thật: đóng băng ứng dụng, khóa Internet/USB/ứng dụng hoàn nguyên, file Office đang mở, thu đồng loạt 30-40 máy. Chỉ thử 1 máy cô lập trước, chưa dùng chấm điểm thật.

@@ -1067,7 +1067,7 @@ dependencies = [
 
 [[package]]
 name = "qlpm-agent"
-version = "1.6.1"
+version = "1.6.2"
 dependencies = [
  "qlpm-common",
  "wry",
@@ -1075,21 +1075,21 @@ dependencies = [
 
 [[package]]
 name = "qlpm-common"
-version = "1.6.1"
+version = "1.6.2"
 dependencies = [
  "ed25519-dalek",
 ]
 
 [[package]]
 name = "qlpm-installer"
-version = "1.6.1"
+version = "1.6.2"
 dependencies = [
  "qlpm-common",
 ]
 
 [[package]]
 name = "qlpm-teacher"
-version = "1.6.1"
+version = "1.6.2"
 dependencies = [
  "qlpm-common",
  "wry",

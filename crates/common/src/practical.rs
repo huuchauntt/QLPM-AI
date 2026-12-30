@@ -617,20 +617,208 @@ fn xml_unescape(s: &str) -> String {
 }
 
 fn xml_text(xml: &str) -> String {
+    // Không chèn khoảng trắng ở mọi thẻ: chữ bị chia thành nhiều run
+    // trong Word/PowerPoint vẫn nối đúng. Chỉ ranh giới đoạn/ô/dòng mới
+    // thành khoảng trắng để hai đoạn không dính thành một từ giả.
+    let mut marked = xml.to_string();
+    for boundary in [
+        "</w:p>",
+        "</a:p>",
+        "</text:p>",
+        "</text:h>",
+        "</w:tc>",
+        "</table:table-cell>",
+        "<w:br",
+        "<a:br",
+        "<w:tab",
+        "<text:tab",
+    ] {
+        marked = marked.replace(boundary, " ");
+    }
+    // Bỏ nội dung xóa theo dõi thay đổi và chú thích ẩn khỏi text chấm.
+    for (open, close) in [
+        ("<w:del", "</w:del>"),
+        ("<w:comment", "</w:comment>"),
+        ("<w:instrText", "</w:instrText>"),
+    ] {
+        loop {
+            let Some(start) = marked.find(open) else {
+                break;
+            };
+            let Some(end_rel) = marked[start..].find(close) else {
+                break;
+            };
+            let end = start + end_rel + close.len();
+            marked.replace_range(start..end, " ");
+        }
+    }
     let mut out = String::new();
     let mut in_tag = false;
-    for c in xml.chars() {
+    for c in marked.chars() {
         match c {
-            '<' => {
-                in_tag = true;
-                out.push(' ');
-            }
+            '<' => in_tag = true,
             '>' => in_tag = false,
             c if !in_tag => out.push(c),
             _ => {}
         }
     }
     xml_unescape(&out)
+}
+
+fn normalized_contains(haystack: &str, needle: &str) -> bool {
+    let hay = fold_text(haystack);
+    let need = fold_text(needle);
+    !need.is_empty() && hay.contains(&need)
+}
+
+fn formula_contains(formula: &str, expected: &str) -> bool {
+    fn normalize(raw: &str) -> String {
+        let mut out = raw
+            .trim()
+            .trim_start_matches('=')
+            .to_ascii_uppercase()
+            .replace(' ', "")
+            .replace("_XLFN.", "")
+            .replace('$', "");
+        // Bỏ tiền tố sheet đơn giản Sheet1!A1 -> A1, 'Sheet 1'!A1 -> A1.
+        while let Some(bang) = out.find('!') {
+            let before = &out[..bang];
+            let start = before
+                .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '\''))
+                .map(|i| i + 1)
+                .unwrap_or(0);
+            out.replace_range(start..=bang, "");
+        }
+        out
+    }
+    let formula = normalize(formula);
+    let expected = normalize(expected);
+    if formula.is_empty() || expected.is_empty() {
+        return false;
+    }
+    // Nếu expected là tên hàm thuần, khớp đúng tên hàm có dấu '(' sau,
+    // nên SUM không khớp SUMIF. Nếu expected có tham số/ô, khớp đoạn
+    // công thức nhưng không để A1 khớp A10 ở biên phải là chữ số.
+    let mut start = 0usize;
+    while let Some(rel) = formula[start..].find(&expected) {
+        let at = start + rel;
+        let before_ok = at == 0
+            || !formula.as_bytes()[at - 1].is_ascii_alphanumeric()
+                && formula.as_bytes()[at - 1] != b'_';
+        let after_at = at + expected.len();
+        let after = formula.as_bytes().get(after_at).copied();
+        let expected_is_function = expected
+            .chars()
+            .all(|c| c.is_ascii_alphabetic() || c == '.');
+        let after_ok = if expected_is_function {
+            after == Some(b'(')
+        } else {
+            after.map(|c| !c.is_ascii_digit()).unwrap_or(true)
+        };
+        if before_ok && after_ok {
+            return true;
+        }
+        start = at + 1;
+        if start >= formula.len() {
+            break;
+        }
+    }
+    false
+}
+
+fn format_contains(format: &str, expected: &str) -> bool {
+    let format = fold_text(format).replace(' ', "");
+    let expected = fold_text(expected).replace(' ', "");
+    if format.is_empty() || expected.is_empty() {
+        return false;
+    }
+    if format == expected {
+        return true;
+    }
+    // Khớp theo đoạn định dạng có biên ; hoặc đầu/cuối, tránh 0.0 khớp
+    // trong 10.00 một cách vô nghĩa; vẫn cho phép #,##0.00 chứa 0.00.
+    format.split(';').any(|part| {
+        part == expected
+            || part.ends_with(&expected)
+                && part[..part.len() - expected.len()]
+                    .chars()
+                    .last()
+                    .map(|c| !c.is_ascii_digit())
+                    .unwrap_or(true)
+    })
+}
+
+fn scratch_contains(project: &str, expected: &str) -> bool {
+    // Chỉ khớp opcode khối lệnh hoặc giá trị chuỗi JSON, không khớp
+    // tên biến/chú thích/tên nhân vật chứa chuỗi con.
+    let expected_fold = fold_text(expected);
+    if expected_fold.is_empty() {
+        return false;
+    }
+    let lower = project.to_ascii_lowercase();
+    let expected_lower = expected.trim().to_ascii_lowercase();
+    if lower.contains(&format!("\"opcode\":\"{}\"", expected_lower))
+        || lower.contains(&format!("\"opcode\": \"{}\"", expected_lower))
+    {
+        return true;
+    }
+    if expected_lower.contains('_') {
+        // Mã khối lệnh chỉ khớp opcode thật, không khớp tên nhân vật,
+        // tên biến hay chú thích trùng chuỗi.
+        return false;
+    }
+    // Giá trị chuỗi nguyên văn trong JSON (say/ask/biến hiển thị...):
+    // lấy mọi chuỗi JSON đã giải escape đơn giản rồi so khớp chứa.
+    let mut chars = project.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '"' {
+            continue;
+        }
+        let mut value = String::new();
+        let mut escaped = false;
+        for ch in chars.by_ref() {
+            if escaped {
+                value.push(match ch {
+                    'n' => '\n',
+                    't' => '\t',
+                    'r' => '\r',
+                    other => other,
+                });
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                break;
+            } else {
+                value.push(ch);
+            }
+        }
+        // Bỏ qua khóa cấu trúc thường gặp; chỉ xét giá trị nội dung.
+        if matches!(
+            value.as_str(),
+            "opcode"
+                | "next"
+                | "parent"
+                | "inputs"
+                | "fields"
+                | "shadow"
+                | "topLevel"
+                | "targets"
+                | "blocks"
+                | "variables"
+                | "lists"
+                | "name"
+                | "id"
+        ) {
+            continue;
+        }
+        if fold_text(&value).contains(&expected_fold)
+            && (value.contains(' ') || fold_text(&value) == expected_fold)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn attr_value(tag: &str, names: &[&str]) -> Option<String> {
@@ -746,8 +934,14 @@ fn unzip_limited(data: &[u8]) -> Result<ZipEntries, String> {
                 "Thành phần '{name}' giải nén không khớp dung lượng khai báo."
             ));
         }
+        let key = name.to_ascii_lowercase();
+        if map.contains_key(&key) {
+            return Err(format!(
+                "File có thành phần trùng '{name}' nên không chấm tự động chắc chắn."
+            ));
+        }
         names.push(name.clone());
-        map.insert(name.to_ascii_lowercase(), content);
+        map.insert(key, content);
     }
     Ok(ZipEntries { map, names })
 }
@@ -778,7 +972,6 @@ fn document_text(zip: &ZipEntries) -> Option<String> {
 
 fn heading_texts(zip: &ZipEntries) -> Vec<String> {
     let Some(xml) = zip.text("word/document.xml") else {
-        // ODF: text:h
         if let Some(content) = zip.text("content.xml") {
             let mut out = Vec::new();
             let mut rest = content.as_str();
@@ -794,21 +987,67 @@ fn heading_texts(zip: &ZipEntries) -> Vec<String> {
         }
         return Vec::new();
     };
+    // Ánh xạ styleId -> tên style/outline từ styles.xml nếu có.
+    let mut heading_style_ids: std::collections::HashSet<String> = Default::default();
+    if let Some(styles) = zip.text("word/styles.xml") {
+        let mut rest = styles.as_str();
+        while let Some(at) = rest.find("<w:style") {
+            let tail = &rest[at..];
+            let Some(end) = tail.find("</w:style>") else {
+                break;
+            };
+            let block = &tail[..end];
+            let tag_end = block.find('>').unwrap_or(block.len());
+            if let Some(style_id) = attr_value(&block[..tag_end], &["w:styleId", "styleId"]) {
+                let lower = block.to_ascii_lowercase();
+                let name_is_heading = lower.contains("w:name w:val=\"heading")
+                    || lower.contains("w:name w:val=\"title\"")
+                    || lower.contains("w:name w:val=\"tieu de")
+                    || lower.contains("w:name w:val=\"tiêu đề");
+                let outline = lower.contains("<w:outlinelevel");
+                if name_is_heading || outline {
+                    heading_style_ids.insert(style_id.to_ascii_lowercase());
+                }
+            }
+            rest = &tail[end + 10..];
+        }
+    }
     let mut out = Vec::new();
     let mut rest = xml.as_str();
     while let Some(at) = rest.find("<w:p") {
         let tail = &rest[at..];
+        // Chỉ đoạn văn thật <w:p> hoặc <w:p ...>, không phải <w:pPr>.
+        let next = tail.as_bytes().get(4).copied();
+        if !matches!(next, Some(b'>') | Some(b' ') | Some(b'\t')) {
+            rest = &tail[4..];
+            continue;
+        }
         let Some(end) = tail.find("</w:p>") else {
             break;
         };
         let paragraph = &tail[..end];
         let lower = paragraph.to_ascii_lowercase();
-        if lower.contains("heading")
-            || lower.contains("title")
-            || lower.contains("outlinelevel")
-            || lower.contains("w:val=\"1\"") && lower.contains("pstyle")
-        {
-            out.push(xml_text(paragraph));
+        let mut is_heading = false;
+        if let Some(style_at) = lower.find("<w:pstyle") {
+            let style_tail = &paragraph[style_at..];
+            let tag_end = style_tail.find('>').unwrap_or(style_tail.len());
+            if let Some(style_id) = attr_value(&style_tail[..tag_end], &["w:val", "val"]) {
+                let id = style_id.trim().to_ascii_lowercase().replace(' ', "");
+                is_heading = heading_style_ids.contains(&style_id.to_ascii_lowercase())
+                    || id == "title"
+                    || id.starts_with("heading") && id[7..].chars().all(|c| c.is_ascii_digit())
+                    || id.starts_with("tieude")
+                    || id.starts_with("tiêuđề");
+            }
+        }
+        if lower.contains("<w:outlinelevel") {
+            is_heading = true;
+        }
+        if is_heading {
+            let text = xml_text(paragraph);
+            if !text.trim().is_empty() {
+                out.push(text);
+            }
         }
         rest = &tail[end + 6..];
     }
@@ -1260,7 +1499,7 @@ fn evaluate_check(
     }
     if check.kind == "text_contains" {
         let text = String::from_utf8_lossy(&file.data);
-        let passed = fold_text(&text).contains(&fold_text(&check.expected));
+        let passed = normalized_contains(&text, &check.expected);
         return (
             passed,
             if passed {
@@ -1313,10 +1552,7 @@ fn evaluate_check(
                 let formula = cell.formula.trim().trim_start_matches('=');
                 let expected = check.expected.trim().trim_start_matches('=');
                 (
-                    !formula.is_empty()
-                        && fold_text(formula)
-                            .replace(' ', "")
-                            .contains(&fold_text(expected).replace(' ', "")),
+                    formula_contains(formula, expected),
                     format!(
                         "Công thức ô {}!{}: '{}', yêu cầu chứa '{}'.",
                         check.sheet, check.cell, cell.formula, check.expected
@@ -1327,7 +1563,7 @@ fn evaluate_check(
         },
         "cell_format_contains" => match excel_cell(zip, &check.sheet, &check.cell) {
             Ok(cell) => (
-                fold_text(&cell.format).contains(&fold_text(&check.expected)),
+                format_contains(&cell.format, &check.expected),
                 format!(
                     "Định dạng ô {}!{}: '{}', yêu cầu chứa '{}'.",
                     check.sheet, check.cell, cell.format, check.expected
@@ -1337,7 +1573,7 @@ fn evaluate_check(
         },
         "doc_contains" => {
             let text = document_text(zip).unwrap_or_default();
-            let passed = fold_text(&text).contains(&fold_text(&check.expected));
+            let passed = normalized_contains(&text, &check.expected);
             (
                 passed,
                 if passed {
@@ -1364,14 +1600,68 @@ fn evaluate_check(
                 .unwrap_or_default();
             let count = match check.kind.as_str() {
                 "doc_table_count" => {
-                    count_occurrences(&xml, "<w:tbl") + count_occurrences(&xml, "<table:table")
+                    // Chỉ bảng cấp ngoài cùng; bảng lồng trong ô không
+                    // làm tăng số bảng yêu cầu.
+                    let mut depth = 0usize;
+                    let mut top = 0usize;
+                    let mut rest = xml.as_str();
+                    loop {
+                        let open = rest.find("<w:tbl");
+                        let close = rest.find("</w:tbl>");
+                        match (open, close) {
+                            (Some(o), Some(c)) if o < c => {
+                                if depth == 0 {
+                                    top += 1;
+                                }
+                                depth += 1;
+                                rest = &rest[o + 6..];
+                            }
+                            (Some(_), Some(c)) | (None, Some(c)) => {
+                                depth = depth.saturating_sub(1);
+                                rest = &rest[c + 8..];
+                            }
+                            (Some(o), None) => {
+                                if depth == 0 {
+                                    top += 1;
+                                }
+                                depth += 1;
+                                rest = &rest[o + 6..];
+                            }
+                            (None, None) => break,
+                        }
+                    }
+                    top + count_occurrences(&xml, "<table:table ")
+                        + count_occurrences(&xml, "<table:table>")
                 }
                 "doc_image_count" => {
-                    count_occurrences(&xml, "<a:blip")
-                        + zip.has_prefix("word/media/")
-                        + zip.has_prefix("pictures/")
+                    // Đếm ảnh nhúng một lần: ưu tiên media thật, nếu
+                    // không có media mới đếm blip trong document.
+                    let media = zip.has_prefix("word/media/") + zip.has_prefix("pictures/");
+                    if media > 0 {
+                        media
+                    } else {
+                        count_occurrences(&xml, "<a:blip")
+                    }
                 }
-                _ => count_occurrences(&xml, "<w:numPr") + count_occurrences(&xml, "<text:list"),
+                _ => {
+                    // Số danh sách riêng theo numId; nếu không đọc được
+                    // numId mới đếm đoạn có numPr.
+                    let mut ids: std::collections::HashSet<String> = Default::default();
+                    let mut rest = xml.as_str();
+                    while let Some(at) = rest.find("<w:numId") {
+                        let tail = &rest[at..];
+                        let tag_end = tail.find('>').unwrap_or(tail.len());
+                        if let Some(id) = attr_value(&tail[..tag_end], &["w:val", "val"]) {
+                            ids.insert(id);
+                        }
+                        rest = &tail[tag_end + 1..];
+                    }
+                    if !ids.is_empty() {
+                        ids.len()
+                    } else {
+                        count_occurrences(&xml, "<w:numPr") + count_occurrences(&xml, "<text:list")
+                    }
+                }
             };
             let min = check.expected.trim().parse::<usize>().unwrap_or(1);
             (
@@ -1405,7 +1695,7 @@ fn evaluate_check(
                     }
                 }
             }
-            let passed = fold_text(&text).contains(&fold_text(&check.expected));
+            let passed = normalized_contains(&text, &check.expected);
             (
                 passed,
                 if passed {
@@ -1417,7 +1707,7 @@ fn evaluate_check(
         }
         "scratch_contains" => {
             let project = zip.text("project.json").unwrap_or_default();
-            let passed = fold_text(&project).contains(&fold_text(&check.expected));
+            let passed = scratch_contains(&project, &check.expected);
             (
                 passed,
                 if passed {
@@ -1941,6 +2231,35 @@ mod tests {
         assert!(!evaluation.complete);
         assert_eq!(evaluation.missing_files.len(), 2);
         assert_eq!(evaluation.auto_milli, 0);
+    }
+
+    #[test]
+    fn grading_avoids_common_false_positives() {
+        assert!(!formula_contains("SUMIF(A1:A9,\">5\")", "SUM"));
+        assert!(formula_contains("SUM(A1:A9)", "SUM"));
+        assert!(formula_contains("_xlfn.XLOOKUP(A1,B:B,C:C)", "XLOOKUP"));
+        assert!(!formula_contains("A10+B1", "A1"));
+        assert!(formula_contains("'Sheet 1'!$A$1+B1", "A1"));
+        assert!(!format_contains("10.00", "0.0"));
+        assert!(format_contains("#,##0.00", "0.00"));
+        assert!(!scratch_contains(
+            r#"{"targets":[{"name":"motion_movesteps","variables":{"x":["diem",0]},"blocks":{}}]}"#,
+            "motion_movesteps"
+        ));
+        assert!(scratch_contains(
+            r#"{"targets":[{"blocks":{"a":{"opcode":"motion_movesteps"}}}]}"#,
+            "motion_movesteps"
+        ));
+        assert!(scratch_contains(
+            r#"{"targets":[{"blocks":{"a":{"opcode":"looks_say","inputs":{"MESSAGE":[1,[10,"Xin chào lớp"]]}}}}]}"#,
+            "Xin chào"
+        ));
+        let docx = zip_stored(&[(
+            "word/document.xml",
+            "<w:document><w:body><w:p><w:r><w:t>Heading giả trong nội dung</w:t></w:r></w:p><w:p><w:pPr><w:pStyle w:val=\"Normal\"/></w:pPr><w:r><w:t>Title giả</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:tbl></w:tbl></w:tc></w:tr></w:tbl></w:body></w:document>".as_bytes(),
+        )]);
+        let zip = unzip_limited(&docx).unwrap();
+        assert!(heading_texts(&zip).is_empty());
     }
 
     #[test]

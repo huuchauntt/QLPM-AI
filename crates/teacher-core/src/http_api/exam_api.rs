@@ -262,6 +262,14 @@ fn send_start_payloads(
     server: &TeacherServerHandle,
     next_req_id: &AtomicU64,
 ) -> (usize, Vec<String>) {
+    send_start_payloads_to(server, next_req_id, None)
+}
+
+fn send_start_payloads_to(
+    server: &TeacherServerHandle,
+    next_req_id: &AtomicU64,
+    only_machine: Option<&str>,
+) -> (usize, Vec<String>) {
     let manager = server.exam_manager();
     let needs_v2 = manager.session_needs_v2();
     let needs_v3 = manager.session_needs_v3();
@@ -271,6 +279,9 @@ fn send_start_payloads(
     for (machine_id, session_id, student_name, class_name, remaining, show_score, payload) in
         manager.start_payloads()
     {
+        if only_machine.map(|only| only != machine_id).unwrap_or(false) {
+            continue;
+        }
         // Không gửi gói kiểm tra cho máy bản cũ chưa quảng bá khả năng
         // (gói lạ làm agent cũ ngắt phiên); đề đợt 2 cũng không gửi cho
         // máy chỉ hỗ trợ đợt 1.
@@ -314,7 +325,7 @@ fn send_control(
     let manager = server.exam_manager();
     let stations = server.connected_stations();
     let mut sent = 0usize;
-    for (machine_id, session_id, _, _, remaining, _, _) in manager.start_payloads() {
+    for (machine_id, session_id, remaining) in manager.control_targets() {
         if let Some(only) = only_machine {
             if only != machine_id {
                 continue;
@@ -568,10 +579,9 @@ fn send_practical_control(
     }
     let stations = server.connected_stations();
     let mut sent = 0usize;
-    // Dùng payload lý thuyết để lấy danh sách máy/session/remaining của ca,
-    // kể cả khi ca đã kết thúc (start_payloads rỗng khi finished nên
-    // finish phải gọi hàm này trước manager.finish ở route).
-    for (machine_id, session_id, _, _, remaining, _, _) in manager.start_payloads() {
+    // Danh sách đích độc lập với gói đề để lệnh thu/mở khóa vẫn tới máy
+    // khi ca đang đóng hoặc đã kết thúc.
+    for (machine_id, session_id, remaining) in manager.control_targets() {
         if only_machine.map(|m| m != machine_id).unwrap_or(false) {
             continue;
         }
@@ -830,23 +840,55 @@ pub(super) fn handle_exam_api(
             }
         }
         ("POST", "/api/exam/finish") => {
-            // Thu thực hành trước khi đánh dấu finished (sau đó không còn
-            // payload để biết danh sách máy); lệnh kết thúc thực hành gửi
-            // ngay sau để mở khóa ứng dụng/Internet/USB theo cấu hình ca.
-            send_practical_control(
-                server,
-                next_req_id,
-                1,
-                None,
-                "Kết thúc ca, thu phần thực hành.",
-            );
-            send_practical_control(server, next_req_id, 2, None, "Ca kiểm tra đã kết thúc.");
-            match manager.finish() {
-                Ok(()) => {
-                    send_control(server, next_req_id, 3, None, "Ca kiểm tra đã kết thúc.");
-                    respond_ok(stream);
+            if let Some(v) = json_body(stream) {
+                let force = v.b("force", false);
+                match manager.finish(force) {
+                    Ok((finished, pending)) => {
+                        if finished {
+                            // Chỉ mở khóa sau khi đã thu/kiểm chứng đủ,
+                            // hoặc giáo viên ép kết thúc và chấp nhận giữ
+                            // bản chưa thu trên máy học sinh.
+                            send_practical_control(
+                                server,
+                                next_req_id,
+                                2,
+                                None,
+                                "Ca kiểm tra đã kết thúc.",
+                            );
+                            send_control(server, next_req_id, 3, None, "Ca kiểm tra đã kết thúc.");
+                            respond_json(
+                                stream,
+                                "200 OK",
+                                &format!(
+                                    r#"{{"ok":true,"finished":true,"pending":{pending},"message":"Đã kết thúc ca kiểm tra."}}"#
+                                ),
+                            );
+                        } else {
+                            send_practical_control(
+                                server,
+                                next_req_id,
+                                1,
+                                None,
+                                "Kết thúc ca, thu và kiểm chứng phần thực hành.",
+                            );
+                            send_control(
+                                server,
+                                next_req_id,
+                                2,
+                                None,
+                                "Hết giờ làm bài, hệ thống đang thu và kiểm chứng bài.",
+                            );
+                            respond_json(
+                                stream,
+                                "200 OK",
+                                &format!(
+                                    r#"{{"ok":true,"finished":false,"pending":{pending},"message":"Đang thu và kiểm chứng bài của {pending} học sinh; máy vẫn giữ khóa tới khi thu đủ."}}"#
+                                ),
+                            );
+                        }
+                    }
+                    Err(e) => respond_err(stream, &e),
                 }
-                Err(e) => respond_err(stream, &e),
             }
         }
         ("POST", "/api/exam/reopen") => {
@@ -856,7 +898,7 @@ pub(super) fn handle_exam_api(
                     Ok(()) => {
                         // Gửi lại đề + bài đã làm, rồi lệnh mở khóa nộp
                         // (máy đợt 2) để học sinh sửa và nộp lại.
-                        let (sent, _) = send_start_payloads(server, next_req_id);
+                        let (sent, _) = send_start_payloads_to(server, next_req_id, Some(&machine));
                         let _ = sent;
                         send_control(
                             server,
@@ -941,105 +983,180 @@ pub(super) fn handle_exam_api(
             if let Some(v) = json_body(stream) {
                 let from = v.s("from_machine_id");
                 let to = v.s("to_machine_id");
-                match manager.transfer(&from, &to, &v.s("reason")) {
-                    Ok(student_name) => {
-                        // Đóng cửa sổ bài ở máy cũ, phát lại đúng đề đã
-                        // đảo + bài đã làm sang máy mới.
-                        // Máy cũ không còn trong danh sách lớp nên gửi
-                        // trực tiếp lệnh đóng nếu máy cũ là bản đợt 2.
-                        let stations = server.connected_stations();
-                        if stations
-                            .iter()
-                            .find(|st| st.machine_id == from)
-                            .map(|st| st.exam_v2_supported)
-                            .unwrap_or(false)
-                        {
-                            if let Some((_, session_id, _, _, remaining, _, _)) =
-                                manager.start_payloads().into_iter().find(|p| p.0 == to)
-                            {
-                                let packet = TeacherPacket::ExamControl {
-                                    request_id: next_req_id.fetch_add(1, Ordering::SeqCst),
-                                    session_id,
-                                    action: 6,
-                                    remaining_secs: remaining.max(0) as u32,
-                                    message: "Bài của em đã được chuyển sang máy khác theo hướng dẫn của thầy cô.".to_string(),
-                                };
-                                let _ = server.send_to_station(&from, &packet);
+                let force = v.b("force", false);
+                let stations = server.connected_stations();
+                let destination = stations.iter().find(|st| st.machine_id == to);
+                let destination_ok = destination
+                    .map(|st| {
+                        st.exam_supported
+                            && (!manager.session_needs_v2() || st.exam_v2_supported)
+                            && (!manager.session_needs_v3() || st.exam_v3_supported)
+                    })
+                    .unwrap_or(false);
+                if !destination_ok {
+                    respond_err(
+                        stream,
+                        "Máy đích chưa kết nối hoặc chưa cập nhật đủ phiên bản kiểm tra; chưa chuyển bài.",
+                    );
+                } else {
+                    let begun = manager.begin_transfer(&from, &to, &v.s("reason"));
+                    match begun {
+                        Err(e) => respond_err(stream, &e),
+                        Ok(_student_name) => {
+                            // Pha 1: máy cũ vẫn trong danh sách lớp để
+                            // máy giáo viên nhận và kiểm chứng phần sửa
+                            // mới nhất sau lần tự sao lưu cuối.
+                            send_control(
+                                server,
+                                next_req_id,
+                                2,
+                                Some(&from),
+                                "Thầy cô đang chuyển bài sang máy khác, hệ thống thu bài hiện tại.",
+                            );
+                            send_practical_control(
+                                server,
+                                next_req_id,
+                                1,
+                                Some(&from),
+                                "Thu phần thực hành mới nhất để chuyển máy.",
+                            );
+                            let mut ready = manager.transfer_ready(&from);
+                            if !force {
+                                for _ in 0..125 {
+                                    if ready {
+                                        break;
+                                    }
+                                    std::thread::sleep(std::time::Duration::from_millis(200));
+                                    ready = manager.transfer_ready(&from);
+                                }
                             }
-                        }
-                        // Máy cũ: thu/kết thúc thực hành để không còn khóa
-                        // ứng dụng; máy mới nhận bản sao lưu mới nhất.
-                        {
-                            let stations = server.connected_stations();
-                            if stations
-                                .iter()
-                                .find(|st| st.machine_id == from)
-                                .map(|st| st.exam_v3_supported)
-                                .unwrap_or(false)
-                            {
-                                if let Some((_, session_id, _, _, remaining, _, _)) =
-                                    manager.start_payloads().into_iter().find(|p| p.0 == to)
-                                {
-                                    for action in [1u8, 2u8] {
-                                        let packet = TeacherPacket::ExamPracticalControl {
-                                            request_id: next_req_id.fetch_add(1, Ordering::SeqCst),
-                                            session_id: session_id.clone(),
-                                            action,
-                                            remaining_secs: remaining.max(0) as u32,
-                                            message: "Bài thực hành đã chuyển sang máy khác."
-                                                .to_string(),
-                                            payload: String::new(),
-                                        };
-                                        let _ = server.send_to_station(&from, &packet);
+                            if !ready && !force {
+                                let _ = manager.cancel_transfer(&from);
+                                send_start_payloads_to(server, next_req_id, Some(&from));
+                                send_control(
+                                    server,
+                                    next_req_id,
+                                    7,
+                                    Some(&from),
+                                    "Chưa chuyển máy được, em làm tiếp trên máy này nhé!",
+                                );
+                                send_practical_start(server, next_req_id, Some(&from));
+                                send_practical_control(
+                                    server,
+                                    next_req_id,
+                                    5,
+                                    Some(&from),
+                                    "Chuyển máy đã hủy, em làm tiếp phần thực hành.",
+                                );
+                                respond_err(
+                                    stream,
+                                    "Chưa thu/kiểm chứng đủ bài mới nhất từ máy cũ nên chưa chuyển máy. Thầy kiểm tra kết nối/file đang mở rồi thử lại, hoặc chọn chuyển cưỡng bức để khôi phục tới lần sao lưu cuối.",
+                                );
+                            } else {
+                                match manager.commit_transfer(
+                                    &from,
+                                    &to,
+                                    &v.s("reason"),
+                                    force && !ready,
+                                ) {
+                                    Err(e) => {
+                                        let _ = manager.cancel_transfer(&from);
+                                        respond_err(stream, &e);
+                                    }
+                                    Ok(student_name) => {
+                                        send_practical_locks(server, next_req_id, &[to.clone()]);
+                                        if manager.active_lock_internet() {
+                                            let _ = server.send_rules(
+                                                Some(&[to.clone()]),
+                                                next_req_id.fetch_add(1, Ordering::SeqCst),
+                                                Some(true),
+                                                None,
+                                                None,
+                                                None,
+                                            );
+                                        }
+                                        let (sent, not_ready) =
+                                            send_start_payloads_to(server, next_req_id, Some(&to));
+                                        let _ = sent;
+                                        send_practical_start(server, next_req_id, Some(&to));
+                                        if manager.paused_remaining().is_some() {
+                                            send_practical_control(
+                                                server,
+                                                next_req_id,
+                                                3,
+                                                Some(&to),
+                                                "Ca kiểm tra đang tạm dừng.",
+                                            );
+                                            send_control(
+                                                server,
+                                                next_req_id,
+                                                4,
+                                                Some(&to),
+                                                "Ca kiểm tra đang tạm dừng. Em chờ thầy cô tiếp tục nhé.",
+                                            );
+                                        }
+                                        // Pha 2 xong mới đóng/mở khóa máy cũ.
+                                        if let Some((_, session_id, remaining)) = manager
+                                            .control_targets()
+                                            .into_iter()
+                                            .find(|target| target.0 == to)
+                                        {
+                                            let stations = server.connected_stations();
+                                            if stations
+                                                .iter()
+                                                .find(|st| st.machine_id == from)
+                                                .map(|st| st.exam_v2_supported)
+                                                .unwrap_or(false)
+                                            {
+                                                let packet = TeacherPacket::ExamControl {
+                                                    request_id: next_req_id
+                                                        .fetch_add(1, Ordering::SeqCst),
+                                                    session_id: session_id.clone(),
+                                                    action: 6,
+                                                    remaining_secs: remaining.max(0) as u32,
+                                                    message: "Bài của em đã được chuyển sang máy khác theo hướng dẫn của thầy cô.".to_string(),
+                                                };
+                                                let _ = server.send_to_station(&from, &packet);
+                                            }
+                                            if stations
+                                                .iter()
+                                                .find(|st| st.machine_id == from)
+                                                .map(|st| st.exam_v3_supported)
+                                                .unwrap_or(false)
+                                            {
+                                                let packet = TeacherPacket::ExamPracticalControl {
+                                                    request_id: next_req_id
+                                                        .fetch_add(1, Ordering::SeqCst),
+                                                    session_id,
+                                                    action: 2,
+                                                    remaining_secs: remaining.max(0) as u32,
+                                                    message:
+                                                        "Bài thực hành đã chuyển sang máy khác."
+                                                            .to_string(),
+                                                    payload: String::new(),
+                                                };
+                                                let _ = server.send_to_station(&from, &packet);
+                                            }
+                                        }
+                                        respond_json(
+                                            stream,
+                                            "200 OK",
+                                            &format!(
+                                                r#"{{"ok":true,"student_name":"{}","forced":{},"not_ready":[{}]}}"#,
+                                                json_escape(&student_name),
+                                                force && !ready,
+                                                not_ready
+                                                    .iter()
+                                                    .map(|m| format!("\"{}\"", json_escape(m)))
+                                                    .collect::<Vec<_>>()
+                                                    .join(",")
+                                            ),
+                                        );
                                     }
                                 }
                             }
                         }
-                        send_practical_locks(server, next_req_id, &[to.clone()]);
-                        if manager.active_lock_internet() {
-                            let _ = server.send_rules(
-                                Some(&[to.clone()]),
-                                next_req_id.fetch_add(1, Ordering::SeqCst),
-                                Some(true),
-                                None,
-                                None,
-                                None,
-                            );
-                        }
-                        let (sent, not_ready) = send_start_payloads(server, next_req_id);
-                        let _ = sent;
-                        send_practical_start(server, next_req_id, Some(&to));
-                        if manager.paused_remaining().is_some() {
-                            send_practical_control(
-                                server,
-                                next_req_id,
-                                3,
-                                Some(&to),
-                                "Ca kiểm tra đang tạm dừng.",
-                            );
-                            send_control(
-                                server,
-                                next_req_id,
-                                4,
-                                Some(&to),
-                                "Ca kiểm tra đang tạm dừng. Em chờ thầy cô tiếp tục nhé.",
-                            );
-                        }
-                        respond_json(
-                            stream,
-                            "200 OK",
-                            &format!(
-                                r#"{{"ok":true,"student_name":"{}","not_ready":[{}]}}"#,
-                                json_escape(&student_name),
-                                not_ready
-                                    .iter()
-                                    .map(|m| format!("\"{}\"", json_escape(m)))
-                                    .collect::<Vec<_>>()
-                                    .join(",")
-                            ),
-                        );
                     }
-                    Err(e) => respond_err(stream, &e),
                 }
             }
         }

@@ -174,7 +174,11 @@ enum SessionState {
     /// Hết giờ: không nhận sửa bài nữa, nhưng vẫn nhận gói niêm phong cuối
     /// (submitted=true) để không mất bài khi mạng chậm.
     Expired,
-    /// Giáo viên bấm kết thúc ca.
+    /// Giáo viên bấm kết thúc ca nhưng còn máy chưa thu/kiểm chứng đủ:
+    /// vẫn giữ khóa, vẫn nhận bài niêm phong/thực hành, chưa mở khóa.
+    Closing,
+    /// Giáo viên bấm kết thúc ca và mọi máy đã thu/kiểm chứng đủ
+    /// (hoặc giáo viên ép kết thúc sau cảnh báo).
     Finished,
 }
 
@@ -184,6 +188,7 @@ impl SessionState {
             SessionState::Running => "running",
             SessionState::Paused => "paused",
             SessionState::Expired => "expired",
+            SessionState::Closing => "closing",
             SessionState::Finished => "finished",
         }
     }
@@ -191,6 +196,7 @@ impl SessionState {
         match s {
             "paused" => SessionState::Paused,
             "expired" => SessionState::Expired,
+            "closing" => SessionState::Closing,
             "finished" => SessionState::Finished,
             _ => SessionState::Running,
         }
@@ -375,6 +381,11 @@ pub struct PracticalRecordOutcome {
     /// Manifest được phép xóa trên máy học sinh sau khi máy giáo viên đã
     /// lưu + đọc lại kiểm chứng đủ file bắt buộc (pha 2). None = giữ nguyên.
     pub delete_manifest: Option<String>,
+    /// Máy này vừa thu/kiểm chứng đủ trong lúc đóng ca: lan_server gửi
+    /// lệnh mở khóa riêng cho máy này sau lệnh xóa bản học sinh.
+    pub unlock_machine: bool,
+    /// Ca vừa chuyển Closing -> Finished vì mọi máy đã đủ.
+    pub session_finished: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -458,6 +469,9 @@ struct Session {
     practical: PracticalConfig,
     practical_folder: String,
     starter_data: Vec<PracticalFileData>,
+    /// Chuyển máy hai pha đang chờ thu/kiểm chứng máy cũ:
+    /// (máy cũ, máy đích, lý do, thời điểm yêu cầu).
+    pending_transfer: Option<(String, String, String, i64)>,
 }
 
 impl Session {
@@ -473,6 +487,43 @@ impl Session {
     fn student(&self, machine_id: &str) -> Option<&StudentState> {
         self.roster.iter().find(|s| s.machine_id == machine_id)
     }
+}
+
+fn practical_verified(student: &StudentState) -> bool {
+    matches!(
+        student.practical_status.as_str(),
+        "submitted" | "collected" | "deleted"
+    ) && student
+        .practical_evaluation
+        .as_ref()
+        .map(|e| e.complete && e.missing_files.is_empty())
+        .unwrap_or(false)
+}
+
+fn student_fully_collected(session: &Session, student: &StudentState) -> bool {
+    student.submitted && (!session.practical.enabled || practical_verified(student))
+}
+
+fn maybe_finish_closing(session: &mut Session) -> bool {
+    if session.state == SessionState::Closing
+        && session
+            .roster
+            .iter()
+            .all(|student| student_fully_collected(session, student))
+    {
+        session.state = SessionState::Finished;
+        true
+    } else {
+        false
+    }
+}
+
+fn clear_manual_scores(student: &mut StudentState) -> (i64, i64) {
+    let essay = student.essay_milli();
+    let practical: i64 = student.practical_scores.iter().map(|(_, p, _)| *p).sum();
+    student.essay_scores.clear();
+    student.practical_scores.clear();
+    (essay, practical)
 }
 
 /// Phân tích đáp án sửa sau thi theo loại câu (xem correct_answer).
@@ -672,8 +723,72 @@ struct Inner {
 struct PracticalAssembly {
     total_size: u64,
     sha256_hex: String,
-    data: Vec<u8>,
-    received: Vec<bool>,
+    /// File tạm trên đĩa giáo viên; không giữ nội dung file trong RAM.
+    path: PathBuf,
+    /// Khoảng byte đã nhận, đã hợp nhất và sắp xếp.
+    ranges: Vec<(u64, u64)>,
+    updated_unix: i64,
+}
+
+fn safe_path_component(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || matches!(c, '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if cleaned.is_empty() {
+        "hoc_sinh".into()
+    } else {
+        cleaned
+    }
+}
+
+fn hash_file(path: &Path) -> Result<(u64, String), String> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)
+        .map_err(|e| format!("Không mở được {} để kiểm chứng: {e}", path.display()))?;
+    let mut hasher = qlpm_common::crypto::Sha256::new();
+    let mut total = 0u64;
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| format!("Không đọc được {} để kiểm chứng: {e}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        total += n as u64;
+    }
+    Ok((total, hex_encode(&hasher.finalize())))
+}
+
+fn ranges_complete(ranges: &[(u64, u64)], total: u64) -> bool {
+    total == 0 || (ranges.len() == 1 && ranges[0] == (0, total))
+}
+
+fn add_range(ranges: &mut Vec<(u64, u64)>, start: u64, end: u64) {
+    if start >= end {
+        return;
+    }
+    ranges.push((start, end));
+    ranges.sort_unstable();
+    let mut merged: Vec<(u64, u64)> = Vec::with_capacity(ranges.len());
+    for range in ranges.drain(..) {
+        if let Some(last) = merged.last_mut() {
+            if range.0 <= last.1 {
+                last.1 = last.1.max(range.1);
+                continue;
+            }
+        }
+        merged.push(range);
+    }
+    *ranges = merged;
 }
 
 /// Bộ quản lý kiểm tra phía giáo viên. Mọi method tự khóa Mutex nội bộ;
@@ -1472,6 +1587,7 @@ impl ExamManager {
             practical,
             practical_folder,
             starter_data,
+            pending_transfer: None,
         };
         persist_session(&inner.data_dir, Some(&session))?;
         let id = session.id.clone();
@@ -1806,7 +1922,9 @@ impl ExamManager {
                             && (r.practical_collect_requested
                                 || matches!(
                                     s.state,
-                                    SessionState::Expired | SessionState::Finished
+                                    SessionState::Expired
+                                        | SessionState::Closing
+                                        | SessionState::Finished
                                 ) && !matches!(
                                     r.practical_status.as_str(),
                                     "submitted" | "collected" | "deleted"
@@ -1833,7 +1951,10 @@ impl ExamManager {
         let Some(session) = &inner.session else {
             return Vec::new();
         };
-        if session.state == SessionState::Finished {
+        if matches!(
+            session.state,
+            SessionState::Closing | SessionState::Finished
+        ) {
             return Vec::new();
         }
         let remaining = session.remaining_secs(now_unix());
@@ -1863,6 +1984,45 @@ impl ExamManager {
                 )
             })
             .collect()
+    }
+
+    /// Danh sách máy/session để gửi lệnh điều khiển ở mọi trạng thái ca,
+    /// kể cả Closing/Finished (không phụ thuộc payload phát đề).
+    pub fn control_targets(&self) -> Vec<(String, String, i64)> {
+        let mut inner = self.lock();
+        expire_locked(&mut inner);
+        match &inner.session {
+            Some(session) => session
+                .roster
+                .iter()
+                .map(|student| {
+                    (
+                        student.machine_id.clone(),
+                        session.id.clone(),
+                        session.remaining_secs(now_unix()),
+                    )
+                })
+                .collect(),
+            None => Vec::new(),
+        }
+    }
+
+    pub fn session_state(&self) -> Option<String> {
+        let inner = self.lock();
+        inner.session.as_ref().map(|s| s.state.as_str().to_string())
+    }
+
+    pub fn machine_fully_collected(&self, machine_id: &str) -> bool {
+        let inner = self.lock();
+        inner
+            .session
+            .as_ref()
+            .and_then(|session| {
+                session
+                    .student(machine_id)
+                    .map(|student| student_fully_collected(session, student))
+            })
+            .unwrap_or(false)
     }
 
     /// Payload phát lại cho đúng một máy khi kết nối lại/mở lại bài;
@@ -1978,6 +2138,7 @@ impl ExamManager {
             target.submitted_unix = Some(now);
             target.collect_requested = false;
         }
+        maybe_finish_closing(&mut next);
         persist_session(&inner.data_dir, Some(&next))?;
         inner.session = Some(next);
         Ok((
@@ -2031,8 +2192,13 @@ impl ExamManager {
             ));
         }
         self.mutate_session(|session| {
-            if session.state == SessionState::Finished {
-                return Err("Ca kiểm tra đã kết thúc, không gia hạn được nữa.".to_string());
+            if matches!(
+                session.state,
+                SessionState::Closing | SessionState::Finished
+            ) {
+                return Err(
+                    "Ca kiểm tra đang đóng/đã kết thúc, không gia hạn được nữa.".to_string()
+                );
             }
             let now = now_unix();
             if session.state == SessionState::Paused {
@@ -2045,19 +2211,66 @@ impl ExamManager {
         })
     }
 
-    /// Kết thúc ca: không phát đề/gia hạn nữa. Gói niêm phong gửi chậm vẫn
-    /// được nhận (xem [`ExamManager::record_answer`]) để không mất bài.
-    pub fn finish(&self) -> Result<(), String> {
+    /// Kết thúc ca hai pha: chuyển sang Closing và yêu cầu thu mọi máy
+    /// chưa đủ; chỉ Finished khi mọi máy đã nộp lý thuyết và thực hành
+    /// đã thu/kiểm chứng đủ. `force=true` là giáo viên ép kết thúc sau
+    /// cảnh báo còn máy chưa thu đủ (mở khóa, giữ bản học sinh).
+    /// Trả `(đã_finished, số_máy_chưa_đủ)`.
+    pub fn finish(&self, force: bool) -> Result<(bool, usize), String> {
+        let mut result = (false, 0usize);
         self.mutate_session(|session| {
-            session.state = SessionState::Finished;
+            if session.state == SessionState::Finished {
+                result = (true, 0);
+                return Ok(());
+            }
+            if session.state == SessionState::Closing && !force {
+                result = (
+                    false,
+                    session
+                        .roster
+                        .iter()
+                        .filter(|student| !student_fully_collected(session, student))
+                        .count(),
+                );
+                return Ok(());
+            }
             for student in &mut session.roster {
-                student.collect_requested = false;
-                if session.practical.enabled && student.practical_status != "deleted" {
+                if !student.submitted {
+                    student.collect_requested = true;
+                }
+                if session.practical.enabled && !practical_verified(student) {
                     student.practical_collect_requested = true;
                 }
             }
+            let pending = session
+                .roster
+                .iter()
+                .filter(|student| !student_fully_collected(session, student))
+                .count();
+            if force || pending == 0 {
+                session.state = SessionState::Finished;
+                if force && pending > 0 {
+                    let practical_enabled = session.practical.enabled;
+                    for student in &mut session.roster {
+                        if !student.submitted
+                            || practical_enabled && !practical_verified(student)
+                        {
+                            student.events.push((
+                                now_unix(),
+                                "force-finish".to_string(),
+                                "Giáo viên ép kết thúc ca khi bài chưa thu/kiểm chứng đủ; bản trên máy học sinh được giữ nguyên".to_string(),
+                            ));
+                        }
+                    }
+                }
+                result = (true, pending);
+            } else {
+                session.state = SessionState::Closing;
+                result = (false, pending);
+            }
             Ok(())
-        })
+        })?;
+        Ok(result)
     }
 
     /// Tạm dừng ca thi (đợt 2): đóng băng đồng hồ, khóa nhập liệu trên
@@ -2103,11 +2316,9 @@ impl ExamManager {
         })
     }
 
-    /// Chuyển bài của một học sinh sang máy khác (đợt 2): giữ nguyên đề
-    /// đã đảo (seed), câu đã làm và thời gian còn lại của ca. Máy đích
-    /// phải chưa gán cho học sinh nào trong ca. Bài đã nộp thì mở lại
-    /// trước khi chuyển.
-    pub fn transfer(
+    /// Pha 1 chuyển máy: kiểm tra và ghi yêu cầu chờ thu/kiểm chứng máy
+    /// cũ. Chưa đổi danh sách lớp, máy cũ vẫn nộp được.
+    pub fn begin_transfer(
         &self,
         from_machine: &str,
         to_machine: &str,
@@ -2122,8 +2333,11 @@ impl ExamManager {
         }
         let mut student_name = String::new();
         self.mutate_session(|session| {
-            if session.state == SessionState::Finished {
-                return Err("Ca kiểm tra đã kết thúc, không chuyển máy được.".to_string());
+            if matches!(session.state, SessionState::Closing | SessionState::Finished) {
+                return Err("Ca kiểm tra đang đóng/đã kết thúc, không chuyển máy được.".to_string());
+            }
+            if session.pending_transfer.is_some() {
+                return Err("Đang có một lượt chuyển máy chờ thu máy cũ; thầy chờ lượt đó xong hoặc hủy trước.".to_string());
             }
             if session.roster.iter().any(|r| r.machine_id == to_machine) {
                 return Err(format!(
@@ -2134,37 +2348,163 @@ impl ExamManager {
             let student = session.student_mut(from_machine).ok_or_else(|| {
                 format!("Máy {from_machine} không nằm trong danh sách lớp của ca này.")
             })?;
-            if student.submitted {
+            if student.submitted
+                && (!practical_enabled || practical_verified(student))
+            {
                 return Err(
-                    "Bài đã nộp nên không chuyển máy được. Thầy mở lại bài trước nếu cần chuyển."
+                    "Học sinh đã nộp đủ bài nên không chuyển máy; thầy mở lại bài trước nếu cần làm tiếp."
                         .to_string(),
                 );
             }
             student_name = student.name.clone();
-            let detail = format!(
-                "Chuyển bài từ máy {from_machine} sang máy {to_machine}{}",
-                if reason.trim().is_empty() {
-                    String::new()
-                } else {
-                    format!(" — {}", reason.trim())
+            if !student.submitted {
+                student.collect_requested = true;
+            }
+            if practical_enabled && !practical_verified(student) {
+                student.practical_collect_requested = true;
+            }
+            student.events.push((
+                now_unix(),
+                "transfer-begin".to_string(),
+                format!(
+                    "Bắt đầu chuyển bài sang máy {to_machine}: đang thu/kiểm chứng bài mới nhất trên máy cũ{}",
+                    if reason.trim().is_empty() {
+                        String::new()
+                    } else {
+                        format!(" — {}", reason.trim())
+                    }
+                ),
+            ));
+            session.pending_transfer = Some((
+                from_machine.to_string(),
+                to_machine.to_string(),
+                reason.trim().to_string(),
+                now_unix(),
+            ));
+            Ok(())
+        })?;
+        Ok(student_name)
+    }
+
+    pub fn transfer_ready(&self, from_machine: &str) -> bool {
+        let inner = self.lock();
+        match &inner.session {
+            Some(session) => {
+                session
+                    .pending_transfer
+                    .as_ref()
+                    .map(|(from, _, _, _)| from == from_machine)
+                    .unwrap_or(false)
+                    && session
+                        .student(from_machine)
+                        .map(|student| student_fully_collected(session, student))
+                        .unwrap_or(false)
+            }
+            None => false,
+        }
+    }
+
+    pub fn cancel_transfer(&self, from_machine: &str) -> Result<(), String> {
+        self.mutate_session(|session| {
+            if session
+                .pending_transfer
+                .as_ref()
+                .map(|(from, _, _, _)| from == from_machine)
+                .unwrap_or(false)
+            {
+                session.pending_transfer = None;
+                let practical_enabled = session.practical.enabled;
+                if let Some(student) = session.student_mut(from_machine) {
+                    // Bài đã niêm phong để chuyển: mở lại ngay trên máy cũ
+                    // để học sinh làm tiếp, xóa điểm chấm tay nếu có.
+                    student.submitted = false;
+                    student.submitted_unix = None;
+                    student.collect_requested = false;
+                    student.practical_collect_requested = false;
+                    clear_manual_scores(student);
+                    if practical_enabled {
+                        student.practical_status = "reopened".to_string();
+                        student.practical_message =
+                            "Chuyển máy đã hủy; học sinh làm tiếp trên máy cũ".to_string();
+                    }
+                    student.events.push((
+                        now_unix(),
+                        "transfer-cancel".to_string(),
+                        "Chuyển máy bị hủy trước khi chốt; bài mở lại trên máy cũ".to_string(),
+                    ));
                 }
-            );
+            }
+            Ok(())
+        })
+    }
+
+    /// Pha 2 chuyển máy: chỉ chốt khi máy cũ đã thu/kiểm chứng đủ, trừ
+    /// `force=true` khi máy cũ hỏng và giáo viên chấp nhận khôi phục tới
+    /// lần sao lưu cuối.
+    pub fn commit_transfer(
+        &self,
+        from_machine: &str,
+        to_machine: &str,
+        reason: &str,
+        force: bool,
+    ) -> Result<String, String> {
+        let mut student_name = String::new();
+        self.mutate_session(|session| {
+            if matches!(session.state, SessionState::Closing | SessionState::Finished) {
+                return Err("Ca kiểm tra đang đóng/đã kết thúc, không chuyển máy được.".to_string());
+            }
+            if session.roster.iter().any(|r| r.machine_id == to_machine) {
+                return Err(format!(
+                    "Máy {to_machine} đã gán cho học sinh khác trong ca này. Thầy chọn máy trống khác."
+                ));
+            }
+            let practical_enabled = session.practical.enabled;
+            let ready = session
+                .student(from_machine)
+                .map(|student| student_fully_collected(session, student))
+                .unwrap_or(false);
+            if !ready && !force {
+                return Err(
+                    "Bài trên máy cũ chưa thu/kiểm chứng đủ nên chưa chốt chuyển máy.".to_string(),
+                );
+            }
+            let student = session.student_mut(from_machine).ok_or_else(|| {
+                format!("Máy {from_machine} không nằm trong danh sách lớp của ca này.")
+            })?;
+            student_name = student.name.clone();
+            let (old_essay, old_practical) = clear_manual_scores(student);
             student.machine_id = to_machine.to_string();
-            // Máy mới đánh số gói từ đầu; gói cũ của máy cũ bị từ chối vì
-            // máy cũ không còn trong danh sách lớp.
             student.seq = 0;
+            student.submitted = false;
+            student.submitted_unix = None;
             student.collect_requested = false;
             student.practical_collect_requested = false;
+            student.practical_evaluation = None;
             if practical_enabled {
                 student.practical_status = "reopened".to_string();
-                student.practical_message =
-                    "Đã chuyển máy; bản sao lưu thực hành mới nhất sẽ được khôi phục sang máy mới"
-                        .to_string();
+                student.practical_message = if ready {
+                    "Đã chuyển máy sau khi thu/kiểm chứng đủ bài máy cũ; bản mới nhất sẽ khôi phục sang máy mới".to_string()
+                } else {
+                    "Giáo viên ép chuyển máy khi máy cũ chưa thu đủ; chỉ khôi phục tới bản sao lưu mới nhất trên máy giáo viên".to_string()
+                };
             }
             student.last_seen_unix = None;
-            student
-                .events
-                .push((now_unix(), "transfer".to_string(), detail));
+            student.events.push((
+                now_unix(),
+                "transfer".to_string(),
+                format!(
+                    "Đã chốt chuyển bài từ máy {from_machine} sang máy {to_machine}{}; điểm chấm tay cũ đã xóa để chấm lại (tự luận {}, thực hành {}){}",
+                    if force && !ready { " (ép chuyển, máy cũ chưa thu đủ)" } else { "" },
+                    milli_json(old_essay),
+                    milli_json(old_practical),
+                    if reason.trim().is_empty() {
+                        String::new()
+                    } else {
+                        format!(" — {}", reason.trim())
+                    }
+                ),
+            ));
+            session.pending_transfer = None;
             Ok(())
         })?;
         Ok(student_name)
@@ -2182,6 +2522,8 @@ impl ExamManager {
             student.submitted_unix = None;
             student.collect_requested = false;
             student.practical_collect_requested = false;
+            let (old_essay, old_practical) = clear_manual_scores(student);
+            student.practical_evaluation = None;
             if practical_enabled {
                 student.practical_status = "reopened".to_string();
                 student.practical_message =
@@ -2191,7 +2533,11 @@ impl ExamManager {
             student.events.push((
                 now_unix(),
                 "reopen".to_string(),
-                format!("Giáo viên mở lại bài trên máy {machine_id} để sửa/nộp lại"),
+                format!(
+                    "Giáo viên mở lại bài trên máy {machine_id} để sửa/nộp lại; điểm chấm tay cũ đã xóa để chấm lại (tự luận {}, thực hành {})",
+                    milli_json(old_essay),
+                    milli_json(old_practical)
+                ),
             ));
             if session.state == SessionState::Paused {
                 session.paused_remaining_secs =
@@ -2225,9 +2571,13 @@ impl ExamManager {
     /// Đánh dấu yêu cầu thu bài mọi máy chưa nộp (nút "Thu cả lớp").
     pub fn collect_all(&self) -> Result<(), String> {
         self.mutate_session(|session| {
+            let practical_enabled = session.practical.enabled;
             for student in &mut session.roster {
                 if !student.submitted {
                     student.collect_requested = true;
+                }
+                if practical_enabled && !practical_verified(student) {
+                    student.practical_collect_requested = true;
                 }
             }
             Ok(())
@@ -2257,7 +2607,14 @@ impl ExamManager {
             .session
             .as_ref()
             .map(|s| {
-                matches!(s.state, SessionState::Running | SessionState::Paused) && s.lock_internet
+                s.lock_internet
+                    && (matches!(
+                        s.state,
+                        SessionState::Running | SessionState::Paused | SessionState::Closing
+                    ) || s.state == SessionState::Expired
+                        && s.roster
+                            .iter()
+                            .any(|student| !student_fully_collected(s, student)))
             })
             .unwrap_or(false)
     }
@@ -3076,7 +3433,7 @@ impl ExamManager {
         let Some(session) = &inner.session else {
             return Vec::new();
         };
-        if !session.practical.enabled || session.state == SessionState::Finished {
+        if !session.practical.enabled {
             return Vec::new();
         }
         let remaining = session.remaining_secs(now_unix());
@@ -3088,18 +3445,26 @@ impl ExamManager {
                 only_machine
                     .map(|m| m == student.machine_id)
                     .unwrap_or(true)
+                    && (!matches!(
+                        session.state,
+                        SessionState::Closing | SessionState::Finished
+                    ) || student.practical_collect_requested
+                        || !practical_verified(student))
             })
             .map(|student| {
                 let mut files: Vec<PracticalFileData> = Vec::new();
                 for stored in &student.practical_files {
-                    if let Ok(data) = std::fs::read(data_dir.join(&stored.saved_relative)) {
-                        if data.len() as u64 == stored.size
-                            && hex_encode(&qlpm_common::crypto::sha256(&data)) == stored.sha256_hex
-                        {
-                            files.push(PracticalFileData {
-                                relative_path: stored.relative_path.clone(),
-                                data,
-                            });
+                    if stored.size > 64 * 1024 * 1024 {
+                        continue;
+                    }
+                    if let Ok((len, digest)) = hash_file(&data_dir.join(&stored.saved_relative)) {
+                        if len == stored.size && digest == stored.sha256_hex {
+                            if let Ok(data) = std::fs::read(data_dir.join(&stored.saved_relative)) {
+                                files.push(PracticalFileData {
+                                    relative_path: stored.relative_path.clone(),
+                                    data,
+                                });
+                            }
                         }
                     }
                 }
@@ -3134,13 +3499,34 @@ impl ExamManager {
         sha256_hex: &str,
         data: &[u8],
     ) -> Result<(), String> {
+        use std::io::{Seek, SeekFrom, Write};
         let relative_path = normalize_relative_path(relative_path)?;
         if total_size > qlpm_common::practical::MAX_PRACTICAL_FILE_BYTES
             || offset.saturating_add(data.len() as u64) > total_size
+            || data.len() > 2 * 1024 * 1024
         {
             return Err("Đoạn file thực hành vượt giới hạn dung lượng.".into());
         }
         let mut inner = self.lock();
+        let now = now_unix();
+        let expired_keys: Vec<(String, String)> = inner
+            .practical_transfers
+            .iter()
+            .filter(|(_, files)| {
+                files
+                    .values()
+                    .all(|f| now.saturating_sub(f.updated_unix) > 600)
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in expired_keys {
+            if let Some(files) = inner.practical_transfers.remove(&key) {
+                for assembly in files.values() {
+                    let _ = std::fs::remove_file(&assembly.path);
+                }
+            }
+        }
+        let data_dir = inner.data_dir.clone();
         let Some(session) = &inner.session else {
             return Err("Hiện không có ca kiểm tra nào.".into());
         };
@@ -3158,10 +3544,9 @@ impl ExamManager {
             .keys()
             .filter(|(m, _)| m == machine_id)
             .count();
-        if machine_transfers >= 4 && !inner.practical_transfers.contains_key(&key) {
+        if machine_transfers >= 2 && !inner.practical_transfers.contains_key(&key) {
             return Err("Máy học sinh có quá nhiều lượt thu thực hành chưa hoàn tất.".into());
         }
-        // Chặn tổng lắp ráp trong bộ nhớ để một máy lỗi không làm đầy RAM.
         let current_total: u64 = inner
             .practical_transfers
             .get(&key)
@@ -3177,29 +3562,66 @@ impl ExamManager {
         {
             return Err("Tổng file thực hành của một học sinh vượt giới hạn 128 MB.".into());
         }
+        let global_total: u64 = inner
+            .practical_transfers
+            .values()
+            .flat_map(|files| files.values().map(|f| f.total_size))
+            .sum();
+        if global_total - existing + total_size > 1024 * 1024 * 1024 {
+            return Err(
+                "Máy giáo viên đang thu quá nhiều file lớn cùng lúc; thầy thu theo đợt nhỏ hơn."
+                    .into(),
+            );
+        }
         let files = inner.practical_transfers.entry(key).or_default();
         if files.len() >= qlpm_common::practical::MAX_PRACTICAL_FILES
             && !files.contains_key(&relative_path)
         {
             return Err("Quá nhiều file thực hành trong một lượt thu.".into());
         }
+        if !files.contains_key(&relative_path) {
+            let digest = hex_encode(&qlpm_common::crypto::sha256(relative_path.as_bytes()));
+            let path = data_dir
+                .join("exam_practical_incoming")
+                .join(safe_path_component(session_id))
+                .join(safe_path_component(machine_id))
+                .join(safe_path_component(transfer_id))
+                .join(format!("{digest}.part"));
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("Không tạo được thư mục thu tạm: {e}"))?;
+            }
+            let file = std::fs::File::create(&path)
+                .map_err(|e| format!("Không tạo được file thu tạm: {e}"))?;
+            file.set_len(total_size)
+                .map_err(|e| format!("Không cấp phát được file thu tạm: {e}"))?;
+            files.insert(
+                relative_path.clone(),
+                PracticalAssembly {
+                    total_size,
+                    sha256_hex: sha256_hex.to_string(),
+                    path,
+                    ranges: Vec::new(),
+                    updated_unix: now,
+                },
+            );
+        }
         let assembly = files
-            .entry(relative_path)
-            .or_insert_with(|| PracticalAssembly {
-                total_size,
-                sha256_hex: sha256_hex.to_string(),
-                data: vec![0; total_size as usize],
-                received: vec![false; total_size as usize],
-            });
+            .get_mut(&relative_path)
+            .expect("vừa tạo assembly thực hành");
         if assembly.total_size != total_size || assembly.sha256_hex != sha256_hex {
             return Err("Đoạn file thực hành không khớp manifest/kích thước trước đó.".into());
         }
-        let start = offset as usize;
-        let end = start + data.len();
-        assembly.data[start..end].copy_from_slice(data);
-        for flag in &mut assembly.received[start..end] {
-            *flag = true;
-        }
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&assembly.path)
+            .map_err(|e| format!("Không mở được file thu tạm: {e}"))?;
+        file.seek(SeekFrom::Start(offset))
+            .map_err(|e| format!("Không ghi được đoạn file thực hành: {e}"))?;
+        file.write_all(data)
+            .map_err(|e| format!("Không ghi được đoạn file thực hành: {e}"))?;
+        add_range(&mut assembly.ranges, offset, offset + data.len() as u64);
+        assembly.updated_unix = now;
         Ok(())
     }
 
@@ -3250,7 +3672,6 @@ impl ExamManager {
         if total > qlpm_common::practical::MAX_PRACTICAL_TOTAL_BYTES {
             return Err("Tổng file thực hành vượt giới hạn 128 MB.".into());
         }
-
         let mut inner = self.lock();
         expire_locked(&mut inner);
         let data_dir = inner.data_dir.clone();
@@ -3270,32 +3691,43 @@ impl ExamManager {
                 "submitted" | "collected" | "deleted"
             )
         {
-            // Autosave đến muộn sau khi đã thu/xóa không được ghi đè bản đã thu.
             let key = (machine_id.to_string(), transfer_id.to_string());
-            inner.practical_transfers.remove(&key);
+            if let Some(files) = inner.practical_transfers.remove(&key) {
+                for assembly in files.values() {
+                    let _ = std::fs::remove_file(&assembly.path);
+                }
+            }
             return Ok(PracticalRecordOutcome {
                 accepted: false,
                 message: "Bỏ qua tự sao lưu đến muộn sau khi bài thực hành đã thu.".into(),
                 complete: false,
                 delete_manifest: None,
+                unlock_machine: false,
+                session_finished: false,
             });
         }
         let key = (machine_id.to_string(), transfer_id.to_string());
         let assemblies = inner.practical_transfers.remove(&key).unwrap_or_default();
-        let mut files: Vec<PracticalFileData> = Vec::new();
+        // Kiểm chứng từng file ngay trên đĩa tạm theo luồng; chỉ nạp
+        // vào RAM file được tiêu chí tự động tham chiếu và đủ nhỏ.
+        let mut received: Vec<(String, u64, String, PathBuf)> = Vec::new();
         let mut problems: Vec<String> = Vec::new();
         for (relative_path, size, sha) in &manifest {
             match assemblies.get(relative_path) {
                 Some(assembly)
                     if assembly.total_size == *size
                         && &assembly.sha256_hex == sha
-                        && assembly.received.iter().all(|v| *v)
-                        && hex_encode(&qlpm_common::crypto::sha256(&assembly.data)) == *sha =>
+                        && ranges_complete(&assembly.ranges, *size)
+                        && hash_file(&assembly.path)
+                            .map(|(len, digest)| len == *size && &digest == sha)
+                            .unwrap_or(false) =>
                 {
-                    files.push(PracticalFileData {
-                        relative_path: relative_path.clone(),
-                        data: assembly.data.clone(),
-                    });
+                    received.push((
+                        relative_path.clone(),
+                        *size,
+                        sha.clone(),
+                        assembly.path.clone(),
+                    ));
                 }
                 _ => problems.push(format!(
                     "chưa nhận đủ/không khớp SHA-256 file {relative_path}"
@@ -3306,61 +3738,138 @@ impl ExamManager {
             problems.push(agent_message.trim().to_string());
         }
 
-        // Lưu mọi file đã nhận đủ vào thư mục riêng của học sinh trên máy
-        // giáo viên, đọc lại kiểm chứng trước khi kết luận đủ bài.
-        let safe_component = |raw: &str| -> String {
-            let cleaned: String = raw
-                .chars()
-                .map(|c| {
-                    if c.is_alphanumeric() || matches!(c, '-' | '_') {
-                        c
-                    } else {
-                        '_'
-                    }
-                })
-                .collect();
-            if cleaned.is_empty() {
-                "hoc_sinh".into()
-            } else {
-                cleaned
-            }
-        };
         let student_dir = Path::new("exam_practical")
-            .join(safe_component(&session.id))
-            .join(safe_component(&student.student_id));
+            .join(safe_path_component(&session.id))
+            .join(safe_path_component(&student.student_id));
         let mut stored: Vec<PracticalStoredFile> = Vec::new();
-        for file in &files {
-            let saved_relative = student_dir.join(&file.relative_path);
+        for (relative_path, size, sha, source_path) in &received {
+            let saved_relative = student_dir.join(relative_path);
             let saved_path = data_dir.join(&saved_relative);
-            if let Err(e) = atomic_write(&saved_path, &file.data) {
-                problems.push(format!("không lưu được {}: {e}", file.relative_path));
+            let copy_result = (|| -> Result<(), String> {
+                if let Some(parent) = saved_path.parent() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|e| format!("không tạo được thư mục lưu bài: {e}"))?;
+                }
+                let tmp = saved_path.with_extension(format!("tmp{}", std::process::id()));
+                let mut src = std::fs::File::open(source_path)
+                    .map_err(|e| format!("không mở được file thu tạm: {e}"))?;
+                let mut dst = std::fs::File::create(&tmp)
+                    .map_err(|e| format!("không tạo được file lưu tạm: {e}"))?;
+                std::io::copy(&mut src, &mut dst)
+                    .map_err(|e| format!("không sao chép được file thực hành: {e}"))?;
+                dst.sync_all()
+                    .map_err(|e| format!("không đồng bộ được file thực hành: {e}"))?;
+                drop(dst);
+                std::fs::rename(&tmp, &saved_path).map_err(|e| {
+                    let _ = std::fs::remove_file(&tmp);
+                    format!("không hoàn tất lưu file thực hành: {e}")
+                })
+            })();
+            if let Err(e) = copy_result {
+                problems.push(format!("không lưu được {relative_path}: {e}"));
                 continue;
             }
-            match std::fs::read(&saved_path) {
-                Ok(readback)
-                    if readback.len() == file.data.len()
-                        && hex_encode(&qlpm_common::crypto::sha256(&readback))
-                            == file.sha256_hex() =>
-                {
+            match hash_file(&saved_path) {
+                Ok((len, digest)) if len == *size && &digest == sha => {
                     stored.push(PracticalStoredFile {
-                        relative_path: file.relative_path.clone(),
-                        size: file.data.len() as u64,
-                        sha256_hex: file.sha256_hex(),
+                        relative_path: relative_path.clone(),
+                        size: *size,
+                        sha256_hex: sha.clone(),
                         saved_relative: saved_relative.to_string_lossy().replace('\\', "/"),
                     });
                 }
                 Ok(_) => problems.push(format!(
-                    "file {} đã lưu nhưng đọc lại không khớp SHA-256",
-                    file.relative_path
+                    "file {relative_path} đã lưu nhưng đọc lại không khớp SHA-256"
                 )),
                 Err(e) => problems.push(format!(
-                    "không đọc lại kiểm chứng được {}: {e}",
-                    file.relative_path
+                    "không đọc lại kiểm chứng được {relative_path}: {e}"
                 )),
             }
         }
+        // Dọn file tạm của lượt này sau khi đã sao lưu/kiểm chứng.
+        for assembly in assemblies.values() {
+            let _ = std::fs::remove_file(&assembly.path);
+            if let Some(parent) = assembly.path.parent() {
+                let _ = std::fs::remove_dir(parent);
+            }
+        }
 
-        let evaluation = evaluate_practical(&session.practical, &files);
+        let check_paths: std::collections::HashSet<String> = session
+            .practical
+            .checks
+            .iter()
+            .map(|check| check.relative_path.to_ascii_lowercase())
+            .collect();
+        let mut evaluation_files: Vec<PracticalFileData> = Vec::new();
+        let mut too_large_for_auto: Vec<String> = Vec::new();
+        for file in &stored {
+            if !check_paths.contains(&file.relative_path.to_ascii_lowercase()) {
+                continue;
+            }
+            if file.size > 32 * 1024 * 1024 {
+                too_large_for_auto.push(file.relative_path.clone());
+                continue;
+            }
+            if let Ok(data) = std::fs::read(data_dir.join(&file.saved_relative)) {
+                evaluation_files.push(PracticalFileData {
+                    relative_path: file.relative_path.clone(),
+                    data,
+                });
+            }
+        }
+        let mut evaluation = evaluate_practical(&session.practical, &evaluation_files);
+        // Đủ file bắt buộc kết luận từ manifest đã kiểm chứng, không phụ
+        // thuộc việc có nạp file lớn vào RAM để chấm tự động hay không.
+        evaluation.present_files.clear();
+        evaluation.missing_files.clear();
+        for required in &session.practical.required_files {
+            if stored.iter().any(|file| {
+                file.relative_path
+                    .eq_ignore_ascii_case(&required.relative_path)
+                    && file.size >= required.min_bytes.max(1)
+            }) {
+                evaluation
+                    .present_files
+                    .push(required.relative_path.clone());
+            } else {
+                evaluation
+                    .missing_files
+                    .push(required.relative_path.clone());
+            }
+        }
+        evaluation.complete = evaluation.missing_files.is_empty();
+        if !too_large_for_auto.is_empty() {
+            for result in &mut evaluation.results {
+                if session.practical.checks.iter().any(|check| {
+                    check.id == result.check_id
+                        && too_large_for_auto
+                            .iter()
+                            .any(|path| path.eq_ignore_ascii_case(&check.relative_path))
+                }) {
+                    result.passed = false;
+                    result.points_milli = 0;
+                    result.detail =
+                        "File quá lớn để kiểm tra tự động chắc chắn; giáo viên mở file chấm tay."
+                            .to_string();
+                }
+            }
+            evaluation.auto_by_criterion.clear();
+            evaluation.auto_milli = 0;
+            for criterion in &session.practical.criteria {
+                let auto: i64 = evaluation
+                    .results
+                    .iter()
+                    .filter(|r| r.criterion_id == criterion.id)
+                    .map(|r| r.points_milli)
+                    .sum::<i64>()
+                    .min(criterion.max_milli);
+                evaluation.auto_milli += auto;
+                evaluation
+                    .auto_by_criterion
+                    .push((criterion.id.clone(), auto));
+            }
+        }
+        let received_count = received.len();
         let complete = agent_complete && problems.is_empty() && evaluation.complete;
         let mut next = session.clone();
         let target = next
@@ -3369,20 +3878,25 @@ impl ExamManager {
         // Lượt chưa trọn: hợp nhất theo từng file, giữ bản cũ của file
         // không có trong lượt này; chỉ thay toàn bộ khi lượt trọn vẹn.
         if complete || problems.is_empty() {
-            if !stored.is_empty() {
+            if !stored.is_empty() || manifest.is_empty() {
                 target.practical_files = stored;
                 target.practical_evaluation = Some(evaluation.clone());
             }
-        } else if !stored.is_empty() {
-            for file in stored {
-                if let Some(existing) = target
-                    .practical_files
-                    .iter_mut()
-                    .find(|f| f.relative_path.eq_ignore_ascii_case(&file.relative_path))
-                {
-                    *existing = file;
-                } else {
-                    target.practical_files.push(file);
+        } else {
+            // Lượt chưa trọn không giữ evaluation cũ để tránh chấp nhận
+            // điểm tự động của bản sao lưu trước.
+            target.practical_evaluation = None;
+            if !stored.is_empty() {
+                for file in stored {
+                    if let Some(existing) = target
+                        .practical_files
+                        .iter_mut()
+                        .find(|f| f.relative_path.eq_ignore_ascii_case(&file.relative_path))
+                    {
+                        *existing = file;
+                    } else {
+                        target.practical_files.push(file);
+                    }
                 }
             }
         }
@@ -3398,7 +3912,7 @@ impl ExamManager {
                 if problems.is_empty() {
                     format!(
                         "Đã tự sao lưu {} file thực hành về máy giáo viên{}",
-                        files.len(),
+                        received_count,
                         if evaluation.complete {
                             ", đủ file bắt buộc"
                         } else {
@@ -3420,7 +3934,7 @@ impl ExamManager {
                 if kind == 2 { "submitted" } else { "collected" },
                 format!(
                     "Máy giáo viên đã lưu và kiểm chứng đủ {} file thực hành; đang xóa bản trên máy học sinh theo quy chế hai pha",
-                    files.len()
+                    received_count
                 ),
                 Some(manifest_text),
             )
@@ -3443,10 +3957,18 @@ impl ExamManager {
         };
         target.practical_status = status.to_string();
         target.practical_message = message.clone();
-        target.practical_collect_requested = false;
+        target.practical_collect_requested = kind != 1 && !complete;
         target
             .events
             .push((now_unix(), "practical".to_string(), message.clone()));
+        let unlock_machine = kind != 1
+            && complete
+            && next.state == SessionState::Closing
+            && next
+                .student(machine_id)
+                .map(|student| student_fully_collected(&next, student))
+                .unwrap_or(false);
+        let session_finished = maybe_finish_closing(&mut next);
         persist_session(&data_dir, Some(&next))?;
         inner.session = Some(next);
         Ok(PracticalRecordOutcome {
@@ -3454,14 +3976,19 @@ impl ExamManager {
             message,
             complete,
             delete_manifest,
+            unlock_machine,
+            session_finished,
         })
     }
 
-    pub fn mark_practical_deleted(&self, machine_id: &str, ok: bool, message: &str) {
+    pub fn mark_practical_deleted(&self, machine_id: &str, ok: bool, message: &str) -> bool {
+        let mut finished = false;
         let _ = self.mutate_session(|session| {
             if let Some(student) = session.student_mut(machine_id) {
-                student.practical_status = if ok {
+                student.practical_status = if ok && practical_verified(student) {
                     "deleted".to_string()
+                } else if ok {
+                    "collected".to_string()
                 } else {
                     "incomplete".to_string()
                 };
@@ -3473,8 +4000,10 @@ impl ExamManager {
                     message.to_string(),
                 ));
             }
+            finished = maybe_finish_closing(session);
             Ok(())
         });
+        finished
     }
 
     pub fn practical_queue_json(&self) -> String {
@@ -3628,6 +4157,57 @@ impl ExamManager {
     /// Chấp nhận điểm tự động gợi ý cho mọi tiêu chí chưa chấm của một
     /// học sinh; giáo viên vẫn sửa từng tiêu chí sau đó được.
     pub fn accept_practical_auto(&self, machine_id: &str) -> Result<(), String> {
+        // Kiểm chứng lại file đã lưu trên đĩa trước khi chấp nhận điểm:
+        // bản tự sao lưu thiếu file hoặc file đã hỏng không được tính.
+        {
+            let inner = self.lock();
+            let session = inner
+                .session
+                .as_ref()
+                .ok_or_else(|| "Hiện không có ca kiểm tra nào.".to_string())?;
+            if !session.practical.enabled {
+                return Err("Ca này không có phần thực hành.".into());
+            }
+            let student = session.student(machine_id).ok_or_else(|| {
+                format!("Máy {machine_id} không nằm trong danh sách lớp của ca này.")
+            })?;
+            if !practical_verified(student) {
+                let missing = student
+                    .practical_evaluation
+                    .as_ref()
+                    .map(|e| e.missing_files.join(", "))
+                    .unwrap_or_default();
+                return Err(format!(
+                    "Chưa chấp nhận điểm tự động vì bài thực hành chưa thu/kiểm chứng đủ (trạng thái: {}{}). Thầy thu lại đủ file rồi chấm.",
+                    student.practical_status,
+                    if missing.is_empty() {
+                        String::new()
+                    } else {
+                        format!("; còn thiếu {missing}")
+                    }
+                ));
+            }
+            for required in &session.practical.required_files {
+                let Some(file) = student.practical_files.iter().find(|file| {
+                    file.relative_path
+                        .eq_ignore_ascii_case(&required.relative_path)
+                        && file.size >= required.min_bytes.max(1)
+                }) else {
+                    return Err(format!(
+                        "Chưa chấp nhận điểm tự động vì thiếu file bắt buộc {}.",
+                        required.relative_path
+                    ));
+                };
+                let (len, digest) = hash_file(&inner.data_dir.join(&file.saved_relative))
+                    .map_err(|e| format!("Chưa chấp nhận điểm tự động: {e}"))?;
+                if len != file.size || digest != file.sha256_hex {
+                    return Err(format!(
+                        "Chưa chấp nhận điểm tự động vì file {} đã lưu không còn khớp kiểm chứng.",
+                        required.relative_path
+                    ));
+                }
+            }
+        }
         self.mutate_session(|session| {
             if !session.practical.enabled {
                 return Err("Ca này không có phần thực hành.".into());
@@ -3636,6 +4216,12 @@ impl ExamManager {
             let student = session.student_mut(machine_id).ok_or_else(|| {
                 format!("Máy {machine_id} không nằm trong danh sách lớp của ca này.")
             })?;
+            if !practical_verified(student) {
+                return Err(
+                    "Bài thực hành vừa thay đổi trạng thái, chưa thu/kiểm chứng đủ nên chưa chấp nhận điểm tự động."
+                        .into(),
+                );
+            }
             let evaluation = student.practical_evaluation.clone().ok_or_else(|| {
                 "Học sinh chưa có bản thực hành đã thu để chấm tự động.".to_string()
             })?;
@@ -3957,11 +4543,12 @@ fn expire_locked(inner: &mut Inner) -> bool {
     }
     if let Some(session) = &mut inner.session {
         session.state = SessionState::Expired;
-        if session.practical.enabled {
-            for student in &mut session.roster {
-                if student.practical_status != "deleted" {
-                    student.practical_collect_requested = true;
-                }
+        for student in &mut session.roster {
+            if !student.submitted {
+                student.collect_requested = true;
+            }
+            if session.practical.enabled && !practical_verified(student) {
+                student.practical_collect_requested = true;
             }
         }
         // Lưu trạng thái mới; lỗi đĩa không chặn việc hết giờ trong bộ nhớ
@@ -4101,6 +4688,24 @@ fn persist_session(data_dir: &Path, session: Option<&Session>) -> Result<(), Str
             ));
         }
     }
+    if let Some((from, to, reason, unix)) = &session.pending_transfer {
+        out.push_str(&format!(
+            "pending_transfer\t{}\t{}\t{}\t{}\n",
+            esc(from),
+            esc(to),
+            esc(reason),
+            unix
+        ));
+    }
+    if let Some((from, to, reason, unix)) = &session.pending_transfer {
+        out.push_str(&format!(
+            "pending_transfer\t{}\t{}\t{}\t{}\n",
+            esc(from),
+            esc(to),
+            esc(reason),
+            unix
+        ));
+    }
     for h in &session.key_history {
         let mut fields: Vec<String> = vec![
             "keychange".to_string(),
@@ -4145,6 +4750,7 @@ fn load_session(path: &Path, exams: &[Exam]) -> Option<Session> {
     let mut practical_state_rows: Vec<(String, String, String, Option<i64>, bool)> = Vec::new();
     let mut practical_file_rows: Vec<(String, PracticalStoredFile)> = Vec::new();
     let mut practical_score_rows: Vec<(String, String, i64, String)> = Vec::new();
+    let mut pending_transfer: Option<(String, String, String, i64)> = None;
     for line in lines {
         if line.is_empty() {
             continue;
@@ -4255,6 +4861,14 @@ fn load_session(path: &Path, exams: &[Exam]) -> Option<Session> {
                     fields[4].clone(),
                 ));
             }
+            Some("pending_transfer") if fields.len() >= 5 => {
+                pending_transfer = Some((
+                    fields[1].clone(),
+                    fields[2].clone(),
+                    fields[3].clone(),
+                    fields[4].parse().unwrap_or(0),
+                ));
+            }
             Some("keychange") if fields.len() >= 7 => {
                 let count: usize = fields[6].parse().unwrap_or(0);
                 let mut scores = Vec::new();
@@ -4333,22 +4947,49 @@ fn load_session(path: &Path, exams: &[Exam]) -> Option<Session> {
             let mut files = Vec::new();
             let mut missing_saved = Vec::new();
             for stored in &student.practical_files {
-                match std::fs::read(data_dir.join(&stored.saved_relative)) {
-                    Ok(data)
-                        if data.len() as u64 == stored.size
-                            && hex_encode(&qlpm_common::crypto::sha256(&data))
-                                == stored.sha256_hex =>
-                    {
-                        files.push(PracticalFileData {
-                            relative_path: stored.relative_path.clone(),
-                            data,
+                match hash_file(&data_dir.join(&stored.saved_relative)) {
+                    Ok((len, digest)) if len == stored.size && digest == stored.sha256_hex => {
+                        let needed_for_auto = practical.checks.iter().any(|check| {
+                            check
+                                .relative_path
+                                .eq_ignore_ascii_case(&stored.relative_path)
                         });
+                        if needed_for_auto && stored.size <= 32 * 1024 * 1024 {
+                            if let Ok(data) = std::fs::read(data_dir.join(&stored.saved_relative)) {
+                                files.push(PracticalFileData {
+                                    relative_path: stored.relative_path.clone(),
+                                    data,
+                                });
+                            }
+                        }
                     }
                     _ => missing_saved.push(stored.relative_path.clone()),
                 }
             }
-            if !files.is_empty() || !student.practical_files.is_empty() {
-                student.practical_evaluation = Some(evaluate_practical(&practical, &files));
+            if !student.practical_files.is_empty() {
+                let mut evaluation = evaluate_practical(&practical, &files);
+                evaluation.present_files.clear();
+                evaluation.missing_files.clear();
+                for required in &practical.required_files {
+                    if student.practical_files.iter().any(|file| {
+                        file.relative_path
+                            .eq_ignore_ascii_case(&required.relative_path)
+                            && file.size >= required.min_bytes.max(1)
+                            && !missing_saved
+                                .iter()
+                                .any(|path| path.eq_ignore_ascii_case(&file.relative_path))
+                    }) {
+                        evaluation
+                            .present_files
+                            .push(required.relative_path.clone());
+                    } else {
+                        evaluation
+                            .missing_files
+                            .push(required.relative_path.clone());
+                    }
+                }
+                evaluation.complete = evaluation.missing_files.is_empty();
+                student.practical_evaluation = Some(evaluation);
             }
             if !missing_saved.is_empty() {
                 student.practical_status = "error".to_string();
@@ -4375,6 +5016,7 @@ fn load_session(path: &Path, exams: &[Exam]) -> Option<Session> {
         practical,
         practical_folder,
         starter_data,
+        pending_transfer,
     };
     if session.state == SessionState::Running && now_unix() >= session.ends_unix {
         session.state = SessionState::Expired;
@@ -4689,10 +5331,27 @@ A. Huế  *B. Hà Nội
             .unwrap();
         manager.resume().unwrap();
         assert_eq!(manager.paused_remaining(), None);
-        // Chuyển sang máy trống: giữ bài + đề đã đảo (payload giống hệt).
-        assert!(manager.transfer("MAY01", "MAY02", "").is_err());
+        // Chuyển hai pha sang máy trống: pha 1 chưa đổi danh sách lớp,
+        // thu/niêm phong ở máy cũ xong mới chốt; giữ bài + đề đã đảo.
+        assert!(manager.begin_transfer("MAY01", "MAY02", "").is_err());
         manager
-            .transfer("MAY01", "MAY09", "Máy hỏng chuột")
+            .begin_transfer("MAY01", "MAY09", "Máy hỏng chuột")
+            .unwrap();
+        assert!(manager.start_payloads().iter().any(|p| p.0 == "MAY01"));
+        assert!(!manager.transfer_ready("MAY01"));
+        manager
+            .record_answer(
+                "MAY01",
+                &session_id,
+                12,
+                vec![ans("q1", &["A", "C"]), ans("q3", &["B"])],
+                true,
+                0,
+            )
+            .unwrap();
+        assert!(manager.transfer_ready("MAY01"));
+        manager
+            .commit_transfer("MAY01", "MAY09", "Máy hỏng chuột", false)
             .unwrap();
         let moved = manager
             .start_payloads()
@@ -4715,7 +5374,7 @@ A. Huế  *B. Hà Nội
                 0,
             )
             .unwrap();
-        assert!(manager.transfer("MAY09", "MAY10", "").is_err());
+        assert!(manager.begin_transfer("MAY09", "MAY10", "").is_err());
         manager.reopen("MAY09").unwrap();
         let status = manager.session_json(&[]);
         assert!(status.contains("\"submitted\":false"), "{status}");
@@ -4725,10 +5384,10 @@ A. Huế  *B. Hà Nội
         assert!(status.contains("MAY09"), "{status}");
         let appeal = restored.appeal_html("MAY09").unwrap();
         assert!(
-            appeal.contains("Chuyển bài từ máy MAY01 sang máy MAY09"),
+            appeal.contains("chốt chuyển bài từ máy MAY01 sang máy MAY09"),
             "{appeal}"
         );
-        assert!(appeal.contains("mở lại bài"), "{appeal}");
+        assert!(appeal.contains("mở lại bài trên máy MAY09"), "{appeal}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4978,6 +5637,10 @@ A. Huế  *B. Hà Nội
         assert!(!empty.complete);
         assert!(empty.delete_manifest.is_none());
         assert!(empty.message.contains("KHÔNG xóa"), "{}", empty.message);
+        assert!(manager.accept_practical_auto("MAY01").is_err());
+        assert_eq!(manager.finish(false).unwrap(), (false, 1));
+        assert_eq!(manager.session_state().as_deref(), Some("closing"));
+        assert!(manager.active_lock_internet());
 
         // Đủ file: lưu, kiểm chứng và chỉ khi đó mới trả manifest xóa.
         let data = "BÀI LÀM của học sinh".as_bytes();
@@ -5000,6 +5663,13 @@ A. Huế  *B. Hà Nội
             .unwrap();
         assert!(full.complete, "{}", full.message);
         assert_eq!(full.delete_manifest.as_deref(), Some(manifest.as_str()));
+        assert!(!full.unlock_machine);
+        assert!(!full.session_finished);
+        manager
+            .record_answer("MAY01", &session_id, 1, vec![], true, 0)
+            .unwrap();
+        assert_eq!(manager.session_state().as_deref(), Some("finished"));
+        assert!(manager.machine_fully_collected("MAY01"));
 
         // Điểm tự động gợi ý 5, giáo viên quyết định 4.
         manager
@@ -5018,6 +5688,19 @@ A. Huế  *B. Hà Nội
         assert!(restored
             .export_csv()
             .contains("Điểm thực hành giáo viên chấm"));
+        // Mở lại nộp mới xóa điểm chấm tay và đánh giá tự động cũ;
+        // chưa thu đủ bản mới thì không chấp nhận điểm tự động.
+        manager.reopen("MAY01").unwrap();
+        let reopened_queue = manager.practical_queue_json();
+        assert!(
+            reopened_queue.contains("\"manual_milli\":null"),
+            "{reopened_queue}"
+        );
+        assert!(
+            reopened_queue.contains("\"pending\":true"),
+            "{reopened_queue}"
+        );
+        assert!(manager.accept_practical_auto("MAY01").is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

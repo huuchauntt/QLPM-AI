@@ -17,6 +17,47 @@ pub(super) fn handshake_failure_reason(err: &str) -> String {
     }
 }
 
+fn send_exam_unlock_to_machine(shared: &ServerShared, machine_id: &str, session_id: &str) {
+    let writer = {
+        let guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+        guard.get(machine_id).map(|st| Arc::clone(&st.writer))
+    };
+    if let Some(writer) = writer {
+        let _ = write_teacher_packet(
+            &writer,
+            &TeacherPacket::ExamPracticalControl {
+                request_id: 0,
+                session_id: session_id.to_string(),
+                action: 2,
+                remaining_secs: 0,
+                message: "Bài đã thu và kiểm chứng đủ, ca kiểm tra kết thúc.".to_string(),
+                payload: String::new(),
+            },
+        );
+        let _ = write_teacher_packet(
+            &writer,
+            &TeacherPacket::ExamControl {
+                request_id: 0,
+                session_id: session_id.to_string(),
+                action: 3,
+                remaining_secs: 0,
+                message: "Bài đã thu và kiểm chứng đủ, ca kiểm tra kết thúc.".to_string(),
+            },
+        );
+    }
+}
+
+fn send_exam_unlock_to_all_finished(shared: &ServerShared) {
+    if shared.exam.session_state().as_deref() != Some("finished") {
+        return;
+    }
+    for (machine_id, session_id, _) in shared.exam.control_targets() {
+        if shared.exam.machine_fully_collected(&machine_id) {
+            send_exam_unlock_to_machine(shared, &machine_id, &session_id);
+        }
+    }
+}
+
 pub(super) fn run_accept_loop(listener: TcpListener, shared: Arc<ServerShared>) {
     while !shared.shutdown.load(Ordering::SeqCst) {
         match listener.accept() {
@@ -732,6 +773,39 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
         }
     }
 
+    if matches!(
+        shared.exam.session_state().as_deref(),
+        Some("closing" | "expired")
+    ) {
+        if shared.exam.machine_fully_collected(&machine_id) {
+            if let Some((_, session_id, _)) = shared
+                .exam
+                .control_targets()
+                .into_iter()
+                .find(|target| target.0 == machine_id)
+            {
+                send_exam_unlock_to_machine(&shared, &machine_id, &session_id);
+            }
+        } else if let Some((_, session_id, _)) = shared
+            .exam
+            .control_targets()
+            .into_iter()
+            .find(|target| target.0 == machine_id)
+        {
+            let _ = write_teacher_packet(
+                &writer,
+                &TeacherPacket::ExamControl {
+                    request_id: 0,
+                    session_id,
+                    action: 2,
+                    remaining_secs: 0,
+                    message: "Hệ thống đang thu và kiểm chứng bài sau khi kết nối lại.".to_string(),
+                },
+            );
+        }
+    }
+    send_exam_unlock_to_all_finished(&shared);
+
     // Keepalive: agent coi 30s không nhận khung nào là mất phiên (C12),
     // nên server gửi RequestThumb định kỳ 10s cho từng máy đang online.
     {
@@ -972,9 +1046,23 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                     .broadcast
                     .note_h264_ack(&machine_id, request_id, ok, &summary);
                 if summary.starts_with("Đã xóa ") && summary.contains("file thực hành") {
-                    shared
+                    let finished = shared
                         .exam
                         .mark_practical_deleted(&machine_id, ok, &summary);
+                    if finished {
+                        send_exam_unlock_to_all_finished(&shared);
+                    } else if shared.exam.session_state().as_deref() == Some("closing")
+                        && shared.exam.machine_fully_collected(&machine_id)
+                    {
+                        if let Some((_, session_id, _)) = shared
+                            .exam
+                            .control_targets()
+                            .into_iter()
+                            .find(|target| target.0 == machine_id)
+                        {
+                            send_exam_unlock_to_machine(&shared, &machine_id, &session_id);
+                        }
+                    }
                 }
                 // A CollectFiles ack gets an enriched summary (file count,
                 // bytes, destination folder; a clear warning on 0 files).
@@ -1289,6 +1377,13 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                     let _ = write_teacher_packet(&writer, &receipt);
                 }
                 if submitted && accepted {
+                    if shared.exam.session_state().as_deref() == Some("finished") {
+                        send_exam_unlock_to_all_finished(&shared);
+                    } else if shared.exam.session_state().as_deref() == Some("closing")
+                        && shared.exam.machine_fully_collected(&machine_id)
+                    {
+                        send_exam_unlock_to_machine(&shared, &machine_id, &session_id);
+                    }
                     push_classroom_log(
                         &shared,
                         room.generation,
@@ -1619,6 +1714,11 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                                     "Đã kiểm chứng đủ file thực hành nhưng chưa gửi được lệnh xóa bản học sinh; bản học sinh vẫn được giữ.".to_string(),
                                 );
                             }
+                        }
+                        if outcome.session_finished {
+                            send_exam_unlock_to_all_finished(&shared);
+                        } else if outcome.unlock_machine {
+                            send_exam_unlock_to_machine(&shared, &machine_id, &session_id);
                         }
                     }
                     Err(err) => {

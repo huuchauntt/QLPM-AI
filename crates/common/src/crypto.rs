@@ -15,6 +15,10 @@ const K: [u32; 64] = [
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ];
 
+/// Incremental SHA-256 for streaming large files without loading them
+/// fully into memory.
+pub use crate::password::Sha256;
+
 /// Compute the standard SHA-256 digest of `data`.
 pub fn sha256(data: &[u8]) -> [u8; 32] {
     let mut h: [u32; 8] = [
@@ -233,12 +237,8 @@ fn chacha20_block(key: &[u8; 32], counter: u32, nonce: &[u8; 12]) -> [u8; 64] {
     let mut state = [0u32; 16];
     state[..4].copy_from_slice(&constants);
     for i in 0..8 {
-        state[4 + i] = u32::from_le_bytes([
-            key[i * 4],
-            key[i * 4 + 1],
-            key[i * 4 + 2],
-            key[i * 4 + 3],
-        ]);
+        state[4 + i] =
+            u32::from_le_bytes([key[i * 4], key[i * 4 + 1], key[i * 4 + 2], key[i * 4 + 3]]);
     }
     state[12] = counter;
     for i in 0..3 {
@@ -517,8 +517,7 @@ mod tests {
     fn poly1305_rfc8439_vector() {
         // RFC 8439 section 2.5.2
         let key_vec =
-            hex_decode("85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b")
-                .unwrap();
+            hex_decode("85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b").unwrap();
         let mut key = [0u8; 32];
         key.copy_from_slice(&key_vec);
         let tag = poly1305_mac(b"Cryptographic Forum Research Group", &key);
@@ -529,8 +528,7 @@ mod tests {
     fn aead_rfc8439_vector() {
         // RFC 8439 section 2.8.2 / A.5
         let key_vec =
-            hex_decode("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f")
-                .unwrap();
+            hex_decode("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f").unwrap();
         let mut key = [0u8; 32];
         key.copy_from_slice(&key_vec);
         let nonce_vec = hex_decode("070000004041424344454647").unwrap();

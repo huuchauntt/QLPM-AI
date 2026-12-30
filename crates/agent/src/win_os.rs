@@ -261,7 +261,11 @@ pub fn launch_app_direct(
                     params.as_ptr()
                 },
                 dir.as_ptr(),
-                if maximize { SW_SHOWMAXIMIZED } else { SW_SHOWNORMAL },
+                if maximize {
+                    SW_SHOWMAXIMIZED
+                } else {
+                    SW_SHOWNORMAL
+                },
             )
         };
         // ShellExecuteW returns > 32 on success; <= 32 is an error code.
@@ -302,7 +306,12 @@ pub fn notify_explorer_changed(path: &Path) {
         use std::ffi::c_void;
         #[link(name = "shell32")]
         extern "system" {
-            fn SHChangeNotify(event_id: i32, flags: u32, item1: *const c_void, item2: *const c_void);
+            fn SHChangeNotify(
+                event_id: i32,
+                flags: u32,
+                item1: *const c_void,
+                item2: *const c_void,
+            );
         }
         const SHCNE_UPDATEDIR: i32 = 0x0000_1000;
         const SHCNE_CREATE: i32 = 0x0000_0002;
@@ -314,15 +323,29 @@ pub fn notify_explorer_changed(path: &Path) {
             .chain(std::iter::once(0))
             .collect();
         unsafe {
-            let event = if path.is_dir() { SHCNE_UPDATEDIR } else { SHCNE_CREATE };
-            SHChangeNotify(event, SHCNF_PATHW | SHCNF_FLUSH, wide.as_ptr() as *const c_void, std::ptr::null());
+            let event = if path.is_dir() {
+                SHCNE_UPDATEDIR
+            } else {
+                SHCNE_CREATE
+            };
+            SHChangeNotify(
+                event,
+                SHCNF_PATHW | SHCNF_FLUSH,
+                wide.as_ptr() as *const c_void,
+                std::ptr::null(),
+            );
             if let Some(parent) = path.parent() {
                 let parent_wide: Vec<u16> = parent
                     .to_string_lossy()
                     .encode_utf16()
                     .chain(std::iter::once(0))
                     .collect();
-                SHChangeNotify(SHCNE_UPDATEDIR, SHCNF_PATHW | SHCNF_FLUSH, parent_wide.as_ptr() as *const c_void, std::ptr::null());
+                SHChangeNotify(
+                    SHCNE_UPDATEDIR,
+                    SHCNF_PATHW | SHCNF_FLUSH,
+                    parent_wide.as_ptr() as *const c_void,
+                    std::ptr::null(),
+                );
             }
         }
     }
@@ -355,7 +378,10 @@ pub fn open_folder_select_file(file_path: &Path) -> Result<String, String> {
         let op = wide("open");
         let explorer = wide("explorer.exe");
         // /select,"<đường dẫn đầy đủ>" — dấu phẩy + đường dẫn trong ngoặc kép.
-        let params = wide(&format!("/select,{}", quote_windows_arg(&file_path.to_string_lossy())));
+        let params = wide(&format!(
+            "/select,{}",
+            quote_windows_arg(&file_path.to_string_lossy())
+        ));
         const SW_SHOWNORMAL: i32 = 1;
         let rc = unsafe {
             ShellExecuteW(
@@ -442,9 +468,33 @@ pub fn open_folder(folder_path: &Path) -> Result<String, String> {
 /// (tránh biến lệnh gửi bài thành lệnh chạy chương trình từ xa).
 pub fn open_file_blocked_reason(file_path: &Path) -> Option<String> {
     const BLOCKED: &[&str] = &[
-        "exe", "bat", "cmd", "com", "scr", "msi", "msp", "ps1", "psm1", "vbs", "vbe", "js",
-        "jse", "wsf", "wsh", "hta", "lnk", "url", "reg", "cpl", "inf", "jar", "gadget",
-        "application", "appref-ms", "scf", "pif",
+        "exe",
+        "bat",
+        "cmd",
+        "com",
+        "scr",
+        "msi",
+        "msp",
+        "ps1",
+        "psm1",
+        "vbs",
+        "vbe",
+        "js",
+        "jse",
+        "wsf",
+        "wsh",
+        "hta",
+        "lnk",
+        "url",
+        "reg",
+        "cpl",
+        "inf",
+        "jar",
+        "gadget",
+        "application",
+        "appref-ms",
+        "scf",
+        "pif",
     ];
     let ext = file_path
         .extension()
@@ -572,9 +622,7 @@ pub fn validate_kill_pid_with_own(
             && crate::actions::normalize_windows_path(path)
                 == crate::actions::normalize_windows_path(own)
         {
-            return Err(
-                "Từ chối kết thúc tiến trình trùng exe MayTram đang chạy.".to_string(),
-            );
+            return Err("Từ chối kết thúc tiến trình trùng exe MayTram đang chạy.".to_string());
         }
     }
     // Tên trùng exe đang chạy mà không đọc được đường dẫn: không
@@ -754,7 +802,8 @@ mod win_telemetry {
         fn CreateToolhelp32Snapshot(dw_flags: u32, th32_process_id: u32) -> HANDLE;
         fn Process32FirstW(h_snapshot: HANDLE, lppe: *mut ProcessEntry32W) -> i32;
         fn Process32NextW(h_snapshot: HANDLE, lppe: *mut ProcessEntry32W) -> i32;
-        fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32) -> HANDLE;
+        fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32)
+            -> HANDLE;
         fn QueryFullProcessImageNameW(
             h_process: HANDLE,
             dw_flags: u32,
@@ -767,6 +816,8 @@ mod win_telemetry {
 
     #[link(name = "ntdll")]
     extern "system" {
+        fn NtSuspendProcess(h_process: HANDLE) -> i32;
+        fn NtResumeProcess(h_process: HANDLE) -> i32;
         fn NtQueryInformationProcess(
             h_process: HANDLE,
             info_class: u32,
@@ -888,9 +939,7 @@ mod win_telemetry {
             if buffer.len() < ptr_offset + std::mem::size_of::<usize>() {
                 continue;
             }
-            let str_ptr = std::ptr::read_unaligned(
-                buffer.as_ptr().add(ptr_offset) as *const usize,
-            );
+            let str_ptr = std::ptr::read_unaligned(buffer.as_ptr().add(ptr_offset) as *const usize);
             let base = buffer.as_ptr() as usize;
             if length == 0
                 || length % 2 != 0
@@ -911,6 +960,70 @@ mod win_telemetry {
             return String::from_utf16_lossy(&units);
         }
         String::new()
+    }
+
+    pub fn suspend_resume_process(
+        pid: u32,
+        expected_path: &str,
+        suspend: bool,
+    ) -> Result<(), String> {
+        const PROCESS_SUSPEND_RESUME: u32 = 0x0800;
+        if pid <= 4 || pid == std::process::id() {
+            return Err(format!(
+                "Từ chối đóng băng/tiếp tục PID hệ thống hoặc MayTram {pid}."
+            ));
+        }
+        unsafe {
+            let actual_path = process_image_path(pid);
+            if actual_path.is_empty() || !actual_path.eq_ignore_ascii_case(expected_path.trim()) {
+                return Err(format!(
+                    "Không xác minh được đường dẫn ứng dụng thực hành PID {pid} nên không đóng băng/tiếp tục."
+                ));
+            }
+            let handle = OpenProcess(
+                PROCESS_SUSPEND_RESUME | PROCESS_QUERY_LIMITED_INFORMATION,
+                0,
+                pid,
+            );
+            if handle.is_null() {
+                return Err(format!(
+                    "Không mở được ứng dụng thực hành PID {pid} để đóng băng/tiếp tục."
+                ));
+            }
+            // Kiểm tra lại đường dẫn bằng chính handle sẽ dùng, tránh PID tái dùng.
+            let mut buf = [0u16; 1024];
+            let mut size = buf.len() as u32;
+            let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut size);
+            let handle_path = if ok != 0 && size > 0 {
+                String::from_utf16_lossy(&buf[..size as usize])
+            } else {
+                String::new()
+            };
+            if !handle_path.eq_ignore_ascii_case(expected_path.trim()) {
+                CloseHandle(handle);
+                return Err(format!(
+                    "Ứng dụng thực hành PID {pid} đã thay đổi nên không đóng băng/tiếp tục."
+                ));
+            }
+            let status = if suspend {
+                NtSuspendProcess(handle)
+            } else {
+                NtResumeProcess(handle)
+            };
+            CloseHandle(handle);
+            if status == 0 {
+                Ok(())
+            } else {
+                Err(format!(
+                    "Windows từ chối {} ứng dụng thực hành PID {pid} (mã NTSTATUS {status:#010x}).",
+                    if suspend {
+                        "đóng băng"
+                    } else {
+                        "tiếp tục"
+                    }
+                ))
+            }
+        }
     }
 
     pub fn enumerate_processes() -> Vec<ProcessSnapshot> {
@@ -949,14 +1062,13 @@ mod win_telemetry {
                     } else {
                         String::new()
                     };
-                    let command_line =
-                        if exe_name.eq_ignore_ascii_case("java.exe")
-                            || exe_name.eq_ignore_ascii_case("javaw.exe")
-                        {
-                            process_command_line(pid)
-                        } else {
-                            String::new()
-                        };
+                    let command_line = if exe_name.eq_ignore_ascii_case("java.exe")
+                        || exe_name.eq_ignore_ascii_case("javaw.exe")
+                    {
+                        process_command_line(pid)
+                    } else {
+                        String::new()
+                    };
                     list.push(ProcessSnapshot {
                         pid,
                         exe_name,
@@ -985,8 +1097,7 @@ mod win_telemetry {
     unsafe extern "system" fn enum_top_window_cb(hwnd: HWND, l_param: isize) -> i32 {
         let mut class_buf = [0u16; 256];
         let class_len = GetClassNameW(hwnd, class_buf.as_mut_ptr(), 255).max(0) as usize;
-        let class_name =
-            String::from_utf16_lossy(&class_buf[..class_len.min(class_buf.len())]);
+        let class_name = String::from_utf16_lossy(&class_buf[..class_len.min(class_buf.len())]);
         // Chỉ giữ ứng viên lớp cửa sổ thư mục ngay từ callback: không
         // đọc đường dẫn exe cho mọi cửa sổ trên desktop.
         if crate::actions::is_explorer_file_window_class(&class_name) {
@@ -1010,7 +1121,10 @@ mod win_telemetry {
     /// helper thuần `actions::select_explorer_windows_to_close`.
     unsafe fn explorer_windows_to_close() -> Vec<usize> {
         let mut raw: Vec<RawTopWindow> = Vec::new();
-        EnumWindows(enum_top_window_cb, &mut raw as *mut Vec<RawTopWindow> as isize);
+        EnumWindows(
+            enum_top_window_cb,
+            &mut raw as *mut Vec<RawTopWindow> as isize,
+        );
         // Đường dẫn exe theo PID, đọc một lần cho mỗi PID (thường chỉ
         // một explorer shell duy nhất).
         let mut path_by_pid: HashMap<u32, String> = HashMap::new();
@@ -1094,7 +1208,9 @@ mod win_telemetry {
             }
             let mut title_buf = [0u16; 256];
             let tlen = GetWindowTextW(hwnd, title_buf.as_mut_ptr(), 255).max(0) as usize;
-            let title = String::from_utf16_lossy(&title_buf[..tlen]).trim().to_string();
+            let title = String::from_utf16_lossy(&title_buf[..tlen])
+                .trim()
+                .to_string();
 
             let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
             if handle.is_null() {
@@ -1108,11 +1224,7 @@ mod win_telemetry {
                 return None;
             }
             let full = String::from_utf16_lossy(&path_buf[..size as usize]);
-            let exe = full
-                .rsplit(['\\', '/'])
-                .next()
-                .unwrap_or(&full)
-                .to_string();
+            let exe = full.rsplit(['\\', '/']).next().unwrap_or(&full).to_string();
             let label = if title.is_empty() { exe.clone() } else { title };
             Some((pid, exe, label))
         }
@@ -1144,6 +1256,30 @@ mod win_telemetry {
                 0
             }
         }
+    }
+}
+
+pub fn suspend_process(pid: u32, expected_path: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        return win_telemetry::suspend_resume_process(pid, expected_path, true);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (pid, expected_path);
+        Err("Đóng băng ứng dụng thực hành chỉ hỗ trợ trên Windows.".into())
+    }
+}
+
+pub fn resume_process(pid: u32, expected_path: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        return win_telemetry::suspend_resume_process(pid, expected_path, false);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (pid, expected_path);
+        Err("Tiếp tục ứng dụng thực hành chỉ hỗ trợ trên Windows.".into())
     }
 }
 
@@ -1304,11 +1440,9 @@ pub fn session_local_app_data() -> Option<PathBuf> {
                 ) {
                     if let Some(profile) = parse_profile_image_path(&out, &username) {
                         // ProfileImagePath may contain %SystemDrive% etc.
-                        let expanded = crate::actions::expand_env_vars(
-                            &profile.to_string_lossy(),
-                        )
-                        .map(PathBuf::from)
-                        .unwrap_or(profile);
+                        let expanded = crate::actions::expand_env_vars(&profile.to_string_lossy())
+                            .map(PathBuf::from)
+                            .unwrap_or(profile);
                         return Some(expanded.join("AppData").join("Local"));
                     }
                 }
@@ -1347,15 +1481,33 @@ mod tests {
 
     #[test]
     fn open_file_never_auto_runs_programs_or_scripts() {
-        for name in ["De.exe", "chay.BAT", "x.ps1", "x.lnk", "x.msi", "x.js", "bai.docx.exe"] {
+        for name in [
+            "De.exe",
+            "chay.BAT",
+            "x.ps1",
+            "x.lnk",
+            "x.msi",
+            "x.js",
+            "bai.docx.exe",
+        ] {
             assert!(
                 open_file_blocked_reason(Path::new(name)).is_some(),
                 "{name} must not auto-open"
             );
             assert!(open_file_default(Path::new(name)).is_err());
         }
-        for name in ["De.docx", "Bai.sb3", "Hinh.png", "Bang.xlsx", "De.pdf", "khong-duoi"] {
-            assert!(open_file_blocked_reason(Path::new(name)).is_none(), "{name}");
+        for name in [
+            "De.docx",
+            "Bai.sb3",
+            "Hinh.png",
+            "Bang.xlsx",
+            "De.pdf",
+            "khong-duoi",
+        ] {
+            assert!(
+                open_file_blocked_reason(Path::new(name)).is_none(),
+                "{name}"
+            );
         }
     }
 
@@ -1391,7 +1543,10 @@ mod tests {
     #[test]
     fn windows_arg_quoting() {
         assert_eq!(quote_windows_arg("simple"), "simple");
-        assert_eq!(quote_windows_arg("D:\\Bai Tap\\De 1.docx"), "\"D:\\Bai Tap\\De 1.docx\"");
+        assert_eq!(
+            quote_windows_arg("D:\\Bai Tap\\De 1.docx"),
+            "\"D:\\Bai Tap\\De 1.docx\""
+        );
         assert_eq!(quote_windows_arg(""), "\"\"");
         assert_eq!(quote_windows_arg("a\"b"), "\"a\\\"b\"");
     }
@@ -1437,5 +1592,4 @@ mod tests {
         )
         .is_err());
     }
-
 }

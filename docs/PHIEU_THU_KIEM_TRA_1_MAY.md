@@ -1,8 +1,8 @@
-# Phiếu thử kiểm tra lý thuyết + thực hành hỗn hợp trên 1 máy cô lập (v1.6.0, đợt 3)
+# Phiếu thử kiểm tra lý thuyết + thực hành hỗn hợp trên 1 máy cô lập (v1.6.2, đợt 3)
 
 Chuẩn bị: cập nhật máy giáo viên và 1 máy học sinh cô lập lên cùng
-bản v1.6.0 (giải nén thư mục mới, Chrome chặn thì Edge > Keep).
-Tiêu đề cửa sổ máy giáo viên hiện **QLPM-AI v1.6.0**. Che mã
+bản v1.6.2 (giải nén thư mục mới, Chrome chặn thì Edge > Keep).
+Tiêu đề cửa sổ máy giáo viên hiện **QLPM-AI v1.6.2**. Che mã
 phòng/mật khẩu khi chụp ảnh gửi lại.
 
 Đề mẫu đợt 2 nên có đủ: 1 câu `[MULTI]`, 1 câu `[MATCH]`, 1 nhóm
@@ -37,7 +37,7 @@ loạt, một máy mất mạng, một máy chuyển chỗ, một máy cũ v1.4.
 trước khi dùng lấy điểm thật.
 
 
-## Phần B — Thi thực hành hỗn hợp v1.6.0
+## Phần B — Thi thực hành hỗn hợp v1.6.2
 
 Chuẩn bị mẫu: lý thuyết 5 điểm + thực hành 5 điểm; cho phép Word và Excel;
 khóa Internet, khóa USB, đóng ứng dụng ngoài danh sách; tự sao lưu 15 giây;
@@ -47,7 +47,7 @@ dữ liệu thật của thầy. Che mã phòng/mật khẩu khi chụp màn hì
 
 | # | Thao tác nhấp chuột | Dấu hiệu đạt | ✓ |
 |---|---|---|---|
-| B1 | Cập nhật máy giáo viên và 1 máy học sinh lên v1.6.0, mở panel Kiểm tra, bật mục 3A, điền mẫu, chọn file dữ liệu nhỏ, kiểm tra sẵn sàng | Máy báo sẵn sàng; không báo cần v1.6.0; cấu hình mẫu không lỗi | ☐ |
+| B1 | Cập nhật máy giáo viên và 1 máy học sinh lên v1.6.2, mở panel Kiểm tra, bật mục 3A, điền mẫu, chọn file dữ liệu nhỏ, kiểm tra sẵn sàng | Máy báo sẵn sàng; không báo cần v1.6.2; cấu hình mẫu không lỗi | ☐ |
 | B2 | Phát ca hỗn hợp | Học sinh thấy panel Phần thực hành, thư mục `Desktop\ThiThucHanh_...`, file dữ liệu đã nằm trong thư mục | ☐ |
 | B3 | Học sinh bấm mở Word, tạo tiêu đề BÀI LÀM và 1 bảng, lưu `BaiLam.docx`; bấm mở Excel, tạo trang `Diem`, nhập công thức SUM ở D2, lưu `BangDiem.xlsx` | Word/Excel mở được; chuyển cửa sổ không báo vi phạm; file nằm đúng thư mục ca thi | ☐ |
 | B4 | Học sinh thử mở trình duyệt/ứng dụng ngoài danh sách, thử Internet và cắm USB lưu trữ | Ứng dụng ngoài danh sách bị đóng/ghi vi phạm; Internet ngoài LAN bị chặn; USB lưu trữ không dùng được theo policy. Ghi rõ nếu mục nào chưa đạt trên Windows thật | ☐ |
@@ -60,6 +60,21 @@ dữ liệu thật của thầy. Che mã phòng/mật khẩu khi chụp màn hì
 | B11 | Thử hết giờ với ca ngắn và thử chuyển máy/mở lại nếu có máy thứ hai | Hết giờ thu cả hai phần; chuyển máy khôi phục bản sao lưu mới nhất; mở lại sửa/nộp lại được | ☐ |
 
 Nếu một mục không đạt, chụp màn hình trạng thái ở panel Kiểm tra và thư mục ca
-thi trên máy học sinh, che mã phòng/mật khẩu, ghi số bước B1-B11 và bản v1.6.0
+thi trên máy học sinh, che mã phòng/mật khẩu, ghi số bước B1-B11 và bản v1.6.2
 đang thử. Không kết luận khóa Internet/USB/ứng dụng đạt tuyệt đối chỉ từ một
 máy; thử tiếp 5-10 máy rồi mới dùng cả lớp.
+
+
+## Phần C — Kiểm tra sửa lỗi v1.6.2 trên 1 máy cô lập
+
+| Bước | Thao tác | Dấu hiệu đạt | Kết quả |
+|---|---|---|---|
+| C1 | Đang làm thực hành, chưa nộp, bấm Kết thúc ca | Ca hiện Đang thu và kiểm chứng bài; Internet/USB/ứng dụng vẫn khóa tới khi thu đủ, sau đó mới mở khóa | ☐ |
+| C2 | Mở Word/Excel, gõ vài chữ chưa lưu, bấm Tạm dừng; thử gõ tiếp; bấm Tiếp tục | Khi tạm dừng không gõ/sửa được trong ứng dụng thực hành; tiếp tục thì gõ được, nội dung chưa lưu còn nguyên | ☐ |
+| C3 | Nộp bài, chấm tay tự luận/thực hành, Mở lại, sửa rồi nộp lại | Điểm chấm tay cũ bị xóa, hiện chờ chấm lại; không dùng điểm cũ cho bản mới | ☐ |
+| C4 | Tự sao lưu khi thiếu file bắt buộc, thử Chấp nhận điểm tự động | Bị chặn và báo thiếu/chưa thu đủ; thu đủ file đúng tên mới chấp nhận được | ☐ |
+| C5 | Sửa file sau tự sao lưu cuối rồi Chuyển máy sang máy trống | Hệ thống thu bản mới nhất ở máy cũ trước; máy đích mở đúng bản mới, máy cũ đóng/mở khóa sau | ☐ |
+| C6 | Ngắt mạng máy cũ hoặc để file đang khóa rồi Chuyển máy | Chưa thu đủ thì không chốt chuyển, máy cũ làm tiếp; chỉ chuyển cưỡng bức khi thầy xác nhận mất phần sửa sau sao lưu cuối | ☐ |
+| C7 | Thu file thực hành lớn, kiểm tra máy giáo viên không treo; đổi tên file bắt buộc rồi thu | Thu theo luồng không treo; thiếu/sai tên thì không xóa bản học sinh và báo rõ | ☐ |
+| C8 | Word có chữ Heading trong nội dung nhưng không dùng style Heading; Excel SUMIF; Scratch tên nhân vật trùng opcode | Không tính nhầm tiêu đề/hàm SUM/khối lệnh Scratch; điểm tự động chỉ là gợi ý, thầy chấm cuối | ☐ |
+| C9 | Sau nộp/kết thúc/chuyển máy, thử Internet, USB và ứng dụng ngoài danh sách | Khóa hoàn nguyên đúng cấu hình: kết thúc/chuyển xong mở khóa, ca đang chạy vẫn khóa | ☐ |

@@ -8,7 +8,7 @@
 //! - Ứng dụng ngoài danh sách chỉ bị đóng khi có cửa sổ, không phải tiến
 //!   trình hệ thống/được bảo vệ/MayTram/Explorer shell thật.
 
-use qlpm_common::crypto::{hex_encode, sha256};
+use qlpm_common::crypto::{hex_encode, sha256, Sha256};
 use qlpm_common::practical::{
     deserialize_practical_config, normalize_relative_path, PracticalConfig, MAX_PRACTICAL_FILES,
     MAX_PRACTICAL_FILE_BYTES, MAX_PRACTICAL_TOTAL_BYTES,
@@ -27,8 +27,9 @@ pub type ViolationFn = Arc<dyn Fn(u8, String) + Send + Sync>;
 struct Assembly {
     total_size: u64,
     sha256_hex: String,
-    data: Vec<u8>,
-    received: Vec<bool>,
+    path: PathBuf,
+    ranges: Vec<(u64, u64)>,
+    updated: Instant,
 }
 
 #[derive(Clone)]
@@ -51,6 +52,7 @@ struct State {
     last_autosave: Instant,
     last_enforce: Instant,
     reported_pids: HashMap<u32, Instant>,
+    suspended_pids: Vec<(u32, String)>,
     status_message: String,
 }
 
@@ -122,7 +124,7 @@ fn persist(state: &State) {
         let _ = fs::create_dir_all(parent);
     }
     let text = format!(
-        "QLPM_PRACTICAL_AGENT_V1\n{}\n{}\n{}\n{}\n{}\n---CONFIG---\n{}",
+        "QLPM_PRACTICAL_AGENT_V1\n{}\n{}\n{}\n{}\n{}\nSUSPENDED:{}\n---CONFIG---\n{}",
         state.session_id,
         state.folder_name,
         state.folder_path.display(),
@@ -136,6 +138,12 @@ fn persist(state: &State) {
             "active"
         },
         state.status_message.replace('\n', " "),
+        state
+            .suspended_pids
+            .iter()
+            .map(|(pid, path)| format!("{pid}\t{}", path.replace(['\n', '\t'], " ")))
+            .collect::<Vec<_>>()
+            .join(";"),
         state.config_text
     );
     let tmp = state.state_path.with_extension("tmp");
@@ -144,6 +152,154 @@ fn persist(state: &State) {
             let _ = fs::remove_file(&state.state_path);
             fs::rename(&tmp, &state.state_path)
         });
+    }
+}
+
+fn hash_file(path: &Path) -> Result<(u64, String), String> {
+    use std::io::Read;
+    let mut file =
+        fs::File::open(path).map_err(|e| format!("Không đọc được file {}: {e}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut total = 0u64;
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| format!("Không đọc được file {}: {e}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        total += n as u64;
+        hasher.update(&buf[..n]);
+    }
+    Ok((total, hex_encode(&hasher.finalize())))
+}
+
+fn add_range(ranges: &mut Vec<(u64, u64)>, start: u64, end: u64) {
+    if start >= end {
+        return;
+    }
+    ranges.push((start, end));
+    ranges.sort_unstable();
+    let mut merged: Vec<(u64, u64)> = Vec::new();
+    for range in ranges.drain(..) {
+        if let Some(last) = merged.last_mut() {
+            if range.0 <= last.1 {
+                last.1 = last.1.max(range.1);
+                continue;
+            }
+        }
+        merged.push(range);
+    }
+    *ranges = merged;
+}
+
+fn ranges_complete(ranges: &[(u64, u64)], total: u64) -> bool {
+    total == 0 || (ranges.len() == 1 && ranges[0] == (0, total))
+}
+
+fn allowed_practical_process(state: &State, exe_name: &str, exe_path: &str) -> bool {
+    let low = exe_name.trim().to_ascii_lowercase();
+    allowed_exe_names(&state.config).contains(&low.as_str())
+        && crate::safeguard::is_learning_app_at(exe_name, exe_path)
+        && !crate::actions::is_protected_process_at(exe_name, exe_path)
+        && !crate::actions::is_real_explorer_process(exe_name, exe_path)
+}
+
+fn freeze_allowed_apps(state: &State) -> Result<String, String> {
+    if !state.execute_os {
+        return Ok("Chế độ thử không đóng băng ứng dụng thật.".into());
+    }
+    let mut problems = Vec::new();
+    let mut frozen = 0usize;
+    for process in crate::win_os::enumerate_live_processes() {
+        if process.pid <= 4
+            || process.pid == std::process::id()
+            || process.window_title.trim().is_empty()
+            || !allowed_practical_process(state, &process.exe_name, &process.exe_path)
+        {
+            continue;
+        }
+        let already = {
+            lock()
+                .as_ref()
+                .map(|current| {
+                    current.suspended_pids.iter().any(|(pid, path)| {
+                        *pid == process.pid && path.eq_ignore_ascii_case(&process.exe_path)
+                    })
+                })
+                .unwrap_or(false)
+        };
+        if already {
+            continue;
+        }
+        match crate::win_os::suspend_process(process.pid, &process.exe_path) {
+            Ok(()) => {
+                frozen += 1;
+                let mut guard = lock();
+                if let Some(current) = guard.as_mut() {
+                    if !current
+                        .suspended_pids
+                        .iter()
+                        .any(|(pid, _)| *pid == process.pid)
+                    {
+                        current
+                            .suspended_pids
+                            .push((process.pid, process.exe_path.clone()));
+                    }
+                    persist(current);
+                }
+            }
+            Err(e) => problems.push(format!("{}: {e}", process.exe_name)),
+        }
+    }
+    if problems.is_empty() {
+        Ok(format!("Đã đóng băng {frozen} ứng dụng thực hành đang mở"))
+    } else {
+        Err(format!(
+            "Chưa đóng băng được một số ứng dụng thực hành: {}",
+            problems.join("; ")
+        ))
+    }
+}
+
+fn resume_suspended_apps(state: &State) -> Result<String, String> {
+    if !state.execute_os || state.suspended_pids.is_empty() {
+        return Ok("Không có ứng dụng thực hành đang đóng băng.".into());
+    }
+    let live: std::collections::HashMap<u32, String> = crate::win_os::enumerate_live_processes()
+        .into_iter()
+        .map(|p| (p.pid, p.exe_path))
+        .collect();
+    let mut problems = Vec::new();
+    let mut resumed = 0usize;
+    for (pid, path) in &state.suspended_pids {
+        match live.get(pid) {
+            None => {
+                // Tiến trình đã thoát; không còn gì để tiếp tục.
+                resumed += 1;
+            }
+            Some(actual) if !actual.eq_ignore_ascii_case(path) => {
+                problems.push(format!("PID {pid} đã đổi ứng dụng nên không tiếp tục mù"));
+            }
+            Some(_) => match crate::win_os::resume_process(*pid, path) {
+                Ok(()) => resumed += 1,
+                Err(e) => problems.push(e),
+            },
+        }
+    }
+    if problems.is_empty() {
+        let mut guard = lock();
+        if let Some(current) = guard.as_mut() {
+            current.suspended_pids.clear();
+            persist(current);
+        }
+        Ok(format!("Đã tiếp tục {resumed} ứng dụng thực hành"))
+    } else {
+        Err(format!(
+            "Chưa tiếp tục được một số ứng dụng thực hành: {}",
+            problems.join("; ")
+        ))
     }
 }
 
@@ -159,7 +315,7 @@ fn ensure_monitor() {
                     guard.as_ref().cloned()
                 };
                 let Some(state) = snapshot else { continue };
-                if !state.active || state.paused || state.finished {
+                if !state.active || state.finished {
                     continue;
                 }
                 if state.config.block_other_apps
@@ -173,6 +329,12 @@ fn ensure_monitor() {
                         }
                     }
                     enforce_allowed_apps(&state);
+                }
+                if state.paused {
+                    if state.execute_os {
+                        let _ = freeze_allowed_apps(&state);
+                    }
+                    continue;
                 }
                 if !state.submitted
                     && state.last_autosave.elapsed()
@@ -215,6 +377,14 @@ pub fn start(
     };
     let restore_overwrite =
         !folder_had_files || was_finished_or_submitted || !same_session && !folder_had_files;
+    {
+        let previous = { lock().as_ref().cloned() };
+        if let Some(previous) = previous {
+            if previous.execute_os && !previous.suspended_pids.is_empty() {
+                let _ = resume_suspended_apps(&previous);
+            }
+        }
+    }
     let allowed = config
         .allowed_apps
         .iter()
@@ -240,6 +410,7 @@ pub fn start(
         last_autosave: Instant::now(),
         last_enforce: Instant::now() - Duration::from_secs(10),
         reported_pids: HashMap::new(),
+        suspended_pids: Vec::new(),
         status_message: "Đã mở thư mục ca thi thực hành".to_string(),
     };
     persist(&state);
@@ -276,13 +447,12 @@ fn target_path(folder: &Path, relative_path: &str) -> Result<PathBuf, String> {
 fn write_restored_file(
     state: &State,
     relative_path: &str,
-    data: &[u8],
+    source_path: &Path,
     sha: &str,
 ) -> Result<String, String> {
     let relative = normalize_relative_path(relative_path)?;
     let target = target_path(&state.folder_path, &relative)?;
     if let Some(parent) = target.parent() {
-        // Tạo từng cấp qua ensure_dir_under để chặn junction trung gian.
         crate::actions::ensure_dir_under(&state.folder_path, parent)?;
     }
     if let Ok(meta) = fs::symlink_metadata(&target) {
@@ -294,8 +464,7 @@ fn write_restored_file(
                 "Đường dẫn {relative} đang là thư mục, không ghi file qua đó."
             ));
         }
-        if let Ok(existing) = fs::read(&target) {
-            let existing_sha = hex_encode(&sha256(&existing));
+        if let Ok((_, existing_sha)) = hash_file(&target) {
             if existing_sha == sha {
                 return Ok(format!("File {relative} đã đúng bản khôi phục"));
             }
@@ -314,10 +483,18 @@ fn write_restored_file(
         }
     }
     let tmp = target.with_extension("qlpm-tmp");
-    fs::write(&tmp, data).map_err(|e| format!("Không ghi được file tạm {relative}: {e}"))?;
-    let readback =
-        fs::read(&tmp).map_err(|e| format!("Không đọc lại được file tạm {relative}: {e}"))?;
-    if hex_encode(&sha256(&readback)) != sha {
+    {
+        let mut src = fs::File::open(source_path)
+            .map_err(|e| format!("Không mở được file khôi phục tạm {relative}: {e}"))?;
+        let mut dst = fs::File::create(&tmp)
+            .map_err(|e| format!("Không ghi được file tạm {relative}: {e}"))?;
+        std::io::copy(&mut src, &mut dst)
+            .map_err(|e| format!("Không ghi được file tạm {relative}: {e}"))?;
+        dst.sync_all()
+            .map_err(|e| format!("Không đồng bộ được file tạm {relative}: {e}"))?;
+    }
+    let (_, readback_sha) = hash_file(&tmp)?;
+    if readback_sha != sha {
         let _ = fs::remove_file(&tmp);
         return Err(format!(
             "File {relative} ghi xong nhưng SHA-256 không khớp."
@@ -342,9 +519,11 @@ pub fn receive_chunk(
     sha256_hex: &str,
     data: &[u8],
 ) -> Result<Option<String>, String> {
+    use std::io::{Seek, SeekFrom, Write};
     let relative = normalize_relative_path(relative_path)?;
     if total_size > MAX_PRACTICAL_FILE_BYTES
         || offset.saturating_add(data.len() as u64) > total_size
+        || data.len() > 2 * 1024 * 1024
     {
         return Err("Đoạn file dữ liệu/khôi phục vượt giới hạn dung lượng.".into());
     }
@@ -356,26 +535,67 @@ pub fn receive_chunk(
         if state.session_id != session_id {
             return Err("Đoạn file thực hành thuộc ca khác.".into());
         }
-        let key = (transfer_id.to_string(), relative.clone());
-        let assembly = state
+        // Dọn assembly bỏ dở quá 10 phút để không giữ đĩa/bộ nhớ vô hạn.
+        let expired: Vec<(String, String)> = state
             .assemblies
-            .entry(key.clone())
-            .or_insert_with(|| Assembly {
-                total_size,
-                sha256_hex: sha256_hex.to_string(),
-                data: vec![0; total_size as usize],
-                received: vec![false; total_size as usize],
-            });
+            .iter()
+            .filter(|(_, a)| a.updated.elapsed() > Duration::from_secs(600))
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in expired {
+            if let Some(old) = state.assemblies.remove(&key) {
+                let _ = fs::remove_file(old.path);
+            }
+        }
+        let key = (transfer_id.to_string(), relative.clone());
+        if state.assemblies.len() >= MAX_PRACTICAL_FILES && !state.assemblies.contains_key(&key) {
+            return Err("Quá nhiều file khôi phục đang nhận dở.".into());
+        }
+        let global_total: u64 = state.assemblies.values().map(|a| a.total_size).sum();
+        let existing = state
+            .assemblies
+            .get(&key)
+            .map(|a| a.total_size)
+            .unwrap_or(0);
+        if global_total - existing + total_size > MAX_PRACTICAL_TOTAL_BYTES {
+            return Err("Tổng file khôi phục vượt giới hạn 128 MB.".into());
+        }
+        if !state.assemblies.contains_key(&key) {
+            let digest = hex_encode(&sha256(format!("{transfer_id}\n{relative}").as_bytes()));
+            let dir = state.folder_path.join(".qlpm-restore-tmp");
+            fs::create_dir_all(&dir)
+                .map_err(|e| format!("Không tạo được thư mục khôi phục tạm: {e}"))?;
+            let path = dir.join(format!("{digest}.part"));
+            let file = fs::File::create(&path)
+                .map_err(|e| format!("Không tạo được file khôi phục tạm: {e}"))?;
+            file.set_len(total_size)
+                .map_err(|e| format!("Không cấp phát được file khôi phục tạm: {e}"))?;
+            state.assemblies.insert(
+                key.clone(),
+                Assembly {
+                    total_size,
+                    sha256_hex: sha256_hex.to_string(),
+                    path,
+                    ranges: Vec::new(),
+                    updated: Instant::now(),
+                },
+            );
+        }
+        let assembly = state.assemblies.get_mut(&key).expect("assembly vừa tạo");
         if assembly.total_size != total_size || assembly.sha256_hex != sha256_hex {
             return Err("Đoạn file khôi phục không khớp kích thước/SHA-256 trước đó.".into());
         }
-        let start = offset as usize;
-        let end = start + data.len();
-        assembly.data[start..end].copy_from_slice(data);
-        for flag in &mut assembly.received[start..end] {
-            *flag = true;
-        }
-        if assembly.received.iter().all(|v| *v) {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .open(&assembly.path)
+            .map_err(|e| format!("Không mở được file khôi phục tạm: {e}"))?;
+        file.seek(SeekFrom::Start(offset))
+            .map_err(|e| format!("Không ghi được đoạn file khôi phục: {e}"))?;
+        file.write_all(data)
+            .map_err(|e| format!("Không ghi được đoạn file khôi phục: {e}"))?;
+        add_range(&mut assembly.ranges, offset, offset + data.len() as u64);
+        assembly.updated = Instant::now();
+        if ranges_complete(&assembly.ranges, total_size) {
             let done = state.assemblies.remove(&key).expect("assembly vừa tồn tại");
             Some((state.clone(), done))
         } else {
@@ -385,12 +605,17 @@ pub fn receive_chunk(
     let Some((state, assembly)) = completed else {
         return Ok(None);
     };
-    if hex_encode(&sha256(&assembly.data)) != assembly.sha256_hex {
-        return Err(format!(
-            "File {relative} nhận đủ đoạn nhưng SHA-256 không khớp."
-        ));
-    }
-    write_restored_file(&state, &relative, &assembly.data, &assembly.sha256_hex).map(Some)
+    let result = (|| {
+        let (len, digest) = hash_file(&assembly.path)?;
+        if len != assembly.total_size || digest != assembly.sha256_hex {
+            return Err(format!(
+                "File {relative} nhận đủ đoạn nhưng SHA-256 không khớp."
+            ));
+        }
+        write_restored_file(&state, &relative, &assembly.path, &assembly.sha256_hex)
+    })();
+    let _ = fs::remove_file(&assembly.path);
+    result.map(Some)
 }
 
 fn scan_folder(folder: &Path) -> (Vec<(String, PathBuf, u64)>, Vec<String>) {
@@ -433,6 +658,13 @@ fn scan_folder(folder: &Path) -> (Vec<(String, PathBuf, u64)>, Vec<String>) {
                 continue;
             }
             if crate::actions::metadata_is_dir(&meta) {
+                if path
+                    .file_name()
+                    .map(|n| n == ".qlpm-restore-tmp")
+                    .unwrap_or(false)
+                {
+                    continue;
+                }
                 walk(root, &path, files, problems);
             } else if crate::actions::metadata_is_file(&meta) {
                 let relative = path
@@ -504,8 +736,11 @@ pub fn send_transfer(kind: u8) -> Result<String, String> {
             problems.push("tổng file thực hành vượt giới hạn 128 MB".to_string());
             break;
         }
-        let data = match fs::read(&path) {
-            Ok(data) => data,
+        // Hai lượt đọc theo luồng: lượt 1 tính SHA-256/kích thước thật,
+        // lượt 2 gửi từng đoạn 1 MB và tính lại SHA-256. File đổi giữa
+        // hai lượt bị báo chưa hoàn tất, không đưa vào manifest.
+        let (actual_size, sha) = match hash_file(&path) {
+            Ok(value) => value,
             Err(e) => {
                 problems.push(format!(
                     "chưa đọc được file {relative} (có thể đang bị ứng dụng khóa): {e}"
@@ -513,29 +748,53 @@ pub fn send_transfer(kind: u8) -> Result<String, String> {
                 continue;
             }
         };
-        if data.len() as u64 != size {
-            // File vừa được ứng dụng ghi tiếp; dùng đúng bản đã đọc.
+        if actual_size > MAX_PRACTICAL_FILE_BYTES {
+            problems.push(format!("file {relative} vượt giới hạn 64 MB"));
+            continue;
         }
-        total += data.len() as u64;
-        let sha = hex_encode(&sha256(&data));
-        let mut offset = 0usize;
-        loop {
-            let end = (offset + 1024 * 1024).min(data.len());
-            (state.send)(AgentPacket::ExamPracticalFileChunk {
-                session_id: state.session_id.clone(),
-                transfer_id: transfer_id.clone(),
-                relative_path: relative.clone(),
-                offset: offset as u64,
-                total_size: data.len() as u64,
-                sha256_hex: sha.clone(),
-                data: data[offset..end].to_vec(),
-            })?;
-            if end >= data.len() {
-                break;
+        if total.saturating_add(actual_size) > MAX_PRACTICAL_TOTAL_BYTES {
+            problems.push("tổng file thực hành vượt giới hạn 128 MB".to_string());
+            break;
+        }
+        let send_result = (|| -> Result<(), String> {
+            use std::io::Read;
+            let mut file = fs::File::open(&path)
+                .map_err(|e| format!("chưa mở lại được file {relative}: {e}"))?;
+            let mut hasher = Sha256::new();
+            let mut offset = 0u64;
+            let mut buf = vec![0u8; 1024 * 1024];
+            loop {
+                let n = file
+                    .read(&mut buf)
+                    .map_err(|e| format!("chưa đọc tiếp được file {relative}: {e}"))?;
+                if n == 0 {
+                    break;
+                }
+                hasher.update(&buf[..n]);
+                (state.send)(AgentPacket::ExamPracticalFileChunk {
+                    session_id: state.session_id.clone(),
+                    transfer_id: transfer_id.clone(),
+                    relative_path: relative.clone(),
+                    offset,
+                    total_size: actual_size,
+                    sha256_hex: sha.clone(),
+                    data: buf[..n].to_vec(),
+                })?;
+                offset += n as u64;
             }
-            offset = end;
+            if offset != actual_size || hex_encode(&hasher.finalize()) != sha {
+                return Err(format!(
+                    "file {relative} vừa thay đổi trong lúc thu nên chưa chốt bản này; hãy lưu/đóng ứng dụng rồi thu lại"
+                ));
+            }
+            Ok(())
+        })();
+        if let Err(e) = send_result {
+            problems.push(e);
+            continue;
         }
-        manifest.push(format!("{relative}\t{}\t{sha}", data.len()));
+        total += actual_size;
+        manifest.push(format!("{relative}\t{actual_size}\t{sha}"));
     }
     for required in &state.config.required_files {
         let present = manifest.iter().any(|line| {
@@ -627,11 +886,8 @@ pub fn delete_verified(payload: &str) -> Result<String, String> {
             ));
             continue;
         }
-        match fs::read(&target) {
-            Ok(data)
-                if data.len() as u64 == expected_size
-                    && hex_encode(&sha256(&data)) == expected_sha =>
-            {
+        match hash_file(&target) {
+            Ok((len, digest)) if len == expected_size && digest == expected_sha => {
                 match fs::remove_file(&target) {
                     Ok(()) => deleted += 1,
                     Err(e) => kept.push(format!(
@@ -681,6 +937,10 @@ pub fn control_for_session(session_id: &str, action: u8, payload: &str) -> Resul
     match action {
         1 => send_transfer(3),
         2 => {
+            let snapshot = { lock().as_ref().cloned() };
+            if let Some(snapshot) = snapshot {
+                let _ = resume_suspended_apps(&snapshot);
+            }
             let mut guard = lock();
             let state = guard
                 .as_mut()
@@ -693,16 +953,26 @@ pub fn control_for_session(session_id: &str, action: u8, payload: &str) -> Resul
             Ok("Đã kết thúc phần thực hành và mở khóa ứng dụng ngoài danh sách".into())
         }
         3 => {
-            let mut guard = lock();
-            let state = guard
-                .as_mut()
-                .ok_or_else(|| "Máy học sinh chưa có ca thực hành.".to_string())?;
-            state.paused = true;
-            state.status_message = "Phần thực hành đang tạm dừng".to_string();
-            persist(state);
-            Ok("Đã tạm dừng tự sao lưu và chặn ứng dụng của phần thực hành".into())
+            let snapshot = {
+                let mut guard = lock();
+                let state = guard
+                    .as_mut()
+                    .ok_or_else(|| "Máy học sinh chưa có ca thực hành.".to_string())?;
+                state.paused = true;
+                state.status_message = "Phần thực hành đang tạm dừng".to_string();
+                persist(state);
+                state.clone()
+            };
+            let frozen = freeze_allowed_apps(&snapshot)?;
+            Ok(format!(
+                "Đã tạm dừng phần thực hành. {frozen}; ứng dụng ngoài danh sách vẫn bị chặn"
+            ))
         }
         4 => {
+            let snapshot = { lock().as_ref().cloned() };
+            if let Some(snapshot) = snapshot {
+                resume_suspended_apps(&snapshot)?;
+            }
             let mut guard = lock();
             let state = guard
                 .as_mut()
@@ -715,6 +985,10 @@ pub fn control_for_session(session_id: &str, action: u8, payload: &str) -> Resul
             Ok("Đã tiếp tục phần thực hành".into())
         }
         5 => {
+            let snapshot = { lock().as_ref().cloned() };
+            if let Some(snapshot) = snapshot {
+                resume_suspended_apps(&snapshot)?;
+            }
             let mut guard = lock();
             let state = guard
                 .as_mut()
@@ -975,6 +1249,7 @@ mod tests {
             last_autosave: Instant::now(),
             last_enforce: Instant::now(),
             reported_pids: HashMap::new(),
+            suspended_pids: Vec::new(),
             status_message: String::new(),
         };
         {
