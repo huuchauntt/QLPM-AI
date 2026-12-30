@@ -110,9 +110,9 @@ flowchart TD
 - Mỗi lần cài máy học sinh tạo một khóa thiết bị riêng. Thầy chuột phải vào máy > **Xóa máy này khỏi phòng (thu hồi)**: máy bị ngắt ngay, khóa cũ bị chặn kể cả đổi tên/IP/khởi động lại; muốn vào lại phải cài lại và nhập đúng mã phòng. Xóa không gỡ cài đặt trên máy học sinh.
 - Mã ghép nối 6 số cũ vẫn dùng được như cách dự phòng, không còn bắt buộc.
 
-## Cập nhật máy học sinh từ máy giáo viên (v1.3.0)
+## Cập nhật máy học sinh từ máy giáo viên (v1.3.1, chữ ký Ed25519)
 
-- Máy giáo viên phát `MayTram.exe` cạnh chương trình giáo viên theo đợt 5 máy qua phiên LAN đã xác thực; gói chia đoạn 256 KB, kiểm SHA-256 + chữ ký HMAC khóa phòng, chống hạ cấp.
+- Máy giáo viên phát `MayTram.exe` cạnh chương trình giáo viên theo đợt 5 máy qua phiên LAN đã xác thực; gói chia đoạn 256 KB, kiểm SHA-256 + chữ ký Ed25519 bằng khóa công khai đã ghim lúc cài đặt, chống hạ cấp. Khóa riêng chỉ ở `server_data` máy giáo viên (sao lưu cả thư mục; mất khóa phải cài thủ công ghim lại từng máy); máy v1.3.0/bản cũ được báo cài thủ công một lần cuối để ghim khóa.
 - Agent báo phiên bản trong Hello; giao diện hiện phiên bản/trạng thái/tiến độ từng máy, chọn một máy/nhóm/cả phòng, cập nhật ngay/sau giờ học/khi khởi động lại, tạm dừng/tiếp tục/hủy/thử lại.
 - Máy ngoại tuyến vào hàng chờ bền vững, tự cập nhật khi kết nối lại. Chặn cập nhật khi đang chiếu/thu bài/điểm danh và chặn ngược chiếu/thu bài khi đang cập nhật.
 - Bộ cập nhật quyền hệ thống do bộ cài đăng ký một lần chỉ thay `MayTram.exe`, giữ cấu hình/khóa thiết bị/bản băm mật khẩu; bản mới không báo khỏe trong 4 phút tự quay về bản cũ.

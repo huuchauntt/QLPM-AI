@@ -1056,7 +1056,7 @@
         <span style="flex:1"></span>
         <button class="overlay-close" onclick="toggleUpdatePanel()" title="Đóng bảng cập nhật"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-x"></use></svg>Đóng</button>
       </div>
-      <p class="panel-note">Thầy chỉ cập nhật bản mới trên máy giáo viên rồi bấm cập nhật tại đây. Gói phát theo đợt 5 máy trong mạng phòng học, kiểm tra mã SHA-256 và chữ ký khóa phòng, giữ nguyên cấu hình, số máy và mật khẩu gỡ cài đặt. Máy ngoại tuyến tự cập nhật khi kết nối lại. Máy còn bản cũ chưa có bộ tự cập nhật cần cài thủ công lần cuối.</p>
+      <p class="panel-note">Thầy chỉ cập nhật bản mới trên máy giáo viên rồi bấm cập nhật tại đây. Gói phát theo đợt 5 máy trong mạng phòng học, kiểm tra mã SHA-256 và chữ ký Ed25519 bằng khóa công khai đã ghim lúc cài đặt, giữ nguyên cấu hình, số máy và mật khẩu gỡ cài đặt. Máy ngoại tuyến tự cập nhật khi kết nối lại. Máy còn bản cũ/chưa ghim khóa cần cài thủ công một lần cuối (chọn đúng phòng/mã phòng khi máy giáo viên đang mở) để ghim khóa.</p>
       <div class="panel-actions">
         <label>Khi áp dụng
           <select id="update-mode" title="Chọn thời điểm máy học sinh áp dụng bản mới">

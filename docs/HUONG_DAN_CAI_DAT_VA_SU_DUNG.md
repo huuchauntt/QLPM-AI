@@ -322,17 +322,17 @@ Giáo viên bật/tắt từng quy tắc bằng nhấp chuột cho máy đã ch�
 - Mỗi lần cài máy học sinh tạo một khóa thiết bị riêng. Thầy chuột phải vào máy > **Xóa máy này khỏi phòng (thu hồi)**: máy bị ngắt ngay, khóa cũ bị chặn kể cả đổi tên/IP/khởi động lại; muốn vào lại phải cài lại và nhập đúng mã phòng. Xóa không gỡ cài đặt trên máy học sinh.
 - Mã ghép nối 6 số cũ vẫn dùng được như cách dự phòng, không còn bắt buộc.
 
-## Cập nhật 30/12/2026 — Cập nhật máy học sinh từ máy giáo viên (v1.3.0)
+## Cập nhật 30/12/2026 — Cập nhật máy học sinh từ máy giáo viên (v1.3.1, chữ ký Ed25519)
 
 Từ bản này, thầy không phải đi từng máy cài lại khi có bản mới:
 
-1. **Một lần cài thủ công cuối cùng:** cài bản v1.3.0 lên máy học sinh bằng bộ cài như bình thường. Bộ cài đăng ký bộ cập nhật quyền hệ thống `QLPM_MayTram_Update` chạy mỗi phút. Máy còn bản cũ hơn v1.3.0 chưa tự cập nhật được, giao diện báo rõ từng máy.
+1. **Một lần cài thủ công cuối cùng để ghim khóa:** cập nhật máy giáo viên lên v1.3.1 trước, mở chương trình giáo viên, rồi cài v1.3.1 lên máy học sinh bằng bộ cài như bình thường (chọn đúng phòng, nhập mã phòng 4 ký tự; hoặc mã ghép nối 6 số). Bộ cài đăng ký bộ cập nhật quyền hệ thống `QLPM_MayTram_Update` chạy mỗi phút và ghim khóa công khai ký cập nhật của máy giáo viên vào `update_public_key.conf` trên máy học sinh (học sinh chỉ đọc). Máy còn v1.3.0/bản cũ chưa tự cập nhật được, giao diện báo rõ từng máy cần cài thủ công ghim khóa. Không dùng v1.3.0 để tự cập nhật: bản đó ký gói bằng khóa phòng mà học sinh tự ký giả được.
 2. Khi có bản mới, thầy chỉ cập nhật gói trên **máy giáo viên** (giải nén trọn gói vào thư mục mới, giữ `MayTram.exe` nằm cạnh `QLPM_AI_Server.exe`), mở chương trình giáo viên.
 3. Vào **Cài đặt > Cập nhật máy HS**. Chưa chọn máy nào là cập nhật cả phòng; chọn một số máy trên lưới là chỉ cập nhật các máy đó. Bảng hiện phiên bản và trạng thái từng máy.
 4. Chọn **Ngay khi tải xong**, **Sau giờ học** (hẹn số phút) hoặc **Khi máy khởi động lại**, rồi bấm **Bắt đầu cập nhật** và xác nhận.
-5. Gói phát theo đợt 5 máy trong mạng phòng học, kiểm tra SHA-256 và chữ ký khóa phòng, chống cài bản cũ hơn. Cấu hình phòng, số máy, khóa thiết bị và mật khẩu gỡ cài đặt được giữ nguyên, không nhập lại mã phòng.
+5. Gói phát theo đợt 5 máy trong mạng phòng học, kiểm tra SHA-256 và chữ ký Ed25519 bằng khóa công khai đã ghim (agent kiểm tra khi tải, bộ cập nhật SYSTEM kiểm tra lại trước khi thay file), chống cài bản cũ hơn. Gói ký bằng khóa khác/khóa phòng, gói bị sửa và máy chưa ghim khóa đều bị từ chối rõ ràng. Cấu hình phòng, số máy, khóa thiết bị, khóa ghim và mật khẩu gỡ cài đặt được giữ nguyên, không nhập lại mã phòng.
 6. Máy ngoại tuyến vào hàng chờ và tự cập nhật khi kết nối lại. Có nút **Tạm dừng / Tiếp tục / Thử lại máy lỗi / Hủy đợt**.
 7. Không cập nhật khi đang trình chiếu, thu bài/kiểm tra hoặc điểm danh; chương trình chặn và báo rõ. Đang cập nhật cũng không bắt đầu chiếu/thu bài được.
 8. Bản mới không kết nối khỏe trong 4 phút thì máy tự quay về bản cũ và báo trạng thái trên máy giáo viên.
 
-Lưu ý: gói chưa có chữ ký số Windows của nhà phát hành; xác thực gói dựa trên phiên kết nối đã xác thực và chữ ký khóa phòng. Học sinh có quyền quản trị Windows vẫn can thiệp được như các giới hạn đã nêu.
+Lưu ý: gói chưa có chữ ký số Windows của nhà phát hành; chữ ký Ed25519 chứng minh gói do đúng máy giáo viên đã ghim khóa phát hành. Khóa riêng chỉ nằm trong `server_data\update_signing_key.conf` trên máy giáo viên — thầy sao lưu cả thư mục `server_data`, không gửi file khóa riêng cho máy học sinh/chat/ảnh chụp. Mất khóa riêng thì máy giáo viên sinh khóa mới và từng máy học sinh phải cài thủ công một lần để ghim lại khóa. Học sinh có quyền quản trị Windows vẫn can thiệp được như các giới hạn đã nêu.

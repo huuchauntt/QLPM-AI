@@ -4,3 +4,8 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+# Chữ ký Ed25519 cho gói cập nhật máy học sinh (xem src/update.rs):
+# khóa riêng chỉ ở máy giáo viên, máy học sinh ghim khóa công khai.
+# Không dùng tính năng sinh khóa của dalek (seed lấy từ CSPRNG hệ điều
+# hành sẵn có trong crypto.rs) nên không kéo rand_core.
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }

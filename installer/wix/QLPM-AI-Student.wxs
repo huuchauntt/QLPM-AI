@@ -2,7 +2,7 @@
   <Package
     Name="QLPM-AI Student Agent"
     Manufacturer="QLPM-AI"
-    Version="1.3.0.0"
+    Version="1.3.1.0"
     UpgradeCode="B7C2A9E4-4D1F-4B8E-9C3A-2E7F5A1C8D01"
     Scope="perMachine"
     Language="1033">
@@ -34,7 +34,7 @@
       Cách khuyến nghị (bí mật không nằm trên dòng lệnh msiexec hay bộ cài):
         1) Script triển khai ghi file tham số key=value (room/server/password)
            vào thư mục chỉ quản trị viên đọc được.
-        2) msiexec /i QLPM-AI-Student-v1.3.0.msi /qn PARAMSFILE=C:\DuongDan\params.txt
+        2) msiexec /i QLPM-AI-Student-v1.3.1.msi /qn PARAMSFILE=C:\DuongDan\params.txt
         Bộ cài đọc rồi xóa file tham số ngay.
       KHÔNG còn cách truyền thẳng ROOM=/PASSWORD= trên dòng lệnh msiexec:
       giá trị được nội suy vào ExeCommand của CustomAction nên mật khẩu
@@ -45,7 +45,7 @@
       Hai Property ROOM/PASSWORD vẫn khai Hidden+Secure để giá trị lỡ
       truyền không lọt vào log MSI trước khi bị chặn.
       Gỡ cài đặt:
-        msiexec /x QLPM-AI-Student-v1.3.0.msi /qn PARAMSFILE=<file chứa password>
+        msiexec /x QLPM-AI-Student-v1.3.1.msi /qn PARAMSFILE=<file chứa password>
         hoặc chạy CaiDat_QLPM_AI.exe -uninstall (hỏi mật khẩu) trước.
       Gỡ không mật khẩu bị chặn, trừ cờ quản trị tường minh
       QLPM_ADMIN_FORCE_UNINSTALL=1. PURGEARCHIVE=1 xóa cả thư mục Archive.

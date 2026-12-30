@@ -1,11 +1,84 @@
 //! Cập nhật máy học sinh từ máy giáo viên: phát MayTram.exe cạnh máy
 //! giáo viên theo đợt 5 máy, chặn khi đang chiếu/thu bài, máy ngoại
 //! tuyến vào hàng chờ bền vững và tự cập nhật khi kết nối lại.
+//!
+//! Gói được ký Ed25519 bằng khóa riêng chỉ nằm ở máy giáo viên
+//! (`data_dir/update_signing_key.conf`); máy học sinh kiểm tra bằng khóa
+//! công khai đã ghim lúc cài đặt. Không ký bằng khóa phòng nữa: học
+//! sinh đọc được khóa phòng nên tự ký được gói giả cho bộ cập nhật
+//! SYSTEM (xem `qlpm_common::update`).
 
 use super::*;
 use qlpm_common::update::*;
-use qlpm_common::wire::AGENT_CAP_SELF_UPDATE;
+use qlpm_common::wire::{AGENT_CAP_SELF_UPDATE, AGENT_CAP_SELF_UPDATE_ED25519};
 use std::collections::BTreeMap;
+use std::path::Path;
+
+/// File khóa riêng ký cập nhật trong `server_data` máy giáo viên. Chỉ
+/// chứa seed Ed25519 của riêng máy này; sao lưu thư mục `server_data`
+/// là sao lưu cả khóa. Mất file = sinh khóa mới = mọi máy học sinh
+/// phải cài thủ công ghim lại khóa công khai mới.
+pub(super) const UPDATE_SIGNING_KEY_FILE_NAME: &str = "update_signing_key.conf";
+
+/// Đọc khóa ký cập nhật đã lưu, hoặc sinh mới một lần rồi lưu. File tồn
+/// tại nhưng hỏng thì báo lỗi dừng khởi động kèm cách khắc phục, không
+/// tự sinh khóa mới lặng lẽ. Giá trị khóa riêng không bao giờ vào nhật
+/// ký/thông báo lỗi; chỉ dấu vân tay khóa công khai được in ra.
+pub(super) fn load_or_create_update_signing_key(
+    data_dir: &Path,
+) -> Result<UpdateSigningKey, String> {
+    let path = data_dir.join(UPDATE_SIGNING_KEY_FILE_NAME);
+    match fs::read_to_string(&path) {
+        Ok(text) => {
+            let seed = text.lines().find_map(|line| {
+                let (key, value) = line.split_once('=')?;
+                (key.trim() == "update_signing_seed").then(|| value.trim().to_string())
+            });
+            match seed {
+                Some(seed) => UpdateSigningKey::from_seed_hex(&seed).map_err(|_| {
+                    format!(
+                        "File khóa ký cập nhật {} bị hỏng nên máy giáo viên chưa khởi động được. Thầy khôi phục thư mục server_data từ bản sao lưu; nếu không còn bản sao lưu, xóa đúng file đó rồi mở lại chương trình để sinh khóa mới, sau đó cài thủ công một lần trên từng máy học sinh để ghim lại khóa công khai mới.",
+                        path.display()
+                    )
+                }),
+                None => Err(format!(
+                    "File khóa ký cập nhật {} thiếu dòng update_signing_seed nên máy giáo viên chưa khởi động được. Thầy khôi phục thư mục server_data từ bản sao lưu; nếu không còn bản sao lưu, xóa đúng file đó rồi mở lại chương trình để sinh khóa mới, sau đó cài thủ công một lần trên từng máy học sinh để ghim lại khóa công khai mới.",
+                    path.display()
+                )),
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let key = UpdateSigningKey::generate();
+            fs::create_dir_all(data_dir).map_err(|e| {
+                format!("Không tạo được thư mục dữ liệu máy giáo viên để lưu khóa ký cập nhật: {e}")
+            })?;
+            let tmp = data_dir.join(format!("{UPDATE_SIGNING_KEY_FILE_NAME}.tmp"));
+            let body = format!(
+                "# QLPM-AI: khoa rieng ky cap nhat may hoc sinh (Ed25519). CHI o may giao vien.\n# Khong gui file nay cho may hoc sinh, khong dan vao chat/anh chup. Sao luu ca thu muc server_data.\n# Mat file nay: may giao vien sinh khoa moi va tung may hoc sinh phai cai thu cong ghim lai khoa cong khai.\nupdate_signing_seed={}\nupdate_public_key={}\n",
+                key.seed_hex(),
+                key.public_key_hex()
+            );
+            fs::write(&tmp, body)
+                .map_err(|e| format!("Không ghi được khóa ký cập nhật của máy giáo viên: {e}"))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+            }
+            fs::rename(&tmp, &path)
+                .map_err(|e| format!("Không lưu được khóa ký cập nhật của máy giáo viên: {e}"))?;
+            eprintln!(
+                "[QLPM-AI] Đã sinh khóa ký cập nhật máy học sinh cho máy giáo viên này (dấu vân tay khóa công khai {}). Thầy sao lưu thư mục server_data; mất khóa riêng thì từng máy học sinh phải cài thủ công ghim lại khóa.",
+                key.public_key_fingerprint()
+            );
+            Ok(key)
+        }
+        Err(e) => Err(format!(
+            "Không đọc được file khóa ký cập nhật {}: {e}. Thầy kiểm tra quyền đọc thư mục server_data rồi mở lại chương trình.",
+            path.display()
+        )),
+    }
+}
 
 #[derive(Debug, Clone)]
 pub(super) struct UpdateTarget {
@@ -73,9 +146,15 @@ pub(super) fn load_package() -> Result<Vec<u8>, String> {
     let data = fs::read(&path).map_err(|_| format!(
         "Chưa thấy gói máy học sinh MayTram.exe cạnh chương trình giáo viên ({}). Thầy giải nén trọn gói mới rồi mở lại máy giáo viên.",
         path.display()))?;
-    if data.len() < 2 || &data[..2] != b"MZ" || data.len() as u64 > MAX_UPDATE_BYTES {
-        return Err("Gói MayTram.exe cạnh máy giáo viên không hợp lệ".into());
+    if data.len() as u64 > MAX_UPDATE_BYTES {
+        return Err("Gói MayTram.exe cạnh máy giáo viên vượt dung lượng tối đa cho phép".into());
     }
+    // Không ký phát hành file không phải PE thật: kiểm tra cấu trúc
+    // ngay tại máy giáo viên, cùng tiêu chuẩn agent/bộ cập nhật SYSTEM
+    // sẽ kiểm tra ở máy học sinh.
+    validate_pe_executable(&data).map_err(|e| {
+        format!("Gói MayTram.exe cạnh máy giáo viên không hợp lệ: {e}. Thầy giải nén trọn gói mới rồi mở lại máy giáo viên.")
+    })?;
     Ok(data)
 }
 
@@ -187,7 +266,12 @@ fn blockers(shared: &ServerShared, targets: &[String]) -> Result<(), String> {
 impl TeacherServerHandle {
     pub fn update_status(&self) -> UpdateStatusSnapshot {
         let (ready, msg) = match load_package() {
-            Ok(data) => (true, format!("Gói MayTram.exe {} sẵn sàng ({} KB)", env!("CARGO_PKG_VERSION"), data.len() / 1024)),
+            Ok(data) => (true, format!(
+                "Gói MayTram.exe {} sẵn sàng ({} KB), ký Ed25519 khóa máy giáo viên này (dấu vân tay khóa công khai {}). Máy chưa ghim khóa này cần cài thủ công một lần cuối.",
+                env!("CARGO_PKG_VERSION"),
+                data.len() / 1024,
+                self.shared.update_signing_key.public_key_fingerprint()
+            )),
             Err(e) => (false, e),
         };
         let job = self.shared.update_job.lock().unwrap_or_else(|e| e.into_inner());
@@ -226,6 +310,13 @@ impl TeacherServerHandle {
                     Some(st) if st.agent_capabilities & AGENT_CAP_SELF_UPDATE == 0 => {
                         map.insert(id.clone(), UpdateTarget { state: "failed".into(), percent: 0,
                             message: "Máy còn bản cũ chưa có bộ tự cập nhật, cần cài thủ công lần cuối".into() });
+                    }
+                    Some(st) if st.agent_capabilities & AGENT_CAP_SELF_UPDATE_ED25519 == 0 => {
+                        // Bản v1.3.0 ký HMAC khóa phòng: không phát gói
+                        // Ed25519 (agent cũ decode chữ ký 128 ký tự sẽ
+                        // rớt phiên), báo rõ cài thủ công ghim khóa.
+                        map.insert(id.clone(), UpdateTarget { state: "failed".into(), percent: 0,
+                            message: "Máy đang bản cũ chưa ghim khóa công khai cập nhật, cần cài thủ công một lần cuối bằng bộ cài mới (chọn đúng phòng/mã phòng khi máy giáo viên đang mở) để ghim khóa".into() });
                     }
                     Some(st) if !version_newer(&version, &st.agent_version) && !st.agent_version.is_empty() => {
                         map.insert(id.clone(), UpdateTarget { state: "done".into(), percent: 100,
@@ -342,7 +433,7 @@ fn spawn_update_worker(shared: Arc<ServerShared>) {
                     if batch.len() >= 5 { break; }
                     if t.state == "queued" {
                         if let Some(st) = stations.get(id).filter(|st| st.ready && st.room_generation == generation) {
-                            if st.agent_capabilities & AGENT_CAP_SELF_UPDATE != 0 {
+                            if st.agent_capabilities & AGENT_CAP_SELF_UPDATE_ED25519 != 0 {
                                 t.state = "downloading".into();
                                 t.message = "Đang phát gói".into();
                                 batch.push(id.clone());
@@ -388,9 +479,12 @@ fn spawn_update_worker(shared: Arc<ServerShared>) {
                     return;
                 }
             };
-            let room_key = active_room_snapshot(&shared).derived_key;
             let sha = sha256_hex(&data);
-            let signature = sign_manifest(&room_key, &version, data.len() as u64, &sha);
+            // Ký bằng khóa riêng Ed25519 của máy giáo viên, không dùng
+            // khóa phòng: học sinh biết khóa phòng không tự ký được.
+            let signature = shared
+                .update_signing_key
+                .sign_manifest(&version, data.len() as u64, &sha);
             let handle = TeacherServerHandle { shared: Arc::clone(&shared) };
             let mut threads = Vec::new();
             for id in batch {
@@ -454,4 +548,28 @@ pub(super) fn cancel_job_on_room_switch(shared: &ServerShared) {
 pub(super) fn update_running(shared: &ServerShared) -> bool {
     shared.update_job.lock().unwrap_or_else(|e| e.into_inner())
         .as_ref().map(|j| j.running && !j.cancelled).unwrap_or(false)
+}
+
+#[cfg(test)]
+mod signing_key_tests {
+    use super::*;
+
+    #[test]
+    fn signing_key_generated_once_and_reloaded() {
+        let dir = std::env::temp_dir().join(format!(
+            "qlpm-teacher-signing-key-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let first = load_or_create_update_signing_key(&dir).unwrap();
+        let second = load_or_create_update_signing_key(&dir).unwrap();
+        assert_eq!(first.public_key_hex(), second.public_key_hex());
+        assert!(dir.join(UPDATE_SIGNING_KEY_FILE_NAME).exists());
+        // File hỏng: lỗi rõ ràng, không lặng lẽ sinh khóa mới.
+        fs::write(dir.join(UPDATE_SIGNING_KEY_FILE_NAME), "update_signing_seed=xyz\n").unwrap();
+        let err = load_or_create_update_signing_key(&dir).unwrap_err();
+        assert!(err.contains("ghim lại khóa"), "{err}");
+        assert!(!err.contains("xyz"), "không lộ giá trị khóa trong lỗi: {err}");
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

@@ -521,7 +521,6 @@ pub fn run_agent_session_with_options(
         &shared_rules,
         &screen_lock,
         options,
-        room_secret,
         &derived_subnet,
         &usb_state_path,
         &paths,

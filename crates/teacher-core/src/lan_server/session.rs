@@ -188,7 +188,14 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
             let out = handle_pairing_claim(&shared, &claim_id, &client_nonce, &proof, &server_nonce);
             if out.1 {
                 shared.join_rate_limiter.lock().unwrap_or_else(|e| e.into_inner()).record_success(&peer_ip);
-            } else {
+            } else if !matches!(
+                &out.0,
+                TeacherPacket::PairingResult { reason_code, .. }
+                    if *reason_code == qlpm_common::pairing::PAIRING_PASSWORD_NOT_SET
+            ) {
+                // Đúng mã phòng nhưng máy giáo viên chưa đặt mật khẩu
+                // không phải lần sai mã: không tính vào khóa gia nhập,
+                // tránh cài thủ công thử ghim khóa nhiều lần tự khóa máy.
                 shared.join_rate_limiter.lock().unwrap_or_else(|e| e.into_inner()).record_failure(&peer_ip);
             }
             out

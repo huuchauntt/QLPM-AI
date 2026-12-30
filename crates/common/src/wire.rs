@@ -52,8 +52,17 @@ pub const AGENT_CAP_TEACHER_PASSWORD_HASH: u32 = 1 << 3;
 /// giải mã thật lúc kết nối; máy không có cờ nhận khung JPEG dự phòng
 /// trong cùng phiên chiếu H.264, không bao giờ nhận tag lạ.
 pub const AGENT_CAP_BROADCAST_H264: u32 = 1 << 4;
-/// Agent nhận cập nhật MayTram từ máy giáo viên (tags 131-134).
+/// Agent nhận cập nhật MayTram từ máy giáo viên (tags 131-134). Bản
+/// v1.3.0 đầu tiên ký gói bằng HMAC khóa phòng; cờ này một mình không
+/// còn đủ để máy giáo viên phát gói (xem cờ Ed25519 dưới đây).
 pub const AGENT_CAP_SELF_UPDATE: u32 = 1 << 5;
+/// Agent kiểm chứng gói cập nhật bằng chữ ký Ed25519 với khóa công khai
+/// đã ghim lúc cài đặt (chữ ký hex 128 ký tự trong `UpdateBegin`), thay
+/// vì HMAC khóa phòng mà học sinh tự ký được. Teacher chỉ phát gói cho
+/// agent quảng bá cờ này; agent v1.3.0 cũ (chỉ có `AGENT_CAP_SELF_UPDATE`,
+/// giới hạn chữ ký 64 ký tự khi decode) được báo rõ cần cài thủ công lần
+/// cuối để ghim khóa, thay vì nhận gói rồi rớt phiên vì decode lỗi.
+pub const AGENT_CAP_SELF_UPDATE_ED25519: u32 = 1 << 6;
 /// Mọi khả năng bản agent hiện tại có thể quảng bá trong Hello. Cờ
 /// H.264 chỉ được bật khi `qlpm_common::h264::h264_decoder_available`
 /// đúng trên máy đó (xem phía agent), nên hằng này là trần khả năng.
@@ -62,7 +71,8 @@ pub const AGENT_CAPABILITIES_CURRENT: u32 = AGENT_CAP_DELETE_COLLECTED_CHECKS
     | AGENT_CAP_BROADCAST_AUDIO
     | AGENT_CAP_TEACHER_PASSWORD_HASH
     | AGENT_CAP_BROADCAST_H264
-    | AGENT_CAP_SELF_UPDATE;
+    | AGENT_CAP_SELF_UPDATE
+    | AGENT_CAP_SELF_UPDATE_ED25519;
 
 /// BroadcastStart.mode: 1 = toàn màn hình & khóa chuột/phím, 2 = cửa sổ thu phóng không tự đóng.
 pub const BROADCAST_MODE_LOCKED: u8 = 1;
@@ -406,8 +416,10 @@ pub enum TeacherPacket {
     },
     /// Trả lời `PairingClaim` (tag 127, gói bắt tay không mã hóa phiên):
     /// khi `accepted`, `sealed_password_hash` là hash mật khẩu giáo viên
-    /// niêm phong AEAD bằng khóa dẫn xuất từ mã phòng + mã ghép nối + hai
-    /// nonce (xem `crate::pairing`); mật khẩu gốc không bao giờ lên dây.
+    /// kèm khóa công khai ký cập nhật Ed25519 (dòng
+    /// `update_public_key=<hex>`) niêm phong AEAD bằng khóa dẫn xuất từ
+    /// mã phòng + mã ghép nối + hai nonce (xem `crate::pairing`); mật
+    /// khẩu gốc và khóa riêng ký cập nhật không bao giờ lên dây.
     /// Khi bị từ chối, `sealed_password_hash` rỗng và `reason_code` là một
     /// hằng `PAIRING_*` trong `crate::pairing`, `attempts_left` là số lần
     /// thử còn lại của mã đang hoạt động (0 khi không còn mã).
@@ -459,7 +471,11 @@ pub enum TeacherPacket {
         keyframe: bool,
         data: Vec<u8>,
     },
-    /// Bắt đầu cập nhật MayTram (tag 131, chỉ agent quảng bá SELF_UPDATE).
+    /// Bắt đầu cập nhật MayTram (tag 131, chỉ agent quảng bá
+    /// SELF_UPDATE + SELF_UPDATE_ED25519). `signature` là chữ ký
+    /// Ed25519 hex 128 ký tự trên manifest (phiên bản, dung lượng,
+    /// SHA-256, tên file `MayTram.exe`); agent và bộ cập nhật SYSTEM
+    /// kiểm tra bằng khóa công khai đã ghim, không dùng khóa phòng.
     UpdateBegin {
         request_id: u64,
         version: String,
@@ -1655,8 +1671,9 @@ impl TeacherPacket {
                 let message = d.str_limit("PairingResult.message", 512)?;
                 let server_nonce = d.str_limit("PairingResult.server_nonce", 128)?;
                 let sealed_password_hash = d.bytes()?;
-                // Hash qlpm3 dài ~140 ký tự + thẻ AEAD 16 byte; trần 512
-                // chặn gói rác, và gói từ chối tuyệt đối không mang dữ liệu.
+                // Hash qlpm3 dài ~140 ký tự + dòng khóa công khai cập
+                // nhật ~84 ký tự + thẻ AEAD 16 byte; trần 512 chặn gói
+                // rác, và gói từ chối tuyệt đối không mang dữ liệu.
                 if sealed_password_hash.len() > 512 {
                     return Err("PairingResult.sealed_password_hash quá dài".to_string());
                 }
@@ -1766,7 +1783,7 @@ impl TeacherPacket {
                     version: d.str_limit("UpdateBegin.version", 32)?,
                     total_size: d.u64()?,
                     sha256_hex: d.str_limit("UpdateBegin.sha256", 64)?,
-                    signature: d.str_limit("UpdateBegin.signature", 64)?,
+                    signature: d.str_limit("UpdateBegin.signature", crate::update::UPDATE_SIGNATURE_HEX_LEN)?,
                     mode: d.u8()?,
                     apply_after_unix: d.u64()?,
                 };
@@ -2701,5 +2718,33 @@ mod tests {
         assert_eq!(agent.open(&cmd).unwrap(), b"cmd1");
         let ack = agent.seal(b"ack1");
         assert_eq!(teacher_read.open(&ack).unwrap(), b"ack1");
+    }
+    #[test]
+    fn update_begin_ed25519_signature_length() {
+        // Chữ ký Ed25519 hex 128 ký tự đi trọn gói; dài hơn bị từ chối
+        // ngay ở decode, không tràn giới hạn gói tin.
+        let begin = TeacherPacket::UpdateBegin {
+            request_id: 9,
+            version: "1.3.1".into(),
+            total_size: 123_456,
+            sha256_hex: "ab".repeat(32),
+            signature: "cd".repeat(64),
+            mode: crate::update::UPDATE_MODE_NOW,
+            apply_after_unix: 0,
+        };
+        assert_eq!(begin.encode()[0], 131);
+        assert_eq!(TeacherPacket::decode(&begin.encode()).unwrap(), begin);
+        let too_long = TeacherPacket::UpdateBegin {
+            request_id: 9,
+            version: "1.3.1".into(),
+            total_size: 123_456,
+            sha256_hex: "ab".repeat(32),
+            signature: "c".repeat(crate::update::UPDATE_SIGNATURE_HEX_LEN + 1),
+            mode: crate::update::UPDATE_MODE_NOW,
+            apply_after_unix: 0,
+        };
+        assert!(TeacherPacket::decode(&too_long.encode()).is_err());
+        assert_ne!(AGENT_CAPABILITIES_CURRENT & AGENT_CAP_SELF_UPDATE_ED25519, 0);
+        assert_eq!(AGENT_CAP_SELF_UPDATE_ED25519, 1 << 6);
     }
 }

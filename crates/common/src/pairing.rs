@@ -6,7 +6,14 @@
 //! PBKDF2 hash is stored, in `server_data`) and generates a 6-digit pairing
 //! code (valid ~10 minutes, single use, few attempts). The installer proves
 //! knowledge of the room key *and* the pairing code in one claim packet;
-//! the teacher answers with the password hash sealed with ChaCha20-Poly1305.
+//! the teacher answers with the password hash plus the update-signing
+//! *public* key (Ed25519, see `crate::update`) sealed with
+//! ChaCha20-Poly1305. The elevated installer pins that public key in the
+//! protected install directory; the teacher's private key never leaves
+//! the teacher machine. Sealing the public key (instead of sending it in
+//! the clear) binds it to this authenticated claim, so a LAN impostor who
+//! merely knows the room code cannot substitute its own key during the
+//! one manual install that establishes trust.
 //!
 //! Why PBKDF2 for a 6-digit code: everyone in the room knows the room code,
 //! so a plain `HMAC(room_key, code)` proof (or a code sealed under a
@@ -20,6 +27,7 @@
 
 use crate::crypto::{aead_open, aead_seal, ct_eq, hex_encode, hmac_sha256, random_bytes, sha256};
 use crate::password::pbkdf2_hmac_sha256;
+use crate::update::{is_valid_update_public_key_hex, UPDATE_PUBLIC_KEY_FIELD};
 
 /// Digits in a pairing code (shown grouped as `123 456` in the teacher UI).
 pub const PAIRING_CODE_DIGITS: usize = 6;
@@ -169,6 +177,30 @@ impl PairingClaimVerifier {
             password_hash,
         )
     }
+
+    /// Seal the password hash together with the teacher's update-signing
+    /// public key, so the elevated installer can pin the key that future
+    /// self-updates must be signed with. The sealed plaintext is the hash
+    /// on the first line and `update_public_key=<64 hex>` on the second;
+    /// the packet shape (`PairingResult.sealed_password_hash`) is
+    /// unchanged. An invalid public key is never sealed: the payload
+    /// falls back to hash-only and the installer then refuses to treat
+    /// the machine as pinned (fail-closed on the update path).
+    pub fn seal_password_hash_and_update_key(
+        &self,
+        password_hash: &str,
+        update_public_key_hex: &str,
+    ) -> Vec<u8> {
+        let payload = if is_valid_update_public_key_hex(update_public_key_hex) {
+            format!(
+                "{password_hash}\n{UPDATE_PUBLIC_KEY_FIELD}={}",
+                update_public_key_hex.trim().to_ascii_lowercase()
+            )
+        } else {
+            password_hash.to_string()
+        };
+        seal_with_master(&self.master, &self.client_nonce, &self.server_nonce, &payload)
+    }
 }
 
 fn seal_key_and_nonce(
@@ -194,11 +226,55 @@ fn seal_with_master(
     aead_seal(&key, &nonce, &aad, password_hash.as_bytes())
 }
 
-/// Installer side: open the sealed password hash from `PairingResult`.
+/// What a successful pairing claim delivers to the installer: the
+/// teacher password hash and, from current teacher builds, the
+/// update-signing public key to pin. `update_public_key` is `None` only
+/// when the teacher build predates Ed25519 update signing; the installer
+/// must then refuse to consider the machine pinned for self-updates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairingPayload {
+    pub password_hash: String,
+    pub update_public_key: Option<String>,
+}
+
+fn parse_pairing_payload(plain: &str) -> PairingPayload {
+    let mut lines = plain.lines();
+    let password_hash = lines.next().unwrap_or_default().trim().to_string();
+    let mut update_public_key = None;
+    for line in lines {
+        if let Some((key, value)) = line.split_once('=') {
+            if key.trim() == UPDATE_PUBLIC_KEY_FIELD
+                && is_valid_update_public_key_hex(value.trim())
+            {
+                update_public_key = Some(value.trim().to_ascii_lowercase());
+            }
+        }
+    }
+    PairingPayload {
+        password_hash,
+        update_public_key,
+    }
+}
+
+/// Installer side: open the sealed pairing payload from `PairingResult`.
 /// Fails (generic message, no oracle) when the pairing code or room code
 /// was wrong, the nonces do not match this claim, or the payload was
 /// tampered with. The returned hash is format-checked by the caller
 /// before provisioning.
+pub fn open_sealed_pairing_payload(
+    room_key: &str,
+    pairing_code: &str,
+    client_nonce: &str,
+    server_nonce: &str,
+    sealed: &[u8],
+) -> Result<PairingPayload, String> {
+    let master = derive_master(room_key, pairing_code, client_nonce, server_nonce);
+    let plain = open_with_master(&master, client_nonce, server_nonce, sealed)?;
+    Ok(parse_pairing_payload(&plain))
+}
+
+/// Hash-only view of `open_sealed_pairing_payload`, kept for callers that
+/// do not pin the update key.
 pub fn open_sealed_password_hash(
     room_key: &str,
     pairing_code: &str,
@@ -206,8 +282,8 @@ pub fn open_sealed_password_hash(
     server_nonce: &str,
     sealed: &[u8],
 ) -> Result<String, String> {
-    let master = derive_master(room_key, pairing_code, client_nonce, server_nonce);
-    open_with_master(&master, client_nonce, server_nonce, sealed)
+    Ok(open_sealed_pairing_payload(room_key, pairing_code, client_nonce, server_nonce, sealed)?
+        .password_hash)
 }
 
 fn open_with_master(
@@ -292,5 +368,27 @@ mod tests {
         bad[0] ^= 1;
         assert!(open_with_master(&master, "cn", "sn", &bad).is_err());
         assert_ne!(proof, claim_proof_from_master(&master, "PAIR-y"));
+    }
+    #[test]
+    fn sealed_payload_carries_update_public_key() {
+        let teacher = crate::update::UpdateSigningKey::generate();
+        let payload = format!(
+            "{HASH}\n{}={}",
+            crate::update::UPDATE_PUBLIC_KEY_FIELD,
+            teacher.public_key_hex()
+        );
+        let parsed = parse_pairing_payload(&payload);
+        assert_eq!(parsed.password_hash, HASH);
+        assert_eq!(
+            parsed.update_public_key.as_deref(),
+            Some(teacher.public_key_hex().as_str())
+        );
+        // Hash-only payload from an old teacher: no key to pin.
+        let old = parse_pairing_payload(HASH);
+        assert_eq!(old.password_hash, HASH);
+        assert_eq!(old.update_public_key, None);
+        // Garbage key line is ignored, never pinned.
+        let bad = parse_pairing_payload(&format!("{HASH}\nupdate_public_key=xyz"));
+        assert_eq!(bad.update_public_key, None);
     }
 }

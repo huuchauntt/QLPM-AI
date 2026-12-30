@@ -405,6 +405,31 @@ fn require_elevation(cli: &Cli, action: &str) -> Result<(), i32> {
     Ok(())
 }
 
+/// Thử nhận khóa công khai ký cập nhật từ máy giáo viên bằng luồng mã
+/// phòng (ROOMCODE-AUTO) để bộ cài quyền quản trị ghim trên máy học
+/// sinh. Dùng cho cài thủ công bằng mật khẩu và sửa chữa máy chưa có
+/// khóa ghim: chỉ lấy khóa công khai, bỏ qua hash mật khẩu nhận kèm
+/// (mật khẩu thủ công/cũ giữ nguyên). Thất bại không chặn cài đặt —
+/// máy giữ khóa ghim cũ nếu có, chưa có thì cập nhật tự động bị từ
+/// chối rõ ràng cho tới lần cài/ghép nối ghim được khóa.
+fn try_fetch_update_public_key(
+    room_key: &str,
+    preferred_addr: Option<&str>,
+    quiet: bool,
+) -> Option<String> {
+    match diagnostics::claim_pairing_password_hash(room_key, "ROOMCODE-AUTO", preferred_addr) {
+        Ok((_hash, update_public_key, _teacher_ip)) => Some(update_public_key),
+        Err(e) => {
+            if !quiet {
+                eprintln!(
+                    "Cảnh báo: chưa nhận được khóa công khai cập nhật từ máy giáo viên để ghim ({e}) Cài đặt vẫn tiếp tục; nếu máy chưa có khóa ghim cũ, cập nhật tự động sẽ bị từ chối cho tới khi thầy mở chương trình máy giáo viên rồi cài lại máy này bằng bộ cài (chọn đúng phòng/mã phòng)."
+                );
+            }
+            None
+        }
+    }
+}
+
 fn run_install(cli: &Cli, dir: PathBuf) -> i32 {
     // Check elevation BEFORE prompting for secrets or consuming a params
     // file (teacher feedback: Access is denied only surfaced after typing
@@ -453,7 +478,10 @@ fn run_install(cli: &Cli, dir: PathBuf) -> i32 {
         }
     }
 
-    let make_spec = |room_key: String, teacher_password: String, teacher_ip: String| {
+    let make_spec = |room_key: String,
+                     teacher_password: String,
+                     teacher_ip: String,
+                     update_public_key: Option<String>| {
         StudentInstallSpec {
             install_dir: dir.clone(),
             room_key,
@@ -471,8 +499,14 @@ fn run_install(cli: &Cli, dir: PathBuf) -> i32 {
             },
             teacher_password,
             enable_remote_power_wol: true,
+            update_public_key,
         }
     };
+    let preferred_teacher_addr = cli.pairing_teacher_addr.clone().or_else(|| {
+        server
+            .clone()
+            .filter(|v| !v.eq_ignore_ascii_case("AUTO"))
+    });
 
     // Cài mới chỉ với tên phòng + mã phòng 4 ký tự: tự nhận bản băm
     // mật khẩu giáo viên, không cần mã ghép nối hay gõ mật khẩu.
@@ -485,7 +519,7 @@ fn run_install(cli: &Cli, dir: PathBuf) -> i32 {
             // bộ cài không biết mật khẩu gốc. Dry-run tuyệt đối không
             // gửi claim để không tiêu thụ mã một lần.
             if cli.dry_run {
-                let spec = make_spec(room_key, String::new(), String::new());
+                let spec = make_spec(room_key, String::new(), String::new(), None);
                 // Hash mẫu đúng định dạng chỉ để dựng kế hoạch dry-run;
                 // không ghi đĩa, không phải hash thật.
                 let sample_hash = format!(
@@ -496,7 +530,7 @@ fn run_install(cli: &Cli, dir: PathBuf) -> i32 {
                 match build_provisioning_plan_with_password_hash(&spec, &sample_hash) {
                     Ok(plan) => {
                         if !cli.quiet {
-                            println!("[Dry-run] Ghép nối: chưa gửi mã ghép nối, mã vẫn còn nguyên. Khi cài thật, bộ cài nhận hash mật khẩu giáo viên đã niêm phong từ máy giáo viên.");
+                            println!("[Dry-run] Ghép nối: chưa gửi mã ghép nối, mã vẫn còn nguyên. Khi cài thật, bộ cài nhận hash mật khẩu giáo viên và khóa công khai cập nhật đã niêm phong từ máy giáo viên rồi ghim khóa trên máy học sinh.");
                         }
                         (spec, plan)
                     }
@@ -508,11 +542,7 @@ fn run_install(cli: &Cli, dir: PathBuf) -> i32 {
                     }
                 }
             } else {
-                let preferred_addr = cli.pairing_teacher_addr.clone().or_else(|| {
-                    server
-                        .clone()
-                        .filter(|v| !v.eq_ignore_ascii_case("AUTO"))
-                });
+                let preferred_addr = preferred_teacher_addr.clone();
                 if !cli.quiet {
                     println!("Đang kết nối máy giáo viên bằng mã phòng...");
                 }
@@ -521,8 +551,13 @@ fn run_install(cli: &Cli, dir: PathBuf) -> i32 {
                     &pairing_code,
                     preferred_addr.as_deref(),
                 ) {
-                    Ok((password_hash, teacher_ip)) => {
-                        let spec = make_spec(room_key, String::new(), teacher_ip);
+                    Ok((password_hash, update_public_key, teacher_ip)) => {
+                        let spec = make_spec(
+                            room_key,
+                            String::new(),
+                            teacher_ip,
+                            Some(update_public_key),
+                        );
                         match build_provisioning_plan_with_password_hash(&spec, &password_hash) {
                             Ok(plan) => (spec, plan),
                             Err(e) => {
@@ -543,7 +578,25 @@ fn run_install(cli: &Cli, dir: PathBuf) -> i32 {
             }
         }
         (Some(room_key), Some(teacher_password), None) => {
-            let spec = make_spec(room_key, teacher_password, String::new());
+            // Cài thủ công bằng mật khẩu vẫn ghim khóa cập nhật nếu liên
+            // lạc được máy giáo viên (luồng mã phòng, chỉ lấy khóa công
+            // khai). Chưa liên lạc được thì giữ khóa ghim cũ của máy
+            // (nếu có); chưa có khóa nào thì cập nhật tự động bị từ
+            // chối rõ ràng, không lặng lẽ coi như đã ghim.
+            let update_public_key = if cli.dry_run {
+                None
+            } else {
+                try_fetch_update_public_key(
+                    &room_key,
+                    preferred_teacher_addr.as_deref(),
+                    cli.quiet,
+                )
+                .or_else(|| {
+                    provisioning::read_existing_install(&dir)
+                        .and_then(|existing| existing.update_public_key)
+                })
+            };
+            let spec = make_spec(room_key, teacher_password, String::new(), update_public_key);
             match build_student_provisioning_plan(&spec) {
                 Ok(plan) => (spec, plan),
                 Err(e) => {
@@ -563,7 +616,20 @@ fn run_install(cli: &Cli, dir: PathBuf) -> i32 {
                 );
             }
             match build_reprovision_plan(&dir, server.as_deref(), true) {
-                Ok(pair) => pair,
+                Ok((mut spec, plan)) => {
+                    // Máy cài từ bản cũ chưa có khóa ghim: lần chạy bộ
+                    // cài quyền quản trị này là lần cài thủ công cuối để
+                    // ghim khóa qua luồng mã phòng. Đã có khóa ghim thì
+                    // giữ nguyên, sửa chữa không tự đổi khóa tin cậy.
+                    if spec.update_public_key.is_none() && !cli.dry_run {
+                        spec.update_public_key = try_fetch_update_public_key(
+                            &spec.room_key.clone(),
+                            preferred_teacher_addr.as_deref(),
+                            cli.quiet,
+                        );
+                    }
+                    (spec, plan)
+                }
                 Err(e) => {
                     if !cli.quiet {
                         eprintln!("Lỗi cài đặt: {e}");

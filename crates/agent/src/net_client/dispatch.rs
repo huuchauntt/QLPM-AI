@@ -9,7 +9,6 @@ pub(super) fn run_command_loop(
     shared_rules: &Arc<SharedRulesState>,
     screen_lock: &Arc<ScreenLockController>,
     options: &AgentSessionOptions,
-    room_secret: &str,
     derived_subnet: &str,
     usb_state_path: &Path,
     paths: &StudentPaths,
@@ -82,7 +81,7 @@ pub(super) fn run_command_loop(
         match packet {
             TeacherPacket::UpdateBegin { request_id, version, total_size, sha256_hex, signature, mode, apply_after_unix } => {
                 let dir = crate::self_update::update_dir(options.workdir_override.as_deref());
-                let (state, percent, message) = match crate::self_update::PendingUpdate::begin(dir, room_secret, request_id, version.clone(), total_size, sha256_hex, signature, mode, apply_after_unix) {
+                let (state, percent, message) = match crate::self_update::PendingUpdate::begin(dir, Some(options.update_public_key.as_str()), request_id, version.clone(), total_size, sha256_hex, signature, mode, apply_after_unix) {
                     Ok(p) => { pending_update = Some(p); (qlpm_common::update::UPDATE_STATE_DOWNLOADING, 0, format!("Bắt đầu tải bản {version}")) }
                     Err(e) => (qlpm_common::update::UPDATE_STATE_FAILED, 0, e),
                 };
@@ -110,7 +109,7 @@ pub(super) fn run_command_loop(
                 let (state, percent, version, message) = match pending_update.take().filter(|p| p.request_id == request_id) {
                     Some(p) => {
                         let version = p.version.clone();
-                        match p.commit(room_secret) {
+                        match p.commit() {
                             Ok(msg) => (qlpm_common::update::UPDATE_STATE_STAGED, 100, version, msg),
                             Err(e) => (qlpm_common::update::UPDATE_STATE_FAILED, 0, version, e),
                         }

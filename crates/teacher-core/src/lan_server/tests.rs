@@ -2518,15 +2518,21 @@ fn pairing_claim_inner(
     } = &result
     {
         assert_eq!(result_nonce, &server_nonce);
-        let hash = qlpm_common::pairing::open_sealed_password_hash(
+        let payload = qlpm_common::pairing::open_sealed_pairing_payload(
             room_key,
             code,
             &client_nonce,
             &server_nonce,
             sealed_password_hash,
         )
-        .expect("sealed hash must open with the pairing code");
-        assert!(qlpm_common::password::is_current_password_hash(&hash));
+        .expect("sealed payload must open with the pairing code");
+        assert!(qlpm_common::password::is_current_password_hash(&payload.password_hash));
+        // Khóa công khai ký cập nhật phải đi kèm để bộ cài ghim; khóa
+        // riêng không bao giờ nằm trong dữ liệu niêm phong.
+        let public_key = payload
+            .update_public_key
+            .expect("pairing payload must carry the update public key to pin");
+        assert!(qlpm_common::update::is_valid_update_public_key_hex(&public_key));
         // Hash nhận được phải đúng là hash đã lưu trên máy giáo viên
         // (kiểm tra ở thân test qua file teacher_password.conf).
     }
@@ -2546,8 +2552,17 @@ fn pairing_code_claims_password_hash_once_and_reset_cancels_code() {
     .unwrap();
     let port = server.bound_tcp_port();
 
-    // No teacher password yet: no code can be generated.
+    // No teacher password yet: no code can be generated, and a correct
+    // room-code claim says exactly that (not a wrong-code rejection).
     assert!(server.generate_pairing_code().is_err());
+    match pairing_claim(port, TEST_SECRET, TEST_SECRET) {
+        TeacherPacket::PairingResult { accepted, reason_code, message, .. } => {
+            assert!(!accepted);
+            assert_eq!(reason_code, qlpm_common::pairing::PAIRING_PASSWORD_NOT_SET);
+            assert!(message.contains("chưa đặt mật khẩu"), "{message}");
+        }
+        other => panic!("expected password-not-set PairingResult, got {other:?}"),
+    }
     assert!(!server.teacher_password_status().password_set);
     // Confirmation mismatch and weak passwords are rejected.
     assert!(server
@@ -2815,26 +2830,46 @@ fn student_update_sends_package_and_skips_old_agent() {
     let dir = temp_data_dir("update");
     std::fs::create_dir_all(&dir).unwrap();
     let pkg = dir.join("MayTram.exe");
-    std::fs::write(&pkg, b"MZ fake student agent package").unwrap();
+    let package = qlpm_common::update::minimal_pe_fixture(b"fake student agent package");
+    std::fs::write(&pkg, &package).unwrap();
     std::env::set_var("QLPM_STUDENT_EXE", &pkg);
     let handle = TeacherServer::start("127.0.0.1", 0, 0, TEST_SECRET.to_string(), dir.clone()).unwrap();
     let port = handle.bound_tcp_port();
     let (mut stream, mut session) = connect_agent(port, TEST_SECRET, "MAY01", "hs");
     let (old_stream, _old_session) = connect_agent_with_capabilities(port, TEST_SECRET, "MAY02", "hs2", 0);
-    assert!(wait_until(2000, || handle.connected_stations().len() == 2));
-    let sent = handle.start_update(42, Some(&["MAY01".into(), "MAY02".into()]), qlpm_common::update::UPDATE_MODE_NOW, 45).unwrap();
+    // MAY03: agent v1.3.0 cũ chỉ có SELF_UPDATE (HMAC khóa phòng), chưa
+    // ghim khóa Ed25519: phải báo cài thủ công, không phát gói.
+    let (hmac_stream, _hmac_session) = connect_agent_with_capabilities(
+        port, TEST_SECRET, "MAY03", "hs3", qlpm_common::wire::AGENT_CAP_SELF_UPDATE,
+    );
+    assert!(wait_until(2000, || handle.connected_stations().len() == 3));
+    let sent = handle.start_update(42, Some(&["MAY01".into(), "MAY02".into(), "MAY03".into()]), qlpm_common::update::UPDATE_MODE_NOW, 45).unwrap();
     assert_eq!(sent, 1);
+    // Khóa công khai trong file phía giáo viên kiểm chứng được chữ ký
+    // phát xuống; seed riêng không nằm trong gói tin.
+    let key_file = std::fs::read_to_string(dir.join("update_signing_key.conf")).unwrap();
+    let pinned = key_file
+        .lines()
+        .find_map(|l| l.strip_prefix("update_public_key="))
+        .expect("teacher key file carries the public key")
+        .trim()
+        .to_string();
     match recv_teacher(&mut stream, &mut session) {
-        TeacherPacket::UpdateBegin { version, total_size, .. } => {
+        TeacherPacket::UpdateBegin { version, total_size, sha256_hex, signature, .. } => {
             assert_eq!(version, env!("CARGO_PKG_VERSION"));
-            assert_eq!(total_size, 29);
+            assert_eq!(total_size, package.len() as u64);
+            assert_eq!(signature.len(), qlpm_common::update::UPDATE_SIGNATURE_HEX_LEN);
+            qlpm_common::update::verify_package(
+                Some(&pinned), &version, &package, &sha256_hex, &signature,
+            )
+            .expect("teacher signature must verify with the pinned public key");
         }
         other => panic!("Expected UpdateBegin, got {other:?}"),
     }
     match recv_teacher(&mut stream, &mut session) {
         TeacherPacket::UpdateChunk { offset, data, .. } => {
             assert_eq!(offset, 0);
-            assert_eq!(data, b"MZ fake student agent package");
+            assert_eq!(data, package);
         }
         other => panic!("Expected UpdateChunk, got {other:?}"),
     }
@@ -2844,6 +2879,7 @@ fn student_update_sends_package_and_skips_old_agent() {
     }
     let status = handle.update_status();
     assert!(status.machines.iter().any(|(id, state, _, msg)| id == "MAY02" && state == "failed" && msg.contains("bản cũ")));
+    assert!(status.machines.iter().any(|(id, state, _, msg)| id == "MAY03" && state == "failed" && msg.contains("ghim khóa")), "{:?}", status.machines);
     // Agent báo đã tải xong -> trạng thái staged.
     send_agent(&mut stream, &mut session, &AgentPacket::UpdateStatus {
         request_id: 42, state: qlpm_common::update::UPDATE_STATE_STAGED, percent: 100,
@@ -2851,7 +2887,7 @@ fn student_update_sends_package_and_skips_old_agent() {
     });
     assert!(wait_until(2000, || handle.update_status().machines.iter()
         .any(|(id, state, _, _)| id == "MAY01" && state == "staged")));
-    drop(old_stream); drop(stream);
+    drop(old_stream); drop(hmac_stream); drop(stream);
     handle.shutdown();
     std::env::remove_var("QLPM_STUDENT_EXE");
 }

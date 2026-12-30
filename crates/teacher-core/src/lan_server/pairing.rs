@@ -327,17 +327,37 @@ pub(super) fn handle_pairing_claim(
     let stored_hash = guard.hash.clone();
     // Luồng mới 30/12/2026: chọn đúng phòng + mã phòng 4 ký tự là tự
     // vào, không cần mã ghép nối/phê duyệt. Bộ cài chứng minh biết khóa
-    // phòng dẫn xuất; máy giáo viên trả chỉ bản băm mật khẩu đã niêm
-    // phong. Sai mã bị chống dò theo IP ở tầng session.
-    if let Some(hash) = stored_hash.clone() {
+    // phòng dẫn xuất; máy giáo viên trả bản băm mật khẩu kèm khóa công
+    // khai ký cập nhật đã niêm phong để bộ cài ghim. Sai mã bị chống dò
+    // theo IP ở tầng session.
+    {
         let verifier = PairingClaimVerifier::new(
             &room.derived_key, &room.derived_key, client_nonce, server_nonce);
         if verifier.verify(claim_id, proof) {
-            let sealed = verifier.seal_password_hash(&hash);
+            // Đúng mã phòng nhưng máy giáo viên chưa đặt mật khẩu: báo
+            // đúng nguyên nhân (bộ cài cài thủ công thử ghim khóa sẽ
+            // hiện hướng dẫn này) và không tính là sai mã phòng.
+            let Some(hash) = stored_hash.clone() else {
+                let (packet, accepted) = result(
+                    false,
+                    PAIRING_PASSWORD_NOT_SET,
+                    0,
+                    "Đúng phòng, đúng mã phòng nhưng máy giáo viên chưa đặt mật khẩu bảo vệ nên chưa gửi được cấu hình và khóa công khai cập nhật để ghim. Thầy đặt mật khẩu trên máy giáo viên (Cài đặt > Mật khẩu GV & ghép nối) rồi cài lại máy học sinh.".to_string(),
+                    Vec::new(),
+                );
+                return (packet, accepted,
+                    "Ghép nối bằng mã phòng bị từ chối: máy giáo viên chưa đặt mật khẩu.".to_string());
+            };
+            // Kèm khóa công khai ký cập nhật để bộ cài quyền quản trị
+            // ghim trên máy học sinh; khóa riêng không rời máy này.
+            let sealed = verifier.seal_password_hash_and_update_key(
+                &hash,
+                &shared.update_signing_key.public_key_hex(),
+            );
             let (packet, accepted) = result(true, PAIRING_OK, 0,
-                "Đúng phòng, đúng mã phòng. Bộ cài đã nhận cấu hình mật khẩu giáo viên.".to_string(), sealed);
+                "Đúng phòng, đúng mã phòng. Bộ cài đã nhận cấu hình mật khẩu giáo viên và khóa công khai cập nhật để ghim.".to_string(), sealed);
             return (packet, accepted,
-                "Máy học sinh vào phòng bằng mã phòng 4 ký tự; đã gửi bản băm mật khẩu giáo viên.".to_string());
+                "Máy học sinh vào phòng bằng mã phòng 4 ký tự; đã gửi bản băm mật khẩu giáo viên và khóa công khai cập nhật để bộ cài ghim.".to_string());
         }
     }
     let Some(active) = guard.pairing.as_mut() else {
@@ -415,20 +435,24 @@ pub(super) fn handle_pairing_claim(
         );
     }
 
-    // Đúng mã: tiêu thụ ngay (một lần duy nhất) rồi mới niêm phong hash.
+    // Đúng mã: tiêu thụ ngay (một lần duy nhất) rồi mới niêm phong hash
+    // kèm khóa công khai ký cập nhật để bộ cài ghim.
     guard.pairing = None;
-    let sealed = verifier.seal_password_hash(&hash);
+    let sealed = verifier.seal_password_hash_and_update_key(
+        &hash,
+        &shared.update_signing_key.public_key_hex(),
+    );
     let (packet, accepted) = result(
         true,
         PAIRING_OK,
         0,
-        "Ghép nối đạt. Bộ cài đã nhận cấu hình mật khẩu giáo viên từ máy giáo viên.".to_string(),
+        "Ghép nối đạt. Bộ cài đã nhận cấu hình mật khẩu giáo viên và khóa công khai cập nhật để ghim.".to_string(),
         sealed,
     );
     (
         packet,
         accepted,
-        "Ghép nối đạt: bộ cài máy học sinh đã nhận hash mật khẩu giáo viên (mã ghép nối đã dùng một lần và bị hủy)."
+        "Ghép nối đạt: bộ cài máy học sinh đã nhận hash mật khẩu giáo viên và khóa công khai cập nhật để ghim (mã ghép nối đã dùng một lần và bị hủy)."
             .to_string(),
     )
 }

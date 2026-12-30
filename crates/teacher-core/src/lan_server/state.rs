@@ -215,7 +215,7 @@ impl StationState {
             usb_locked: self.usb_locked,
             usb_lock_error: self.usb_lock_error.clone(),
             agent_version: self.agent_version.clone(),
-            update_supported: self.agent_capabilities & qlpm_common::wire::AGENT_CAP_SELF_UPDATE != 0,
+            update_supported: self.agent_capabilities & qlpm_common::wire::AGENT_CAP_SELF_UPDATE_ED25519 != 0,
             update_state: self.update_state.clone(),
             update_percent: self.update_percent,
             update_message: self.update_message.clone(),
@@ -314,6 +314,12 @@ pub(super) struct ServerShared {
     pub(super) device_registry: Mutex<super::device_registry::DeviceRegistry>,
     pub(super) join_rate_limiter: Mutex<super::device_registry::JoinRateLimiter>,
     pub(super) update_job: Mutex<Option<super::update::UpdateJob>>,
+    /// Cặp khóa Ed25519 ký gói cập nhật máy học sinh. Khóa riêng chỉ ở
+    /// `data_dir/update_signing_key.conf` phía giáo viên (sinh một lần,
+    /// xem `update::load_or_create_update_signing_key`); khóa công khai
+    /// gửi cho bộ cài qua ghép nối để ghim, chữ ký đi trong
+    /// `UpdateBegin`. Không bao giờ ghi khóa riêng vào nhật ký/gói tin.
+    pub(super) update_signing_key: qlpm_common::update::UpdateSigningKey,
 }
 
 #[derive(Debug, Clone)]

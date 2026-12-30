@@ -9,7 +9,7 @@ use qlpm_common::discovery::{
     discovery_probe, DiscoveryError, DEFAULT_UDP_DISCOVERY_PORT,
 };
 use qlpm_common::pairing::{
-    normalize_pairing_code, open_sealed_password_hash, pairing_claim_proof,
+    normalize_pairing_code, open_sealed_pairing_payload, pairing_claim_proof,
 };
 use qlpm_common::protocol::{read_frame, write_frame};
 use qlpm_common::wire::{agent_proof, teacher_proof, AgentPacket, TeacherPacket};
@@ -224,8 +224,11 @@ fn check_connection_inner(room_name: &str, code_input: &str) -> (bool, Vec<Strin
 }
 
 /// Ghép nối một lần với máy giáo viên để nhận hash mật khẩu giáo viên
-/// (không bao giờ nhận mật khẩu gốc): bộ cài chứng minh biết khóa phòng
-/// + mã ghép nối 6 số, máy giáo viên trả hash niêm phong AEAD.
+/// (không bao giờ nhận mật khẩu gốc) kèm khóa công khai ký cập nhật
+/// Ed25519 để ghim: bộ cài chứng minh biết khóa phòng + mã ghép nối 6
+/// số (hoặc mã phòng ở luồng ROOMCODE-AUTO), máy giáo viên trả cả hai
+/// niêm phong AEAD. Khóa riêng ký cập nhật không bao giờ rời máy giáo
+/// viên.
 ///
 /// - `preferred_addr`: địa chỉ máy giáo viên đã kiểm chứng ngay trước đó
 ///   (GUI vừa kiểm tra kết nối đạt, hoặc `--server` cố định thầy truyền).
@@ -235,12 +238,15 @@ fn check_connection_inner(room_name: &str, code_input: &str) -> (bool, Vec<Strin
 /// - Chỉ gửi claim đúng một lần, không tự thử lại: thử lại có thể đốt
 ///   lượt thử hoặc tiêu thụ mã hai lần. Lỗi trả về là câu tiếng Việt rõ
 ///   ràng để thầy biết tạo mã mới hay kiểm tra mã phòng.
-/// - Trả `(password_hash, teacher_ip)`.
+/// - Trả `(password_hash, update_public_key, teacher_ip)`. Máy giáo
+///   viên bản cũ không gửi khóa công khai thì lỗi rõ ràng và chưa cài
+///   đặt gì: cài xong mà không ghim khóa thì cập nhật tự động bị từ
+///   chối, thầy phải cập nhật máy giáo viên trước rồi cài lại.
 pub fn claim_pairing_password_hash(
     room_key: &str,
     pairing_code_raw: &str,
     preferred_addr: Option<&str>,
-) -> Result<(String, String), String> {
+) -> Result<(String, String, String), String> {
     // "ROOMCODE-AUTO": luồng mặc định mới — đúng tên phòng + mã phòng
     // 4 ký tự là tự vào, không nhập mã ghép nối. Chứng minh bằng khóa
     // phòng dẫn xuất, nhận chỉ bản băm mật khẩu giáo viên.
@@ -359,20 +365,30 @@ pub fn claim_pairing_password_hash(
                     message
                 });
             }
-            let hash = open_sealed_password_hash(
+            let payload = open_sealed_pairing_payload(
                 room_key,
                 &pairing_code,
                 &client_nonce,
                 &server_nonce,
                 &sealed_password_hash,
             )?;
-            if !qlpm_common::password::is_current_password_hash(&hash) {
+            if !qlpm_common::password::is_current_password_hash(&payload.password_hash) {
                 return Err(
                     "Hash mật khẩu nhận từ máy giáo viên không hợp lệ nên bộ cài không cài đặt. Thầy đặt lại mật khẩu trên máy giáo viên, tạo mã ghép nối mới rồi thử lại."
                         .to_string(),
                 );
             }
-            Ok((hash, socket_addr.ip().to_string()))
+            let Some(update_public_key) = payload.update_public_key else {
+                return Err(
+                    "Máy giáo viên đang chạy bản cũ chưa gửi khóa công khai cập nhật nên bộ cài chưa cài đặt (cài xong máy cũng không tự cập nhật được vì chưa ghim khóa). Thầy cập nhật chương trình máy giáo viên lên bản mới, mở lại, rồi cài lại máy học sinh này; nếu vừa dùng mã ghép nối 6 số thì tạo mã mới."
+                        .to_string(),
+                );
+            };
+            Ok((
+                payload.password_hash,
+                update_public_key,
+                socket_addr.ip().to_string(),
+            ))
         }
         _ => Err(
             "Máy giáo viên không trả lời ghép nối. Nếu mã đã đúng, mã có thể đã bị tiêu thụ; thầy tạo mã ghép nối mới rồi thử lại."

@@ -128,6 +128,11 @@ pub struct AgentSessionOptions {
     pub enable_background_loop: bool,
     pub password_hash: String,
     pub device_token: String,
+    /// Khóa công khai Ed25519 đã ghim lúc cài đặt (rỗng = chưa ghim).
+    /// Agent kiểm tra chữ ký gói cập nhật bằng khóa này, không dùng
+    /// khóa phòng; chưa ghim thì từ chối cập nhật kèm hướng dẫn cài
+    /// thủ công lần cuối.
+    pub update_public_key: String,
     pub workdir_override: Option<PathBuf>,
     pub initial_tamper_count: u32,
     /// Legacy install-time flag, kept for config compatibility only. The
@@ -156,6 +161,7 @@ impl Default for AgentSessionOptions {
             enable_background_loop: false,
             password_hash: String::new(),
             device_token: String::new(),
+            update_public_key: String::new(),
             workdir_override: None,
             initial_tamper_count: 0,
             always_on_safeguard: true,

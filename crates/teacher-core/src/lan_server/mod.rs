@@ -134,6 +134,12 @@ impl TeacherServer {
             .map_err(|e| format!("Không đặt được nonblocking cho TCP listener: {e}"))?;
 
         let machine_numbers = load_machine_numbers(&data_dir);
+        // Khóa ký cập nhật: sinh một lần vào data_dir rồi dùng mãi.
+        // File hỏng/không ghi được thì dừng khởi động với hướng dẫn rõ
+        // (khôi phục bản sao lưu server_data, hoặc xóa file để sinh khóa
+        // mới rồi cài thủ công ghim lại từng máy) thay vì lặng lẽ đổi
+        // khóa làm mọi máy đã ghim từ chối cập nhật không rõ lý do.
+        let update_signing_key = update::load_or_create_update_signing_key(&data_dir)?;
         let shared = Arc::new(ServerShared {
             bound_tcp_port,
             active_room: RwLock::new(ActiveRoom {
@@ -172,6 +178,7 @@ impl TeacherServer {
             device_registry: Mutex::new(DeviceRegistry::load(&data_dir)),
             join_rate_limiter: Mutex::new(JoinRateLimiter::default()),
             update_job: Mutex::new(None),
+            update_signing_key,
         });
 
         update::load_persisted_queue(&shared);
