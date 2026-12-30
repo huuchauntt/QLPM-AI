@@ -3,6 +3,7 @@
 pub mod agent_status;
 pub mod crypto;
 pub mod discovery;
+pub mod exam;
 pub mod h264;
 pub mod jpeg;
 pub mod pairing;

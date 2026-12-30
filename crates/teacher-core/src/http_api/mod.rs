@@ -111,6 +111,7 @@ enum BridgeKind {
 
 mod actions;
 mod codec;
+mod exam_api;
 mod files;
 mod rooms;
 mod schedule;
@@ -188,13 +189,21 @@ fn is_desktop_only_route(method: &str, path: &str) -> bool {
     }
     // Mật khẩu giáo viên + mã ghép nối: chỉ thao tác trên máy giáo viên,
     // điện thoại LAN không đặt lại mật khẩu/tạo mã được kể cả đã đăng nhập PIN.
-    if path == "/api/stations/revoke" { return true; }
-    if method == "POST" && path.starts_with("/api/update/") { return true; }
+    if path == "/api/stations/revoke" {
+        return true;
+    }
+    if path.starts_with("/api/exam/") {
+        return true;
+    }
+    if method == "POST" && path.starts_with("/api/update/") {
+        return true;
+    }
     if path == "/api/settings/teacher-password" || path.starts_with("/api/settings/pairing-code") {
         return true;
     }
     // Lịch phòng: điện thoại chỉ xem, sửa lịch chỉ trên máy giáo viên.
-    if method == "POST" && (path == "/api/room-schedule" || path.starts_with("/api/room-schedule/")) {
+    if method == "POST" && (path == "/api/room-schedule" || path.starts_with("/api/room-schedule/"))
+    {
         return true;
     }
     if method == "POST" && path.starts_with("/api/rooms/") {
@@ -249,9 +258,18 @@ fn filter_activity(
     query: Option<&str>,
 ) -> Vec<crate::records::ActivityEntry> {
     let q = query.unwrap_or("");
-    let machine = query_param(q, "machine").unwrap_or_default().trim().to_lowercase();
-    let kind = query_param(q, "kind").unwrap_or_default().trim().to_lowercase();
-    let text = query_param(q, "q").unwrap_or_default().trim().to_lowercase();
+    let machine = query_param(q, "machine")
+        .unwrap_or_default()
+        .trim()
+        .to_lowercase();
+    let kind = query_param(q, "kind")
+        .unwrap_or_default()
+        .trim()
+        .to_lowercase();
+    let text = query_param(q, "q")
+        .unwrap_or_default()
+        .trim()
+        .to_lowercase();
     entries
         .into_iter()
         .filter(|e| {
@@ -618,6 +636,10 @@ fn handle_http_connection(
         }
     }
 
+    if exam_api::handle_exam_api(&mut stream, server, next_req_id, method, path, &body) {
+        return;
+    }
+
     match (method, path) {
         ("GET", "/") => match ui_html_path
             .as_ref()
@@ -643,7 +665,10 @@ fn handle_http_connection(
             Err(e) => {
                 let msg = format!(
                     "Không tìm thấy tệp giao diện '{}': {e}",
-                    ui_html_path.as_ref().map(|p| p.display().to_string()).unwrap_or_default()
+                    ui_html_path
+                        .as_ref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_default()
                 );
                 let _ = write_http_response(
                     &mut stream,
@@ -745,19 +770,36 @@ fn handle_http_connection(
             }
         }
         ("POST", "/api/stations/revoke") => {
-            let machine_id = parse_flat_json(&body).ok().and_then(|f| f.get("machine_id").cloned()).unwrap_or_default();
+            let machine_id = parse_flat_json(&body)
+                .ok()
+                .and_then(|f| f.get("machine_id").cloned())
+                .unwrap_or_default();
             if machine_id.is_empty() || !validate_machine_id(&machine_id) {
-                let _ = write_http_response(&mut stream, "400 Bad Request", "application/json; charset=utf-8",
-                    r#"{"ok":false,"error":"Thiếu mã máy cần xóa."}"#.as_bytes());
+                let _ = write_http_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    "application/json; charset=utf-8",
+                    r#"{"ok":false,"error":"Thiếu mã máy cần xóa."}"#.as_bytes(),
+                );
             } else {
                 match server.revoke_station(&machine_id) {
                     Ok(revoked) => {
                         let json = format!(r#"{{"ok":true,"revoked":{revoked}}}"#);
-                        let _ = write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", json.as_bytes());
+                        let _ = write_http_response(
+                            &mut stream,
+                            "200 OK",
+                            "application/json; charset=utf-8",
+                            json.as_bytes(),
+                        );
                     }
                     Err(e) => {
                         let json = format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e));
-                        let _ = write_http_response(&mut stream, "400 Bad Request", "application/json; charset=utf-8", json.as_bytes());
+                        let _ = write_http_response(
+                            &mut stream,
+                            "400 Bad Request",
+                            "application/json; charset=utf-8",
+                            json.as_bytes(),
+                        );
                     }
                 }
             }
@@ -859,7 +901,10 @@ fn handle_http_connection(
         }
         ("GET", "/api/activity-log") => {
             let date = query_date(query);
-            match server.activity_entries(&date).map(|e| filter_activity(e, query)) {
+            match server
+                .activity_entries(&date)
+                .map(|e| filter_activity(e, query))
+            {
                 Ok(entries) => {
                     let json = serialize_activity_json(&date, &entries);
                     let _ = write_http_response(
@@ -1043,14 +1088,9 @@ fn handle_http_connection(
             match parse_flat_json(&body) {
                 Ok(fields) => {
                     let password = fields.get("password").cloned().unwrap_or_default();
-                    let confirm_password = fields
-                        .get("confirm_password")
-                        .cloned()
-                        .unwrap_or_default();
-                    let confirmed = fields
-                        .get("confirm")
-                        .map(|v| v == "true")
-                        .unwrap_or(false);
+                    let confirm_password =
+                        fields.get("confirm_password").cloned().unwrap_or_default();
+                    let confirmed = fields.get("confirm").map(|v| v == "true").unwrap_or(false);
                     if !confirmed {
                         respond_bad_request(
                             &mut stream,
@@ -1084,25 +1124,23 @@ fn handle_http_connection(
                 Err(message) => respond_bad_request(&mut stream, &message),
             }
         }
-        ("POST", "/api/settings/pairing-code") => {
-            match server.generate_pairing_code() {
-                Ok(info) => {
-                    let json = format!(
-                        r#"{{"ok":true,"code":"{}","expires_in_secs":{},"room_name":"{}"}}"#,
-                        json_escape(&info.code),
-                        info.expires_in_secs,
-                        json_escape(&info.room_name)
-                    );
-                    let _ = write_http_response(
-                        &mut stream,
-                        "200 OK",
-                        "application/json; charset=utf-8",
-                        json.as_bytes(),
-                    );
-                }
-                Err(message) => respond_bad_request(&mut stream, &message),
+        ("POST", "/api/settings/pairing-code") => match server.generate_pairing_code() {
+            Ok(info) => {
+                let json = format!(
+                    r#"{{"ok":true,"code":"{}","expires_in_secs":{},"room_name":"{}"}}"#,
+                    json_escape(&info.code),
+                    info.expires_in_secs,
+                    json_escape(&info.room_name)
+                );
+                let _ = write_http_response(
+                    &mut stream,
+                    "200 OK",
+                    "application/json; charset=utf-8",
+                    json.as_bytes(),
+                );
             }
-        }
+            Err(message) => respond_bad_request(&mut stream, &message),
+        },
         ("POST", "/api/settings/pairing-code/cancel") => {
             let cancelled = server.cancel_pairing_code();
             let json = format!(r#"{{"ok":true,"cancelled":{cancelled}}}"#);
@@ -2338,23 +2376,52 @@ fn handle_http_connection(
 
         ("GET", "/api/update/status") => {
             let json = serialize_update_status_json(&server.update_status());
-            let _ = write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", json.as_bytes());
+            let _ = write_http_response(
+                &mut stream,
+                "200 OK",
+                "application/json; charset=utf-8",
+                json.as_bytes(),
+            );
         }
         ("POST", "/api/update/start") => {
             let req_id = next_req_id.fetch_add(1, Ordering::SeqCst);
-            let mode = match query.and_then(|q| query_param(q, "mode")).unwrap_or_else(|| "now".into()).as_str() {
+            let mode = match query
+                .and_then(|q| query_param(q, "mode"))
+                .unwrap_or_else(|| "now".into())
+                .as_str()
+            {
                 "now" | "1" => qlpm_common::update::UPDATE_MODE_NOW,
                 "after-lesson" | "2" => qlpm_common::update::UPDATE_MODE_AFTER_LESSON,
                 "on-restart" | "3" => qlpm_common::update::UPDATE_MODE_ON_RESTART,
-                _ => { respond_bad_request(&mut stream, "Chế độ cập nhật phải là now, after-lesson hoặc on-restart."); return; }
+                _ => {
+                    respond_bad_request(
+                        &mut stream,
+                        "Chế độ cập nhật phải là now, after-lesson hoặc on-restart.",
+                    );
+                    return;
+                }
             };
-            let delay: u64 = query.and_then(|q| query_param(q, "delay_minutes")).and_then(|v| v.parse().ok()).unwrap_or(45);
+            let delay: u64 = query
+                .and_then(|q| query_param(q, "delay_minutes"))
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(45);
             match parse_targets(query) {
                 Ok(targets) => {
-                    let res = server.start_update(req_id, targets.as_option(), mode, delay)
-                        .map_err(|e| if e.contains("Đang trình chiếu") || e.contains("đang thu bài") || e.contains("đang điểm danh") {
-                            ActionError { status: "409 Conflict", message: e }
-                        } else { ActionError::bad_request(e) });
+                    let res = server
+                        .start_update(req_id, targets.as_option(), mode, delay)
+                        .map_err(|e| {
+                            if e.contains("Đang trình chiếu")
+                                || e.contains("đang thu bài")
+                                || e.contains("đang điểm danh")
+                            {
+                                ActionError {
+                                    status: "409 Conflict",
+                                    message: e,
+                                }
+                            } else {
+                                ActionError::bad_request(e)
+                            }
+                        });
                     respond_action_result(&mut stream, req_id, res);
                 }
                 Err(e) => respond_action_result(&mut stream, req_id, Err(e)),
@@ -2362,19 +2429,46 @@ fn handle_http_connection(
         }
         ("POST", "/api/update/pause") => {
             let req_id = next_req_id.fetch_add(1, Ordering::SeqCst);
-            respond_action_result(&mut stream, req_id, server.pause_update(true).map(|_| 1).map_err(ActionError::bad_request));
+            respond_action_result(
+                &mut stream,
+                req_id,
+                server
+                    .pause_update(true)
+                    .map(|_| 1)
+                    .map_err(ActionError::bad_request),
+            );
         }
         ("POST", "/api/update/resume") => {
             let req_id = next_req_id.fetch_add(1, Ordering::SeqCst);
-            respond_action_result(&mut stream, req_id, server.pause_update(false).map(|_| 1).map_err(ActionError::bad_request));
+            respond_action_result(
+                &mut stream,
+                req_id,
+                server
+                    .pause_update(false)
+                    .map(|_| 1)
+                    .map_err(ActionError::bad_request),
+            );
         }
         ("POST", "/api/update/cancel") => {
             let req_id = next_req_id.fetch_add(1, Ordering::SeqCst);
-            respond_action_result(&mut stream, req_id, server.cancel_update().map(|_| 1).map_err(ActionError::bad_request));
+            respond_action_result(
+                &mut stream,
+                req_id,
+                server
+                    .cancel_update()
+                    .map(|_| 1)
+                    .map_err(ActionError::bad_request),
+            );
         }
         ("POST", "/api/update/retry") => {
             let req_id = next_req_id.fetch_add(1, Ordering::SeqCst);
-            respond_action_result(&mut stream, req_id, server.retry_update(req_id).map_err(ActionError::bad_request));
+            respond_action_result(
+                &mut stream,
+                req_id,
+                server
+                    .retry_update(req_id)
+                    .map_err(ActionError::bad_request),
+            );
         }
         ("GET", "/api/broadcast/status") => {
             let json = server.broadcast_status().to_json();
@@ -2457,13 +2551,18 @@ fn handle_http_connection(
                 Some(raw) => match BroadcastProfile::parse(&raw) {
                     Some(p) => p,
                     None => {
-                        respond_bad_request(&mut stream, "Tham số profile phải là 'slide', 'video' hoặc 'h264'.");
+                        respond_bad_request(
+                            &mut stream,
+                            "Tham số profile phải là 'slide', 'video' hoặc 'h264'.",
+                        );
                         return;
                     }
                 },
             };
             let fps = profile.clamp_fps(
-                param("fps").and_then(|s| s.parse::<u8>().ok()).unwrap_or_else(|| profile.default_fps()),
+                param("fps")
+                    .and_then(|s| s.parse::<u8>().ok())
+                    .unwrap_or_else(|| profile.default_fps()),
             );
             let targets_raw = param("targets").unwrap_or_else(|| "all".to_string());
             let targets_vec: Option<Vec<String>> = if targets_raw.trim().eq_ignore_ascii_case("all")

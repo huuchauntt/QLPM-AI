@@ -173,21 +173,39 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
         proof,
     }) = AgentPacket::decode(&hello_frame)
     {
-        let peer_ip = peer_addr.rsplit_once(':').map(|(ip, _)| ip.to_string()).unwrap_or_else(|| peer_addr.clone());
-        let locked_secs = shared.join_rate_limiter.lock().unwrap_or_else(|e| e.into_inner()).locked_for(&peer_ip);
+        let peer_ip = peer_addr
+            .rsplit_once(':')
+            .map(|(ip, _)| ip.to_string())
+            .unwrap_or_else(|| peer_addr.clone());
+        let locked_secs = shared
+            .join_rate_limiter
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .locked_for(&peer_ip);
         let (result, accepted, log_reason) = if locked_secs > 0 {
-            (TeacherPacket::PairingResult {
-                accepted: false,
-                reason_code: qlpm_common::pairing::PAIRING_WRONG_CODE,
-                attempts_left: 0,
-                message: format!("Nhập sai mã phòng nhiều lần. Thầy chờ {locked_secs} giây rồi thử lại."),
-                server_nonce: server_nonce.clone(),
-                sealed_password_hash: Vec::new(),
-            }, false, "Tạm khóa gia nhập do sai mã nhiều lần.".to_string())
+            (
+                TeacherPacket::PairingResult {
+                    accepted: false,
+                    reason_code: qlpm_common::pairing::PAIRING_WRONG_CODE,
+                    attempts_left: 0,
+                    message: format!(
+                        "Nhập sai mã phòng nhiều lần. Thầy chờ {locked_secs} giây rồi thử lại."
+                    ),
+                    server_nonce: server_nonce.clone(),
+                    sealed_password_hash: Vec::new(),
+                },
+                false,
+                "Tạm khóa gia nhập do sai mã nhiều lần.".to_string(),
+            )
         } else {
-            let out = handle_pairing_claim(&shared, &claim_id, &client_nonce, &proof, &server_nonce);
+            let out =
+                handle_pairing_claim(&shared, &claim_id, &client_nonce, &proof, &server_nonce);
             if out.1 {
-                shared.join_rate_limiter.lock().unwrap_or_else(|e| e.into_inner()).record_success(&peer_ip);
+                shared
+                    .join_rate_limiter
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .record_success(&peer_ip);
             } else if !matches!(
                 &out.0,
                 TeacherPacket::PairingResult { reason_code, .. }
@@ -196,7 +214,11 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                 // Đúng mã phòng nhưng máy giáo viên chưa đặt mật khẩu
                 // không phải lần sai mã: không tính vào khóa gia nhập,
                 // tránh cài thủ công thử ghim khóa nhiều lần tự khóa máy.
-                shared.join_rate_limiter.lock().unwrap_or_else(|e| e.into_inner()).record_failure(&peer_ip);
+                shared
+                    .join_rate_limiter
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .record_failure(&peer_ip);
             }
             out
         };
@@ -205,7 +227,11 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
             &shared,
             &peer_addr,
             &claim_id,
-            if accepted { "pairing" } else { "pairing-rejected" },
+            if accepted {
+                "pairing"
+            } else {
+                "pairing-rejected"
+            },
             &if sent {
                 log_reason
             } else {
@@ -260,11 +286,18 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
     // teacher switches rooms mid-handshake, the generation check below
     // rejects this connection instead of letting an old-room student in.
     let room = active_room_snapshot(&shared);
-    let peer_ip = peer_addr.rsplit_once(':').map(|(ip, _)| ip.to_string()).unwrap_or_else(|| peer_addr.clone());
+    let peer_ip = peer_addr
+        .rsplit_once(':')
+        .map(|(ip, _)| ip.to_string())
+        .unwrap_or_else(|| peer_addr.clone());
     // Chống dò mã phòng 4 ký tự: sai proof nhiều lần từ một IP thì khóa
     // tạm thời việc gia nhập từ IP đó (máy đã cài đúng mã không bị ảnh
     // hưởng vì proof đúng không tính là lần sai).
-    let locked_secs = shared.join_rate_limiter.lock().unwrap_or_else(|e| e.into_inner()).locked_for(&peer_ip);
+    let locked_secs = shared
+        .join_rate_limiter
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .locked_for(&peer_ip);
     if locked_secs > 0 {
         record_connection_event(&shared, &peer_addr, &machine_id, false,
             &format!("Tạm khóa gia nhập từ địa chỉ này {locked_secs} giây do nhập sai mã phòng nhiều lần."));
@@ -274,9 +307,17 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
     let expected_proof = agent_proof(&room.derived_key, &agent_nonce, &server_nonce, &machine_id);
     let proof_ok = ct_eq(proof.as_bytes(), expected_proof.as_bytes());
     if proof_ok {
-        shared.join_rate_limiter.lock().unwrap_or_else(|e| e.into_inner()).record_success(&peer_ip);
+        shared
+            .join_rate_limiter
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .record_success(&peer_ip);
     } else if validate_machine_id(&machine_id) {
-        shared.join_rate_limiter.lock().unwrap_or_else(|e| e.into_inner()).record_failure(&peer_ip);
+        shared
+            .join_rate_limiter
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .record_failure(&peer_ip);
     }
 
     if !validate_machine_id(&machine_id)
@@ -316,7 +357,10 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
     let device_token_hash = if machine_id.starts_with("DIAG-") {
         String::new()
     } else {
-        match shared.device_registry.lock().unwrap_or_else(|e| e.into_inner())
+        match shared
+            .device_registry
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
             .check_and_register(&shared.data_dir, &room.name, &machine_id, &device_token)
         {
             Ok(hash) => hash,
@@ -327,7 +371,12 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                     message: reason,
                     thumb_interval_ms: 0,
                     server_nonce: server_nonce.clone(),
-                    proof: teacher_proof(&room.derived_key, &agent_nonce, &server_nonce, &machine_id),
+                    proof: teacher_proof(
+                        &room.derived_key,
+                        &agent_nonce,
+                        &server_nonce,
+                        &machine_id,
+                    ),
                 };
                 let _ = reject.write_to(&mut writer_stream);
                 let _ = writer_stream.flush();
@@ -569,6 +618,24 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
         agent_capabilities,
         &writer,
     );
+    // Ca kiểm tra đang chạy: máy kết nối lại nhận đúng đề đã đảo + bài
+    // đã lưu + thời gian còn lại theo đồng hồ máy giáo viên.
+    if agent_capabilities & qlpm_common::wire::AGENT_CAP_EXAM != 0 {
+        if let Some((_, session_id, student_name, class_name, remaining, show_score, payload)) =
+            shared.exam.start_payload_for(&machine_id)
+        {
+            let packet = TeacherPacket::ExamStart {
+                request_id: 0,
+                session_id,
+                student_name,
+                class_name,
+                remaining_secs: remaining.max(0) as u32,
+                show_score,
+                payload,
+            };
+            let _ = write_teacher_packet(&writer, &packet);
+        }
+    }
 
     // Keepalive: agent coi 30s không nhận khung nào là mất phiên (C12),
     // nên server gửi RequestThumb định kỳ 10s cho từng máy đang online.
@@ -1072,7 +1139,61 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                     }
                 }
             }
-            AgentPacket::UpdateStatus { state, percent, message, .. } => {
+            AgentPacket::ExamAnswer {
+                session_id,
+                seq,
+                answers,
+                submitted,
+                focus_warnings,
+            } => {
+                let outcome = qlpm_common::exam::decode_answers(&answers).and_then(|decoded| {
+                    shared.exam.record_answer(
+                        &machine_id,
+                        &session_id,
+                        seq,
+                        decoded,
+                        submitted,
+                        focus_warnings,
+                    )
+                });
+                let (accepted, message) = match outcome {
+                    Ok((ok, code)) => (ok, code),
+                    Err(e) => (false, e),
+                };
+                let receipt = TeacherPacket::ExamReceipt {
+                    session_id: session_id.clone(),
+                    seq,
+                    submitted: submitted && accepted,
+                    message: message.clone(),
+                };
+                let writer = {
+                    let guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+                    guard
+                        .get(&machine_id)
+                        .filter(|st| st.conn_id == conn_id)
+                        .map(|st| Arc::clone(&st.writer))
+                };
+                if let Some(writer) = writer {
+                    let _ = write_teacher_packet(&writer, &receipt);
+                }
+                if submitted && accepted {
+                    push_classroom_log(
+                        &shared,
+                        room.generation,
+                        &machine_id,
+                        0,
+                        true,
+                        "Học sinh đã nộp bài kiểm tra, máy giáo viên đã nhận và chốt bài"
+                            .to_string(),
+                    );
+                }
+            }
+            AgentPacket::UpdateStatus {
+                state,
+                percent,
+                message,
+                ..
+            } => {
                 super::update::note_update_status(&shared, &machine_id, state, percent, &message);
             }
             AgentPacket::UsbLockStatus { locked, error } => {

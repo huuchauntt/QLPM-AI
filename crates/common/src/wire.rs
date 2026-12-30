@@ -63,6 +63,11 @@ pub const AGENT_CAP_SELF_UPDATE: u32 = 1 << 5;
 /// giới hạn chữ ký 64 ký tự khi decode) được báo rõ cần cài thủ công lần
 /// cuối để ghim khóa, thay vì nhận gói rồi rớt phiên vì decode lỗi.
 pub const AGENT_CAP_SELF_UPDATE_ED25519: u32 = 1 << 6;
+/// Agent hỗ trợ kiểm tra lý thuyết trên máy (tags 12/135/136/137):
+/// nhận `ExamStart`/`ExamControl`/`ExamReceipt`, hiện bài kiểm tra và
+/// gửi `ExamAnswer`. Teacher chỉ gửi gói kiểm tra cho agent quảng bá cờ
+/// này; agent cũ nhận tag lạ sẽ ngắt phiên nên không được gửi thử.
+pub const AGENT_CAP_EXAM: u32 = 1 << 7;
 /// Mọi khả năng bản agent hiện tại có thể quảng bá trong Hello. Cờ
 /// H.264 chỉ được bật khi `qlpm_common::h264::h264_decoder_available`
 /// đúng trên máy đó (xem phía agent), nên hằng này là trần khả năng.
@@ -72,7 +77,19 @@ pub const AGENT_CAPABILITIES_CURRENT: u32 = AGENT_CAP_DELETE_COLLECTED_CHECKS
     | AGENT_CAP_TEACHER_PASSWORD_HASH
     | AGENT_CAP_BROADCAST_H264
     | AGENT_CAP_SELF_UPDATE
-    | AGENT_CAP_SELF_UPDATE_ED25519;
+    | AGENT_CAP_SELF_UPDATE_ED25519
+    | AGENT_CAP_EXAM;
+
+/// Giới hạn gói kiểm tra lý thuyết: payload đề gửi học sinh (JSON không
+/// đáp án, xem `crate::exam::student_payload_json`) và bài làm gửi về
+/// (`crate::exam::encode_answers`) tối đa 2 MiB mỗi chuỗi; mã phiên kiểm
+/// tra tối đa 128 ký tự. Vượt giới hạn thì gói bị từ chối khi decode,
+/// không cắt cụt âm thầm.
+pub const MAX_EXAM_PAYLOAD_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_EXAM_ANSWERS_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_EXAM_SESSION_CHARS: usize = 128;
+pub const MAX_EXAM_NAME_CHARS: usize = 256;
+pub const MAX_EXAM_MESSAGE_CHARS: usize = 2000;
 
 /// BroadcastStart.mode: 1 = toàn màn hình & khóa chuột/phím, 2 = cửa sổ thu phóng không tự đóng.
 pub const BROADCAST_MODE_LOCKED: u8 = 1;
@@ -134,6 +151,16 @@ fn validate_text_limit(field: &str, text: &str, max_chars: usize) -> Result<(), 
     Ok(())
 }
 
+fn validate_bytes_limit(field: &str, text: &str, max_bytes: usize) -> Result<(), String> {
+    if text.len() > max_bytes {
+        return Err(format!(
+            "Trường {field} vượt quá giới hạn {max_bytes} bytes ({} bytes)",
+            text.len()
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentPacket {
     Hello {
@@ -180,19 +207,13 @@ pub enum AgentPacket {
     },
     /// Học sinh báo trạng thái qua bong bóng giao tiếp.
     /// kind: 1=giơ tay, 2=đã xong, 3=cần hỗ trợ, 4=tin nhắn, 5=xóa trạng thái.
-    StudentEvent {
-        kind: u8,
-        text: String,
-    },
+    StudentEvent { kind: u8, text: String },
     /// Trạng thái khóa USB lưu trữ thật trên máy học sinh (tag 9, gói mới).
     /// Agent gửi khi kết nối, sau mỗi lệnh SetUsbLock và khi áp lại trạng
     /// thái đã lưu lúc khởi động. `error` rỗng khi áp dụng/đọc lại đạt;
     /// có nội dung khi thiếu quyền hoặc kiểm chứng registry thất bại —
     /// khi đó `locked` là trạng thái thật đã kiểm chứng, không phải mong muốn.
-    UsbLockStatus {
-        locked: bool,
-        error: String,
-    },
+    UsbLockStatus { locked: bool, error: String },
     /// Bộ cài máy học sinh xin hash mật khẩu giáo viên bằng mã ghép nối
     /// 6 số một lần (tag 10). Chỉ gửi thay cho `Hello` trong bắt tay đầu
     /// tiên, sau khi nhận `Challenge`. Mã ghép nối KHÔNG nằm trong gói:
@@ -211,6 +232,18 @@ pub enum AgentPacket {
         percent: u8,
         version: String,
         message: String,
+    },
+    /// Bài làm kiểm tra lý thuyết học sinh gửi về (tag 12, chỉ agent quảng
+    /// bá `AGENT_CAP_EXAM`). `answers` là `crate::exam::encode_answers`;
+    /// `seq` tăng dần theo từng lần lưu tự động/nộp để máy giáo viên bỏ
+    /// gói cũ đến muộn; `submitted=true` là nộp bài chính thức;
+    /// `focus_warnings` là số lần cửa sổ bài kiểm tra mất tiêu điểm.
+    ExamAnswer {
+        session_id: String,
+        seq: u64,
+        answers: String,
+        submitted: bool,
+        focus_warnings: u32,
     },
 }
 
@@ -490,8 +523,48 @@ pub enum TeacherPacket {
         offset: u64,
         data: Vec<u8>,
     },
-    UpdateCommit { request_id: u64 },
-    UpdateCancel { request_id: u64 },
+    UpdateCommit {
+        request_id: u64,
+    },
+    UpdateCancel {
+        request_id: u64,
+    },
+    /// Bắt đầu/khôi phục phiên kiểm tra lý thuyết trên máy học sinh
+    /// (tag 135, chỉ agent quảng bá `AGENT_CAP_EXAM`). `payload` là JSON
+    /// không đáp án từ `crate::exam::student_payload_json` (kèm bài làm
+    /// đã lưu nếu khôi phục); `remaining_secs` là thời gian còn lại phía
+    /// máy giáo viên tính; `show_score` cho phép hiện điểm khách quan
+    /// ngay sau khi nộp.
+    ExamStart {
+        request_id: u64,
+        session_id: String,
+        student_name: String,
+        class_name: String,
+        remaining_secs: u32,
+        show_score: bool,
+        payload: String,
+    },
+    /// Điều khiển phiên kiểm tra đang mở (tag 136). `action` do tầng trên
+    /// quy ước (ví dụ gia hạn thời gian, thu bài, hủy phiên, hiện thông
+    /// báo); `remaining_secs` là thời gian còn lại mới nếu action liên
+    /// quan thời gian; `message` hiện cho học sinh khi có nội dung.
+    ExamControl {
+        request_id: u64,
+        session_id: String,
+        action: u8,
+        remaining_secs: u32,
+        message: String,
+    },
+    /// Biên nhận bài làm (tag 137): máy giáo viên xác nhận đã lưu
+    /// `ExamAnswer` có `seq` tương ứng; `submitted` nhắc lại trạng thái
+    /// nộp đã ghi nhận; `message` là thông báo kèm theo (ví dụ điểm
+    /// khách quan khi được phép hiện, hoặc lý do từ chối).
+    ExamReceipt {
+        session_id: String,
+        seq: u64,
+        submitted: bool,
+        message: String,
+    },
 }
 
 struct Enc(Vec<u8>);
@@ -585,7 +658,9 @@ impl<'a> Dec<'a> {
     }
     fn u64(&mut self) -> Result<u64, String> {
         let b = self.take(8)?;
-        Ok(u64::from_be_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]))
+        Ok(u64::from_be_bytes([
+            b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+        ]))
     }
     fn i16(&mut self) -> Result<i16, String> {
         let b = self.take(2)?;
@@ -594,6 +669,11 @@ impl<'a> Dec<'a> {
     fn str_limit(&mut self, field: &str, max_chars: usize) -> Result<String, String> {
         let text = self.str()?;
         validate_text_limit(field, &text, max_chars)?;
+        Ok(text)
+    }
+    fn str_bytes_limit(&mut self, field: &str, max_bytes: usize) -> Result<String, String> {
+        let text = self.str()?;
+        validate_bytes_limit(field, &text, max_bytes)?;
         Ok(text)
     }
     fn bytes(&mut self) -> Result<Vec<u8>, String> {
@@ -738,9 +818,34 @@ impl AgentPacket {
                 e.str(proof);
                 e.finish()
             }
-            Self::UpdateStatus { request_id, state, percent, version, message } => {
+            Self::UpdateStatus {
+                request_id,
+                state,
+                percent,
+                version,
+                message,
+            } => {
                 let mut e = Enc::new(11);
-                e.u64(*request_id); e.u8(*state); e.u8(*percent); e.str(version); e.str(message);
+                e.u64(*request_id);
+                e.u8(*state);
+                e.u8(*percent);
+                e.str(version);
+                e.str(message);
+                e.finish()
+            }
+            Self::ExamAnswer {
+                session_id,
+                seq,
+                answers,
+                submitted,
+                focus_warnings,
+            } => {
+                let mut e = Enc::new(12);
+                e.str(session_id);
+                e.u64(*seq);
+                e.str(answers);
+                e.bool(*submitted);
+                e.u32(*focus_warnings);
                 e.finish()
             }
         }
@@ -826,8 +931,26 @@ impl AgentPacket {
                     version: d.str_limit("UpdateStatus.version", 32)?,
                     message: d.str_limit("UpdateStatus.message", 512)?,
                 };
-                if packet_percent_invalid(&packet) { return Err("UpdateStatus.percent > 100".into()); }
+                if packet_percent_invalid(&packet) {
+                    return Err("UpdateStatus.percent > 100".into());
+                }
                 d.finish("UpdateStatus")?;
+                Ok(packet)
+            }
+            12 => {
+                let packet = Self::ExamAnswer {
+                    session_id: d.str_limit("ExamAnswer.session_id", MAX_EXAM_SESSION_CHARS)?,
+                    seq: d.u64()?,
+                    answers: d.str_bytes_limit("ExamAnswer.answers", MAX_EXAM_ANSWERS_BYTES)?,
+                    submitted: d.bool_strict("ExamAnswer.submitted")?,
+                    focus_warnings: d.u32()?,
+                };
+                if let Self::ExamAnswer { session_id, .. } = &packet {
+                    if session_id.trim().is_empty() {
+                        return Err("ExamAnswer.session_id không được rỗng".to_string());
+                    }
+                }
+                d.finish("ExamAnswer")?;
                 Ok(packet)
             }
             tag => Err(format!("Mã gói AgentPacket không hợp lệ: {tag}")),
@@ -876,7 +999,11 @@ pub fn hello_capabilities(frame: &[u8]) -> u32 {
 /// `[capabilities u32][len u16][token bytes]`. Teacher cũ bỏ qua byte
 /// thừa; teacher mới dùng token để đăng ký/thu hồi từng máy. Token là
 /// bí mật của riêng máy đó, sinh mới mỗi lần cài lại.
-pub fn encode_hello_with_device(packet: &AgentPacket, capabilities: u32, device_token: &str) -> Option<Vec<u8>> {
+pub fn encode_hello_with_device(
+    packet: &AgentPacket,
+    capabilities: u32,
+    device_token: &str,
+) -> Option<Vec<u8>> {
     let mut frame = encode_hello_with_capabilities(packet, capabilities)?;
     let token = device_token.trim();
     if token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -891,17 +1018,32 @@ pub fn hello_device_token(frame: &[u8]) -> String {
         return String::new();
     };
     let base_len = packet.encode().len();
-    let Some(rest) = frame.get(base_len + 4..) else { return String::new() };
-    if rest.len() < 2 { return String::new() }
+    let Some(rest) = frame.get(base_len + 4..) else {
+        return String::new();
+    };
+    if rest.len() < 2 {
+        return String::new();
+    }
     let len = u16::from_be_bytes([rest[0], rest[1]]) as usize;
-    if len != 64 || rest.len() < 2 + len { return String::new() }
+    if len != 64 || rest.len() < 2 + len {
+        return String::new();
+    }
     let token = String::from_utf8_lossy(&rest[2..2 + len]).into_owned();
-    if token.bytes().all(|b| b.is_ascii_hexdigit()) { token.to_ascii_lowercase() } else { String::new() }
+    if token.bytes().all(|b| b.is_ascii_hexdigit()) {
+        token.to_ascii_lowercase()
+    } else {
+        String::new()
+    }
 }
 
 /// Hello kèm phiên bản agent sau khóa thiết bị: `[len u16][version]`.
 /// Teacher cũ bỏ qua byte thừa.
-pub fn encode_hello_with_device_version(packet: &AgentPacket, capabilities: u32, device_token: &str, version: &str) -> Option<Vec<u8>> {
+pub fn encode_hello_with_device_version(
+    packet: &AgentPacket,
+    capabilities: u32,
+    device_token: &str,
+    version: &str,
+) -> Option<Vec<u8>> {
     let mut frame = encode_hello_with_device(packet, capabilities, device_token)?;
     let v = version.trim();
     if !v.is_empty() && v.len() <= 32 {
@@ -915,17 +1057,31 @@ pub fn encode_hello_with_device_version(packet: &AgentPacket, capabilities: u32,
 }
 
 pub fn hello_agent_version(frame: &[u8]) -> String {
-    let Ok(packet @ AgentPacket::Hello { .. }) = AgentPacket::decode(frame) else { return String::new() };
+    let Ok(packet @ AgentPacket::Hello { .. }) = AgentPacket::decode(frame) else {
+        return String::new();
+    };
     let base = packet.encode().len();
-    let Some(rest) = frame.get(base + 4..) else { return String::new() };
-    if rest.len() < 2 { return String::new() }
+    let Some(rest) = frame.get(base + 4..) else {
+        return String::new();
+    };
+    if rest.len() < 2 {
+        return String::new();
+    }
     let tlen = u16::from_be_bytes([rest[0], rest[1]]) as usize;
-    if tlen != 64 || rest.len() < 2 + tlen + 2 { return String::new() }
+    if tlen != 64 || rest.len() < 2 + tlen + 2 {
+        return String::new();
+    }
     let vrest = &rest[2 + tlen..];
     let vlen = u16::from_be_bytes([vrest[0], vrest[1]]) as usize;
-    if vlen == 0 || vlen > 32 || vrest.len() < 2 + vlen { return String::new() }
+    if vlen == 0 || vlen > 32 || vrest.len() < 2 + vlen {
+        return String::new();
+    }
     let v = String::from_utf8_lossy(&vrest[2..2 + vlen]).into_owned();
-    if crate::update::parse_version(&v).is_some() { v } else { String::new() }
+    if crate::update::parse_version(&v).is_some() {
+        v
+    } else {
+        String::new()
+    }
 }
 
 impl TeacherPacket {
@@ -1306,18 +1462,93 @@ impl TeacherPacket {
                 e.bytes(data);
                 e.finish()
             }
-            Self::UpdateBegin { request_id, version, total_size, sha256_hex, signature, mode, apply_after_unix } => {
+            Self::UpdateBegin {
+                request_id,
+                version,
+                total_size,
+                sha256_hex,
+                signature,
+                mode,
+                apply_after_unix,
+            } => {
                 let mut e = Enc::new(131);
-                e.u64(*request_id); e.str(version); e.u64(*total_size); e.str(sha256_hex); e.str(signature); e.u8(*mode); e.u64(*apply_after_unix);
+                e.u64(*request_id);
+                e.str(version);
+                e.u64(*total_size);
+                e.str(sha256_hex);
+                e.str(signature);
+                e.u8(*mode);
+                e.u64(*apply_after_unix);
                 e.finish()
             }
-            Self::UpdateChunk { request_id, offset, data } => {
+            Self::UpdateChunk {
+                request_id,
+                offset,
+                data,
+            } => {
                 let mut e = Enc::new(132);
-                e.u64(*request_id); e.u64(*offset); e.bytes(data);
+                e.u64(*request_id);
+                e.u64(*offset);
+                e.bytes(data);
                 e.finish()
             }
-            Self::UpdateCommit { request_id } => { let mut e = Enc::new(133); e.u64(*request_id); e.finish() }
-            Self::UpdateCancel { request_id } => { let mut e = Enc::new(134); e.u64(*request_id); e.finish() }
+            Self::UpdateCommit { request_id } => {
+                let mut e = Enc::new(133);
+                e.u64(*request_id);
+                e.finish()
+            }
+            Self::UpdateCancel { request_id } => {
+                let mut e = Enc::new(134);
+                e.u64(*request_id);
+                e.finish()
+            }
+            Self::ExamStart {
+                request_id,
+                session_id,
+                student_name,
+                class_name,
+                remaining_secs,
+                show_score,
+                payload,
+            } => {
+                let mut e = Enc::new(135);
+                e.u64(*request_id);
+                e.str(session_id);
+                e.str(student_name);
+                e.str(class_name);
+                e.u32(*remaining_secs);
+                e.bool(*show_score);
+                e.str(payload);
+                e.finish()
+            }
+            Self::ExamControl {
+                request_id,
+                session_id,
+                action,
+                remaining_secs,
+                message,
+            } => {
+                let mut e = Enc::new(136);
+                e.u64(*request_id);
+                e.str(session_id);
+                e.u8(*action);
+                e.u32(*remaining_secs);
+                e.str(message);
+                e.finish()
+            }
+            Self::ExamReceipt {
+                session_id,
+                seq,
+                submitted,
+                message,
+            } => {
+                let mut e = Enc::new(137);
+                e.str(session_id);
+                e.u64(*seq);
+                e.bool(*submitted);
+                e.str(message);
+                e.finish()
+            }
         }
     }
 
@@ -1496,9 +1727,7 @@ impl TeacherPacket {
                 let request_id = d.u64()?;
                 let source_dir = d.str_limit("DeleteCollectedFiles.source_dir", 256)?;
                 let relative_paths = d.vec_str()?;
-                if relative_paths.is_empty()
-                    || relative_paths.len() > MAX_DELETE_COLLECTED_FILES
-                {
+                if relative_paths.is_empty() || relative_paths.len() > MAX_DELETE_COLLECTED_FILES {
                     return Err(format!(
                         "DeleteCollectedFiles.relative_paths phải có 1..={MAX_DELETE_COLLECTED_FILES} tệp, nhận {}",
                         relative_paths.len()
@@ -1658,9 +1887,7 @@ impl TeacherPacket {
                     ));
                 }
                 if accepted != (reason_code == crate::pairing::PAIRING_OK) {
-                    return Err(
-                        "PairingResult.accepted không khớp reason_code".to_string()
-                    );
+                    return Err("PairingResult.accepted không khớp reason_code".to_string());
                 }
                 let attempts_left = d.u8()?;
                 if attempts_left > crate::pairing::PAIRING_MAX_ATTEMPTS {
@@ -1699,8 +1926,7 @@ impl TeacherPacket {
             }
             128 => {
                 let request_id = d.u64()?;
-                let password_hash =
-                    d.str_limit("SetTeacherPasswordHash.password_hash", 256)?;
+                let password_hash = d.str_limit("SetTeacherPasswordHash.password_hash", 256)?;
                 if !crate::password::is_current_password_hash(&password_hash) {
                     return Err(
                         "SetTeacherPasswordHash.password_hash không phải hash qlpm3 hợp lệ"
@@ -1726,7 +1952,9 @@ impl TeacherPacket {
                     ));
                 }
                 if !(1..=30).contains(&fps) {
-                    return Err(format!("BroadcastH264Start.fps phải trong 1..=30, nhận {fps}"));
+                    return Err(format!(
+                        "BroadcastH264Start.fps phải trong 1..=30, nhận {fps}"
+                    ));
                 }
                 if !(100..=20_000).contains(&bitrate_kbps) {
                     return Err(format!(
@@ -1783,12 +2011,21 @@ impl TeacherPacket {
                     version: d.str_limit("UpdateBegin.version", 32)?,
                     total_size: d.u64()?,
                     sha256_hex: d.str_limit("UpdateBegin.sha256", 64)?,
-                    signature: d.str_limit("UpdateBegin.signature", crate::update::UPDATE_SIGNATURE_HEX_LEN)?,
+                    signature: d.str_limit(
+                        "UpdateBegin.signature",
+                        crate::update::UPDATE_SIGNATURE_HEX_LEN,
+                    )?,
                     mode: d.u8()?,
                     apply_after_unix: d.u64()?,
                 };
-                if let Self::UpdateBegin { total_size, mode, .. } = &packet {
-                    if *total_size == 0 || *total_size > crate::update::MAX_UPDATE_BYTES || !(1..=3).contains(mode) {
+                if let Self::UpdateBegin {
+                    total_size, mode, ..
+                } = &packet
+                {
+                    if *total_size == 0
+                        || *total_size > crate::update::MAX_UPDATE_BYTES
+                        || !(1..=3).contains(mode)
+                    {
                         return Err("UpdateBegin không hợp lệ (dung lượng/chế độ)".into());
                     }
                 }
@@ -1796,7 +2033,11 @@ impl TeacherPacket {
                 Ok(packet)
             }
             132 => {
-                let packet = Self::UpdateChunk { request_id: d.u64()?, offset: d.u64()?, data: d.bytes()? };
+                let packet = Self::UpdateChunk {
+                    request_id: d.u64()?,
+                    offset: d.u64()?,
+                    data: d.bytes()?,
+                };
                 if let Self::UpdateChunk { data, .. } = &packet {
                     if data.is_empty() || data.len() > crate::update::UPDATE_CHUNK_BYTES {
                         return Err("UpdateChunk.data vượt giới hạn".into());
@@ -1805,8 +2046,73 @@ impl TeacherPacket {
                 d.finish("UpdateChunk")?;
                 Ok(packet)
             }
-            133 => { let id = d.u64()?; d.finish("UpdateCommit")?; Ok(Self::UpdateCommit { request_id: id }) }
-            134 => { let id = d.u64()?; d.finish("UpdateCancel")?; Ok(Self::UpdateCancel { request_id: id }) }
+            133 => {
+                let id = d.u64()?;
+                d.finish("UpdateCommit")?;
+                Ok(Self::UpdateCommit { request_id: id })
+            }
+            134 => {
+                let id = d.u64()?;
+                d.finish("UpdateCancel")?;
+                Ok(Self::UpdateCancel { request_id: id })
+            }
+            135 => {
+                let packet = Self::ExamStart {
+                    request_id: d.u64()?,
+                    session_id: d.str_limit("ExamStart.session_id", MAX_EXAM_SESSION_CHARS)?,
+                    student_name: d.str_limit("ExamStart.student_name", MAX_EXAM_NAME_CHARS)?,
+                    class_name: d.str_limit("ExamStart.class_name", MAX_EXAM_NAME_CHARS)?,
+                    remaining_secs: d.u32()?,
+                    show_score: d.bool_strict("ExamStart.show_score")?,
+                    payload: d.str_bytes_limit("ExamStart.payload", MAX_EXAM_PAYLOAD_BYTES)?,
+                };
+                if let Self::ExamStart {
+                    session_id,
+                    payload,
+                    ..
+                } = &packet
+                {
+                    if session_id.trim().is_empty() {
+                        return Err("ExamStart.session_id không được rỗng".to_string());
+                    }
+                    if payload.is_empty() {
+                        return Err("ExamStart.payload không được rỗng".to_string());
+                    }
+                }
+                d.finish("ExamStart")?;
+                Ok(packet)
+            }
+            136 => {
+                let packet = Self::ExamControl {
+                    request_id: d.u64()?,
+                    session_id: d.str_limit("ExamControl.session_id", MAX_EXAM_SESSION_CHARS)?,
+                    action: d.u8()?,
+                    remaining_secs: d.u32()?,
+                    message: d.str_limit("ExamControl.message", MAX_EXAM_MESSAGE_CHARS)?,
+                };
+                if let Self::ExamControl { session_id, .. } = &packet {
+                    if session_id.trim().is_empty() {
+                        return Err("ExamControl.session_id không được rỗng".to_string());
+                    }
+                }
+                d.finish("ExamControl")?;
+                Ok(packet)
+            }
+            137 => {
+                let packet = Self::ExamReceipt {
+                    session_id: d.str_limit("ExamReceipt.session_id", MAX_EXAM_SESSION_CHARS)?,
+                    seq: d.u64()?,
+                    submitted: d.bool_strict("ExamReceipt.submitted")?,
+                    message: d.str_limit("ExamReceipt.message", MAX_EXAM_MESSAGE_CHARS)?,
+                };
+                if let Self::ExamReceipt { session_id, .. } = &packet {
+                    if session_id.trim().is_empty() {
+                        return Err("ExamReceipt.session_id không được rỗng".to_string());
+                    }
+                }
+                d.finish("ExamReceipt")?;
+                Ok(packet)
+            }
             tag => Err(format!("Mã gói TeacherPacket không hợp lệ: {tag}")),
         }
     }
@@ -1820,7 +2126,6 @@ impl TeacherPacket {
         Self::decode(&raw)
     }
 }
-
 
 // ---------------------------------------------------------------------------
 // Challenge-response proofs and the encrypted session (C1/C3)
@@ -1845,7 +2150,13 @@ pub fn agent_proof(
     server_nonce: &str,
     machine_id: &str,
 ) -> String {
-    proof_with_label("qlpm-agent-proof", secret, agent_nonce, server_nonce, machine_id)
+    proof_with_label(
+        "qlpm-agent-proof",
+        secret,
+        agent_nonce,
+        server_nonce,
+        machine_id,
+    )
 }
 
 /// Proof the teacher sends in `Welcome` so the agent can verify it is talking
@@ -2027,7 +2338,10 @@ mod tests {
         };
         let mut sbuf = Vec::new();
         sm.write_to(&mut sbuf).unwrap();
-        assert_eq!(TeacherPacket::read_from(&mut Cursor::new(sbuf)).unwrap(), sm);
+        assert_eq!(
+            TeacherPacket::read_from(&mut Cursor::new(sbuf)).unwrap(),
+            sm
+        );
 
         let rc = TeacherPacket::RequestCheckIn {
             request_id: 101,
@@ -2035,7 +2349,10 @@ mod tests {
         };
         let mut rbuf = Vec::new();
         rc.write_to(&mut rbuf).unwrap();
-        assert_eq!(TeacherPacket::read_from(&mut Cursor::new(rbuf)).unwrap(), rc);
+        assert_eq!(
+            TeacherPacket::read_from(&mut Cursor::new(rbuf)).unwrap(),
+            rc
+        );
     }
 
     #[test]
@@ -2053,7 +2370,10 @@ mod tests {
         let challenge = TeacherPacket::Challenge {
             server_nonce: "ffeeddccbbaa99887766554433221100".into(),
         };
-        assert_eq!(TeacherPacket::decode(&challenge.encode()).unwrap(), challenge);
+        assert_eq!(
+            TeacherPacket::decode(&challenge.encode()).unwrap(),
+            challenge
+        );
 
         let welcome = TeacherPacket::Welcome {
             accepted: true,
@@ -2076,7 +2396,10 @@ mod tests {
         assert_ne!(a, agent_proof(secret, "aa", "bb", "MAY02"));
         assert_ne!(a, agent_proof(secret, "aa", "cc", "MAY01"));
         assert_ne!(a, agent_proof(secret, "dd", "bb", "MAY01"));
-        assert_ne!(a, agent_proof("other-secret-0123456789abcdef00", "aa", "bb", "MAY01"));
+        assert_ne!(
+            a,
+            agent_proof("other-secret-0123456789abcdef00", "aa", "bb", "MAY01")
+        );
     }
 
     #[test]
@@ -2107,7 +2430,12 @@ mod tests {
         assert!(agent.open(&bad).is_err());
         assert_eq!(agent.open(&c3).unwrap(), b"power");
 
-        let mut impostor = SecureSession::new("wrong-secret-0123456789abcdef00", "agentnonce", "servernonce", true);
+        let mut impostor = SecureSession::new(
+            "wrong-secret-0123456789abcdef00",
+            "agentnonce",
+            "servernonce",
+            true,
+        );
         let forged = impostor.seal(b"lock");
         let mut agent2 = SecureSession::new(secret, "agentnonce", "servernonce", false);
         assert!(agent2.open(&forged).is_err());
@@ -2118,7 +2446,11 @@ mod tests {
         for kind in 1..=5u8 {
             let p = AgentPacket::StudentEvent {
                 kind,
-                text: if kind == 4 { "Thầy ơi, em chưa hiểu bài 2 ạ".into() } else { String::new() },
+                text: if kind == 4 {
+                    "Thầy ơi, em chưa hiểu bài 2 ạ".into()
+                } else {
+                    String::new()
+                },
             };
             assert_eq!(p.encode()[0], 8);
             assert_eq!(AgentPacket::decode(&p.encode()).unwrap(), p);
@@ -2137,7 +2469,11 @@ mod tests {
                 wheel: -120,
                 key_code: 0x0D,
                 modifiers: 0x03,
-                text: if kind == 7 { "Xin chào thầy!".into() } else { String::new() },
+                text: if kind == 7 {
+                    "Xin chào thầy!".into()
+                } else {
+                    String::new()
+                },
             };
             assert_eq!(p.encode()[0], 115);
             assert_eq!(TeacherPacket::decode(&p.encode()).unwrap(), p);
@@ -2163,7 +2499,10 @@ mod tests {
 
     #[test]
     fn classroom_interaction_packets_reject_invalid_kind_coords_and_long_text() {
-        let bad_event = AgentPacket::StudentEvent { kind: 9, text: String::new() };
+        let bad_event = AgentPacket::StudentEvent {
+            kind: 9,
+            text: String::new(),
+        };
         assert!(AgentPacket::decode(&bad_event.encode()).is_err());
         let long_event = AgentPacket::StudentEvent {
             kind: 4,
@@ -2178,28 +2517,52 @@ mod tests {
         assert_eq!(AgentPacket::decode(&at_limit.encode()).unwrap(), at_limit);
 
         let bad_coord = TeacherPacket::RemoteInput {
-            request_id: 1, kind: 1, x: 1001, y: 0, button: 0,
-            wheel: 0, key_code: 0, modifiers: 0, text: String::new(),
+            request_id: 1,
+            kind: 1,
+            x: 1001,
+            y: 0,
+            button: 0,
+            wheel: 0,
+            key_code: 0,
+            modifiers: 0,
+            text: String::new(),
         };
         assert!(TeacherPacket::decode(&bad_coord.encode()).is_err());
         let bad_button = TeacherPacket::RemoteInput {
-            request_id: 1, kind: 2, x: 0, y: 0, button: 3,
-            wheel: 0, key_code: 0, modifiers: 0, text: String::new(),
+            request_id: 1,
+            kind: 2,
+            x: 0,
+            y: 0,
+            button: 3,
+            wheel: 0,
+            key_code: 0,
+            modifiers: 0,
+            text: String::new(),
         };
         assert!(TeacherPacket::decode(&bad_button.encode()).is_err());
         let bad_mod = TeacherPacket::RemoteInput {
-            request_id: 1, kind: 5, x: 0, y: 0, button: 0,
-            wheel: 0, key_code: 65, modifiers: 0x10, text: String::new(),
+            request_id: 1,
+            kind: 5,
+            x: 0,
+            y: 0,
+            button: 0,
+            wheel: 0,
+            key_code: 65,
+            modifiers: 0x10,
+            text: String::new(),
         };
         assert!(TeacherPacket::decode(&bad_mod.encode()).is_err());
         let long_bubble = TeacherPacket::SetBubble {
-            request_id: 1, enabled: true, locked: false,
+            request_id: 1,
+            enabled: true,
+            locked: false,
             machine_number: "x".repeat(MAX_MACHINE_NUMBER_CHARS + 1),
             chat_enabled: true,
         };
         assert!(TeacherPacket::decode(&long_bubble.encode()).is_err());
         let long_msg = TeacherPacket::ShowMessage {
-            request_id: 1, title: "t".into(),
+            request_id: 1,
+            title: "t".into(),
             text: "x".repeat(MAX_SHOW_MESSAGE_TEXT_CHARS + 1),
         };
         assert!(TeacherPacket::decode(&long_msg.encode()).is_err());
@@ -2382,22 +2745,31 @@ mod tests {
         assert_eq!(hello_capabilities(&hello.encode()), 0);
         // Agent mới: cờ đọc được, và decode Hello kiểu cũ vẫn nhận khung
         // (teacher cũ bỏ qua 4 byte cuối, proof không đổi).
-        let frame =
-            encode_hello_with_capabilities(&hello, AGENT_CAPABILITIES_CURRENT).unwrap();
+        let frame = encode_hello_with_capabilities(&hello, AGENT_CAPABILITIES_CURRENT).unwrap();
         assert_eq!(hello_capabilities(&frame), AGENT_CAPABILITIES_CURRENT);
         assert_eq!(AgentPacket::decode(&frame).unwrap(), hello);
         // Byte thừa lạ / gói khác: coi như agent cũ, không lỗi.
         let mut garbage = hello.encode();
         garbage.extend_from_slice(&[1, 2, 3]);
         assert_eq!(hello_capabilities(&garbage), 0);
-        assert_eq!(hello_capabilities(&AgentPacket::StudentEvent {
-            kind: STUDENT_EVENT_CLEAR,
-            text: String::new(),
-        }.encode()), 0);
+        assert_eq!(
+            hello_capabilities(
+                &AgentPacket::StudentEvent {
+                    kind: STUDENT_EVENT_CLEAR,
+                    text: String::new(),
+                }
+                .encode()
+            ),
+            0
+        );
         assert!(encode_hello_with_capabilities(
-            &AgentPacket::StudentEvent { kind: STUDENT_EVENT_CLEAR, text: String::new() },
+            &AgentPacket::StudentEvent {
+                kind: STUDENT_EVENT_CLEAR,
+                text: String::new()
+            },
             AGENT_CAPABILITIES_CURRENT,
-        ).is_none());
+        )
+        .is_none());
     }
 
     #[test]
@@ -2418,14 +2790,37 @@ mod tests {
             label: "Bài mẫu MAY01".into(),
             fps: 12,
         };
-        assert_eq!(TeacherPacket::decode(&start_win.encode()).unwrap(), start_win);
+        assert_eq!(
+            TeacherPacket::decode(&start_win.encode()).unwrap(),
+            start_win
+        );
 
         // Invalid mode / fps / oversized label rejected
         for bad in [
-            TeacherPacket::BroadcastStart { request_id: 1, mode: 0, label: "x".into(), fps: 10 },
-            TeacherPacket::BroadcastStart { request_id: 1, mode: 3, label: "x".into(), fps: 10 },
-            TeacherPacket::BroadcastStart { request_id: 1, mode: 1, label: "x".into(), fps: 0 },
-            TeacherPacket::BroadcastStart { request_id: 1, mode: 1, label: "x".into(), fps: 31 },
+            TeacherPacket::BroadcastStart {
+                request_id: 1,
+                mode: 0,
+                label: "x".into(),
+                fps: 10,
+            },
+            TeacherPacket::BroadcastStart {
+                request_id: 1,
+                mode: 3,
+                label: "x".into(),
+                fps: 10,
+            },
+            TeacherPacket::BroadcastStart {
+                request_id: 1,
+                mode: 1,
+                label: "x".into(),
+                fps: 0,
+            },
+            TeacherPacket::BroadcastStart {
+                request_id: 1,
+                mode: 1,
+                label: "x".into(),
+                fps: 31,
+            },
             TeacherPacket::BroadcastStart {
                 request_id: 1,
                 mode: 1,
@@ -2443,12 +2838,26 @@ mod tests {
             jpeg_bytes: vec![0xFF, 0xD8, 0xFF, 0xD9],
         };
         assert_eq!(TeacherPacket::decode(&frame.encode()).unwrap(), frame);
-        assert!(TeacherPacket::decode(&TeacherPacket::BroadcastFrame {
-            seq: 1, width: 0, height: 720, jpeg_bytes: vec![1, 2],
-        }.encode()).is_err());
-        assert!(TeacherPacket::decode(&TeacherPacket::BroadcastFrame {
-            seq: 1, width: 1280, height: 720, jpeg_bytes: Vec::new(),
-        }.encode()).is_err());
+        assert!(TeacherPacket::decode(
+            &TeacherPacket::BroadcastFrame {
+                seq: 1,
+                width: 0,
+                height: 720,
+                jpeg_bytes: vec![1, 2],
+            }
+            .encode()
+        )
+        .is_err());
+        assert!(TeacherPacket::decode(
+            &TeacherPacket::BroadcastFrame {
+                seq: 1,
+                width: 1280,
+                height: 720,
+                jpeg_bytes: Vec::new(),
+            }
+            .encode()
+        )
+        .is_err());
 
         let stop = TeacherPacket::BroadcastStop { request_id: 44 };
         assert_eq!(TeacherPacket::decode(&stop.encode()).unwrap(), stop);
@@ -2574,29 +2983,52 @@ mod tests {
 
         for bad in [
             TeacherPacket::BroadcastH264Start {
-                request_id: 1, width: 1279, height: 720, fps: 30,
-                bitrate_kbps: 3000, sequence_header: Vec::new(),
+                request_id: 1,
+                width: 1279,
+                height: 720,
+                fps: 30,
+                bitrate_kbps: 3000,
+                sequence_header: Vec::new(),
             },
             TeacherPacket::BroadcastH264Start {
-                request_id: 1, width: 1280, height: 720, fps: 31,
-                bitrate_kbps: 3000, sequence_header: Vec::new(),
+                request_id: 1,
+                width: 1280,
+                height: 720,
+                fps: 31,
+                bitrate_kbps: 3000,
+                sequence_header: Vec::new(),
             },
             TeacherPacket::BroadcastH264Start {
-                request_id: 1, width: 1280, height: 720, fps: 30,
-                bitrate_kbps: 99, sequence_header: Vec::new(),
+                request_id: 1,
+                width: 1280,
+                height: 720,
+                fps: 30,
+                bitrate_kbps: 99,
+                sequence_header: Vec::new(),
             },
             TeacherPacket::BroadcastH264Start {
-                request_id: 1, width: 1280, height: 720, fps: 30,
+                request_id: 1,
+                width: 1280,
+                height: 720,
+                fps: 30,
                 bitrate_kbps: 3000,
                 sequence_header: vec![0; MAX_BROADCAST_H264_SEQUENCE_HEADER_BYTES + 1],
             },
             TeacherPacket::BroadcastH264Frame {
-                seq: 1, timestamp_ms: 0, width: 1280, height: 720,
-                keyframe: false, data: Vec::new(),
+                seq: 1,
+                timestamp_ms: 0,
+                width: 1280,
+                height: 720,
+                keyframe: false,
+                data: Vec::new(),
             },
             TeacherPacket::BroadcastH264Frame {
-                seq: 1, timestamp_ms: 0, width: 0, height: 720,
-                keyframe: false, data: vec![1, 2, 3],
+                seq: 1,
+                timestamp_ms: 0,
+                width: 0,
+                height: 720,
+                keyframe: false,
+                data: vec![1, 2, 3],
             },
         ] {
             assert!(TeacherPacket::decode(&bad.encode()).is_err(), "{bad:?}");
@@ -2695,7 +3127,11 @@ mod tests {
         for bad_hash in [
             "qlpm2$12000$salt$00".to_string(),
             "khong-phai-hash".to_string(),
-            format!("qlpm3$pbkdf2-hmac-sha256$1000${}${}", "00".repeat(16), "11".repeat(32)),
+            format!(
+                "qlpm3$pbkdf2-hmac-sha256$1000${}${}",
+                "00".repeat(16),
+                "11".repeat(32)
+            ),
             String::new(),
         ] {
             let bad = TeacherPacket::SetTeacherPasswordHash {
@@ -2704,7 +3140,10 @@ mod tests {
             };
             assert!(TeacherPacket::decode(&bad.encode()).is_err());
         }
-        assert_ne!(AGENT_CAPABILITIES_CURRENT & AGENT_CAP_TEACHER_PASSWORD_HASH, 0);
+        assert_ne!(
+            AGENT_CAPABILITIES_CURRENT & AGENT_CAP_TEACHER_PASSWORD_HASH,
+            0
+        );
     }
 
     #[test]
@@ -2744,7 +3183,142 @@ mod tests {
             apply_after_unix: 0,
         };
         assert!(TeacherPacket::decode(&too_long.encode()).is_err());
-        assert_ne!(AGENT_CAPABILITIES_CURRENT & AGENT_CAP_SELF_UPDATE_ED25519, 0);
+        assert_ne!(
+            AGENT_CAPABILITIES_CURRENT & AGENT_CAP_SELF_UPDATE_ED25519,
+            0
+        );
         assert_eq!(AGENT_CAP_SELF_UPDATE_ED25519, 1 << 6);
+    }
+
+    #[test]
+    fn exam_packets_roundtrip_and_tags() {
+        assert_eq!(AGENT_CAP_EXAM, 1 << 7);
+        assert_ne!(AGENT_CAPABILITIES_CURRENT & AGENT_CAP_EXAM, 0);
+
+        let answer = AgentPacket::ExamAnswer {
+            session_id: "phien-7a9-001".into(),
+            seq: 7,
+            answers: "QLPM-ANSWERS\t1\na\tq1\t1\tC\t\n".into(),
+            submitted: true,
+            focus_warnings: 2,
+        };
+        assert_eq!(answer.encode()[0], 12);
+        assert_eq!(AgentPacket::decode(&answer.encode()).unwrap(), answer);
+
+        let start = TeacherPacket::ExamStart {
+            request_id: 900,
+            session_id: "phien-7a9-001".into(),
+            student_name: "Nguyễn Văn A".into(),
+            class_name: "7A9".into(),
+            remaining_secs: 900,
+            show_score: true,
+            payload: "{\"exam_id\":\"de1\",\"questions\":[]}".into(),
+        };
+        assert_eq!(start.encode()[0], 135);
+        assert_eq!(TeacherPacket::decode(&start.encode()).unwrap(), start);
+
+        let control = TeacherPacket::ExamControl {
+            request_id: 901,
+            session_id: "phien-7a9-001".into(),
+            action: 1,
+            remaining_secs: 600,
+            message: "Còn 10 phút".into(),
+        };
+        assert_eq!(control.encode()[0], 136);
+        assert_eq!(TeacherPacket::decode(&control.encode()).unwrap(), control);
+
+        let receipt = TeacherPacket::ExamReceipt {
+            session_id: "phien-7a9-001".into(),
+            seq: 7,
+            submitted: true,
+            message: "Đã nhận bài".into(),
+        };
+        assert_eq!(receipt.encode()[0], 137);
+        assert_eq!(TeacherPacket::decode(&receipt.encode()).unwrap(), receipt);
+    }
+
+    #[test]
+    fn exam_packets_reject_oversized_and_invalid_fields() {
+        // answers/payload vượt 2 MiB bị từ chối khi decode.
+        let big_answer = AgentPacket::ExamAnswer {
+            session_id: "s".into(),
+            seq: 1,
+            answers: "a".repeat(MAX_EXAM_ANSWERS_BYTES + 1),
+            submitted: false,
+            focus_warnings: 0,
+        };
+        assert!(AgentPacket::decode(&big_answer.encode()).is_err());
+        let big_start = TeacherPacket::ExamStart {
+            request_id: 1,
+            session_id: "s".into(),
+            student_name: String::new(),
+            class_name: String::new(),
+            remaining_secs: 60,
+            show_score: false,
+            payload: "p".repeat(MAX_EXAM_PAYLOAD_BYTES + 1),
+        };
+        assert!(TeacherPacket::decode(&big_start.encode()).is_err());
+        // Đúng giới hạn 2 MiB vẫn qua.
+        let at_limit = TeacherPacket::ExamStart {
+            request_id: 1,
+            session_id: "s".into(),
+            student_name: String::new(),
+            class_name: String::new(),
+            remaining_secs: 60,
+            show_score: false,
+            payload: "p".repeat(MAX_EXAM_PAYLOAD_BYTES),
+        };
+        assert_eq!(TeacherPacket::decode(&at_limit.encode()).unwrap(), at_limit);
+
+        // session_id quá 128 ký tự / rỗng bị từ chối ở mọi gói kiểm tra.
+        let long_session = "x".repeat(MAX_EXAM_SESSION_CHARS + 1);
+        for bad in [
+            AgentPacket::ExamAnswer {
+                session_id: long_session.clone(),
+                seq: 1,
+                answers: String::new(),
+                submitted: false,
+                focus_warnings: 0,
+            },
+            AgentPacket::ExamAnswer {
+                session_id: String::new(),
+                seq: 1,
+                answers: String::new(),
+                submitted: false,
+                focus_warnings: 0,
+            },
+        ] {
+            assert!(AgentPacket::decode(&bad.encode()).is_err(), "{bad:?}");
+        }
+        let bad_control = TeacherPacket::ExamControl {
+            request_id: 1,
+            session_id: long_session,
+            action: 1,
+            remaining_secs: 0,
+            message: String::new(),
+        };
+        assert!(TeacherPacket::decode(&bad_control.encode()).is_err());
+        let bad_receipt = TeacherPacket::ExamReceipt {
+            session_id: "  ".into(),
+            seq: 1,
+            submitted: false,
+            message: String::new(),
+        };
+        assert!(TeacherPacket::decode(&bad_receipt.encode()).is_err());
+
+        // Byte thừa ở cuối và bool không phải 0/1 bị từ chối.
+        let receipt = TeacherPacket::ExamReceipt {
+            session_id: "s".into(),
+            seq: 1,
+            submitted: true,
+            message: String::new(),
+        };
+        let mut trailing = receipt.encode();
+        trailing.push(0);
+        assert!(TeacherPacket::decode(&trailing).is_err());
+        let mut bad_bool = receipt.encode();
+        // submitted nằm sau session_id (1 tag + 4 len + 1) và seq (8).
+        bad_bool[1 + 4 + 1 + 8] = 2;
+        assert!(TeacherPacket::decode(&bad_bool).is_err());
     }
 }

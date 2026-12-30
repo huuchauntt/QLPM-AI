@@ -27,6 +27,7 @@ const JS_ORDER = [
   "10e-context-menu.js",
   "10f-pairing.js",
   "10g-update.js",
+  "10h-exam.js",
   "11-boot.js",
 ];
 

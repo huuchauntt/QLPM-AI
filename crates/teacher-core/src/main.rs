@@ -23,6 +23,7 @@
 
 pub mod audio_capture;
 pub mod autostart;
+pub mod exam;
 pub mod firewall;
 pub mod folder_picker;
 pub mod http_api;

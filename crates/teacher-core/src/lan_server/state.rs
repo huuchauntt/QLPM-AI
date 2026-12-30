@@ -59,6 +59,7 @@ pub struct ConnectedStationSnapshot {
     pub usb_lock_error: String,
     pub agent_version: String,
     pub update_supported: bool,
+    pub exam_supported: bool,
     pub update_state: String,
     pub update_percent: u8,
     pub update_message: String,
@@ -215,7 +216,10 @@ impl StationState {
             usb_locked: self.usb_locked,
             usb_lock_error: self.usb_lock_error.clone(),
             agent_version: self.agent_version.clone(),
-            update_supported: self.agent_capabilities & qlpm_common::wire::AGENT_CAP_SELF_UPDATE_ED25519 != 0,
+            update_supported: self.agent_capabilities
+                & qlpm_common::wire::AGENT_CAP_SELF_UPDATE_ED25519
+                != 0,
+            exam_supported: self.agent_capabilities & qlpm_common::wire::AGENT_CAP_EXAM != 0,
             update_state: self.update_state.clone(),
             update_percent: self.update_percent,
             update_message: self.update_message.clone(),
@@ -320,6 +324,7 @@ pub(super) struct ServerShared {
     /// gửi cho bộ cài qua ghép nối để ghim, chữ ký đi trong
     /// `UpdateBegin`. Không bao giờ ghi khóa riêng vào nhật ký/gói tin.
     pub(super) update_signing_key: qlpm_common::update::UpdateSigningKey,
+    pub(super) exam: std::sync::Arc<crate::exam::ExamManager>,
 }
 
 #[derive(Debug, Clone)]

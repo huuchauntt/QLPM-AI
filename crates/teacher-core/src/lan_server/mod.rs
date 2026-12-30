@@ -21,9 +21,10 @@ use qlpm_common::protocol::{
     SafetyViolationEvent, ViolationCategory, MAX_COLLECT_BYTES, MAX_FRAME_BYTES,
 };
 use qlpm_common::wire::{
-    agent_proof, hello_agent_version, hello_capabilities, hello_device_token, teacher_proof, AgentPacket, SecureSession, TeacherPacket,
-    AEAD_TAG_BYTES, AGENT_CAP_DELETE_COLLECTED_CHECKS, STUDENT_EVENT_CLEAR, STUDENT_EVENT_DONE,
-    STUDENT_EVENT_MESSAGE, STUDENT_EVENT_NEED_HELP, STUDENT_EVENT_RAISE_HAND,
+    agent_proof, hello_agent_version, hello_capabilities, hello_device_token, teacher_proof,
+    AgentPacket, SecureSession, TeacherPacket, AEAD_TAG_BYTES, AGENT_CAP_DELETE_COLLECTED_CHECKS,
+    STUDENT_EVENT_CLEAR, STUDENT_EVENT_DONE, STUDENT_EVENT_MESSAGE, STUDENT_EVENT_NEED_HELP,
+    STUDENT_EVENT_RAISE_HAND,
 };
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fs;
@@ -53,20 +54,20 @@ const MAX_COLLECT_SESSION_AGE: Duration = Duration::from_secs(60 * 60);
 mod activity;
 mod broadcast;
 mod collect;
-mod discovery;
 mod device_registry;
+mod discovery;
 mod dispatch;
 mod pairing;
 mod persistence;
 mod session;
 mod state;
-mod update;
 #[cfg(test)]
 mod tests;
+mod update;
 
 pub use self::broadcast::{BroadcastProfile, BroadcastSource, BroadcastStatusSnapshot};
-pub use self::pairing::{PairingCodeInfo, SetTeacherPasswordOutcome, TeacherPasswordStatus};
 pub use self::collect::{sanitize_basename, sanitize_machine_dir};
+pub use self::pairing::{PairingCodeInfo, SetTeacherPasswordOutcome, TeacherPasswordStatus};
 pub use self::persistence::validate_machine_number;
 pub use self::state::{ConnectedStationSnapshot, ConnectionEvent};
 pub use self::update::UpdateStatusSnapshot;
@@ -74,8 +75,8 @@ pub use self::update::UpdateStatusSnapshot;
 use self::activity::*;
 use self::broadcast::*;
 use self::collect::*;
-use self::discovery::*;
 use self::device_registry::{DeviceRegistry, JoinRateLimiter};
+use self::discovery::*;
 use self::dispatch::*;
 use self::pairing::{handle_pairing_claim, TeacherPasswordState};
 use self::persistence::*;
@@ -179,6 +180,7 @@ impl TeacherServer {
             join_rate_limiter: Mutex::new(JoinRateLimiter::default()),
             update_job: Mutex::new(None),
             update_signing_key,
+            exam: Arc::new(crate::exam::ExamManager::new(data_dir.clone())),
         });
 
         update::load_persisted_queue(&shared);
@@ -209,6 +211,10 @@ impl TeacherServer {
 }
 
 impl TeacherServerHandle {
+    pub fn exam_manager(&self) -> Arc<crate::exam::ExamManager> {
+        Arc::clone(&self.shared.exam)
+    }
+
     pub fn room_name(&self) -> String {
         self.shared
             .active_room
@@ -335,7 +341,11 @@ impl TeacherServerHandle {
     pub fn revoke_station(&self, machine_id: &str) -> Result<bool, String> {
         let room = active_room_snapshot(&self.shared);
         let (token_hash, writer) = {
-            let mut guard = self.shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = self
+                .shared
+                .stations
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             match guard.remove(machine_id) {
                 Some(st) => (st.device_token_hash.clone(), Some(Arc::clone(&st.writer))),
                 None => (String::new(), None),
@@ -343,16 +353,27 @@ impl TeacherServerHandle {
         };
         // Máy đang offline: tìm khóa đã đăng ký theo machine_id.
         let token_hash = if token_hash.is_empty() {
-            let reg = self.shared.device_registry.lock().unwrap_or_else(|e| e.into_inner());
-            reg.records.iter()
+            let reg = self
+                .shared
+                .device_registry
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            reg.records
+                .iter()
                 .find(|r| r.room_name == room.name && r.machine_id == machine_id && !r.revoked)
                 .map(|r| r.token_hash.clone())
                 .unwrap_or_default()
-        } else { token_hash };
+        } else {
+            token_hash
+        };
         if token_hash.is_empty() && writer.is_none() {
             return Err("Không tìm thấy máy này trong phòng hiện tại (máy cũ chưa có khóa thiết bị thì cập nhật/cài lại rồi xóa).".to_string());
         }
-        let revoked = self.shared.device_registry.lock().unwrap_or_else(|e| e.into_inner())
+        let revoked = self
+            .shared
+            .device_registry
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
             .revoke(&self.shared.data_dir, &room.name, &token_hash, machine_id);
         if let Some(writer) = writer {
             if let Ok(guard) = writer.lock() {
@@ -543,14 +564,17 @@ impl TeacherServerHandle {
             .append_class_log(&self.room_name(), kind, &text, &now)
     }
 
-
     /// Lịch phòng máy (Mốc 3): chuỗi lặp theo học kỳ, lọc theo phòng.
     pub fn room_schedule_list(
         &self,
         room_id: Option<&str>,
         room_name: Option<&str>,
     ) -> Result<Vec<crate::room_schedule::ScheduleEntry>, String> {
-        let _guard = self.shared.room_schedule_mutex.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = self
+            .shared
+            .room_schedule_mutex
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         self.shared.room_schedule.list(room_id, room_name)
     }
 
@@ -560,15 +584,25 @@ impl TeacherServerHandle {
         room_name: Option<&str>,
         week_start: &str,
     ) -> Result<Vec<crate::room_schedule::ScheduleOccurrence>, String> {
-        let _guard = self.shared.room_schedule_mutex.lock().unwrap_or_else(|e| e.into_inner());
-        self.shared.room_schedule.occurrences_in_week(room_id, room_name, week_start)
+        let _guard = self
+            .shared
+            .room_schedule_mutex
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        self.shared
+            .room_schedule
+            .occurrences_in_week(room_id, room_name, week_start)
     }
 
     pub fn room_schedule_create(
         &self,
         entry: crate::room_schedule::ScheduleEntry,
     ) -> Result<crate::room_schedule::ScheduleEntry, String> {
-        let _guard = self.shared.room_schedule_mutex.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = self
+            .shared
+            .room_schedule_mutex
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         self.shared.room_schedule.create(entry)
     }
 
@@ -577,7 +611,11 @@ impl TeacherServerHandle {
         id: &str,
         date: &str,
     ) -> Result<crate::room_schedule::ScheduleEntry, String> {
-        let _guard = self.shared.room_schedule_mutex.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = self
+            .shared
+            .room_schedule_mutex
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         self.shared.room_schedule.delete_occurrence(id, date)
     }
 
@@ -585,7 +623,11 @@ impl TeacherServerHandle {
         &self,
         id: &str,
     ) -> Result<crate::room_schedule::ScheduleEntry, String> {
-        let _guard = self.shared.room_schedule_mutex.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = self
+            .shared
+            .room_schedule_mutex
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         self.shared.room_schedule.delete_series(id)
     }
 
