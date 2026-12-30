@@ -1,0 +1,50 @@
+# QLPM-AI v1.7.0 — Ngân hàng đề đợt 4
+
+## Điểm mới (chỉ máy giáo viên, máy học sinh không cần cập nhật)
+
+- **Mức độ + nhãn cho bộ đề**: Nhận biết/Thông hiểu/Vận dụng/Vận dụng
+  cao/Hỗn hợp và nhãn tự do; lưu ở file phụ `.meta`, không sửa định
+  dạng file đề nên đề cũ và bản cũ vẫn đọc được bộ đề.
+- **Tìm kiếm/lọc ngân hàng đề** không dấu theo tên/môn/khối/mức độ/
+  nhãn/nội dung câu hỏi/phương án, lọc theo môn, khối, mức độ, nhãn,
+  loại câu; câu khớp được liệt kê để đối chiếu.
+- **Nhân bản đề** sang tên/môn/khối/mức độ/nhãn khác, giữ câu hỏi,
+  nhóm, ảnh, đáp án, ghi nguồn gốc nhân bản. Đưa đề vào ô soạn (kèm
+  hoặc không kèm đáp án) để sửa/bổ sung đáp án rồi lưu thành đề mới.
+- **Chia sẻ bộ đề giữa các máy giáo viên** bằng gói `.qlpmde` có kiểm
+  tra trước khi nhập (liệt kê đề, đánh dấu trùng, kiểm tra toàn vẹn).
+  Gói kèm đáp án bắt buộc mật khẩu từ 8 ký tự và được mã hóa
+  ChaCha20-Poly1305/PBKDF2-HMAC-SHA256; sai mật khẩu hoặc gói bị sửa
+  đều bị từ chối. Gói không kèm đáp án gỡ đáp án thật, nhập thành bản
+  nháp chưa phát thi được cho tới khi bổ sung đáp án.
+- **Lịch sử sử dụng** từng bộ đề/ca thi/lớp, thống kê từng câu gộp
+  nhiều ca, sống qua khởi động lại chương trình.
+- **Cảnh báo chất lượng câu hỏi**: quá dễ, quá khó/khó, nhiều bài bỏ
+  trống, dấu hiệu đáp án có thể sai (phương án sai được chọn nhiều hơn
+  đáp án đúng, độ phân biệt âm), phương án nhiễu không ai chọn, đáp án
+  đúng dài bất thường. Chỉ kết luận khi câu có từ 10 bài làm.
+- **Sao lưu/khôi phục toàn bộ** `.qlpmbk`: ngân hàng đề + nhãn, lịch
+  sử, ca thi, bảng điểm CSV/XLSX, file thực hành đã thu. Khôi phục
+  nhập thêm hoặc thay thế toàn bộ; thay thế tự giữ bản sao lưu trạng
+  thái hiện tại trong `server_data` trước khi thay; đang có ca chưa
+  kết thúc thì khôi phục ca/thay toàn bộ bị từ chối.
+- Đề nháp thiếu đáp án bị chặn ở bước phát đề với lí do rõ ràng.
+
+## Tương thích
+
+- Đề đợt 1 (QLPM-EXAM 1), đợt 2/3 (QLPM-EXAM 2) và ca thi cũ đọc/dùng
+  tiếp như cũ. Máy học sinh v1.4.0–v1.6.x không cần cập nhật cho đợt 4.
+- Gói `.qlpmde`/`.qlpmbk` chỉ nhập được bằng v1.7.0 trở lên.
+
+## Giới hạn cần hiểu đúng
+
+- Gói tối đa 36 MB nội dung; bài thực hành đã thu quá lớn sẽ được báo
+  rõ khi sao lưu, không cắt cụt lặng lẽ.
+- Quên mật khẩu gói thì không mở/khôi phục được; gửi mật khẩu qua kênh
+  riêng, không gửi cùng file gói.
+- Cảnh báo câu hỏi là gợi ý rà soát dựa trên số liệu lớp đã làm, không
+  tự sửa đáp án và không thay giáo viên đánh giá nội dung.
+- Chưa kiểm chứng trên Windows/máy thật: xuất/nhập gói qua hộp thoại
+  tải file của WebView2, khôi phục thay thế trên dữ liệu thật. Chỉ thử
+  theo Phần E của `docs/PHIEU_THU_KIEM_TRA_1_MAY.md` trước, sao lưu
+  `server_data` trước khi khôi phục thay thế lần đầu.

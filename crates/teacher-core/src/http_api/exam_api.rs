@@ -34,6 +34,19 @@ impl Json {
             _ => default,
         }
     }
+    fn arr_str(&self, key: &str) -> Vec<String> {
+        match self.get(key) {
+            Some(Json::Arr(items)) => items
+                .iter()
+                .filter_map(|item| match item {
+                    Json::Str(v) => Some(v.clone()),
+                    _ => None,
+                })
+                .collect(),
+            Some(Json::Str(v)) if !v.trim().is_empty() => vec![v.clone()],
+            _ => Vec::new(),
+        }
+    }
     fn n(&self, key: &str) -> f64 {
         match self.get(key) {
             Some(Json::Num(v)) => *v,
@@ -834,10 +847,12 @@ pub(super) fn handle_exam_api(
         }
         ("POST", "/api/exam/save") => {
             if let Some(v) = json_body(stream) {
-                match manager.save_exam(
+                match manager.save_exam_with_meta(
                     &v.s("title"),
                     &v.s("subject"),
                     &v.s("grade"),
+                    &v.s("level"),
+                    &v.arr_str("tags"),
                     &v.s("text"),
                     images_from_json(&v),
                 ) {
@@ -1492,6 +1507,134 @@ pub(super) fn handle_exam_api(
                     "Giáo viên yêu cầu tự sao lưu thực hành ngay.",
                 );
                 respond_json(stream, "200 OK", &format!(r#"{{"ok":true,"sent":{sent}}}"#));
+            }
+        }
+        // ---------- Ngân hàng đề đợt 4 ----------
+        ("POST", "/api/exam/bank-meta") => {
+            if let Some(v) = json_body(stream) {
+                match manager.set_exam_meta(&v.s("id"), &v.s("level"), &v.arr_str("tags")) {
+                    Ok(()) => respond_ok(stream),
+                    Err(e) => respond_err(stream, &e),
+                }
+            }
+        }
+        ("POST", "/api/exam/bank-clone") => {
+            if let Some(v) = json_body(stream) {
+                match manager.clone_exam(
+                    &v.s("id"),
+                    &v.s("title"),
+                    &v.s("subject"),
+                    &v.s("grade"),
+                    &v.s("level"),
+                    &v.arr_str("tags"),
+                ) {
+                    Ok(id) => respond_json(
+                        stream,
+                        "200 OK",
+                        &format!(r#"{{"ok":true,"id":"{}"}}"#, json_escape(&id)),
+                    ),
+                    Err(e) => respond_err(stream, &e),
+                }
+            }
+        }
+        ("POST", "/api/exam/bank-search") => {
+            if let Some(v) = json_body(stream) {
+                respond_json(
+                    stream,
+                    "200 OK",
+                    &manager.bank_search_json(
+                        &v.s("query"),
+                        &v.s("subject"),
+                        &v.s("grade"),
+                        &v.s("level"),
+                        &v.s("tag"),
+                        &v.s("kind"),
+                    ),
+                );
+            }
+        }
+        ("POST", "/api/exam/bank-history") => {
+            if let Some(v) = json_body(stream) {
+                respond_json(
+                    stream,
+                    "200 OK",
+                    &manager.bank_history_json(&v.s("exam_id")),
+                );
+            }
+        }
+        ("POST", "/api/exam/bank-exam-text") => {
+            if let Some(v) = json_body(stream) {
+                match manager.bank_exam_text_json(&v.s("id"), v.b("include_answers", false)) {
+                    Ok(out) => respond_json(stream, "200 OK", &out),
+                    Err(e) => respond_err(stream, &e),
+                }
+            }
+        }
+        ("POST", "/api/exam/bank-export") => {
+            if let Some(v) = json_body(stream) {
+                match manager.export_share_package(
+                    &v.arr_str("ids"),
+                    v.b("include_answers", true),
+                    &v.s("password"),
+                ) {
+                    Ok(bytes) => {
+                        let _ = write_http_response(
+                            stream,
+                            "200 OK",
+                            "application/octet-stream",
+                            &bytes,
+                        );
+                    }
+                    Err(e) => respond_err(stream, &e),
+                }
+            }
+        }
+        ("POST", "/api/exam/bank-backup") => {
+            if let Some(v) = json_body(stream) {
+                match manager.export_backup_package(&v.s("password")) {
+                    Ok(bytes) => {
+                        let _ = write_http_response(
+                            stream,
+                            "200 OK",
+                            "application/octet-stream",
+                            &bytes,
+                        );
+                    }
+                    Err(e) => respond_err(stream, &e),
+                }
+            }
+        }
+        ("POST", "/api/exam/bank-import-preview") => {
+            if let Some(v) = json_body(stream) {
+                match qlpm_common::exam::base64_decode(&v.s("package_b64")) {
+                    Some(bytes) => {
+                        match manager.import_package_preview_json(&bytes, &v.s("password")) {
+                            Ok(out) => respond_json(stream, "200 OK", &out),
+                            Err(e) => respond_err(stream, &e),
+                        }
+                    }
+                    None => respond_err(stream, "File gói không đọc được (dữ liệu hỏng)."),
+                }
+            }
+        }
+        ("POST", "/api/exam/bank-import") => {
+            if let Some(v) = json_body(stream) {
+                match qlpm_common::exam::base64_decode(&v.s("package_b64")) {
+                    Some(bytes) => match manager.import_package(
+                        &bytes,
+                        &v.s("password"),
+                        &v.s("mode"),
+                        v.b("import_duplicates", false),
+                    ) {
+                        Ok(message) => respond_json(
+                            stream,
+                            "200 OK",
+                            &format!(r#"{{"ok":true,"message":"{}"}}"#, json_escape(&message)),
+                        ),
+                        Err(e) => respond_err(stream, &e),
+                    },
+                    None => respond_err(stream, "File gói không đọc được (dữ liệu hỏng)."),
+                }
             }
         }
         ("GET", "/api/exam/export.csv") => {

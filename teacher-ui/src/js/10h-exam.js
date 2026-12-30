@@ -27,7 +27,7 @@
     if (typeof POPUP_PANEL_IDS !== "undefined" && !POPUP_PANEL_IDS.includes("exam-panel")) {
       POPUP_PANEL_IDS.push("exam-panel");
     }
-    let examState = { exams: [], roster: [], session: null, essayItems: [], practicalItems: [], practicalStarterFiles: [], practicalFolder: "", images: [], violations: [], sessionQuestions: [], keyHistory: [], stats: null };
+    let examState = { exams: [], roster: [], session: null, essayItems: [], practicalItems: [], practicalStarterFiles: [], practicalFolder: "", images: [], violations: [], sessionQuestions: [], keyHistory: [], stats: null, bankFilterIds: null, bankPackageB64: "", bankPackageName: "", bankPreview: null };
     let examPollTimer = null;
     const EXAM_KIND_LABELS = { mcq: "Trắc nghiệm", multi: "Nhiều đáp án", matching: "Ghép nối", true_false: "Đúng/Sai", fill: "Điền khuyết", essay: "Tự luận" };
 
@@ -106,6 +106,7 @@
       renderExamRoster();
       if (!examRequireLive()) return;
       await loadExamList();
+      await examBankRefreshFilters();
       await loadExamStatus();
       if (examState.session) { await loadExamEssay(); await loadExamPractical(); }
       if (examPollTimer) clearInterval(examPollTimer);
@@ -124,11 +125,17 @@
         const sel = document.getElementById("exam-select");
         if (sel) {
           const current = selectId || sel.value;
-          sel.innerHTML = examState.exams.length
-            ? examState.exams.map(e =>
-                `<option value="${escapeHtml(e.id)}">${escapeHtml(e.title || "(chưa đặt tên)")} — ${escapeHtml(e.subject || "")} ${escapeHtml(e.grade || "")} · ${e.question_count} câu${e.essay_count ? ` (${e.essay_count} tự luận)` : ""} · ${((e.total_milli || 0) / 1000)} điểm</option>`).join("")
-            : `<option value="">Chưa có bộ đề nào — nhập đề ở mục 1 rồi bấm Lưu bộ đề</option>`;
-          if (current && examState.exams.some(e => e.id === current)) sel.value = current;
+          const visible = examState.bankFilterIds
+            ? examState.exams.filter(e => examState.bankFilterIds.includes(e.id))
+            : examState.exams;
+          sel.innerHTML = visible.length
+            ? visible.map(e =>
+                `<option value="${escapeHtml(e.id)}">${escapeHtml(e.title || "(chưa đặt tên)")} — ${escapeHtml(e.subject || "")} ${escapeHtml(e.grade || "")}${e.level ? ` · ${escapeHtml(e.level)}` : ""}${(e.tags || []).length ? ` · #${e.tags.map(t => escapeHtml(t)).join(" #")}` : ""} · ${e.question_count} câu${e.essay_count ? ` (${e.essay_count} tự luận)` : ""} · ${((e.total_milli || 0) / 1000)} điểm${e.uses ? ` · đã dùng ${e.uses} ca` : ""}${e.missing_answers ? ` · ⚠ thiếu đáp án ${e.missing_answers} câu` : ""}</option>`).join("")
+            : (examState.exams.length
+                ? `<option value="">Không có bộ đề nào khớp điều kiện lọc — bấm Bỏ lọc ở mục 2A</option>`
+                : `<option value="">Chưa có bộ đề nào — nhập đề ở mục 1 rồi bấm Lưu bộ đề</option>`);
+          if (current && visible.some(e => e.id === current)) sel.value = current;
+          examBankSelectedChanged();
         }
       } catch (err) {
         examSetStatus(`Không tải được danh sách bộ đề: ${err.message}`, true);
@@ -141,6 +148,8 @@
         title: document.getElementById("exam-title").value.trim(),
         subject: document.getElementById("exam-subject").value.trim(),
         grade: document.getElementById("exam-grade").value.trim(),
+        level: (document.getElementById("exam-level") || {}).value || "",
+        tags: ((document.getElementById("exam-tags") || {}).value || "").split(",").map(t => t.trim()).filter(Boolean),
         text,
         images: examCurrentImages(text),
       };
@@ -1604,5 +1613,355 @@
         await loadExamStatus(true);
       } catch (err) {
         examSetStatus(`Không lưu được điểm tự luận: ${err.message}`, true);
+      }
+    }
+
+    // ---------- Ngân hàng đề đợt 4 ----------
+    function examBankSelected() {
+      const sel = document.getElementById("exam-select");
+      return examState.exams.find(e => e.id === (sel && sel.value)) || null;
+    }
+    function examBankSelectedChanged() {
+      const exam = examBankSelected();
+      if (!exam) return;
+      const set = (id, value) => { const el = document.getElementById(id); if (el) el.value = value || ""; };
+      set("exam-bank-title", `${exam.title || ""} (bản sao)`);
+      set("exam-bank-subject", exam.subject);
+      set("exam-bank-grade", exam.grade);
+      set("exam-bank-level", exam.level);
+      set("exam-bank-tags", (exam.tags || []).join(", "));
+    }
+    function examBankFillFilter(id, values, allLabel) {
+      const sel = document.getElementById(id);
+      if (!sel) return;
+      const current = sel.value;
+      sel.innerHTML = `<option value="">${escapeHtml(allLabel)}</option>` +
+        (values || []).map(v => `<option value="${escapeHtml(v)}">${escapeHtml(v)}</option>`).join("");
+      if ((values || []).includes(current)) sel.value = current;
+    }
+    async function examBankRefreshFilters() {
+      try {
+        const data = await examApi("/api/exam/bank-search", { query: "", subject: "", grade: "", level: "", tag: "", kind: "" });
+        examBankFillFilter("exam-bank-filter-subject", data.subjects, "Tất cả môn");
+        examBankFillFilter("exam-bank-filter-grade", data.grades, "Tất cả khối");
+        examBankFillFilter("exam-bank-filter-level", data.levels, "Tất cả mức độ");
+        examBankFillFilter("exam-bank-filter-tag", data.tags, "Tất cả nhãn");
+      } catch (err) { /* danh mục lọc nạp lại khi bấm Tìm/Lọc */ }
+    }
+    async function examBankSearch() {
+      if (!examRequireLive()) return;
+      const get = id => (document.getElementById(id) || {}).value || "";
+      try {
+        const data = await examApi("/api/exam/bank-search", {
+          query: get("exam-bank-query").trim(),
+          subject: get("exam-bank-filter-subject"),
+          grade: get("exam-bank-filter-grade"),
+          level: get("exam-bank-filter-level"),
+          tag: get("exam-bank-filter-tag"),
+          kind: get("exam-bank-filter-kind"),
+        });
+        examBankFillFilter("exam-bank-filter-subject", data.subjects, "Tất cả môn");
+        examBankFillFilter("exam-bank-filter-grade", data.grades, "Tất cả khối");
+        examBankFillFilter("exam-bank-filter-level", data.levels, "Tất cả mức độ");
+        examBankFillFilter("exam-bank-filter-tag", data.tags, "Tất cả nhãn");
+        const matches = Array.isArray(data.matches) ? data.matches : [];
+        examState.bankFilterIds = matches.map(m => m.id);
+        const box = document.getElementById("exam-bank-matches");
+        if (box) {
+          const detail = matches.filter(m => (m.matched_questions || []).length).map(m => {
+            const exam = examState.exams.find(e => e.id === m.id);
+            return `<div style="margin-top:.25rem"><strong>${escapeHtml(exam ? exam.title : m.id)}</strong>` +
+              m.matched_questions.map(q =>
+                `<div class="panel-note" style="margin-top:0">Câu ${q.index} (${escapeHtml(EXAM_KIND_LABELS[q.kind] || q.kind)}): ${escapeHtml(q.text)}</div>`).join("") + `</div>`;
+          }).join("");
+          box.innerHTML = `<div class="panel-note" style="margin-top:0">Khớp ${matches.length}/${examState.exams.length} bộ đề. Danh sách ở mục 2 chỉ còn đề khớp; bấm Bỏ lọc để hiện lại tất cả.</div>${detail}`;
+        }
+        await loadExamList();
+        examSetStatus(`Ngân hàng đề: ${matches.length} bộ đề khớp điều kiện tìm/lọc.`);
+      } catch (err) {
+        examSetStatus(`Không tìm/lọc được ngân hàng đề: ${err.message}`, true);
+      }
+    }
+    async function examBankClearFilter() {
+      examState.bankFilterIds = null;
+      for (const id of ["exam-bank-query", "exam-bank-filter-subject", "exam-bank-filter-grade", "exam-bank-filter-level", "exam-bank-filter-tag", "exam-bank-filter-kind"]) {
+        const el = document.getElementById(id);
+        if (el) el.value = "";
+      }
+      const box = document.getElementById("exam-bank-matches");
+      if (box) box.innerHTML = "";
+      await loadExamList();
+      examSetStatus("Đã bỏ lọc, hiện toàn bộ ngân hàng đề.");
+    }
+    function examBankMetaValues() {
+      return {
+        level: (document.getElementById("exam-bank-level") || {}).value || "",
+        tags: ((document.getElementById("exam-bank-tags") || {}).value || "").split(",").map(t => t.trim()).filter(Boolean),
+      };
+    }
+    async function examBankSaveMeta() {
+      if (!examRequireLive()) return;
+      const exam = examBankSelected();
+      if (!exam) { examSetStatus("Chưa chọn bộ đề để gắn mức độ/nhãn.", true); return; }
+      try {
+        await examApi("/api/exam/bank-meta", { id: exam.id, ...examBankMetaValues() });
+        examSetStatus(`Đã lưu mức độ/nhãn cho bộ đề “${exam.title}”.`);
+        await loadExamList(exam.id);
+      } catch (err) {
+        examSetStatus(`Không lưu được mức độ/nhãn: ${err.message}`, true);
+      }
+    }
+    async function examBankClone() {
+      if (!examRequireLive()) return;
+      const exam = examBankSelected();
+      if (!exam) { examSetStatus("Chưa chọn bộ đề để nhân bản.", true); return; }
+      const get = id => ((document.getElementById(id) || {}).value || "").trim();
+      try {
+        const data = await examApi("/api/exam/bank-clone", {
+          id: exam.id,
+          title: get("exam-bank-title"),
+          subject: get("exam-bank-subject"),
+          grade: get("exam-bank-grade"),
+          ...examBankMetaValues(),
+        });
+        examState.bankFilterIds = null;
+        examSetStatus(`Đã nhân bản “${exam.title}” thành bộ đề mới. Thầy kiểm tra tên/môn/khối/mức độ ở mục 2 rồi phát đề như bình thường.`);
+        addLog("info", ` Đã nhân bản bộ đề “${exam.title}”`);
+        await loadExamList(data.id || "");
+      } catch (err) {
+        examSetStatus(`Không nhân bản được bộ đề: ${err.message}`, true);
+      }
+    }
+    async function examBankLoadToEditor(includeAnswers) {
+      if (!examRequireLive()) return;
+      const exam = examBankSelected();
+      if (!exam) { examSetStatus("Chưa chọn bộ đề để đưa vào ô soạn.", true); return; }
+      try {
+        const data = await examApi("/api/exam/bank-exam-text", { id: exam.id, include_answers: !!includeAnswers });
+        document.getElementById("exam-title").value = data.title || "";
+        document.getElementById("exam-subject").value = data.subject || "";
+        document.getElementById("exam-grade").value = data.grade || "";
+        const levelEl = document.getElementById("exam-level");
+        if (levelEl) levelEl.value = data.level || "";
+        const tagsEl = document.getElementById("exam-tags");
+        if (tagsEl) tagsEl.value = (data.tags || []).join(", ");
+        document.getElementById("exam-text").value = data.text || "";
+        examState.images = Array.isArray(data.images) ? data.images : [];
+        examSetStatus(includeAnswers
+          ? "Đã đưa đề kèm đáp án vào ô soạn mục 1. Thầy sửa xong bấm Xem trước rồi Lưu bộ đề (lưu thành bộ đề mới, đề gốc giữ nguyên)."
+          : `Đã đưa đề không kèm đáp án vào ô soạn mục 1${data.missing_answers ? ` (còn ${data.missing_answers} câu thiếu đáp án — thầy đánh dấu * / điền [[đáp án]])` : ""}. Bổ sung xong bấm Xem trước rồi Lưu bộ đề.`);
+        document.getElementById("exam-text").scrollIntoView({ behavior: "smooth", block: "center" });
+      } catch (err) {
+        examSetStatus(`Không đưa được đề vào ô soạn: ${err.message}`, true);
+      }
+    }
+    async function examBankDownload(path, body, filename, doneText) {
+      const res = await fetch(`${API_BASE}${path}`, {
+        method: "POST", cache: "no-store",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) {
+        let detail = `HTTP ${res.status}`;
+        try { detail = (await res.json()).error || detail; } catch (e) {}
+        throw new Error(detail);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+      examSetStatus(doneText);
+    }
+    function examBankStamp() {
+      const d = new Date();
+      const pad = n => String(n).padStart(2, "0");
+      return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}`;
+    }
+    async function examBankExport(all) {
+      if (!examRequireLive()) return;
+      const includeAnswers = !!(document.getElementById("exam-bank-include-answers") || {}).checked;
+      const password = (document.getElementById("exam-bank-password") || {}).value || "";
+      const ids = all ? examState.exams.map(e => e.id) : [examBankSelected() && examBankSelected().id].filter(Boolean);
+      if (!ids.length) { examSetStatus("Chưa có bộ đề để xuất gói chia sẻ.", true); return; }
+      if (includeAnswers && password.length < 8) {
+        examSetStatus("Gói kèm đáp án bắt buộc đặt mật khẩu từ 8 ký tự ở ô Mật khẩu gói. Thầy đặt mật khẩu rồi gửi mật khẩu cho đồng nghiệp qua kênh riêng, không gửi cùng file gói.", true);
+        return;
+      }
+      if (!includeAnswers && !password) {
+        const ok = await showConfirmModal({
+          title: "Xuất gói không kèm đáp án",
+          message: "Gói này không có đáp án (đã gỡ thật) và không đặt mật khẩu. Đồng nghiệp nhập vào sẽ là bản nháp, bổ sung đáp án xong mới phát thi được. Thầy xuất gói chứ?",
+          confirmText: "Xuất gói không đáp án",
+          cancelText: "Hủy",
+        });
+        if (!ok) return;
+      }
+      try {
+        await examBankDownload("/api/exam/bank-export",
+          { ids, include_answers: includeAnswers, password },
+          `qlpm-de-chia-se-${examBankStamp()}.qlpmde`,
+          `Đã xuất gói chia sẻ ${ids.length} bộ đề${includeAnswers ? " kèm đáp án (đã mã hóa bằng mật khẩu)" : " không kèm đáp án"}. Gửi file .qlpmde cho đồng nghiệp; mật khẩu gửi qua kênh riêng.`);
+        addLog("info", ` Đã xuất gói chia sẻ ${ids.length} bộ đề`);
+      } catch (err) {
+        examSetStatus(`Không xuất được gói chia sẻ: ${err.message}`, true);
+      }
+    }
+    async function examBankBackup() {
+      if (!examRequireLive()) return;
+      const password = (document.getElementById("exam-bank-password") || {}).value || "";
+      if (!password) {
+        const ok = await showConfirmModal({
+          title: "Sao lưu không đặt mật khẩu",
+          message: "Gói sao lưu chứa đáp án, ca thi và điểm học sinh. Không đặt mật khẩu thì ai có file cũng khôi phục/đọc được. Thầy nên đặt mật khẩu từ 8 ký tự. Vẫn sao lưu không mật khẩu chứ?",
+          confirmText: "Sao lưu không mật khẩu",
+          cancelText: "Quay lại đặt mật khẩu",
+          danger: true,
+        });
+        if (!ok) return;
+      } else if (password.length < 8) {
+        examSetStatus("Mật khẩu gói sao lưu phải từ 8 ký tự trở lên.", true);
+        return;
+      }
+      try {
+        await examBankDownload("/api/exam/bank-backup", { password },
+          `qlpm-sao-luu-ngan-hang-de-${examBankStamp()}.qlpmbk`,
+          "Đã sao lưu toàn bộ ngân hàng đề + lịch sử + ca thi + bảng điểm + file thực hành đã thu. Thầy cất file .qlpmbk ở nơi an toàn (USB/ổ riêng), ghi nhớ mật khẩu.");
+        addLog("info", " Đã sao lưu toàn bộ ngân hàng đề");
+      } catch (err) {
+        examSetStatus(`Không sao lưu được: ${err.message}`, true);
+      }
+    }
+    async function examBankImportFile(input) {
+      const file = input.files && input.files[0];
+      examState.bankPackageB64 = "";
+      examState.bankPackageName = "";
+      examState.bankPreview = null;
+      const box = document.getElementById("exam-bank-import-preview");
+      if (box) box.innerHTML = "";
+      if (!file) return;
+      if (file.size > 40 * 1024 * 1024) {
+        examSetStatus("File gói quá lớn (trên 40 MB), không phải gói đề QLPM-AI hợp lệ.", true);
+        return;
+      }
+      try {
+        const buffer = await file.arrayBuffer();
+        examState.bankPackageB64 = examBytesToBase64(new Uint8Array(buffer));
+        examState.bankPackageName = file.name;
+        examSetStatus(`Đã chọn gói “${file.name}” (${Math.round(file.size / 1024)} KB). Thầy nhập mật khẩu gói (nếu có) rồi bấm Kiểm tra gói trước khi nhập.`);
+      } catch (err) {
+        examSetStatus(`Không đọc được file gói: ${err.message}`, true);
+      }
+    }
+    async function examBankImportPreview() {
+      if (!examRequireLive()) return;
+      if (!examState.bankPackageB64) { examSetStatus("Thầy chọn file gói .qlpmde/.qlpmbk trước.", true); return; }
+      const password = (document.getElementById("exam-bank-import-password") || {}).value || "";
+      try {
+        const data = await examApi("/api/exam/bank-import-preview", {
+          package_b64: examState.bankPackageB64, password,
+        });
+        examState.bankPreview = data;
+        const box = document.getElementById("exam-bank-import-preview");
+        const when = data.created_unix ? new Date(data.created_unix * 1000).toLocaleString("vi-VN") : "";
+        if (box) {
+          box.innerHTML =
+            `<div style="border:1px solid #86efac;background:#f0fdf4;border-radius:.7rem;padding:.5rem .65rem;color:#14532d">` +
+            `<strong>Gói hợp lệ:</strong> ${data.kind === "backup" ? "sao lưu toàn bộ (.qlpmbk)" : "chia sẻ bộ đề (.qlpmde)"}` +
+            `${data.encrypted ? " · có mật khẩu, đã mở đúng" : " · không mật khẩu, mã kiểm tra khớp"}` +
+            `${when ? ` · tạo lúc ${escapeHtml(when)}` : ""}` +
+            `${data.has_session ? ` · ${escapeHtml(data.session_summary || "có ca thi")}` : ""}` +
+            `${data.usage_sessions ? ` · lịch sử ${data.usage_sessions} ca` : ""}` +
+            `${data.practical_files ? ` · ${data.practical_files} file thực hành đã thu` : ""}</div>` +
+            (data.exams || []).map(e =>
+              `<div style="border:1px solid #d9ebf0;border-radius:.7rem;padding:.4rem .6rem;margin-top:.3rem">` +
+              `<strong>${escapeHtml(e.title)}</strong> — ${escapeHtml(e.subject || "")} ${escapeHtml(e.grade || "")}` +
+              `${e.level ? ` · ${escapeHtml(e.level)}` : ""}${(e.tags || []).length ? ` · #${e.tags.map(t => escapeHtml(t)).join(" #")}` : ""}` +
+              ` · ${e.question_count} câu · ${e.has_answers ? "kèm đáp án" : `<span style="color:#b45309;font-weight:700">không kèm đáp án (nháp, thiếu ${e.missing_answers} câu)</span>`}` +
+              `${e.duplicate ? ` · <span style="color:#b45309;font-weight:700">trùng đề đã có trong ngân hàng</span>` : ""}</div>`).join("");
+        }
+        examSetStatus("Gói đã kiểm tra đạt. Thầy chọn cách nhập rồi bấm Nhập / Khôi phục gói.");
+      } catch (err) {
+        examState.bankPreview = null;
+        examSetStatus(`Gói chưa nhập được: ${err.message}`, true);
+      }
+    }
+    async function examBankImport() {
+      if (!examRequireLive()) return;
+      if (!examState.bankPackageB64) { examSetStatus("Thầy chọn file gói .qlpmde/.qlpmbk trước.", true); return; }
+      const mode = (document.getElementById("exam-bank-import-mode") || {}).value || "merge";
+      if (mode === "replace") {
+        const ok = await showConfirmModal({
+          title: "Khôi phục thay thế toàn bộ",
+          message: "Toàn bộ ngân hàng đề, lịch sử, ca thi và file thực hành hiện tại sẽ được thay bằng dữ liệu trong gói sao lưu. Chương trình tự giữ một bản sao lưu trạng thái hiện tại trong server_data trước khi thay. Đang có ca chưa kết thúc thì khôi phục sẽ bị từ chối. Thầy khôi phục chứ?",
+          confirmText: "Khôi phục thay thế",
+          cancelText: "Hủy",
+          danger: true,
+        });
+        if (!ok) return;
+      }
+      const password = (document.getElementById("exam-bank-import-password") || {}).value || "";
+      try {
+        const data = await examApi("/api/exam/bank-import", {
+          package_b64: examState.bankPackageB64,
+          password,
+          mode,
+          import_duplicates: !!(document.getElementById("exam-bank-import-duplicates") || {}).checked,
+        });
+        examState.bankFilterIds = null;
+        examSetStatus(data.message || "Đã nhập gói vào ngân hàng đề.");
+        addLog("info", ` ${data.message || "Đã nhập gói ngân hàng đề"}`);
+        await loadExamList();
+        await loadExamStatus(true);
+      } catch (err) {
+        examSetStatus(`Không nhập/khôi phục được gói: ${err.message}`, true);
+      }
+    }
+    async function examBankHistory(all) {
+      if (!examRequireLive()) return;
+      const exam = examBankSelected();
+      if (!all && !exam) { examSetStatus("Chưa chọn bộ đề để xem lịch sử.", true); return; }
+      try {
+        const data = await examApi("/api/exam/bank-history", { exam_id: all ? "" : exam.id });
+        const box = document.getElementById("exam-bank-history");
+        if (!box) return;
+        const exams = Array.isArray(data.exams) ? data.exams : [];
+        if (!exams.length) {
+          box.innerHTML = `<span class="panel-note">Chưa có lịch sử sử dụng nào.</span>`;
+          return;
+        }
+        box.innerHTML = exams.map(e => {
+          const last = e.last_used_unix ? new Date(e.last_used_unix * 1000).toLocaleString("vi-VN") : "chưa dùng";
+          const sessions = (e.sessions || []).map(s =>
+            `<div class="panel-note" style="margin-top:0">Ca lớp ${escapeHtml(s.class_name)} · ${s.started_unix ? escapeHtml(new Date(s.started_unix * 1000).toLocaleString("vi-VN")) : ""} · ${s.counted_count}/${s.roster_count} học sinh đã vào bài · trạng thái ${escapeHtml(s.state)}</div>`).join("");
+          const rows = (e.questions || []).map((q, idx) => {
+            const warnings = (q.warnings || []).map(w => {
+              const color = w.level === "danger" ? "#b91c1c" : (w.level === "warn" ? "#b45309" : "#475569");
+              return `<div style="color:${color};font-weight:${w.level === "info" ? "400" : "700"}">⚠ ${escapeHtml(w.message)}</div>`;
+            }).join("");
+            const dist = (q.distribution || []).map(d =>
+              `<span style="${d.is_correct ? "font-weight:800;color:#14532d" : ""}">${escapeHtml(d.id)}: ${d.count}${d.is_correct ? " ✓" : ""}</span>`).join(" · ");
+            return `<tr><td style="padding:.25rem .4rem"><strong>Câu ${idx + 1}</strong> · ${escapeHtml(EXAM_KIND_LABELS[q.kind] || q.kind)}<br><span class="panel-note" style="margin-top:0">${escapeHtml(String(q.text || "").slice(0, 140))}</span></td>` +
+              `<td style="padding:.25rem .4rem;white-space:nowrap">${q.counted} bài<br>${q.sessions} ca</td>` +
+              `<td style="padding:.25rem .4rem;white-space:nowrap">${q.counted ? `${q.avg_pct}%` : "—"}</td>` +
+              `<td style="padding:.25rem .4rem;white-space:nowrap">Đúng ${q.full} · Một phần ${q.partial}<br>Sai ${q.wrong} · Trống ${q.blank}</td>` +
+              `<td style="padding:.25rem .4rem">${dist || "—"}${warnings}</td></tr>`;
+          }).join("");
+          return `<div style="border:1px solid #d9ebf0;border-radius:.7rem;padding:.5rem .65rem;margin-top:.4rem">` +
+            `<strong>${escapeHtml(e.title)}</strong>${e.exists ? "" : " (đề đã xóa, còn lịch sử)"} · đã dùng ${e.uses} ca · lần gần nhất: ${escapeHtml(last)} · tổng ${e.total_counted} lượt học sinh vào bài` +
+            `${e.warning_count ? ` · <span style="color:#b91c1c;font-weight:800">${e.warning_count} cảnh báo cần xem</span>` : ""}` +
+            `${sessions}` +
+            `<table style="width:100%;border-collapse:collapse;font-size:.78rem;margin-top:.35rem"><thead><tr>` +
+            ["Câu", "Số bài", "Điểm TB", "Kết quả", "Phân bố lựa chọn / cảnh báo"].map(h =>
+              `<th style="text-align:left;border-bottom:1px solid #cde3e9;padding:.25rem .4rem;white-space:nowrap">${h}</th>`).join("") +
+            `</tr></thead><tbody>${rows}</tbody></table></div>`;
+        }).join("");
+        examSetStatus(all ? "Đã tải lịch sử toàn bộ ngân hàng đề." : `Đã tải lịch sử bộ đề “${exam.title}”.`);
+      } catch (err) {
+        examSetStatus(`Không tải được lịch sử ngân hàng đề: ${err.message}`, true);
       }
     }

@@ -1,8 +1,8 @@
-# Phiếu thử kiểm tra lý thuyết + thực hành hỗn hợp trên 1 máy cô lập (v1.6.3, đợt 3)
+# Phiếu thử kiểm tra lý thuyết + thực hành hỗn hợp + ngân hàng đề trên 1 máy cô lập (v1.7.0, đợt 4)
 
 Chuẩn bị: cập nhật máy giáo viên và 1 máy học sinh cô lập lên cùng
-bản v1.6.3 (giải nén thư mục mới, Chrome chặn thì Edge > Keep).
-Tiêu đề cửa sổ máy giáo viên hiện **QLPM-AI v1.6.3**. Che mã
+bản v1.7.0 (giải nén thư mục mới, Chrome chặn thì Edge > Keep). Phần E chỉ cần cập nhật máy giáo viên.
+Tiêu đề cửa sổ máy giáo viên hiện **QLPM-AI v1.7.0**. Che mã
 phòng/mật khẩu khi chụp ảnh gửi lại.
 
 Đề mẫu đợt 2 nên có đủ: 1 câu `[MULTI]`, 1 câu `[MATCH]`, 1 nhóm
@@ -91,3 +91,25 @@ máy; thử tiếp 5-10 máy rồi mới dùng cả lớp.
 | D5 | Nếu có file bài làm lớn hơn 32 MB được kiểm tra tự động, thu bài rồi mở mục 6A/phiếu phúc khảo | Mục kiểm tra của file lớn hiện **Không kết luận được** kèm số mục cần chấm tay, không hiện Chưa đạt; giáo viên mở file chấm tay | ☐ |
 | D6 | Thu bài thường: đặt file chính vào `Desktop\NopBai`, mở bằng Word/LibreOffice chưa đóng, giáo viên thu bài rồi (nếu chế độ kiểm tra) xóa bài đã thu | Không thu file khóa `~$...`/`.~lock...#`; ack hiện cảnh báo; file chính và file khóa vẫn còn trên máy học sinh tới khi đóng ứng dụng | ☐ |
 | D7 | Đóng ứng dụng ở D6, thu/xóa lại | Thu được file chính; xóa đúng file đã kiểm chứng, không còn cảnh báo file khóa | ☐ |
+
+## Phần E — Ngân hàng đề đợt 4 v1.7.0 (chỉ máy giáo viên)
+
+Chuẩn bị: sao lưu thư mục `server_data` của máy giáo viên trước khi
+thử khôi phục thay thế. Máy học sinh không cần cập nhật cho phần này.
+Dùng đề mẫu không chứa đáp án thật của kì thi sắp tới khi thử chia sẻ.
+
+| Bước | Thao tác | Dấu hiệu đạt | Kết quả |
+|---|---|---|---|
+| E1 | Cập nhật máy giáo viên lên v1.7.0, mở panel Kiểm tra | Tiêu đề hiện **QLPM-AI v1.7.0**; bộ đề cũ vẫn hiện đủ ở mục 2; có mục 2A Ngân hàng đề và mục 8 Lịch sử | ☐ |
+| E2 | Lưu 1 đề mới có mức độ Thông hiểu + nhãn `giữa kì, bộ nhớ` | Danh sách mục 2 hiện mức độ và nhãn; đóng/mở lại chương trình vẫn còn | ☐ |
+| E3 | Mục 2A: tìm `bo nho` (không dấu), lọc mức độ/nhãn/loại câu, rồi Bỏ lọc | Chỉ đề khớp còn trong danh sách, câu khớp được liệt kê; Bỏ lọc hiện lại tất cả | ☐ |
+| E4 | Chọn 1 đề, đổi tên/môn/khối/mức độ ở mục 2A, bấm Nhân bản | Có bộ đề mới đúng thông tin đã đổi, đề gốc giữ nguyên | ☐ |
+| E5 | Đặt mật khẩu gói từ 8 ký tự, Xuất gói chia sẻ đề đang chọn (kèm đáp án) | Tải được file `.qlpmde`; mở file bằng Notepad không đọc được nội dung đề/đáp án | ☐ |
+| E6 | Trên máy giáo viên khác (hoặc thư mục chương trình thử riêng): chọn file gói, nhập sai mật khẩu, Kiểm tra gói | Bị từ chối rõ lí do, không nhập bộ đề nào | ☐ |
+| E7 | Nhập đúng mật khẩu, Kiểm tra gói, Nhập thêm; nhập lại cùng gói lần nữa | Lần đầu nhập được đề kèm đáp án/nhãn; lần hai báo bỏ qua đề trùng | ☐ |
+| E8 | Xuất gói bỏ chọn kèm đáp án, nhập vào máy thử, thử phát đề nháp đó | Đề nhập gắn nhãn chưa có đáp án; phát đề bị chặn kèm lí do; Đưa vào ô soạn không thấy đáp án cũ | ☐ |
+| E9 | Bổ sung đáp án cho đề nháp ở mục 1, Xem trước, Lưu bộ đề | Lưu thành bộ đề mới phát thi được; đề nháp gốc vẫn còn để xóa tay | ☐ |
+| E10 | Phát 1 ca ngắn cho lớp/máy thử, thu bài, kết thúc ca, mở mục 8 Lịch sử đề đang chọn | Hiện ca vừa dùng, số học sinh vào bài, thống kê từng câu; câu cả lớp đúng hết hiện cảnh báo quá dễ (khi từ 10 bài) | ☐ |
+| E11 | Đặt mật khẩu, Sao lưu toàn bộ; kiểm tra gói trên máy thử rồi Nhập thêm | Gói `.qlpmbk` kiểm tra đạt, hiện số bộ đề/ca thi/bảng điểm; nhập thêm không mất dữ liệu hiện có | ☐ |
+| E12 | Trên máy thử riêng (không phải máy đang dạy thật): Khôi phục thay thế toàn bộ từ gói E11 | Ngân hàng/ca thi/bảng điểm đúng như gói; trong `server_data` có file `exam_bank_before_restore_*.qlpmbk` giữ bản trước khôi phục | ☐ |
+| E13 | Đang có ca chưa kết thúc, thử khôi phục thay thế hoặc nhập gói có ca thi | Bị từ chối rõ lí do tránh mất bài học sinh; nhập thêm bộ đề từ gói chia sẻ vẫn được | ☐ |

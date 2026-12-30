@@ -215,7 +215,9 @@ impl Builder {
 /// Bỏ dấu tiếng Việt cơ bản để nhận diện từ khóa (`Câu`, `Gợi ý`, `Đáp án`,
 /// `điểm`) kể cả khi giáo viên gõ không dấu. Chỉ dùng cho so khớp từ khóa,
 /// không dùng cho nội dung đề.
-fn fold_vi(s: &str) -> String {
+/// Bỏ dấu tiếng Việt + hạ chữ thường để tìm kiếm/lọc ngân hàng đề
+/// ("Tin hoc" khớp "Tin học").
+pub fn fold_vi(s: &str) -> String {
     s.chars()
         .map(|c| match c {
             'à' | 'á' | 'ả' | 'ã' | 'ạ' | 'ă' | 'ằ' | 'ắ' | 'ẳ' | 'ẵ' | 'ặ' | 'â' | 'ầ' | 'ấ'
@@ -2952,6 +2954,277 @@ pub fn grade(exam: &Exam, answers: &[Answer]) -> Grade {
     result
 }
 
+// ---------------------------------------------------------------------------
+// Ngân hàng đề (đợt 4): gỡ đáp án để chia sẻ, xuất lại văn bản soạn đề,
+// dấu vân tay nội dung để nhận diện đề trùng.
+// ---------------------------------------------------------------------------
+
+/// Bản sao đề đã gỡ mọi đáp án (đợt 4, chia sẻ không kèm đáp án):
+/// - trắc nghiệm/nhiều đáp án: `correct` rỗng;
+/// - Đúng/Sai, ghép nối: `correct` toàn chuỗi rỗng (validate báo thiếu);
+/// - điền khuyết: nội dung giữ chỗ trống `____`, đáp án rỗng;
+/// - tự luận: bỏ gợi ý chấm;
+/// - mọi mốc `[[...]]` còn sót trong nội dung/phương án/nhóm (trừ
+///   `[[IMG:...]]`) bị thay bằng `____` để đáp án không lộ qua nội dung.
+/// Đề đã gỡ đáp án KHÔNG phát thi được (`validate_exam` báo lỗi) cho tới
+/// khi giáo viên bổ sung đáp án; đó là chủ đích an toàn.
+pub fn strip_exam_answers(exam: &Exam) -> Exam {
+    let mut out = exam.clone();
+    for group in &mut out.groups {
+        group.text = blank_out(&group.text);
+    }
+    for q in &mut out.questions {
+        q.text = blank_out(&q.text);
+        for (_, text) in q.options.iter_mut().chain(q.right_options.iter_mut()) {
+            *text = blank_out(text);
+        }
+        q.correct = match q.kind {
+            Kind::Mcq | Kind::Multi | Kind::Essay => Vec::new(),
+            Kind::TrueFalse | Kind::Matching => vec![String::new(); q.options.len()],
+            Kind::Fill => vec![String::new(); q.correct.len().max(1)],
+        };
+    }
+    out
+}
+
+/// Đề còn thiếu đáp án ở câu khách quan nào không (bản nháp chia sẻ
+/// không kèm đáp án). Tự luận không tính.
+pub fn exam_missing_answers(exam: &Exam) -> usize {
+    exam.questions
+        .iter()
+        .filter(|q| match q.kind {
+            Kind::Essay => false,
+            Kind::Mcq | Kind::Multi => q.correct.is_empty(),
+            Kind::TrueFalse | Kind::Matching => {
+                q.correct.is_empty() || q.correct.iter().any(|c| c.trim().is_empty())
+            }
+            Kind::Fill => {
+                q.correct.is_empty()
+                    || q.correct
+                        .iter()
+                        .any(|c| c.split('|').all(|a| a.trim().is_empty()))
+            }
+        })
+        .count()
+}
+
+fn points_tag(points_milli: i64) -> String {
+    if points_milli <= 0 {
+        return String::new();
+    }
+    let whole = points_milli / 1000;
+    let frac = points_milli % 1000;
+    if frac == 0 {
+        format!("|diem={whole}")
+    } else {
+        let mut frac_s = format!("{frac:03}");
+        while frac_s.ends_with('0') {
+            frac_s.pop();
+        }
+        format!("|diem={whole}.{frac_s}")
+    }
+}
+
+/// Xuất đề thành văn bản đúng cú pháp ô soạn đề để giáo viên sửa/bổ sung
+/// đáp án rồi lưu thành bộ đề mới. `include_answers=false` thì không có
+/// dấu `*`, không có đáp án điền khuyết/ghép nối/gợi ý chấm trong văn bản.
+/// Ảnh giữ mốc `[[IMG:id]]` (ảnh thật đi kèm gói chia sẻ/bản lưu, không
+/// nằm trong văn bản này).
+pub fn exam_to_text(exam: &Exam, include_answers: bool) -> String {
+    let source = if include_answers {
+        exam.clone()
+    } else {
+        strip_exam_answers(exam)
+    };
+    let mut out = String::new();
+    let mut open_group = String::new();
+    for (idx, q) in source.questions.iter().enumerate() {
+        if q.group_id != open_group {
+            if !open_group.is_empty() {
+                out.push_str("[/GROUP]\n\n");
+                open_group.clear();
+            }
+            if !q.group_id.is_empty() {
+                if let Some(group) = source.groups.iter().find(|g| g.id == q.group_id) {
+                    out.push_str("[GROUP] ");
+                    out.push_str(group.text.trim());
+                    out.push('\n');
+                    open_group = q.group_id.clone();
+                }
+            }
+        }
+        let tag = match q.kind {
+            Kind::Mcq => "MCQ",
+            Kind::Multi => "MULTI",
+            Kind::Matching => "MATCH",
+            Kind::TrueFalse => "DS",
+            Kind::Fill => "DIEN",
+            Kind::Essay => "TL",
+        };
+        let mut text = q.text.trim().to_string();
+        if q.kind == Kind::Fill {
+            // ____ -> [[đáp án]] (hoặc [[ ]] khi không kèm đáp án) theo thứ tự.
+            let mut rebuilt = String::new();
+            let mut rest = text.as_str();
+            let mut blank_idx = 0usize;
+            while let Some(pos) = rest.find("____") {
+                rebuilt.push_str(&rest[..pos]);
+                let answer = q.correct.get(blank_idx).cloned().unwrap_or_default();
+                if include_answers && !answer.trim().is_empty() {
+                    rebuilt.push_str(&format!("[[{answer}]]"));
+                } else {
+                    rebuilt.push_str("[[ ]]");
+                }
+                blank_idx += 1;
+                rest = &rest[pos + 4..];
+            }
+            rebuilt.push_str(rest);
+            if blank_idx == 0 {
+                // Đề dựng tay thiếu chỗ trống: thêm mốc để giáo viên điền.
+                let answer = q.correct.first().cloned().unwrap_or_default();
+                if include_answers && !answer.trim().is_empty() {
+                    rebuilt.push_str(&format!(" [[{answer}]]"));
+                } else {
+                    rebuilt.push_str(" [[ ]]");
+                }
+            }
+            text = rebuilt;
+        }
+        // Giữ nguyên "Câu n:" nếu nội dung đã có, tránh nhân đôi số câu.
+        let lower = text.to_lowercase();
+        let has_label = lower.starts_with("câu ") || lower.starts_with("cau ");
+        if has_label {
+            out.push_str(&format!("[{tag}{}] {}\n", points_tag(q.points_milli), text));
+        } else {
+            out.push_str(&format!(
+                "[{tag}{}] Câu {}: {}\n",
+                points_tag(q.points_milli),
+                idx + 1,
+                text
+            ));
+        }
+        match q.kind {
+            Kind::Mcq | Kind::Multi => {
+                for (oid, otext) in &q.options {
+                    let mark = if include_answers && q.correct.contains(oid) {
+                        "*"
+                    } else {
+                        ""
+                    };
+                    out.push_str(&format!("{mark}{oid}. {}\n", otext.trim()));
+                }
+            }
+            Kind::TrueFalse => {
+                for (i, (oid, otext)) in q.options.iter().enumerate() {
+                    let mark =
+                        if include_answers && q.correct.get(i).map(|c| c == "1").unwrap_or(false) {
+                            "*"
+                        } else {
+                            ""
+                        };
+                    out.push_str(&format!("{mark}{oid}) {}\n", otext.trim()));
+                }
+            }
+            Kind::Matching => {
+                if include_answers
+                    && q.correct.len() == q.options.len()
+                    && q.correct.iter().all(|c| !c.trim().is_empty())
+                {
+                    // Cặp trái = phải đúng; mục cột phải thừa (nhiễu) ghi
+                    // thành dòng cột phải riêng để không mất khi nhập lại
+                    // bằng cách hai cột + Đáp án.
+                    let used: Vec<&str> = q.correct.iter().map(|c| c.as_str()).collect();
+                    let extra: Vec<&(String, String)> = q
+                        .right_options
+                        .iter()
+                        .filter(|(rid, _)| !used.contains(&rid.as_str()))
+                        .collect();
+                    if extra.is_empty() {
+                        for (i, (_, ltext)) in q.options.iter().enumerate() {
+                            let rtext = q
+                                .right_options
+                                .iter()
+                                .find(|(rid, _)| rid == &q.correct[i])
+                                .map(|(_, t)| t.trim())
+                                .unwrap_or("");
+                            out.push_str(&format!("{}. {} = {}\n", i + 1, ltext.trim(), rtext));
+                        }
+                    } else {
+                        for (i, (_, ltext)) in q.options.iter().enumerate() {
+                            out.push_str(&format!("{}. {}\n", i + 1, ltext.trim()));
+                        }
+                        for (rid, rtext) in &q.right_options {
+                            out.push_str(&format!("{rid}. {}\n", rtext.trim()));
+                        }
+                        let pairs: Vec<String> = q
+                            .correct
+                            .iter()
+                            .enumerate()
+                            .map(|(i, c)| format!("{}-{c}", i + 1))
+                            .collect();
+                        out.push_str(&format!("Đáp án: {}\n", pairs.join(", ")));
+                    }
+                } else {
+                    for (i, (_, ltext)) in q.options.iter().enumerate() {
+                        out.push_str(&format!("{}. {}\n", i + 1, ltext.trim()));
+                    }
+                    for (rid, rtext) in &q.right_options {
+                        out.push_str(&format!("{rid}. {}\n", rtext.trim()));
+                    }
+                }
+            }
+            Kind::Fill => {}
+            Kind::Essay => {
+                if include_answers {
+                    if let Some(hint) = q.correct.first() {
+                        if !hint.trim().is_empty() {
+                            out.push_str(&format!("Gợi ý: {}\n", hint.trim()));
+                        }
+                    }
+                }
+            }
+        }
+        out.push('\n');
+    }
+    if !open_group.is_empty() {
+        out.push_str("[/GROUP]\n");
+    }
+    out.trim_end().to_string() + "\n"
+}
+
+/// Dấu vân tay nội dung đề (không gồm id/tên/môn/khối): hai đề cùng câu
+/// hỏi, phương án, đáp án, điểm, nhóm, ảnh thì cùng vân tay dù khác id.
+/// Dùng để cảnh báo nhập trùng khi chia sẻ giữa các máy giáo viên.
+pub fn exam_fingerprint(exam: &Exam) -> String {
+    let mut canonical = String::new();
+    for group in &exam.groups {
+        canonical.push_str(&format!("G\t{}\t{}\n", group.id, group.text.trim()));
+    }
+    for image in &exam.images {
+        canonical.push_str(&format!(
+            "I\t{}\t{}\t{}\n",
+            image.id, image.mime, image.data_b64
+        ));
+    }
+    for q in &exam.questions {
+        canonical.push_str(&format!(
+            "Q\t{}\t{}\t{}\t{}\n",
+            q.kind.code(),
+            q.points_milli,
+            q.group_id,
+            q.text.trim()
+        ));
+        for (oid, otext) in &q.options {
+            canonical.push_str(&format!("O\t{oid}\t{}\n", otext.trim()));
+        }
+        for (rid, rtext) in &q.right_options {
+            canonical.push_str(&format!("R\t{rid}\t{}\n", rtext.trim()));
+        }
+        canonical.push_str(&format!("C\t{}\n", q.correct.join("\u{1f}")));
+    }
+    crate::crypto::hex_encode(&crate::crypto::sha256(canonical.as_bytes()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3783,5 +4056,33 @@ Câu 3: Không thẻ, đánh dấu hai đáp án.
         }
         assert_eq!(base64_decode("!!!="), None);
         assert_eq!(base64_decode("abc"), None);
+    }
+    #[test]
+    fn strip_answers_and_exam_to_text_roundtrip() {
+        let text = "[MCQ|diem=1] Câu 1: Thủ đô?\nA. Huế  *B. Hà Nội\n\
+                    [DIEN|diem=1] Câu 2: Bộ nhớ chỉ đọc là [[ROM|Read Only Memory]].\n\
+                    [MATCH|diem=2] Câu 3: Ghép nối.\n1. CPU = Bộ xử lý\n2. RAM = Bộ nhớ tạm\n\
+                    [DS|diem=1] Câu 4: Nhận định:\n*a) Đúng ý này.  b) Sai ý kia.\n\
+                    [TL|diem=2] Câu 5: Trình bày.\nGợi ý: ý chính bí mật.\n";
+        let exam = parse_exam_text("e1", "Đề", "Tin học", "7", text).unwrap();
+        let stripped = strip_exam_answers(&exam);
+        assert_eq!(exam_missing_answers(&stripped), 4);
+        let stripped_text = exam_to_text(&stripped, false);
+        assert!(!stripped_text.contains("*B"), "{stripped_text}");
+        assert!(!stripped_text.contains("ROM"), "{stripped_text}");
+        assert!(!stripped_text.contains("ý chính bí mật"), "{stripped_text}");
+        assert!(stripped_text.contains("[[ ]]"), "{stripped_text}");
+        assert!(!validate_exam(&stripped).is_empty());
+        // Văn bản kèm đáp án nhập lại được và cùng vân tay nội dung.
+        let full_text = exam_to_text(&exam, true);
+        let reparsed = parse_exam_text("e2", "Đề", "Tin học", "7", &full_text).unwrap();
+        assert_eq!(exam_fingerprint(&exam), exam_fingerprint(&reparsed));
+        // Khác id/tên vẫn cùng vân tay; đổi đáp án thì khác.
+        let mut renamed = exam.clone();
+        renamed.id = "khac".into();
+        renamed.title = "Tên khác".into();
+        assert_eq!(exam_fingerprint(&exam), exam_fingerprint(&renamed));
+        renamed.questions[0].correct = vec!["A".into()];
+        assert_ne!(exam_fingerprint(&exam), exam_fingerprint(&renamed));
     }
 }

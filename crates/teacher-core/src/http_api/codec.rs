@@ -263,10 +263,16 @@ pub(super) fn read_http_request(
         ));
     }
     let content_length = parse_content_length(&head);
-    if content_length > MAX_HTTP_BODY_BYTES {
+    let request_line = head.lines().next().unwrap_or("");
+    let body_limit = if request_line.starts_with("POST /api/exam/bank-import") {
+        MAX_EXAM_PACKAGE_BODY_BYTES
+    } else {
+        MAX_HTTP_BODY_BYTES
+    };
+    if content_length > body_limit {
         return Err((
             "413 Payload Too Large",
-            format!("Body vượt quá giới hạn {MAX_HTTP_BODY_BYTES} bytes"),
+            format!("Body vượt quá giới hạn {body_limit} bytes"),
         ));
     }
     let mut body = buf[head_len + sep_len..].to_vec();

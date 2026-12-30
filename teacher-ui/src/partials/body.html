@@ -270,6 +270,19 @@
         <label>Khối/Lớp
           <input id="exam-grade" type="text" maxlength="20" placeholder="Ví dụ: 7" autocomplete="off" />
         </label>
+        <label>Mức độ đề
+          <select id="exam-level" title="Mức độ nhận thức của bộ đề để lọc/nhân bản trong ngân hàng đề">
+            <option value="">Chưa ghi mức độ</option>
+            <option>Nhận biết</option>
+            <option>Thông hiểu</option>
+            <option>Vận dụng</option>
+            <option>Vận dụng cao</option>
+            <option>Hỗn hợp</option>
+          </select>
+        </label>
+        <label>Nhãn (cách nhau dấu phẩy)
+          <input id="exam-tags" type="text" maxlength="200" placeholder="Ví dụ: giữa kì, bộ nhớ, 15 phút" autocomplete="off" title="Nhãn để tìm kiếm/lọc ngân hàng đề, ví dụ: giữa kì, bộ nhớ" />
+        </label>
         <label>File đề Word (.docx) hoặc text (.txt)
           <input id="exam-file" type="file" accept=".docx,.txt" onchange="examImportFile(this)" title="Đọc nội dung file đề vào ô văn bản bên dưới để thầy sửa trước khi xem trước" />
         </label>
@@ -286,10 +299,114 @@
 
       <h2 style="margin-top:.7rem">2 · Bộ đề đã lưu</h2>
       <div class="panel-actions" style="margin-top:0">
-        <select id="exam-select" title="Chọn bộ đề sẽ phát cho lớp" style="flex:1;min-width:240px;border:1px solid #cde3e9;border-radius:.55rem;background:#f8fbfc;padding:.4rem .55rem"></select>
+        <select id="exam-select" onchange="examBankSelectedChanged()" title="Chọn bộ đề sẽ phát cho lớp" style="flex:1;min-width:240px;border:1px solid #cde3e9;border-radius:.55rem;background:#f8fbfc;padding:.4rem .55rem"></select>
         <button class="panel-btn" onclick="loadExamList()" title="Tải lại danh sách bộ đề đã lưu">Làm mới</button>
         <button class="panel-btn panel-btn-danger" onclick="examDeleteSelected()" title="Xóa bộ đề đang chọn khỏi máy giáo viên (ca đang chạy không bị ảnh hưởng)">Xóa bộ đề</button>
       </div>
+
+      <h2 style="margin-top:.7rem">2A · Ngân hàng đề: tìm kiếm, nhãn, nhân bản, chia sẻ, sao lưu</h2>
+      <div class="teacher-panel-grid">
+        <label>Tìm trong ngân hàng (không cần gõ dấu)
+          <input id="exam-bank-query" type="text" maxlength="120" placeholder="Ví dụ: bo nho, CPU, giữa kì" autocomplete="off" title="Tìm theo tên đề, môn, khối, mức độ, nhãn và nội dung câu hỏi/phương án" />
+        </label>
+        <label>Lọc theo môn
+          <select id="exam-bank-filter-subject"><option value="">Tất cả môn</option></select>
+        </label>
+        <label>Lọc theo khối/lớp
+          <select id="exam-bank-filter-grade"><option value="">Tất cả khối</option></select>
+        </label>
+        <label>Lọc theo mức độ
+          <select id="exam-bank-filter-level"><option value="">Tất cả mức độ</option></select>
+        </label>
+        <label>Lọc theo nhãn
+          <select id="exam-bank-filter-tag"><option value="">Tất cả nhãn</option></select>
+        </label>
+        <label>Đề có loại câu
+          <select id="exam-bank-filter-kind">
+            <option value="">Mọi loại câu</option>
+            <option value="mcq">Trắc nghiệm</option>
+            <option value="multi">Nhiều đáp án</option>
+            <option value="matching">Ghép nối</option>
+            <option value="true_false">Đúng/Sai</option>
+            <option value="fill">Điền khuyết</option>
+            <option value="essay">Tự luận</option>
+          </select>
+        </label>
+      </div>
+      <div class="panel-actions">
+        <button class="panel-btn panel-btn-primary" onclick="examBankSearch()" title="Tìm/lọc ngân hàng đề; danh sách bộ đề ở mục 2 chỉ còn đề khớp">Tìm / Lọc ngân hàng đề</button>
+        <button class="panel-btn" onclick="examBankClearFilter()" title="Bỏ mọi điều kiện lọc, hiện lại toàn bộ ngân hàng đề">Bỏ lọc</button>
+      </div>
+      <div id="exam-bank-matches" style="margin-top:.35rem"></div>
+
+      <div class="teacher-panel-grid" style="margin-top:.5rem">
+        <label>Tên đề nhân bản (để trống = thêm “bản sao”)
+          <input id="exam-bank-title" type="text" maxlength="160" autocomplete="off" />
+        </label>
+        <label>Môn của bản nhân bản
+          <input id="exam-bank-subject" type="text" maxlength="80" autocomplete="off" />
+        </label>
+        <label>Khối/Lớp của bản nhân bản
+          <input id="exam-bank-grade" type="text" maxlength="30" autocomplete="off" />
+        </label>
+        <label>Mức độ
+          <select id="exam-bank-level" title="Mức độ của đề đang chọn / bản nhân bản">
+            <option value="">Chưa ghi mức độ</option>
+            <option>Nhận biết</option>
+            <option>Thông hiểu</option>
+            <option>Vận dụng</option>
+            <option>Vận dụng cao</option>
+            <option>Hỗn hợp</option>
+          </select>
+        </label>
+        <label>Nhãn (cách nhau dấu phẩy)
+          <input id="exam-bank-tags" type="text" maxlength="200" autocomplete="off" placeholder="Ví dụ: cuối kì, mạng máy tính" />
+        </label>
+      </div>
+      <div class="panel-actions">
+        <button class="panel-btn" onclick="examBankSaveMeta()" title="Lưu mức độ và nhãn cho bộ đề đang chọn ở mục 2">Lưu mức độ + nhãn cho đề đang chọn</button>
+        <button class="panel-btn panel-btn-primary" onclick="examBankClone()" title="Nhân bản đề đang chọn thành bộ đề mới theo tên/môn/khối/mức độ/nhãn ở trên; câu hỏi và đáp án giữ nguyên">Nhân bản đề đang chọn</button>
+        <button class="panel-btn" onclick="examBankLoadToEditor(false)" title="Đưa nội dung đề đang chọn vào ô soạn ở mục 1 (không kèm đáp án) để sửa hoặc bổ sung đáp án rồi lưu thành bộ đề mới">Đưa vào ô soạn (không đáp án)</button>
+        <button class="panel-btn" onclick="examBankLoadToEditor(true)" title="Đưa nội dung đề kèm đáp án vào ô soạn ở mục 1; chỉ dùng trên máy giáo viên, không gửi cho học sinh">Đưa vào ô soạn (kèm đáp án)</button>
+      </div>
+
+      <div class="teacher-panel-grid" style="margin-top:.5rem">
+        <label>Mật khẩu gói (từ 8 ký tự)
+          <input id="exam-bank-password" type="password" maxlength="200" autocomplete="new-password" title="Mật khẩu mã hóa gói chia sẻ/sao lưu. Gửi mật khẩu cho đồng nghiệp qua kênh riêng, không gửi cùng file gói." />
+        </label>
+        <label style="flex-direction:row;align-items:center;gap:.4rem">
+          <input id="exam-bank-include-answers" type="checkbox" checked /> Gói chia sẻ kèm đáp án (bắt buộc mật khẩu, gói được mã hóa)
+        </label>
+      </div>
+      <p class="panel-note">Bỏ chọn “kèm đáp án” thì đáp án bị gỡ thật khỏi gói (kể cả đáp án điền khuyết và gợi ý chấm); đồng nghiệp nhập vào sẽ là bản nháp chưa phát thi được cho tới khi bổ sung đáp án. Gói sao lưu toàn bộ chứa đáp án, ca thi và điểm học sinh nên thầy đặt mật khẩu và giữ file như tài liệu mật.</p>
+      <div class="panel-actions">
+        <button class="panel-btn panel-btn-primary" onclick="examBankExport(false)" title="Xuất gói .qlpmde chứa bộ đề đang chọn để gửi cho máy giáo viên khác">Xuất gói chia sẻ đề đang chọn</button>
+        <button class="panel-btn" onclick="examBankExport(true)" title="Xuất gói .qlpmde chứa toàn bộ ngân hàng đề">Xuất gói chia sẻ tất cả đề</button>
+        <button class="panel-btn" onclick="examBankBackup()" title="Sao lưu toàn bộ ngân hàng đề, lịch sử, ca thi, bảng điểm và file thực hành đã thu thành file .qlpmbk">Sao lưu toàn bộ ngân hàng + ca thi + bảng điểm</button>
+      </div>
+
+      <div class="teacher-panel-grid" style="margin-top:.5rem">
+        <label>File gói nhận được (.qlpmde / .qlpmbk)
+          <input id="exam-bank-import-file" type="file" accept=".qlpmde,.qlpmbk" onchange="examBankImportFile(this)" title="Chọn file gói đồng nghiệp gửi hoặc file sao lưu của chính thầy" />
+        </label>
+        <label>Mật khẩu gói (nếu gói có mật khẩu)
+          <input id="exam-bank-import-password" type="password" maxlength="200" autocomplete="off" />
+        </label>
+        <label>Cách nhập
+          <select id="exam-bank-import-mode" title="Nhập thêm: thêm đề mới, giữ nguyên dữ liệu hiện tại. Khôi phục thay thế: chỉ cho gói sao lưu, thay toàn bộ ngân hàng/ca thi (có tự sao lưu bản hiện tại trước).">
+            <option value="merge">Nhập thêm vào ngân hàng (an toàn)</option>
+            <option value="replace">Khôi phục thay thế toàn bộ (chỉ gói sao lưu)</option>
+          </select>
+        </label>
+        <label style="flex-direction:row;align-items:center;gap:.4rem">
+          <input id="exam-bank-import-duplicates" type="checkbox" /> Nhập cả đề trùng thành bản sao
+        </label>
+      </div>
+      <div class="panel-actions">
+        <button class="panel-btn" onclick="examBankImportPreview()" title="Kiểm tra gói: giải mã, kiểm tra toàn vẹn, liệt kê bộ đề và đánh dấu đề trùng trước khi nhập">Kiểm tra gói trước khi nhập</button>
+        <button class="panel-btn panel-btn-primary" onclick="examBankImport()" title="Nhập gói đã kiểm tra vào ngân hàng đề">Nhập / Khôi phục gói</button>
+      </div>
+      <div id="exam-bank-import-preview" style="margin-top:.35rem"></div>
 
       <h2 style="margin-top:.7rem">3 · Danh sách lớp và phát đề</h2>
       <div class="teacher-panel-grid">
@@ -422,6 +539,14 @@
       </div>
       <div id="exam-correct" style="margin-top:.4rem"></div>
       <div id="exam-stats" style="margin-top:.4rem;overflow-x:auto"></div>
+
+      <h2 style="margin-top:.7rem">8 · Lịch sử sử dụng và cảnh báo chất lượng câu hỏi</h2>
+      <div class="panel-actions" style="margin-top:0">
+        <button class="panel-btn" onclick="examBankHistory(false)" title="Xem lịch sử các ca đã dùng bộ đề đang chọn, thống kê từng câu gộp nhiều ca và cảnh báo câu quá dễ/quá khó/dấu hiệu đáp án sai">Lịch sử đề đang chọn</button>
+        <button class="panel-btn" onclick="examBankHistory(true)" title="Xem lịch sử và cảnh báo của toàn bộ ngân hàng đề">Lịch sử toàn bộ ngân hàng</button>
+        <span class="panel-note" style="margin-top:0">Cảnh báo chỉ kết luận khi câu đã có từ 10 bài làm; dấu hiệu đáp án sai cần thầy kiểm tra lại đáp án trước khi dùng tiếp.</span>
+      </div>
+      <div id="exam-bank-history" style="margin-top:.4rem;overflow-x:auto"></div>
     </section>
 
     <!-- 2. One-row command bar: quick actions + grouped dropdown menus.

@@ -17,13 +17,15 @@
 //! 10, hai chữ số thập phân.
 
 use crate::http_api::json_escape;
-use qlpm_common::crypto::{hex_encode, random_bytes};
+use qlpm_common::crypto::{aead_open, aead_seal, hex_decode, hex_encode, random_bytes, sha256};
 use qlpm_common::exam::{
     base64_decode, base64_encode, decode_answers, describe_answer, describe_correct,
-    deserialize_exam, encode_answers, grade, matching_given, parse_exam_text_with_images,
-    serialize_exam, student_payload_json, translate_matching_answers, validate_exam, Answer, Exam,
-    ExamImage, Kind,
+    deserialize_exam, encode_answers, exam_fingerprint, exam_missing_answers, exam_to_text,
+    fold_vi, grade, matching_given, parse_exam_text_with_images, serialize_exam,
+    strip_exam_answers, student_payload_json, translate_matching_answers, validate_exam, Answer,
+    Exam, ExamImage, Kind,
 };
+use qlpm_common::password::pbkdf2_hmac_sha256;
 use qlpm_common::practical::{
     deserialize_practical_config, evaluate_practical, normalize_relative_path,
     practical_student_json, serialize_practical_config, serialize_practical_student_config,
@@ -789,6 +791,10 @@ fn grade_student(session: &Session, student: &StudentState) -> StudentGrade {
 struct Inner {
     data_dir: PathBuf,
     exams: Vec<Exam>,
+    /// Nhãn/mức độ/nguồn gốc từng bộ đề (đợt 4, file phụ .meta).
+    meta: HashMap<String, ExamMeta>,
+    /// Lịch sử sử dụng đề/ca thi (đợt 4, exam_usage.txt).
+    usage: Vec<UsageRecord>,
     session: Option<Session>,
     /// Báo cáo dò sẵn sàng gần nhất theo máy (đợt 2, chỉ bộ nhớ).
     probes: HashMap<String, ProbeReport>,
@@ -1302,10 +1308,14 @@ impl ExamManager {
             }
         }
         let session = load_session(&data_dir.join(SESSION_FILE), &exams);
+        let meta = load_all_meta(&data_dir, &exams);
+        let usage = load_usage(&data_dir);
         ExamManager {
             inner: Mutex::new(Inner {
                 data_dir,
                 exams,
+                meta,
+                usage,
                 session,
                 probes: HashMap::new(),
                 practical_transfers: HashMap::new(),
@@ -1333,10 +1343,21 @@ impl ExamManager {
                     .iter()
                     .filter(|q| matches!(q.kind, Kind::Essay))
                     .count();
+                let meta = inner.meta.get(&exam.id).cloned().unwrap_or_default();
+                let uses = inner.usage.iter().filter(|r| r.exam_id == exam.id).count();
+                let last_used = inner
+                    .usage
+                    .iter()
+                    .filter(|r| r.exam_id == exam.id)
+                    .map(|r| r.started_unix)
+                    .max()
+                    .unwrap_or(0);
                 format!(
                     "{{\"id\":{},\"title\":{},\"subject\":{},\"grade\":{},\
                      \"question_count\":{},\"essay_count\":{},\"total_milli\":{},\
-                     \"image_count\":{},\"group_count\":{},\"needs_v2\":{}}}",
+                     \"image_count\":{},\"group_count\":{},\"needs_v2\":{},\
+                     \"level\":{},\"tags\":[{}],\"origin\":{},\
+                     \"missing_answers\":{},\"uses\":{},\"last_used_unix\":{}}}",
                     jstr(&exam.id),
                     jstr(&exam.title),
                     jstr(&exam.subject),
@@ -1346,7 +1367,17 @@ impl ExamManager {
                     total,
                     exam.images.len(),
                     exam.groups.len(),
-                    exam_needs_v2(exam)
+                    exam_needs_v2(exam),
+                    jstr(&meta.level),
+                    meta.tags
+                        .iter()
+                        .map(|t| jstr(t))
+                        .collect::<Vec<_>>()
+                        .join(","),
+                    jstr(&meta.origin),
+                    exam_missing_answers(exam),
+                    uses,
+                    last_used
                 )
             })
             .collect();
@@ -1449,22 +1480,7 @@ impl ExamManager {
         text: &str,
         images: Vec<ExamImage>,
     ) -> Result<String, String> {
-        let exam =
-            parse_exam_text_with_images(&new_id("exam"), title, subject, grade_level, text, images)
-                .map_err(|errors| errors.join("\n"))?;
-        let errors = validate_exam(&exam);
-        if !errors.is_empty() {
-            return Err(errors.join("\n"));
-        }
-        let mut inner = self.lock();
-        let path = inner
-            .data_dir
-            .join(EXAMS_DIR)
-            .join(format!("{}.exam", exam.id));
-        atomic_write(&path, serialize_exam(&exam).as_bytes())?;
-        let id = exam.id.clone();
-        inner.exams.push(exam);
-        Ok(id)
+        self.save_exam_with_meta(title, subject, grade_level, "", &[], text, images)
     }
 
     /// Xóa bộ đề đã lưu. Ca thi đang chạy dùng bản chụp riêng nên không bị
@@ -1488,6 +1504,8 @@ impl ExamManager {
             Err(e) => return Err(format!("Không xóa được file bộ đề: {e}")),
         }
         inner.exams.remove(pos);
+        inner.meta.remove(id);
+        let _ = std::fs::remove_file(meta_path(&inner.data_dir, id));
         Ok(())
     }
 
@@ -1604,6 +1622,16 @@ impl ExamManager {
             .ok_or_else(|| {
                 "Không tìm thấy bộ đề đã chọn. Thầy tải lại danh sách đề.".to_string()
             })?;
+        // Đề nháp không kèm đáp án (nhập từ gói chia sẻ) hoặc đề hỏng
+        // không được phát thi.
+        let exam_errors = validate_exam(&exam);
+        if !exam_errors.is_empty() {
+            return Err(format!(
+                "Bộ đề “{}” chưa phát thi được:\n{}",
+                exam.title,
+                exam_errors.join("\n")
+            ));
+        }
         let now = now_unix();
         let session_id = new_id("session");
         let practical_folder = if practical.enabled {
@@ -1670,6 +1698,7 @@ impl ExamManager {
         persist_session(&inner.data_dir, Some(&session))?;
         let id = session.id.clone();
         inner.session = Some(session);
+        upsert_usage_locked(&mut inner);
         Ok(id)
     }
 
@@ -2728,6 +2757,7 @@ impl ExamManager {
         f(&mut next)?;
         persist_session(&inner.data_dir, Some(&next))?;
         inner.session = Some(next);
+        upsert_usage_locked(&mut inner);
         Ok(())
     }
 
@@ -4650,6 +4680,7 @@ fn expire_locked(inner: &mut Inner) -> bool {
         // (khởi động lại sẽ tự suy ra hết giờ từ ends_unix).
         let _ = persist_session(&inner.data_dir, Some(session));
     }
+    upsert_usage_locked(inner);
     true
 }
 
@@ -5310,6 +5341,8 @@ fn build_xlsx(rows: &[ExportRow]) -> Vec<u8> {
     ])
 }
 
+include!("exam_bank.rs");
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5927,6 +5960,273 @@ A. Huế  *B. Hà Nội
             "{reopened_queue}"
         );
         assert!(manager.accept_practical_auto("MAY01").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn bank_meta_clone_search_and_old_exam_compat() {
+        let (_manager, dir) = temp_manager("bank-meta");
+        // Đề cũ định dạng QLPM-EXAM 1 (đợt 1) vẫn nạp được, chưa có nhãn.
+        let old_dir = dir.join("exams");
+        std::fs::create_dir_all(&old_dir).unwrap();
+        std::fs::write(
+            old_dir.join("exam-old.exam"),
+            "QLPM-EXAM\t1\nexam\texam-old\tĐề cũ\tTin học\t6\nq\tq1\tmcq\t10000\tThủ đô?\t2\tA\tHuế\tB\tHà Nội\t1\tB\n",
+        )
+        .unwrap();
+        let manager = ExamManager::new(dir.clone());
+        assert!(manager.list_exams_json().contains("Đề cũ"));
+
+        let id = manager
+            .save_exam_with_meta(
+                "Kiểm tra bộ nhớ",
+                "Tin học",
+                "7",
+                "Thông hiểu",
+                &["giữa kì".into(), "bộ nhớ".into()],
+                "[MCQ] Câu 1: RAM là?\n*A. Bộ nhớ tạm  B. Ổ cứng\n",
+                Vec::new(),
+            )
+            .unwrap();
+        let list = manager.list_exams_json();
+        assert!(
+            list.contains("Thông hiểu") && list.contains("giữa kì"),
+            "{list}"
+        );
+        // Tìm không dấu theo nội dung câu + lọc mức độ/nhãn.
+        let found = manager.bank_search_json("bo nho tam", "", "", "", "", "");
+        assert!(found.contains(&id), "{found}");
+        let filtered = manager.bank_search_json("", "Tin học", "7", "Thông hiểu", "giữa", "mcq");
+        assert!(filtered.contains(&id), "{filtered}");
+        let none = manager.bank_search_json("", "", "9", "", "", "");
+        assert!(!none.contains(&id), "{none}");
+        // Nhân bản sang khối/mức độ khác, nguồn gốc rõ ràng.
+        let clone_id = manager
+            .clone_exam(
+                &id,
+                "Kiểm tra bộ nhớ khối 8",
+                "Tin học",
+                "8",
+                "Vận dụng",
+                &["cuối kì".into()],
+            )
+            .unwrap();
+        assert_ne!(clone_id, id);
+        let list = manager.list_exams_json();
+        assert!(list.contains("Nhân bản từ"), "{list}");
+        assert!(
+            list.contains("Vận dụng") && list.contains("cuối kì"),
+            "{list}"
+        );
+        // Nhãn sống qua khởi động lại (file .meta), đề .exam vẫn bản 2.
+        let reopened = ExamManager::new(dir.clone());
+        assert!(reopened.list_exams_json().contains("cuối kì"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bank_share_package_security_and_draft_import() {
+        let (manager, dir) = temp_manager("bank-share");
+        let id = manager
+            .save_exam_with_meta(
+                "Đề chia sẻ",
+                "Tin học",
+                "7",
+                "Nhận biết",
+                &["chia sẻ".into()],
+                "[MCQ] Câu 1: Thủ đô?\nA. Huế  *B. Hà Nội\n[DIEN] Câu 2: Bộ nhớ chỉ đọc là [[ROM]].\n",
+                Vec::new(),
+            )
+            .unwrap();
+        // Kèm đáp án mà không mật khẩu/mật khẩu ngắn: bị chặn.
+        assert!(manager
+            .export_share_package(&[id.clone()], true, "")
+            .is_err());
+        assert!(manager
+            .export_share_package(&[id.clone()], true, "ngan")
+            .is_err());
+        let package = manager
+            .export_share_package(&[id.clone()], true, "mat-khau-dong-nghiep")
+            .unwrap();
+        let package_text = String::from_utf8_lossy(&package);
+        assert!(
+            !package_text.contains("Hà Nội"),
+            "đáp án lộ trong gói mã hóa"
+        );
+        // Máy giáo viên khác: sai mật khẩu, gói bị sửa đều bị từ chối.
+        let (other, other_dir) = temp_manager("bank-share-other");
+        assert!(other
+            .import_package_preview_json(&package, "sai-mat-khau")
+            .is_err());
+        let mut tampered = package.clone();
+        let last = tampered.len() - 5;
+        tampered[last] = if tampered[last] == b'A' { b'B' } else { b'A' };
+        assert!(other
+            .import_package_preview_json(&tampered, "mat-khau-dong-nghiep")
+            .is_err());
+        let preview = other
+            .import_package_preview_json(&package, "mat-khau-dong-nghiep")
+            .unwrap();
+        assert!(
+            preview.contains("Đề chia sẻ") && preview.contains("\"has_answers\":true"),
+            "{preview}"
+        );
+        let message = other
+            .import_package(&package, "mat-khau-dong-nghiep", "merge", false)
+            .unwrap();
+        assert!(message.contains("Đã nhập 1 bộ đề"), "{message}");
+        // Nhập lại cùng gói: trùng nên bỏ qua; chọn nhập bản sao thì thêm.
+        let message = other
+            .import_package(&package, "mat-khau-dong-nghiep", "merge", false)
+            .unwrap();
+        assert!(message.contains("bỏ qua 1"), "{message}");
+        let message = other
+            .import_package(&package, "mat-khau-dong-nghiep", "merge", true)
+            .unwrap();
+        assert!(message.contains("Đã nhập 1 bộ đề"), "{message}");
+
+        // Gói không kèm đáp án: nhập thành nháp, không phát thi được.
+        let draft_package = manager.export_share_package(&[id], false, "").unwrap();
+        assert!(!String::from_utf8_lossy(&draft_package).contains("ROM"));
+        let (third, third_dir) = temp_manager("bank-share-draft");
+        third
+            .import_package(&draft_package, "", "merge", false)
+            .unwrap();
+        let list = third.list_exams_json();
+        assert!(list.contains("chưa có đáp án"), "{list}");
+        let draft_id = third.lock().exams[0].id.clone();
+        let err = third
+            .create_session(
+                &draft_id,
+                "7A9",
+                15,
+                false,
+                true,
+                vec![("HS01".into(), "A".into(), "MAY01".into())],
+            )
+            .unwrap_err();
+        assert!(err.contains("chưa phát thi được"), "{err}");
+        // Đưa vào ô soạn không lộ đáp án.
+        let text_json = third.bank_exam_text_json(&draft_id, false).unwrap();
+        assert!(!text_json.contains("ROM"), "{text_json}");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&other_dir);
+        let _ = std::fs::remove_dir_all(&third_dir);
+    }
+
+    #[test]
+    fn bank_backup_restore_replace_and_merge_session() {
+        let (manager, dir, session_id) = started_manager("bank-backup");
+        manager
+            .record_answer("MAY01", &session_id, 10, vec![ans("q3", &["B"])], true, 0)
+            .unwrap();
+        let backup = manager.export_backup_package("mat-khau-sao-luu").unwrap();
+        // Máy mới khôi phục thay thế: có đề, ca thi, bảng điểm.
+        let (restored, restored_dir) = temp_manager("bank-restore");
+        let preview = restored
+            .import_package_preview_json(&backup, "mat-khau-sao-luu")
+            .unwrap();
+        assert!(preview.contains("\"kind\":\"backup\""), "{preview}");
+        assert!(preview.contains("\"has_session\":true"), "{preview}");
+        assert!(preview.contains("\"has_scoreboard\":true"), "{preview}");
+        let message = restored
+            .import_package(&backup, "mat-khau-sao-luu", "replace", false)
+            .unwrap();
+        assert!(message.contains("Đã khôi phục toàn bộ"), "{message}");
+        assert!(restored.list_exams_json().contains("Kiểm tra đợt 2"));
+        assert!(restored.export_csv().contains("Nguyễn Văn A"));
+        // Gói chia sẻ không được khôi phục thay thế.
+        let exam_id = restored.lock().exams[0].id.clone();
+        let share = restored
+            .export_share_package(&[exam_id], true, "mat-khau-chia-se")
+            .unwrap();
+        assert!(restored
+            .import_package(&share, "mat-khau-chia-se", "replace", false)
+            .is_err());
+        // Đang có ca chưa kết thúc: khôi phục ca bị chặn, nhập đề vẫn được.
+        assert!(restored
+            .import_package(&backup, "mat-khau-sao-luu", "merge", false)
+            .is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&restored_dir);
+    }
+
+    #[test]
+    fn bank_usage_history_and_quality_warnings() {
+        // Hàm cảnh báo thuần: quá dễ, quá khó, dấu hiệu đáp án sai, mẫu nhỏ.
+        let easy = usage_warnings(
+            20,
+            19,
+            1,
+            0,
+            97.0,
+            &[("A".into(), 19, true), ("B".into(), 1, false)],
+            Some(5),
+        );
+        assert!(easy.iter().any(|w| w.code == "too_easy"), "{easy:?}");
+        let hard = usage_warnings(
+            20,
+            1,
+            19,
+            0,
+            10.0,
+            &[("A".into(), 1, true), ("B".into(), 19, false)],
+            Some(-20),
+        );
+        assert!(hard.iter().any(|w| w.code == "too_hard"), "{hard:?}");
+        assert!(
+            hard.iter().any(|w| w.code == "suspected_wrong_key"),
+            "{hard:?}"
+        );
+        assert!(
+            hard.iter().any(|w| w.code == "negative_discrimination"),
+            "{hard:?}"
+        );
+        let small = usage_warnings(5, 5, 0, 0, 100.0, &[], None);
+        assert!(small.iter().all(|w| w.level == "info"), "{small:?}");
+
+        // Lịch sử thật: phát đề, học sinh làm, kết thúc, xem lịch sử.
+        let (manager, dir) = temp_manager("bank-history");
+        let exam_id = manager
+            .save_exam(
+                "Đề lịch sử",
+                "Tin học",
+                "7",
+                "[MCQ] Câu 1: Thủ đô?\nA. Huế  *B. Hà Nội\n",
+                Vec::new(),
+            )
+            .unwrap();
+        let roster: Vec<(String, String, String)> = (1..=12)
+            .map(|i| {
+                (
+                    format!("HS{i:02}"),
+                    format!("Học sinh {i}"),
+                    format!("MAY{i:02}"),
+                )
+            })
+            .collect();
+        let session_id = manager
+            .create_session(&exam_id, "7A9", 15, true, true, roster)
+            .unwrap();
+        for i in 1..=12 {
+            manager
+                .record_answer(
+                    &format!("MAY{i:02}"),
+                    &session_id,
+                    10,
+                    vec![ans("q1", &["B"])],
+                    true,
+                    0,
+                )
+                .unwrap();
+        }
+        manager.finish(false).unwrap();
+        let history = manager.bank_history_json(&exam_id);
+        assert!(history.contains("\"uses\":1"), "{history}");
+        assert!(history.contains("too_easy"), "{history}");
+        assert!(history.contains("7A9"), "{history}");
+        // Lịch sử sống qua khởi động lại.
+        let reopened = ExamManager::new(dir.clone());
+        assert!(reopened.bank_history_json(&exam_id).contains("\"uses\":1"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
