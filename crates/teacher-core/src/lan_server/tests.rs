@@ -3726,25 +3726,44 @@ fn expire_watchdog_collects_without_status_poll_after_submit_at_expiry() {
             focus_warnings: 0,
         },
     );
-    match recv_teacher(&mut client2, &mut session2) {
-        TeacherPacket::ExamControl {
-            session_id: got,
-            action: 2,
-            ..
-        } => assert_eq!(got, session_id),
-        other => panic!("MAY02 phải nhận lệnh thu bài hết giờ, got {other:?}"),
+    // Gói khóa/SetRules lúc bắt đầu ca có thể còn xếp hàng trước lệnh
+    // thu tùy nhịp luồng kết nối; bỏ qua các gói đó, chỉ chờ lệnh thu.
+    loop {
+        match recv_teacher(&mut client2, &mut session2) {
+            TeacherPacket::ExamControl {
+                session_id: got,
+                action: 2,
+                ..
+            } => {
+                assert_eq!(got, session_id);
+                break;
+            }
+            TeacherPacket::SetRules { .. }
+            | TeacherPacket::ExamStart { .. }
+            | TeacherPacket::ExamControl { .. }
+            | TeacherPacket::ExamPracticalControl { .. } => {}
+            other => panic!("MAY02 phải nhận lệnh thu bài hết giờ, got {other:?}"),
+        }
     }
     // Phát thành công thì cờ chờ phát bị xóa, không phát trùng.
     assert!(wait_until(1000, || {
         !server.exam_manager().expire_broadcast_pending()
     }));
     client2
-        .set_read_timeout(Some(Duration::from_millis(1200)))
+        .set_read_timeout(Some(Duration::from_millis(200)))
         .unwrap();
-    assert!(
-        read_frame(&mut client2).is_err(),
-        "lệnh thu hết giờ không được phát trùng vô hạn"
-    );
+    let deadline = Instant::now() + Duration::from_millis(1200);
+    while Instant::now() < deadline {
+        let Ok(frame) = read_frame(&mut client2) else {
+            continue;
+        };
+        let pt = session2.open(&frame).unwrap();
+        let packet = TeacherPacket::decode(&pt).unwrap();
+        assert!(
+            !matches!(packet, TeacherPacket::ExamControl { action: 2, .. }),
+            "lệnh thu hết giờ không được phát trùng vô hạn: {packet:?}"
+        );
+    }
 
     drop(client1);
     drop(client2);
