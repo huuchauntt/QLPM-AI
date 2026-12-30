@@ -348,7 +348,301 @@ fn dispatch_ready_targets(
     }
 }
 
+/// Nạp lease khóa kiểm tra đã lưu (máy giáo viên khởi động lại giữa
+/// ca) đúng một lần; các lần sau map trong bộ nhớ là nguồn sự thật.
+fn ensure_exam_lock_leases_loaded(shared: &ServerShared) {
+    if shared.exam_lock_leases_loaded.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let path = shared.data_dir.join("exam_lock_leases.tsv");
+    let Ok(text) = fs::read_to_string(&path) else {
+        return;
+    };
+    let mut guard = shared
+        .exam_lock_leases
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    for line in text.lines() {
+        let f: Vec<&str> = line.split('\t').collect();
+        if f.len() != 8 || f[0].is_empty() {
+            continue;
+        }
+        let bit = |s: &str| s == "1";
+        guard.entry(f[0].to_string()).or_insert(ExamLockLease {
+            session_id: f[1].to_string(),
+            pre_internet: bit(f[2]),
+            pre_usb: bit(f[3]),
+            pre_app: bit(f[4]),
+            applied_internet: bit(f[5]),
+            applied_usb: bit(f[6]),
+            applied_app: bit(f[7]),
+        });
+    }
+}
+
+fn persist_exam_lock_leases(shared: &ServerShared) {
+    ensure_exam_lock_leases_loaded(shared);
+    // Giữ khóa map suốt lúc ghi file tạm + đổi tên để hai máy hoàn
+    // nguyên đồng thời không ghi đè file tạm của nhau.
+    let _guard = shared
+        .exam_lock_leases
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let text = {
+        let guard = &_guard;
+        guard
+            .iter()
+            .map(|(machine, lease)| {
+                let clean = |s: &str| s.replace(['\t', '\n', '\r'], " ");
+                format!(
+                    "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                    clean(machine),
+                    clean(&lease.session_id),
+                    u8::from(lease.pre_internet),
+                    u8::from(lease.pre_usb),
+                    u8::from(lease.pre_app),
+                    u8::from(lease.applied_internet),
+                    u8::from(lease.applied_usb),
+                    u8::from(lease.applied_app),
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let path = shared.data_dir.join("exam_lock_leases.tsv");
+    let tmp = shared.data_dir.join("exam_lock_leases.tmp");
+    if fs::write(&tmp, text).is_ok() {
+        let _ = fs::rename(&tmp, &path).or_else(|_| {
+            let _ = fs::remove_file(&path);
+            fs::rename(&tmp, &path)
+        });
+    }
+}
+
+/// Chụp (hoặc mở rộng) lease khóa của một máy TRƯỚC khi gửi bất kỳ
+/// lệnh khóa nào của ca thi tới máy đó. Máy chưa kết nối và chưa có
+/// lease thì chưa chụp (chưa biết trạng thái trước ca; chụp lúc máy
+/// kết nối lại, trước khi đồng bộ khóa ca thi xuống). Trả `true` khi
+/// đã có lease cho máy.
+pub(super) fn capture_exam_lock_lease(
+    shared: &ServerShared,
+    machine_id: &str,
+    session_id: &str,
+    applied: (bool, bool, bool),
+) -> bool {
+    ensure_exam_lock_leases_loaded(shared);
+    let pre = {
+        let guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .get(machine_id)
+            .map(|st| (st.internet_lock, st.usb_locked, st.app_lock))
+    };
+    let mut guard = shared
+        .exam_lock_leases
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let existing = guard.get(machine_id).cloned();
+    if existing.is_none() && pre.is_none() {
+        return false;
+    }
+    let lease = ExamLockLease::capture_or_extend(
+        existing,
+        session_id,
+        pre.unwrap_or((false, false, true)),
+        applied,
+    );
+    guard.insert(machine_id.to_string(), lease);
+    drop(guard);
+    persist_exam_lock_leases(shared);
+    true
+}
+
+pub(super) fn exam_lock_lease(shared: &ServerShared, machine_id: &str) -> Option<ExamLockLease> {
+    ensure_exam_lock_leases_loaded(shared);
+    shared
+        .exam_lock_leases
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(machine_id)
+        .cloned()
+}
+
+/// Gửi lệnh khóa của ca thi xuống một máy và đồng bộ trạng thái trên
+/// giao diện giáo viên theo đúng lệnh đã gửi (agent không tự khóa/mở
+/// ngoài lệnh giáo viên nên hai phía không lệch). Chỉ gửi phần ca thi
+/// áp dụng; quy tắc còn lại giữ nguyên trạng thái station đang có.
+pub(super) fn apply_exam_locks_to_machine(
+    shared: &ServerShared,
+    machine_id: &str,
+    applied: (bool, bool, bool),
+    request_id: u64,
+) -> bool {
+    let station = {
+        let generation = active_room_snapshot(shared).generation;
+        let guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .get(machine_id)
+            .filter(|st| st.ready && st.room_generation == generation)
+            .map(|st| {
+                (
+                    Arc::clone(&st.writer),
+                    st.internet_lock,
+                    st.app_lock,
+                    st.sensitive_keywords,
+                    st.coccoc_lock,
+                )
+            })
+    };
+    let Some((writer, internet, app, sensitive, coccoc)) = station else {
+        return false;
+    };
+    let mut ok = true;
+    if applied.0 || applied.2 {
+        let packet = TeacherPacket::SetRules {
+            request_id,
+            internet_lock: applied.0 || internet,
+            app_lock: applied.2 || app,
+            sensitive_keywords: sensitive,
+            coccoc_lock: coccoc,
+        };
+        if write_teacher_packet(&writer, &packet).is_ok() {
+            apply_sent_packet_side_effects(shared, &[machine_id.to_string()], &packet);
+        } else {
+            ok = false;
+        }
+    }
+    if applied.1 {
+        let packet = TeacherPacket::SetUsbLock {
+            request_id,
+            locked: true,
+        };
+        if write_teacher_packet(&writer, &packet).is_err() {
+            ok = false;
+        }
+        // Trạng thái USB trên giao diện chỉ cập nhật khi agent báo
+        // UsbLockStatus đã kiểm chứng về, không tự đoán tại đây.
+    }
+    ok
+}
+
+/// Giáo viên gửi lệnh hoàn nguyên lease cho một máy: chỉ phần ca thi
+/// đã áp dụng mới được đưa về trạng thái trước ca, bằng chính lệnh
+/// SetRules/SetUsbLock để giao diện giáo viên và agent cùng một trạng
+/// thái. Máy ngoại tuyến hoặc gửi lỗi thì giữ lease để hoàn nguyên
+/// khi máy kết nối lại. Trả `true` khi không còn lease chờ hoàn nguyên.
+pub(super) fn restore_exam_lock_lease(
+    shared: &ServerShared,
+    machine_id: &str,
+    request_id: u64,
+) -> bool {
+    let Some(lease) = exam_lock_lease(shared, machine_id) else {
+        return true;
+    };
+    let (internet, usb, app) = lease.restore_plan();
+    if internet.is_none() && usb.is_none() && app.is_none() {
+        shared
+            .exam_lock_leases
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(machine_id);
+        persist_exam_lock_leases(shared);
+        return true;
+    }
+    let station = {
+        let generation = active_room_snapshot(shared).generation;
+        let guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .get(machine_id)
+            .filter(|st| st.ready && st.room_generation == generation)
+            .map(|st| {
+                (
+                    Arc::clone(&st.writer),
+                    st.internet_lock,
+                    st.app_lock,
+                    st.sensitive_keywords,
+                    st.coccoc_lock,
+                )
+            })
+    };
+    let Some((writer, cur_internet, cur_app, sensitive, coccoc)) = station else {
+        return false;
+    };
+    let mut ok = true;
+    if internet.is_some() || app.is_some() {
+        let packet = TeacherPacket::SetRules {
+            request_id,
+            internet_lock: internet.unwrap_or(cur_internet),
+            app_lock: app.unwrap_or(cur_app),
+            sensitive_keywords: sensitive,
+            coccoc_lock: coccoc,
+        };
+        if write_teacher_packet(&writer, &packet).is_ok() {
+            apply_sent_packet_side_effects(shared, &[machine_id.to_string()], &packet);
+        } else {
+            ok = false;
+        }
+    }
+    if let Some(locked) = usb {
+        let packet = TeacherPacket::SetUsbLock { request_id, locked };
+        if write_teacher_packet(&writer, &packet).is_err() {
+            ok = false;
+        }
+    }
+    if ok {
+        shared
+            .exam_lock_leases
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(machine_id);
+        persist_exam_lock_leases(shared);
+    }
+    ok
+}
+
 impl TeacherServerHandle {
+    /// Chụp lease khóa trước ca cho các máy (gọi trước mọi lệnh khóa
+    /// của ca). `applied` = (Internet, USB, ứng dụng) ca thi sẽ khóa.
+    pub fn capture_exam_lock_leases(
+        &self,
+        machine_ids: &[String],
+        session_id: &str,
+        applied: (bool, bool, bool),
+    ) {
+        for machine_id in machine_ids {
+            capture_exam_lock_lease(&self.shared, machine_id, session_id, applied);
+        }
+    }
+
+    /// Gửi lệnh khóa ca thi + đồng bộ giao diện cho các máy.
+    pub fn apply_exam_locks(
+        &self,
+        machine_ids: &[String],
+        applied: (bool, bool, bool),
+        next_req_id: &AtomicU64,
+    ) {
+        for machine_id in machine_ids {
+            apply_exam_locks_to_machine(
+                &self.shared,
+                machine_id,
+                applied,
+                next_req_id.fetch_add(1, Ordering::SeqCst),
+            );
+        }
+    }
+
+    /// Giáo viên hoàn nguyên lease khóa cho các máy khi ca kết thúc
+    /// (kể cả ca lý thuyết không thực hành). Máy ngoại tuyến giữ lease
+    /// và được hoàn nguyên khi kết nối lại.
+    pub fn restore_exam_lock_leases(&self, machine_ids: &[String], next_req_id: &AtomicU64) {
+        for machine_id in machine_ids {
+            restore_exam_lock_lease(
+                &self.shared,
+                machine_id,
+                next_req_id.fetch_add(1, Ordering::SeqCst),
+            );
+        }
+    }
+
     pub fn send_to_station(&self, machine_id: &str, packet: &TeacherPacket) -> Result<(), String> {
         let (writer, agent_capabilities) = {
             let generation = active_room_snapshot(&self.shared).generation;

@@ -1548,6 +1548,255 @@ pub fn validate_exam(exam: &Exam) -> Vec<String> {
     errors
 }
 
+/// File khóa do ứng dụng văn phòng tạo cạnh file đang mở:
+/// Word/Excel/PowerPoint dùng `~$...`, LibreOffice dùng
+/// `.~lock.<tên file>#`. Không bao giờ là file bài làm/file bắt buộc.
+pub fn is_office_lock_file_name(name_or_relative_path: &str) -> bool {
+    let base = name_or_relative_path
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(name_or_relative_path)
+        .trim();
+    if base.len() > 2 && base.starts_with("~$") {
+        return true;
+    }
+    let lower = base.to_ascii_lowercase();
+    lower.len() > ".~lock.".len() && lower.starts_with(".~lock.")
+}
+
+/// Địa chỉ ô bảng tính đúng dạng Excel/LibreOffice đọc được, ví dụ
+/// `D2`, `AA10`. Chặn `2D`, `D`, `D0`, `D02`, `$D$2`, `D2:E5` ngay
+/// lúc phát đề thay vì để kiểm tra tự động luôn sai lặng lẽ.
+fn is_valid_cell_ref(raw: &str) -> bool {
+    let cell = raw.trim().to_ascii_uppercase();
+    let split = cell
+        .find(|c: char| c.is_ascii_digit())
+        .unwrap_or(cell.len());
+    let (letters, digits) = cell.split_at(split);
+    if letters.is_empty()
+        || letters.len() > 3
+        || !letters.chars().all(|c| c.is_ascii_alphabetic())
+        || digits.is_empty()
+        || !digits.chars().all(|c| c.is_ascii_digit())
+        || (digits.len() > 1 && digits.starts_with('0'))
+    {
+        return false;
+    }
+    let mut column: u32 = 0;
+    for c in letters.chars() {
+        column = column * 26 + (c as u32 - 'A' as u32 + 1);
+    }
+    let row: u32 = digits.parse().unwrap_or(0);
+    (1..=16_384).contains(&column) && (1..=1_048_576).contains(&row)
+}
+
+/// Tên trang tính hợp lệ: không trống, tối đa 31 ký tự, không chứa
+/// ký tự Excel/LibreOffice cấm trong tên sheet.
+fn is_valid_sheet_name(raw: &str) -> bool {
+    let sheet = raw.trim();
+    !sheet.is_empty()
+        && sheet.chars().count() <= 31
+        && !sheet.starts_with('\'')
+        && !sheet.ends_with('\'')
+        && !sheet
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '[' | ']' | ':' | '*' | '?' | '/' | '\\'))
+}
+
+/// Số lượng kỳ vọng của kiểm tra đếm (số bảng/ảnh/danh sách/trang/
+/// dung lượng tối thiểu): phải là số nguyên dương viết bằng chữ số,
+/// chặn rỗng, chữ, số âm, số thập phân và 0 ngay lúc phát đề thay vì
+/// để bộ chấm tự hiểu thành 1.
+fn parse_positive_count(raw: &str) -> Option<u64> {
+    let text = raw.trim();
+    if text.is_empty() || !text.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    text.parse::<u64>().ok().filter(|n| *n > 0)
+}
+
+/// Kiểm tra chặt cấu hình kiểm tra thực hành ngay lúc phát đề: gồm
+/// toàn bộ `validate_practical_config` cộng các lỗi cấu hình mà bộ
+/// chấm tự động trước đây bỏ qua lặng lẽ — nội dung kỳ vọng rỗng, số
+/// lượng không phải số nguyên dương, ô/sheet sai định dạng, tên file
+/// bắt buộc/file dữ liệu rỗng, trùng hoặc là file khóa Office, điểm
+/// âm/vượt thang/tổng lệch. `starter_relative_paths` là danh sách
+/// file dữ liệu ban đầu phía API nhận được (trước khi dựng metadata).
+/// Trả danh sách lỗi tiếng Việt; rỗng = phát đề được.
+pub fn validate_practical_config_strict(
+    config: &crate::practical::PracticalConfig,
+    starter_relative_paths: &[String],
+) -> Vec<String> {
+    use crate::practical::{
+        is_known_check_kind, normalize_relative_path, validate_practical_config,
+        MAX_PRACTICAL_FILE_BYTES,
+    };
+    let mut errors = Vec::new();
+    if !config.enabled {
+        return errors;
+    }
+    // Chặn độ lớn bất thường trước khi cộng tổng điểm, tránh tràn số
+    // với cấu hình gửi thẳng qua API (điểm milli tối đa 100 điểm).
+    let mut magnitudes_sane = true;
+    if config.criteria.len() > 200 || config.checks.len() > 1000 || config.allowed_apps.len() > 20 {
+        errors.push("Cấu hình thực hành có quá nhiều tiêu chí/kiểm tra/ứng dụng.".into());
+        magnitudes_sane = false;
+    }
+    for criterion in &config.criteria {
+        if criterion.max_milli.abs() > 100_000 {
+            errors.push(format!(
+                "Tiêu chí '{}' có điểm tối đa vượt thang 100 điểm.",
+                criterion.label
+            ));
+            magnitudes_sane = false;
+        }
+    }
+    for check in &config.checks {
+        if check.points_milli.abs() > 100_000 {
+            errors.push(format!(
+                "Kiểm tra '{}' có điểm vượt thang 100 điểm.",
+                check.label
+            ));
+            magnitudes_sane = false;
+        }
+    }
+    if magnitudes_sane {
+        errors.extend(validate_practical_config(config));
+    }
+
+    // File bắt buộc: tên rỗng/trùng/file khóa/dung lượng tối thiểu sai
+    // phải chặn ngay, không để học sinh nộp đúng tên vẫn bị thiếu file.
+    for file in &config.required_files {
+        if file.relative_path.trim().is_empty() {
+            errors.push("Có file bài làm bắt buộc chưa nhập tên file.".into());
+            continue;
+        }
+        if is_office_lock_file_name(&file.relative_path) {
+            errors.push(format!(
+                "File bắt buộc '{}' là file khóa của ứng dụng đang mở, không phải bài làm. Thầy nhập tên file chính (ví dụ BaiLam.docx).",
+                file.relative_path.trim()
+            ));
+        }
+        if file.min_bytes == 0 || file.min_bytes > MAX_PRACTICAL_FILE_BYTES {
+            errors.push(format!(
+                "File bắt buộc '{}' có dung lượng tối thiểu không hợp lệ (phải từ 1 byte đến {} MB).",
+                file.relative_path.trim(),
+                MAX_PRACTICAL_FILE_BYTES / 1024 / 1024
+            ));
+        }
+    }
+    // File dữ liệu ban đầu phía API: rỗng/trùng/file khóa.
+    let mut starters: Vec<String> = Vec::new();
+    for path in starter_relative_paths {
+        if path.trim().is_empty() {
+            errors.push("Có file dữ liệu ban đầu chưa có tên file.".into());
+            continue;
+        }
+        if is_office_lock_file_name(path) {
+            errors.push(format!(
+                "File dữ liệu ban đầu '{}' là file khóa của ứng dụng đang mở nên không gửi được.",
+                path.trim()
+            ));
+        }
+        match normalize_relative_path(path) {
+            Ok(normalized) => {
+                let key = normalized.to_ascii_lowercase();
+                if starters.contains(&key) {
+                    errors.push(format!("File dữ liệu ban đầu bị trùng: {normalized}"));
+                } else {
+                    starters.push(key);
+                }
+            }
+            Err(e) => errors.push(e),
+        }
+    }
+
+    // Từng kiểm tra tự động: nội dung kỳ vọng, số lượng, ô và sheet
+    // phải đúng định dạng theo loại kiểm tra.
+    for check in &config.checks {
+        let label = if check.label.trim().is_empty() {
+            check.id.trim()
+        } else {
+            check.label.trim()
+        };
+        if check.relative_path.trim().is_empty() {
+            errors.push(format!(
+                "Kiểm tra tự động '{label}' chưa nhập tên file cần kiểm tra."
+            ));
+        } else if is_office_lock_file_name(&check.relative_path) {
+            errors.push(format!(
+                "Kiểm tra tự động '{label}' đang kiểm tra file khóa '{}' thay vì file bài làm chính.",
+                check.relative_path.trim()
+            ));
+        }
+        if !is_known_check_kind(&check.kind) {
+            continue; // validate_practical_config đã báo loại không hỗ trợ.
+        }
+        let expected = check.expected.trim();
+        match check.kind.as_str() {
+            // Hai loại này không dùng nội dung kỳ vọng: file_exists
+            // chỉ cần file có nội dung, sheet_exists dùng tên sheet.
+            "file_exists" => {}
+            "sheet_exists" => {
+                if !is_valid_sheet_name(&check.sheet) {
+                    errors.push(format!(
+                        "Kiểm tra tự động '{label}' có tên trang tính không hợp lệ: '{}'. Thầy nhập đúng tên sheet (ví dụ Diem).",
+                        check.sheet.trim()
+                    ));
+                }
+            }
+            "file_min_bytes" | "doc_table_count" | "doc_image_count" | "doc_list_count"
+            | "ppt_slide_count" => match parse_positive_count(expected) {
+                None => errors.push(format!(
+                    "Kiểm tra tự động '{label}' cần số lượng kỳ vọng là số nguyên dương (ví dụ 1, 2), hiện là '{}'.",
+                    check.expected.trim()
+                )),
+                Some(n) if check.kind == "file_min_bytes" && n > MAX_PRACTICAL_FILE_BYTES => {
+                    errors.push(format!(
+                        "Kiểm tra tự động '{label}' yêu cầu file tối thiểu {n} bytes, vượt giới hạn {} MB của một file thực hành.",
+                        MAX_PRACTICAL_FILE_BYTES / 1024 / 1024
+                    ));
+                }
+                Some(n) if check.kind != "file_min_bytes" && n > 100_000 => {
+                    errors.push(format!(
+                        "Kiểm tra tự động '{label}' có số lượng kỳ vọng quá lớn: {n}."
+                    ));
+                }
+                Some(_) => {}
+            },
+            "cell_value" | "cell_formula_contains" | "cell_format_contains" => {
+                if !is_valid_sheet_name(&check.sheet) {
+                    errors.push(format!(
+                        "Kiểm tra tự động '{label}' có tên trang tính không hợp lệ: '{}'. Thầy nhập đúng tên sheet (ví dụ Diem).",
+                        check.sheet.trim()
+                    ));
+                }
+                if !is_valid_cell_ref(&check.cell) {
+                    errors.push(format!(
+                        "Kiểm tra tự động '{label}' có địa chỉ ô không hợp lệ: '{}'. Thầy nhập dạng D2 hoặc AA10 (không có dấu $, không phải vùng ô).",
+                        check.cell.trim()
+                    ));
+                }
+                let expected_content = expected.trim_start_matches('=').trim();
+                if expected_content.is_empty() {
+                    errors.push(format!(
+                        "Kiểm tra tự động '{label}' chưa nhập nội dung kỳ vọng của ô."
+                    ));
+                }
+            }
+            // Các loại còn lại đều so khớp nội dung kỳ vọng trong file.
+            _ => {
+                if expected.is_empty() {
+                    errors.push(format!(
+                        "Kiểm tra tự động '{label}' chưa nhập nội dung kỳ vọng."
+                    ));
+                }
+            }
+        }
+    }
+    errors
+}
+
 // ---------------------------------------------------------------------------
 // Lưu trữ (có đáp án) và bài làm
 // ---------------------------------------------------------------------------
@@ -2722,6 +2971,203 @@ d) ROM ghi được tùy ý như RAM.
 [TL|diem=2] Câu 4: Trình bày vai trò của hệ điều hành.
 Gợi ý: Quản lý phần cứng và chạy chương trình.
 ";
+
+    fn valid_practical_config() -> crate::practical::PracticalConfig {
+        use crate::practical::*;
+        PracticalConfig {
+            enabled: true,
+            instructions: "Làm BaiLam.docx và BangDiem.xlsx".into(),
+            theory_points_milli: 5000,
+            practical_points_milli: 5000,
+            allowed_apps: vec!["word".into(), "excel".into()],
+            autosave_secs: 60,
+            required_files: vec![
+                RequiredFile {
+                    relative_path: "BaiLam.docx".into(),
+                    min_bytes: 1,
+                },
+                RequiredFile {
+                    relative_path: "BangDiem.xlsx".into(),
+                    min_bytes: 1,
+                },
+            ],
+            criteria: vec![
+                PracticalCriterion {
+                    id: "c1".into(),
+                    label: "Word".into(),
+                    max_milli: 2500,
+                },
+                PracticalCriterion {
+                    id: "c2".into(),
+                    label: "Excel".into(),
+                    max_milli: 2500,
+                },
+            ],
+            checks: vec![
+                PracticalCheck {
+                    id: "k1".into(),
+                    criterion_id: "c1".into(),
+                    label: "Tiêu đề".into(),
+                    kind: "doc_heading_contains".into(),
+                    relative_path: "BaiLam.docx".into(),
+                    expected: "BÀI LÀM".into(),
+                    points_milli: 1000,
+                    ..Default::default()
+                },
+                PracticalCheck {
+                    id: "k2".into(),
+                    criterion_id: "c1".into(),
+                    label: "Bảng".into(),
+                    kind: "doc_table_count".into(),
+                    relative_path: "BaiLam.docx".into(),
+                    expected: "1".into(),
+                    points_milli: 500,
+                    ..Default::default()
+                },
+                PracticalCheck {
+                    id: "k3".into(),
+                    criterion_id: "c2".into(),
+                    label: "Sheet".into(),
+                    kind: "sheet_exists".into(),
+                    relative_path: "BangDiem.xlsx".into(),
+                    sheet: "Diem".into(),
+                    points_milli: 500,
+                    ..Default::default()
+                },
+                PracticalCheck {
+                    id: "k4".into(),
+                    criterion_id: "c2".into(),
+                    label: "Công thức".into(),
+                    kind: "cell_formula_contains".into(),
+                    relative_path: "BangDiem.xlsx".into(),
+                    sheet: "Diem".into(),
+                    cell: "D2".into(),
+                    expected: "SUM".into(),
+                    points_milli: 1000,
+                    ..Default::default()
+                },
+                PracticalCheck {
+                    id: "k5".into(),
+                    criterion_id: "c2".into(),
+                    label: "Giá trị".into(),
+                    kind: "cell_value".into(),
+                    relative_path: "BangDiem.xlsx".into(),
+                    sheet: "Diem".into(),
+                    cell: "D2".into(),
+                    expected: "30".into(),
+                    points_milli: 1000,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn practical_strict_validate_accepts_sample_config() {
+        let config = valid_practical_config();
+        let errors = validate_practical_config_strict(&config, &["DuLieu.xlsx".to_string()]);
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    #[test]
+    fn practical_strict_validate_blocks_bad_expected_counts_cells_and_sheets() {
+        // Nội dung kỳ vọng rỗng.
+        let mut config = valid_practical_config();
+        config.checks[0].expected = "  ".into();
+        let errors = validate_practical_config_strict(&config, &[]);
+        assert!(
+            errors.iter().any(|e| e.contains("nội dung kỳ vọng")),
+            "{errors:?}"
+        );
+        // Số lượng không phải số / âm / thập phân / 0.
+        for bad in ["", "abc", "-1", "1.5", "0", "1 bảng"] {
+            let mut config = valid_practical_config();
+            config.checks[1].expected = bad.into();
+            let errors = validate_practical_config_strict(&config, &[]);
+            assert!(
+                errors.iter().any(|e| e.contains("số nguyên dương")),
+                "expected={bad:?}: {errors:?}"
+            );
+        }
+        // Ô sai định dạng.
+        for bad in [
+            "", "2D", "D", "D0", "D02", "$D$2", "D2:E5", "XFE1", "A1048577",
+        ] {
+            let mut config = valid_practical_config();
+            config.checks[4].cell = bad.into();
+            let errors = validate_practical_config_strict(&config, &[]);
+            assert!(
+                errors.iter().any(|e| e.contains("địa chỉ ô")),
+                "cell={bad:?}: {errors:?}"
+            );
+        }
+        // Sheet rỗng / chứa ký tự cấm.
+        for bad in ["", "  ", "Bang/Diem", "Diem:1", "[Diem]"] {
+            let mut config = valid_practical_config();
+            config.checks[4].sheet = bad.into();
+            let errors = validate_practical_config_strict(&config, &[]);
+            assert!(
+                errors.iter().any(|e| e.contains("trang tính")),
+                "sheet={bad:?}: {errors:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn practical_strict_validate_blocks_bad_required_files_and_points() {
+        // Tên file bắt buộc rỗng.
+        let mut config = valid_practical_config();
+        config.required_files[0].relative_path = " ".into();
+        let errors = validate_practical_config_strict(&config, &[]);
+        assert!(
+            errors.iter().any(|e| e.contains("chưa nhập tên file")),
+            "{errors:?}"
+        );
+        // Trùng tên không phân biệt hoa/thường.
+        let mut config = valid_practical_config();
+        config.required_files[1].relative_path = "bailam.DOCX".into();
+        let errors = validate_practical_config_strict(&config, &[]);
+        assert!(errors.iter().any(|e| e.contains("trùng")), "{errors:?}");
+        // File bắt buộc là file khóa Office/LibreOffice.
+        for lock in ["~$iLam.docx", ".~lock.BaiLam.docx#"] {
+            let mut config = valid_practical_config();
+            config.required_files[0].relative_path = lock.into();
+            let errors = validate_practical_config_strict(&config, &[]);
+            assert!(
+                errors.iter().any(|e| e.contains("file khóa")),
+                "{lock}: {errors:?}"
+            );
+        }
+        // File dữ liệu ban đầu trùng/rỗng.
+        let config = valid_practical_config();
+        let errors = validate_practical_config_strict(
+            &config,
+            &["DuLieu.xlsx".into(), "dulieu.XLSX".into(), " ".into()],
+        );
+        assert!(errors.iter().any(|e| e.contains("trùng")), "{errors:?}");
+        assert!(
+            errors.iter().any(|e| e.contains("chưa có tên file")),
+            "{errors:?}"
+        );
+        // Điểm âm và tổng tiêu chí lệch điểm thực hành.
+        let mut config = valid_practical_config();
+        config.criteria[0].max_milli = -1000;
+        let errors = validate_practical_config_strict(&config, &[]);
+        assert!(!errors.is_empty(), "{errors:?}");
+        let mut config = valid_practical_config();
+        config.practical_points_milli = 6000;
+        let errors = validate_practical_config_strict(&config, &[]);
+        assert!(
+            errors.iter().any(|e| e.contains("Tổng điểm tiêu chí")),
+            "{errors:?}"
+        );
+        // Điểm kiểm tra âm.
+        let mut config = valid_practical_config();
+        config.checks[0].points_milli = -500;
+        let errors = validate_practical_config_strict(&config, &[]);
+        assert!(!errors.is_empty(), "{errors:?}");
+    }
 
     #[test]
     fn parse_all_four_kinds_with_tags_and_inference() {

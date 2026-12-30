@@ -400,6 +400,70 @@ fn probe_machines(
     }
 }
 
+/// Số nguyên bắt buộc trong cấu hình thực hành gửi từ giao diện/API.
+/// Trước đây giá trị thiếu/không phải số (kể cả NaN phía giao diện bị
+/// JSON hóa thành null) lặng lẽ thành 0 rồi phát đề với điểm/cấu hình
+/// sai; nay chặn ngay lúc phát đề với thông báo rõ trường nào sai.
+fn practical_json_i64(v: &Json, key: &str, label: &str) -> Result<i64, String> {
+    match v.get(key) {
+        Some(Json::Num(n)) if n.is_finite() && n.fract() == 0.0 && n.abs() <= 1.0e12 => {
+            Ok(*n as i64)
+        }
+        Some(Json::Str(text)) => text
+            .trim()
+            .parse::<i64>()
+            .map_err(|_| format!("{label} phải là số nguyên, hiện là '{}'.", text.trim())),
+        _ => Err(format!("{label} chưa nhập hoặc không phải số nguyên.")),
+    }
+}
+
+fn practical_json_u64(v: &Json, key: &str, label: &str) -> Result<u64, String> {
+    let value = practical_json_i64(v, key, label)?;
+    if value < 0 {
+        return Err(format!("{label} không được âm, hiện là {value}."));
+    }
+    Ok(value as u64)
+}
+
+fn practical_json_bool(v: &Json, key: &str, default: bool, label: &str) -> Result<bool, String> {
+    match v.get(key) {
+        None => Ok(default),
+        Some(Json::Bool(value)) => Ok(*value),
+        _ => Err(format!("{label} phải là true hoặc false.")),
+    }
+}
+
+fn practical_json_array(v: &Json, key: &str, label: &str) -> Result<Vec<Json>, String> {
+    match v.get(key) {
+        None => Ok(Vec::new()),
+        Some(Json::Arr(items)) => Ok(items.clone()),
+        _ => Err(format!("{label} phải là một danh sách.")),
+    }
+}
+
+/// Chuỗi trong cấu hình thực hành: thiếu thì để trống cho validate báo
+/// đúng chỗ; sai kiểu (số/bool/danh sách) thì chặn ngay thay vì lặng
+/// lẽ thành chuỗi rỗng. Riêng nội dung kỳ vọng chấp nhận số (ví dụ 30).
+fn practical_json_string(
+    v: &Json,
+    key: &str,
+    label: &str,
+    allow_number: bool,
+) -> Result<String, String> {
+    match v.get(key) {
+        None => Ok(String::new()),
+        Some(Json::Str(text)) => Ok(text.clone()),
+        Some(Json::Num(n)) if allow_number && n.is_finite() => {
+            if n.fract() == 0.0 && n.abs() <= 1.0e15 {
+                Ok(format!("{}", *n as i64))
+            } else {
+                Ok(format!("{n}"))
+            }
+        }
+        _ => Err(format!("{label} phải là văn bản.")),
+    }
+}
+
 fn practical_from_json(
     v: &Json,
 ) -> Result<
@@ -413,89 +477,159 @@ fn practical_from_json(
     let Some(p) = v.get("practical") else {
         return Ok((PracticalConfig::default(), Vec::new()));
     };
-    if !p.b("enabled", false) {
+    if matches!(p, Json::Null) {
         return Ok((PracticalConfig::default(), Vec::new()));
     }
-    let strings = |key: &str| -> Vec<String> {
-        match p.get(key) {
-            Some(Json::Arr(items)) => items
-                .iter()
-                .filter_map(|item| match item {
-                    Json::Str(s) => Some(s.clone()),
-                    _ => None,
-                })
-                .collect(),
-            _ => Vec::new(),
+    if !matches!(p, Json::Obj(_)) {
+        return Err("Cấu hình thực hành không hợp lệ.".into());
+    }
+    // enabled sai kiểu không được lặng lẽ tắt phần thực hành.
+    if !practical_json_bool(p, "enabled", false, "Bật phần thực hành")? {
+        return Ok((PracticalConfig::default(), Vec::new()));
+    }
+    let mut allowed_apps = Vec::new();
+    for item in practical_json_array(p, "allowed_apps", "Danh sách ứng dụng được phép")? {
+        match item {
+            Json::Str(app) => allowed_apps.push(app),
+            _ => return Err("Danh sách ứng dụng được phép chứa mục không phải văn bản.".into()),
         }
-    };
+    }
     let mut criteria = Vec::new();
-    if let Some(Json::Arr(items)) = p.get("criteria") {
-        for item in items {
-            criteria.push(PracticalCriterion {
-                id: item.s("id"),
-                label: item.s("label"),
-                max_milli: item.n("max_milli") as i64,
-            });
+    for item in practical_json_array(p, "criteria", "Danh sách tiêu chí chấm")? {
+        if !matches!(item, Json::Obj(_)) {
+            return Err("Danh sách tiêu chí chấm chứa mục không hợp lệ.".into());
         }
+        criteria.push(PracticalCriterion {
+            id: practical_json_string(&item, "id", "Mã tiêu chí", false)?,
+            label: practical_json_string(&item, "label", "Tên tiêu chí", false)?,
+            max_milli: practical_json_i64(&item, "max_milli", "Điểm tối đa của tiêu chí")?,
+            ..Default::default()
+        });
     }
     let mut checks = Vec::new();
-    if let Some(Json::Arr(items)) = p.get("checks") {
-        for item in items {
-            checks.push(PracticalCheck {
-                id: item.s("id"),
-                criterion_id: item.s("criterion_id"),
-                kind: item.s("kind"),
-                relative_path: item.s("relative_path"),
-                sheet: item.s("sheet"),
-                cell: item.s("cell"),
-                expected: item.s("expected"),
-                points_milli: item.n("points_milli") as i64,
-                label: item.s("label"),
-            });
+    for item in practical_json_array(p, "checks", "Danh sách kiểm tra tự động")? {
+        if !matches!(item, Json::Obj(_)) {
+            return Err("Danh sách kiểm tra tự động chứa mục không hợp lệ.".into());
         }
+        checks.push(PracticalCheck {
+            id: practical_json_string(&item, "id", "Mã kiểm tra tự động", false)?,
+            criterion_id: practical_json_string(
+                &item,
+                "criterion_id",
+                "Tiêu chí của kiểm tra tự động",
+                false,
+            )?,
+            kind: practical_json_string(&item, "kind", "Loại kiểm tra tự động", false)?,
+            relative_path: practical_json_string(
+                &item,
+                "relative_path",
+                "File của kiểm tra tự động",
+                false,
+            )?,
+            sheet: practical_json_string(&item, "sheet", "Trang tính của kiểm tra tự động", false)?,
+            cell: practical_json_string(&item, "cell", "Ô của kiểm tra tự động", false)?,
+            expected: practical_json_string(
+                &item,
+                "expected",
+                "Nội dung kỳ vọng của kiểm tra tự động",
+                true,
+            )?,
+            points_milli: practical_json_i64(&item, "points_milli", "Điểm của kiểm tra tự động")?,
+            label: practical_json_string(&item, "label", "Tên kiểm tra tự động", false)?,
+            ..Default::default()
+        });
     }
     let mut required_files = Vec::new();
-    if let Some(Json::Arr(items)) = p.get("required_files") {
-        for item in items {
-            match item {
-                Json::Str(path) => required_files.push(RequiredFile {
-                    relative_path: path.clone(),
-                    min_bytes: 1,
-                }),
-                _ => required_files.push(RequiredFile {
-                    relative_path: item.s("relative_path"),
-                    min_bytes: item.n("min_bytes") as u64,
-                }),
-            }
+    for item in practical_json_array(p, "required_files", "Danh sách file bắt buộc")? {
+        match &item {
+            Json::Str(path) => required_files.push(RequiredFile {
+                relative_path: path.clone(),
+                min_bytes: 1,
+                ..Default::default()
+            }),
+            Json::Obj(_) => required_files.push(RequiredFile {
+                relative_path: practical_json_string(
+                    &item,
+                    "relative_path",
+                    "Tên file bắt buộc",
+                    false,
+                )?,
+                min_bytes: match item.get("min_bytes") {
+                    None => 1,
+                    _ => practical_json_u64(
+                        &item,
+                        "min_bytes",
+                        "Dung lượng tối thiểu của file bắt buộc",
+                    )?,
+                },
+                ..Default::default()
+            }),
+            _ => return Err("Danh sách file bắt buộc chứa mục không hợp lệ.".into()),
         }
     }
     let mut starter_data = Vec::new();
-    if let Some(Json::Arr(items)) = p.get("starter_files") {
-        for item in items {
-            let data = qlpm_common::exam::base64_decode(&item.s("data_b64")).ok_or_else(|| {
-                format!("File dữ liệu '{}' không đọc được.", item.s("relative_path"))
-            })?;
-            starter_data.push(PracticalFileData {
-                relative_path: item.s("relative_path"),
-                data,
-            });
+    for item in practical_json_array(p, "starter_files", "Danh sách file dữ liệu ban đầu")?
+    {
+        if !matches!(item, Json::Obj(_)) {
+            return Err("Danh sách file dữ liệu ban đầu chứa mục không hợp lệ.".into());
         }
+        let relative_path =
+            practical_json_string(&item, "relative_path", "Tên file dữ liệu ban đầu", false)?;
+        let data_b64 =
+            practical_json_string(&item, "data_b64", "Nội dung file dữ liệu ban đầu", false)?;
+        let data = qlpm_common::exam::base64_decode(&data_b64)
+            .filter(|data| !data.is_empty())
+            .ok_or_else(|| {
+                format!("File dữ liệu '{relative_path}' không đọc được hoặc đang trống.")
+            })?;
+        starter_data.push(PracticalFileData {
+            relative_path,
+            data,
+        });
     }
+    let autosave_secs = practical_json_u64(p, "autosave_secs", "Chu kỳ tự sao lưu")?;
     let config = PracticalConfig {
         enabled: true,
-        instructions: p.s("instructions"),
-        theory_points_milli: p.n("theory_points_milli") as i64,
-        practical_points_milli: p.n("practical_points_milli") as i64,
-        allowed_apps: strings("allowed_apps"),
-        lock_internet: p.b("lock_internet", true),
-        lock_usb: p.b("lock_usb", true),
-        block_other_apps: p.b("block_other_apps", true),
-        autosave_secs: p.n("autosave_secs") as u32,
+        instructions: practical_json_string(p, "instructions", "Hướng dẫn thực hành", false)?,
+        theory_points_milli: practical_json_i64(
+            p,
+            "theory_points_milli",
+            "Điểm phần lý thuyết quy đổi",
+        )?,
+        practical_points_milli: practical_json_i64(
+            p,
+            "practical_points_milli",
+            "Điểm phần thực hành",
+        )?,
+        allowed_apps,
+        lock_internet: practical_json_bool(p, "lock_internet", true, "Khóa Internet")?,
+        lock_usb: practical_json_bool(p, "lock_usb", true, "Khóa USB")?,
+        block_other_apps: practical_json_bool(
+            p,
+            "block_other_apps",
+            true,
+            "Chặn ứng dụng ngoài danh sách",
+        )?,
+        autosave_secs: u32::try_from(autosave_secs)
+            .map_err(|_| "Chu kỳ tự sao lưu quá lớn.".to_string())?,
         required_files,
         starter_files: Vec::new(),
         criteria,
         checks,
+        ..Default::default()
     };
+    // Chặn cấu hình sai ngay lúc phát đề/kiểm tra sẵn sàng: nội dung
+    // kỳ vọng rỗng, số lượng không phải số nguyên dương, ô/sheet sai
+    // định dạng, tên file bắt buộc rỗng/trùng/file khóa, điểm âm/tổng
+    // lệch đều không được gửi xuống máy học sinh.
+    let starter_paths: Vec<String> = starter_data
+        .iter()
+        .map(|file| file.relative_path.clone())
+        .collect();
+    let errors = qlpm_common::exam::validate_practical_config_strict(&config, &starter_paths);
+    if !errors.is_empty() {
+        return Err(errors.join("\n"));
+    }
     Ok((config, starter_data))
 }
 
@@ -608,33 +742,54 @@ fn send_practical_control(
     sent
 }
 
-fn send_practical_locks(server: &TeacherServerHandle, next_req_id: &AtomicU64, targets: &[String]) {
+/// Phần khóa ca thi áp dụng `(Internet, USB, ứng dụng)` theo cấu hình
+/// ca đang chạy. Ca lý thuyết không thực hành vẫn khóa Internet (nếu
+/// giáo viên chọn) + khóa ứng dụng; ca thực hành theo đúng cấu hình
+/// thực hành, không khóa thừa phần giáo viên đã tắt.
+fn exam_applied_locks(
+    server: &TeacherServerHandle,
+    theory_lock_internet: Option<bool>,
+) -> (bool, bool, bool) {
     let manager = server.exam_manager();
-    let Some(config) = manager.practical_config() else {
-        return;
+    let practical = manager.practical_config();
+    let practical_enabled = practical.as_ref().map(|c| c.enabled).unwrap_or(false);
+    let internet = theory_lock_internet.unwrap_or_else(|| manager.active_lock_internet())
+        || practical
+            .as_ref()
+            .map(|c| c.enabled && c.lock_internet)
+            .unwrap_or(false);
+    let usb = practical
+        .as_ref()
+        .map(|c| c.enabled && c.lock_usb)
+        .unwrap_or(false);
+    let app = if practical_enabled {
+        practical.map(|c| c.block_other_apps).unwrap_or(false)
+    } else {
+        true
     };
-    if !config.enabled {
-        return;
-    }
-    if config.lock_internet {
-        let _ = server.send_rules(
-            Some(targets),
-            next_req_id.fetch_add(1, Ordering::SeqCst),
-            Some(true),
-            None,
-            None,
-            None,
-        );
-    }
-    if config.lock_usb {
-        for machine_id in targets {
-            let packet = TeacherPacket::SetUsbLock {
-                request_id: next_req_id.fetch_add(1, Ordering::SeqCst),
-                locked: true,
-            };
-            let _ = server.send_to_station(machine_id, &packet);
-        }
-    }
+    (internet, usb, app)
+}
+
+/// Chụp lease trạng thái khóa trước ca rồi mới gửi lệnh khóa ca thi
+/// xuống các máy. Thứ tự này là bắt buộc: chụp sau khi khóa sẽ ghi
+/// trạng thái đang khóa thành "trước ca" và kết thúc ca không mở được,
+/// hoặc ngược lại mở khóa giáo viên đã khóa tay từ trước.
+fn capture_and_apply_exam_locks(
+    server: &TeacherServerHandle,
+    next_req_id: &AtomicU64,
+    targets: &[String],
+    session_id: &str,
+    applied: (bool, bool, bool),
+) {
+    server.capture_exam_lock_leases(targets, session_id, applied);
+    server.apply_exam_locks(targets, applied, next_req_id);
+}
+
+/// Hoàn nguyên lease khóa cho các máy khi ca kết thúc/chuyển máy:
+/// giáo viên gửi lệnh, chỉ phần ca thi đã áp dụng mới về trạng thái
+/// trước ca; máy ngoại tuyến giữ lease tới khi kết nối lại.
+fn restore_exam_locks(server: &TeacherServerHandle, next_req_id: &AtomicU64, targets: &[String]) {
+    server.restore_exam_lock_leases(targets, next_req_id);
 }
 
 pub(super) fn handle_exam_api(
@@ -711,7 +866,7 @@ pub(super) fn handle_exam_api(
                     next_req_id,
                     1,
                     None,
-                    "Hết giờ, thu cả phần thực hành.",
+                    "Hết giờ, thu cả phần thực hành. Em lưu file và đóng Word/Excel/PowerPoint/LibreOffice ngay nhé.",
                 );
                 send_control(
                     server,
@@ -743,25 +898,24 @@ pub(super) fn handle_exam_api(
                     &v.s("class_name"),
                     v.n("duration_mins") as u32,
                     v.b("show_score", false),
-                    lock_internet || practical.0.lock_internet,
+                    lock_internet || (practical.0.enabled && practical.0.lock_internet),
                     roster.clone(),
                     practical.0,
                     practical.1,
                 ) {
                     Ok(session_id) => {
-                        if lock_internet {
-                            let ids: Vec<String> = roster.iter().map(|r| r.2.clone()).collect();
-                            let _ = server.send_rules(
-                                Some(&ids),
-                                next_req_id.fetch_add(1, Ordering::SeqCst),
-                                Some(true),
-                                None,
-                                None,
-                                None,
-                            );
-                        }
+                        // Chụp lease khóa trước ca TRƯỚC mọi lệnh khóa,
+                        // rồi khóa đúng phần ca áp dụng (kể cả ca lý
+                        // thuyết không thực hành).
                         let ids: Vec<String> = roster.iter().map(|r| r.2.clone()).collect();
-                        send_practical_locks(server, next_req_id, &ids);
+                        let applied = exam_applied_locks(server, Some(lock_internet));
+                        capture_and_apply_exam_locks(
+                            server,
+                            next_req_id,
+                            &ids,
+                            &session_id,
+                            applied,
+                        );
                         let (sent, not_ready) = send_start_payloads(server, next_req_id);
                         send_practical_start(server, next_req_id, None);
                         let not_ready_json = not_ready
@@ -820,7 +974,7 @@ pub(super) fn handle_exam_api(
                             } else {
                                 Some(&machine)
                             },
-                            "Giáo viên thu cả phần thực hành.",
+                            "Giáo viên thu cả phần thực hành. Em lưu file và đóng Word/Excel/PowerPoint/LibreOffice ngay nhé; file chính chỉ bị xóa sau khi ứng dụng đã đóng và máy giáo viên kiểm chứng đủ.",
                         );
                         send_control(
                             server,
@@ -856,6 +1010,16 @@ pub(super) fn handle_exam_api(
                                 "Ca kiểm tra đã kết thúc.",
                             );
                             send_control(server, next_req_id, 3, None, "Ca kiểm tra đã kết thúc.");
+                            // Giáo viên gửi lệnh hoàn nguyên lease khóa
+                            // (Internet/USB/ứng dụng) về trạng thái
+                            // trước ca, kể cả ca lý thuyết không thực
+                            // hành; khóa có từ trước ca được giữ nguyên.
+                            let ids: Vec<String> = manager
+                                .control_targets()
+                                .into_iter()
+                                .map(|target| target.0)
+                                .collect();
+                            restore_exam_locks(server, next_req_id, &ids);
                             respond_json(
                                 stream,
                                 "200 OK",
@@ -869,7 +1033,7 @@ pub(super) fn handle_exam_api(
                                 next_req_id,
                                 1,
                                 None,
-                                "Kết thúc ca, thu và kiểm chứng phần thực hành.",
+                                "Kết thúc ca, thu và kiểm chứng phần thực hành. Em lưu file và đóng Word/Excel/PowerPoint/LibreOffice ngay nhé.",
                             );
                             send_control(
                                 server,
@@ -896,6 +1060,24 @@ pub(super) fn handle_exam_api(
                 let machine = v.s("machine_id");
                 match manager.reopen(&machine) {
                     Ok(()) => {
+                        // Mở lại bài (kể cả sau khi ca đã kết thúc và
+                        // lease đã hoàn nguyên): chụp lease nếu chưa có
+                        // rồi khóa lại đúng phần ca áp dụng, trước khi
+                        // phát lại đề.
+                        if let Some((_, session_id, _)) = manager
+                            .control_targets()
+                            .into_iter()
+                            .find(|target| target.0 == machine)
+                        {
+                            let applied = exam_applied_locks(server, None);
+                            capture_and_apply_exam_locks(
+                                server,
+                                next_req_id,
+                                std::slice::from_ref(&machine),
+                                &session_id,
+                                applied,
+                            );
+                        }
                         // Gửi lại đề + bài đã làm, rồi lệnh mở khóa nộp
                         // (máy đợt 2) để học sinh sửa và nộp lại.
                         let (sent, _) = send_start_payloads_to(server, next_req_id, Some(&machine));
@@ -916,6 +1098,15 @@ pub(super) fn handle_exam_api(
                             "Thầy cô đã mở lại phần thực hành.",
                         );
                         if manager.paused_remaining().is_some() {
+                            // Mở lại trong lúc tạm dừng: thực hành vẫn
+                            // đóng băng, không chỉ khóa nhập liệu lý thuyết.
+                            send_practical_control(
+                                server,
+                                next_req_id,
+                                3,
+                                Some(&machine),
+                                "Ca kiểm tra đang tạm dừng.",
+                            );
                             send_control(
                                 server,
                                 next_req_id,
@@ -1018,7 +1209,7 @@ pub(super) fn handle_exam_api(
                                 next_req_id,
                                 1,
                                 Some(&from),
-                                "Thu phần thực hành mới nhất để chuyển máy.",
+                                "Thu phần thực hành mới nhất để chuyển máy. Em lưu file và đóng Word/Excel/PowerPoint/LibreOffice ngay nhé để không mất phần chưa lưu.",
                             );
                             let mut ready = manager.transfer_ready(&from);
                             if !force {
@@ -1048,6 +1239,22 @@ pub(super) fn handle_exam_api(
                                     Some(&from),
                                     "Chuyển máy đã hủy, em làm tiếp phần thực hành.",
                                 );
+                                if manager.paused_remaining().is_some() {
+                                    send_practical_control(
+                                        server,
+                                        next_req_id,
+                                        3,
+                                        Some(&from),
+                                        "Ca kiểm tra đang tạm dừng.",
+                                    );
+                                    send_control(
+                                        server,
+                                        next_req_id,
+                                        4,
+                                        Some(&from),
+                                        "Ca kiểm tra đang tạm dừng. Em chờ thầy cô tiếp tục nhé.",
+                                    );
+                                }
                                 respond_err(
                                     stream,
                                     "Chưa thu/kiểm chứng đủ bài mới nhất từ máy cũ nên chưa chuyển máy. Thầy kiểm tra kết nối/file đang mở rồi thử lại, hoặc chọn chuyển cưỡng bức để khôi phục tới lần sao lưu cuối.",
@@ -1064,15 +1271,20 @@ pub(super) fn handle_exam_api(
                                         respond_err(stream, &e);
                                     }
                                     Ok(student_name) => {
-                                        send_practical_locks(server, next_req_id, &[to.clone()]);
-                                        if manager.active_lock_internet() {
-                                            let _ = server.send_rules(
-                                                Some(&[to.clone()]),
-                                                next_req_id.fetch_add(1, Ordering::SeqCst),
-                                                Some(true),
-                                                None,
-                                                None,
-                                                None,
+                                        // Máy đích: chụp lease trước ca của
+                                        // chính máy đích rồi mới khóa.
+                                        if let Some((_, session_id, _)) = manager
+                                            .control_targets()
+                                            .into_iter()
+                                            .find(|target| target.0 == to)
+                                        {
+                                            let applied = exam_applied_locks(server, None);
+                                            capture_and_apply_exam_locks(
+                                                server,
+                                                next_req_id,
+                                                std::slice::from_ref(&to),
+                                                &session_id,
+                                                applied,
                                             );
                                         }
                                         let (sent, not_ready) =
@@ -1138,6 +1350,13 @@ pub(super) fn handle_exam_api(
                                                 let _ = server.send_to_station(&from, &packet);
                                             }
                                         }
+                                        // Máy cũ hoàn nguyên lease khóa về
+                                        // trạng thái trước ca của máy cũ.
+                                        restore_exam_locks(
+                                            server,
+                                            next_req_id,
+                                            std::slice::from_ref(&from),
+                                        );
                                         respond_json(
                                             stream,
                                             "200 OK",
@@ -1294,4 +1513,148 @@ pub(super) fn handle_exam_api(
         _ => respond_err(stream, "Đường dẫn kiểm tra không tồn tại."),
     }
     true
+}
+
+#[cfg(test)]
+mod practical_config_tests {
+    use super::*;
+
+    fn body(practical: &str) -> Json {
+        parse_json(format!("{{\"practical\":{practical}}}").as_bytes()).unwrap()
+    }
+
+    fn valid_practical() -> String {
+        r#"{
+            "enabled": true,
+            "instructions": "Làm BaiLam.docx và BangDiem.xlsx",
+            "theory_points_milli": 5000,
+            "practical_points_milli": 5000,
+            "allowed_apps": ["word", "excel"],
+            "lock_internet": true,
+            "lock_usb": true,
+            "block_other_apps": true,
+            "autosave_secs": 60,
+            "required_files": [
+                {"relative_path": "BaiLam.docx", "min_bytes": 1},
+                {"relative_path": "BangDiem.xlsx", "min_bytes": 1}
+            ],
+            "starter_files": [],
+            "criteria": [
+                {"id": "c1", "label": "Word", "max_milli": 2500},
+                {"id": "c2", "label": "Excel", "max_milli": 2500}
+            ],
+            "checks": [
+                {"id": "k1", "criterion_id": "c1", "kind": "doc_table_count",
+                 "relative_path": "BaiLam.docx", "sheet": "", "cell": "",
+                 "expected": "1", "points_milli": 500, "label": "Có bảng"},
+                {"id": "k2", "criterion_id": "c2", "kind": "cell_value",
+                 "relative_path": "BangDiem.xlsx", "sheet": "Diem", "cell": "D2",
+                 "expected": "30", "points_milli": 1000, "label": "Ô D2 bằng 30"}
+            ]
+        }"#
+        .to_string()
+    }
+
+    #[test]
+    fn practical_from_json_accepts_valid_config() {
+        let (config, starter) = practical_from_json(&body(&valid_practical())).unwrap();
+        assert!(config.enabled);
+        assert_eq!(config.required_files.len(), 2);
+        assert!(starter.is_empty());
+    }
+
+    #[test]
+    fn practical_from_json_blocks_invalid_config_at_start() {
+        let cases: Vec<(String, &str)> = vec![
+            // Nội dung kỳ vọng rỗng.
+            (
+                valid_practical().replace("\"expected\": \"30\"", "\"expected\": \"\""),
+                "nội dung kỳ vọng",
+            ),
+            // Số lượng không phải số / âm.
+            (
+                valid_practical().replace("\"expected\": \"1\"", "\"expected\": \"abc\""),
+                "số nguyên dương",
+            ),
+            (
+                valid_practical().replace("\"expected\": \"1\"", "\"expected\": \"-2\""),
+                "số nguyên dương",
+            ),
+            // Ô / sheet sai định dạng.
+            (
+                valid_practical().replace("\"cell\": \"D2\"", "\"cell\": \"$D$2\""),
+                "địa chỉ ô",
+            ),
+            (
+                valid_practical().replace("\"sheet\": \"Diem\"", "\"sheet\": \"\""),
+                "trang tính",
+            ),
+            // Tên file bắt buộc rỗng / trùng / là file khóa.
+            (
+                valid_practical().replace(
+                    "\"relative_path\": \"BaiLam.docx\", \"min_bytes\"",
+                    "\"relative_path\": \"\", \"min_bytes\"",
+                ),
+                "chưa nhập tên file",
+            ),
+            (
+                valid_practical().replace(
+                    "\"relative_path\": \"BangDiem.xlsx\", \"min_bytes\"",
+                    "\"relative_path\": \"bailam.DOCX\", \"min_bytes\"",
+                ),
+                "trùng",
+            ),
+            (
+                valid_practical().replace(
+                    "\"relative_path\": \"BaiLam.docx\", \"min_bytes\"",
+                    "\"relative_path\": \"~$iLam.docx\", \"min_bytes\"",
+                ),
+                "file khóa",
+            ),
+            // Dung lượng tối thiểu âm / không phải số.
+            (
+                valid_practical().replace("\"min_bytes\": 1", "\"min_bytes\": -5"),
+                "không được âm",
+            ),
+            (
+                valid_practical().replace("\"min_bytes\": 1", "\"min_bytes\": \"abc\""),
+                "số nguyên",
+            ),
+            // Điểm null (NaN từ giao diện), âm, tổng lệch.
+            (
+                valid_practical().replace(
+                    "\"theory_points_milli\": 5000",
+                    "\"theory_points_milli\": null",
+                ),
+                "số nguyên",
+            ),
+            (
+                valid_practical().replace(
+                    "\"practical_points_milli\": 5000",
+                    "\"practical_points_milli\": -5000",
+                ),
+                "lớn hơn 0",
+            ),
+            (
+                valid_practical().replace(
+                    "\"practical_points_milli\": 5000",
+                    "\"practical_points_milli\": 6000",
+                ),
+                "Tổng điểm tiêu chí",
+            ),
+            (
+                valid_practical().replace("\"points_milli\": 500", "\"points_milli\": -500"),
+                "lớn hơn 0",
+            ),
+            // enabled sai kiểu không được lặng lẽ tắt thực hành.
+            (
+                valid_practical().replace("\"enabled\": true", "\"enabled\": \"yes\""),
+                "true hoặc false",
+            ),
+        ];
+        for (json, needle) in cases {
+            let err = practical_from_json(&body(&json)).unwrap_err();
+            assert!(err.contains(needle), "thiếu '{needle}' trong lỗi: {err}");
+        }
+    }
 }

@@ -26,6 +26,52 @@ pub(super) fn run_command_loop(
     let mut browser_lock_subnet = derived_subnet.to_string();
     let mut pending_update: Option<crate::self_update::PendingUpdate> = None;
 
+    // Agent (MayTram) khởi động/kết nối lại giữa ca thực hành: khôi
+    // phục trạng thái tạm dừng/đã nộp/kết thúc + danh sách ứng dụng
+    // đóng băng từ đĩa ngay khi có phiên giáo viên, trước mọi gói
+    // lệnh, để giám sát/đóng băng chạy lại đúng trạng thái ca.
+    {
+        let send_writer = Arc::clone(writer);
+        let send: crate::exam_practical::PacketFn =
+            Arc::new(move |packet| write_packet_blocking(&send_writer, &packet));
+        let violation_writer = Arc::clone(writer);
+        let violation_shared = Arc::clone(shared);
+        let violation: crate::exam_practical::ViolationFn =
+            Arc::new(move |kind_code: u8, detail: String| {
+                let Some(session_id) = crate::exam_practical::current_session_id() else {
+                    return;
+                };
+                let (active_app, window_title) = violation_shared
+                    .lock()
+                    .map(|st| (st.active_app.clone(), st.window_title.clone()))
+                    .unwrap_or_default();
+                let _ = write_packet(
+                    &violation_writer,
+                    &AgentPacket::ExamViolation {
+                        session_id,
+                        kind_code,
+                        detail,
+                        active_app,
+                        window_title,
+                    },
+                );
+            });
+        if let Some(session_id) = crate::exam_practical::restore_persisted(
+            &paths.desktop,
+            paths.archive.join("exam-practical-state.txt"),
+            options.execute_os_actions,
+            send,
+            violation,
+        ) {
+            push_log(
+                log_lines,
+                format!(
+                    "Đã khôi phục trạng thái thực hành của ca {session_id} sau khi kết nối lại."
+                ),
+            );
+        }
+    }
+
     'command_loop: loop {
         if let Some(limit) = max_commands {
             if commands_handled >= limit {
@@ -315,10 +361,10 @@ pub(super) fn run_command_loop(
             }
             TeacherPacket::ExamControl {
                 request_id,
+                session_id,
                 action,
                 remaining_secs,
                 message,
-                ..
             } => {
                 // Ánh xạ lệnh máy giáo viên sang hằng giao diện học sinh:
                 // 1 gia hạn, 2 thu bài, 3 kết thúc/đóng, 4 tạm dừng ca,
@@ -334,6 +380,25 @@ pub(super) fn run_command_loop(
                 };
                 if options.execute_os_actions {
                     crate::exam_ui::control_exam(ui_action, remaining_secs, message);
+                }
+                // Đồng bộ phần thực hành theo cùng lệnh ca, kể cả khi
+                // giáo viên chỉ gửi lệnh lý thuyết (kết nối lại lúc ca
+                // đang tạm dừng, thu bài, mở lại bài): tạm dừng đóng
+                // băng, tiếp tục/mở lại giữ đúng trạng thái đã nộp/tạm
+                // dừng trong exam_practical. Lệnh thực hành riêng gửi
+                // kèm sau đó là idempotent.
+                match action {
+                    2 => crate::exam_practical::freeze_for_submit(&session_id),
+                    4 => {
+                        let _ = crate::exam_practical::control_for_session(&session_id, 3, "");
+                    }
+                    5 => {
+                        let _ = crate::exam_practical::control_for_session(&session_id, 4, "");
+                    }
+                    7 => {
+                        let _ = crate::exam_practical::control_for_session(&session_id, 5, "");
+                    }
+                    _ => {}
                 }
                 write_packet(
                     &writer,
@@ -418,6 +483,7 @@ pub(super) fn run_command_loop(
                         );
                     });
                 let state_path = paths.archive.join("exam-practical-state.txt");
+                let start_session = session_id.clone();
                 let (ok, summary) = match crate::exam_practical::start(
                     &paths.desktop,
                     state_path,
@@ -431,47 +497,52 @@ pub(super) fn run_command_loop(
                     Ok(summary) => {
                         // Áp dụng khóa Internet/USB theo cấu hình ca ngay
                         // trên máy học sinh, không chỉ chờ gói khóa riêng.
+                        // Ca đã kết thúc (gói bắt đầu gửi lại khi kết nối
+                        // lại) thì không khóa lại: hoàn nguyên thuộc về
+                        // lệnh của giáo viên theo lease.
                         let mut notes = vec![summary];
-                        if let Some(config) = crate::exam_practical::config() {
-                            if config.lock_internet {
-                                shared_rules.set_desired_internet_lock(true);
-                                let (lock_ok, detail) = shared_rules
-                                    .reconcile_desired_browser_lock(
-                                        &browser_lock_subnet,
-                                        options.execute_os_actions,
+                        if crate::exam_practical::is_active_for(&start_session) {
+                            if let Some(config) = crate::exam_practical::config() {
+                                if config.lock_internet {
+                                    shared_rules.set_desired_internet_lock(true);
+                                    let (lock_ok, detail) = shared_rules
+                                        .reconcile_desired_browser_lock(
+                                            &browser_lock_subnet,
+                                            options.execute_os_actions,
+                                            true,
+                                        );
+                                    notes.push(format!(
+                                        "Khóa Internet: {} ({detail})",
+                                        if lock_ok {
+                                            "đã áp dụng"
+                                        } else {
+                                            "chưa đạt"
+                                        }
+                                    ));
+                                }
+                                if config.lock_usb {
+                                    let outcome = usb_lock::apply_usb_lock(
+                                        &usb_state_path,
                                         true,
+                                        options.execute_os_actions,
                                     );
-                                notes.push(format!(
-                                    "Khóa Internet: {} ({detail})",
-                                    if lock_ok {
-                                        "đã áp dụng"
-                                    } else {
-                                        "chưa đạt"
-                                    }
-                                ));
-                            }
-                            if config.lock_usb {
-                                let outcome = usb_lock::apply_usb_lock(
-                                    &usb_state_path,
-                                    true,
-                                    options.execute_os_actions,
-                                );
-                                let _ = write_packet(
-                                    &writer,
-                                    &AgentPacket::UsbLockStatus {
-                                        locked: outcome.locked,
-                                        error: outcome.error.clone(),
-                                    },
-                                );
-                                notes.push(format!(
-                                    "Khóa USB: {} ({})",
-                                    if outcome.ok {
-                                        "đã áp dụng"
-                                    } else {
-                                        "chưa đạt"
-                                    },
-                                    outcome.summary
-                                ));
+                                    let _ = write_packet(
+                                        &writer,
+                                        &AgentPacket::UsbLockStatus {
+                                            locked: outcome.locked,
+                                            error: outcome.error.clone(),
+                                        },
+                                    );
+                                    notes.push(format!(
+                                        "Khóa USB: {} ({})",
+                                        if outcome.ok {
+                                            "đã áp dụng"
+                                        } else {
+                                            "chưa đạt"
+                                        },
+                                        outcome.summary
+                                    ));
+                                }
                             }
                         }
                         (true, notes.join("; "))
@@ -538,59 +609,23 @@ pub(super) fn run_command_loop(
                 payload,
                 ..
             } => {
-                let config_before = crate::exam_practical::config();
                 let result =
                     crate::exam_practical::control_for_session(&session_id, action, &payload);
-                let (mut ok, mut summary) = match result {
+                let (ok, mut summary) = match result {
                     Ok(summary) => (true, summary),
                     Err(e) => (false, e),
                 };
-                // Kết thúc ca: mở khóa Internet/USB mà ca thực hành đã
-                // khóa. Giáo viên vẫn khóa lại được bằng lệnh riêng sau đó.
-                if action == 2 {
-                    if let Some(config) = config_before {
-                        if config.lock_internet {
-                            shared_rules.set_desired_internet_lock(false);
-                            let (lock_ok, detail) = shared_rules.reconcile_desired_browser_lock(
-                                &browser_lock_subnet,
-                                options.execute_os_actions,
-                                false,
-                            );
-                            summary.push_str(&format!(
-                                "; mở khóa Internet: {} ({detail})",
-                                if lock_ok {
-                                    "đã áp dụng"
-                                } else {
-                                    "chưa đạt"
-                                }
-                            ));
-                            ok = ok && lock_ok;
-                        }
-                        if config.lock_usb {
-                            let outcome = usb_lock::apply_usb_lock(
-                                &usb_state_path,
-                                false,
-                                options.execute_os_actions,
-                            );
-                            let _ = write_packet(
-                                &writer,
-                                &AgentPacket::UsbLockStatus {
-                                    locked: outcome.locked,
-                                    error: outcome.error.clone(),
-                                },
-                            );
-                            summary.push_str(&format!(
-                                "; mở khóa USB: {} ({})",
-                                if outcome.ok {
-                                    "đã áp dụng"
-                                } else {
-                                    "chưa đạt"
-                                },
-                                outcome.summary
-                            ));
-                            ok = ok && outcome.ok;
-                        }
-                    }
+                // Kết thúc ca KHÔNG tự mở khóa Internet/USB tại agent:
+                // giáo viên giữ lease chụp trước ca và gửi lệnh hoàn
+                // nguyên (SetRules/SetUsbLock) ngay sau lệnh kết thúc,
+                // chỉ hoàn nguyên phần ca thi đã áp dụng và giao diện
+                // giáo viên cập nhật theo chính lệnh đó. Agent tự mở
+                // khóa ở đây sẽ làm lệch trạng thái giáo viên đang hiện
+                // và có thể mở khóa đã có từ trước ca.
+                if action == 2 && ok {
+                    summary.push_str(
+                        "; khóa Internet/USB/ứng dụng chờ lệnh hoàn nguyên của giáo viên theo trạng thái trước ca",
+                    );
                 }
                 write_packet(
                     &writer,
@@ -1509,7 +1544,11 @@ pub(super) fn run_command_loop(
                         // 0 tệp: ack ok=false cảnh báo rõ, đồng thời nhắc học
                         // sinh đặt file vào Desktop\NopBai.
                         let is_nopbai = src_path == paths.nopbai;
-                        let summary = if is_nopbai {
+                        // Chỉ còn file khóa: chưa có file chính để thu,
+                        // cảnh báo rõ ứng dụng đang mở thay vì chỉ nói
+                        // thư mục trống.
+                        let lock_warning = office_lock_warning(&report.lock_files);
+                        let mut summary = if is_nopbai {
                             format!(
                                 "Học sinh chưa đặt file vào Desktop\\NopBai (thư mục '{}' đang trống) — chưa thu được tệp nào",
                                 src_path.display()
@@ -1520,9 +1559,12 @@ pub(super) fn run_command_loop(
                                 src_path.display()
                             )
                         };
+                        if let Some(warning) = &lock_warning {
+                            summary.push_str(&format!(". {warning}"));
+                        }
                         if options.execute_os_actions && !screen_lock.is_locked() {
                             win_os::notify_explorer_changed(&paths.nopbai);
-                            let notice = if is_nopbai {
+                            let mut notice = if is_nopbai {
                                 format!(
                                     "Giáo viên đang thu bài nhưng thư mục Desktop\\NopBai ({}) đang trống.                                      Em đặt file bài làm vào thư mục đó rồi báo giáo viên thu lại nhé.",
                                     paths.nopbai.display()
@@ -1533,6 +1575,9 @@ pub(super) fn run_command_loop(
                                     src_path.display()
                                 )
                             };
+                            if lock_warning.is_some() {
+                                notice.push_str(" Nếu em đang mở Word/Excel/PowerPoint/LibreOffice, hãy lưu file và đóng ứng dụng rồi báo giáo viên thu lại nhé.");
+                            }
                             let _ = classroom_ui::show_message(
                                 "Giáo viên đang thu bài",
                                 &notice,
@@ -1679,6 +1724,11 @@ pub(super) fn run_command_loop(
                                 summary
                                     .push_str(&format!("; và {} vấn đề nữa", problems.len() - 5));
                             }
+                        }
+                        // Cảnh báo file khóa tách khỏi lỗi: file chính đã
+                        // thu vẫn trọn, ack vẫn ok nếu không có lỗi thật.
+                        if let Some(warning) = office_lock_warning(&report.lock_files) {
+                            summary.push_str(&format!(". {warning}"));
                         }
                         // Thu thiếu (vượt giới hạn/tệp quá lớn/lỗi đọc) là
                         // thất bại một phần (ok=false): máy giáo viên
@@ -2044,13 +2094,24 @@ pub(super) fn run_command_loop(
                                 let details: Vec<String> = report
                                     .failed
                                     .iter()
+                                    .filter(|(_, why)| !report.warnings.contains(why))
                                     .take(5)
                                     .map(|(p, why)| format!("'{p}': {why}"))
                                     .collect();
                                 summary.push_str(&format!(
-                                    "; chưa xóa được {} tệp: {}",
+                                    "; chưa xóa được {} tệp{}",
                                     report.failed.len(),
-                                    details.join("; ")
+                                    if details.is_empty() {
+                                        String::new()
+                                    } else {
+                                        format!(": {}", details.join("; "))
+                                    }
+                                ));
+                            }
+                            if !report.warnings.is_empty() {
+                                summary.push_str(&format!(
+                                    "; {}",
+                                    report.warnings.join("; ")
                                 ));
                             }
                             (report.failed.is_empty(), summary)

@@ -264,6 +264,71 @@ pub(super) struct ActiveRoom {
     pub(super) generation: u64,
 }
 
+/// Lease khóa của một ca kiểm tra trên một máy học sinh: trạng thái
+/// khóa Internet/USB/ứng dụng chụp TRƯỚC khi ca thi áp khóa, cùng phần
+/// khóa ca thi thật sự áp dụng. Kết thúc ca, giáo viên chỉ hoàn nguyên
+/// đúng phần ca thi đã áp về trạng thái chụp trước đó; khóa đã có từ
+/// trước ca (giáo viên khóa tay) không bị mở. Lease sống ngoài
+/// `StationState` (máy ngắt kết nối là station bị xóa) và được lưu
+/// xuống `data_dir/exam_lock_leases.tsv` để máy giáo viên khởi động
+/// lại giữa ca vẫn hoàn nguyên đúng.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ExamLockLease {
+    pub(super) session_id: String,
+    pub(super) pre_internet: bool,
+    pub(super) pre_usb: bool,
+    pub(super) pre_app: bool,
+    pub(super) applied_internet: bool,
+    pub(super) applied_usb: bool,
+    pub(super) applied_app: bool,
+}
+
+impl ExamLockLease {
+    /// Chụp lease mới, hoặc mở rộng lease đang giữ: ca mới bắt đầu khi
+    /// lease cũ chưa hoàn nguyên (máy ngoại tuyến lúc kết thúc ca cũ)
+    /// thì giữ nguyên trạng thái "trước ca" sớm nhất — đó mới là trạng
+    /// thái thật trước mọi khóa của kiểm tra — và hợp phần đã áp dụng.
+    /// Chụp lại cùng ca (kết nối lại, mở lại bài) không bao giờ ghi đè
+    /// trạng thái trước ca bằng trạng thái đang khóa của ca.
+    pub(super) fn capture_or_extend(
+        existing: Option<ExamLockLease>,
+        session_id: &str,
+        pre: (bool, bool, bool),
+        applied: (bool, bool, bool),
+    ) -> ExamLockLease {
+        match existing {
+            Some(mut lease) => {
+                lease.session_id = session_id.to_string();
+                lease.applied_internet |= applied.0;
+                lease.applied_usb |= applied.1;
+                lease.applied_app |= applied.2;
+                lease
+            }
+            None => ExamLockLease {
+                session_id: session_id.to_string(),
+                pre_internet: pre.0,
+                pre_usb: pre.1,
+                pre_app: pre.2,
+                applied_internet: applied.0,
+                applied_usb: applied.1,
+                applied_app: applied.2,
+            },
+        }
+    }
+
+    /// Kế hoạch hoàn nguyên `(internet, usb, app)`: `Some(trạng thái
+    /// trước ca)` cho đúng phần ca thi đã áp dụng, `None` cho phần ca
+    /// thi không chạm tới (không gửi lệnh, không đổi trạng thái giáo
+    /// viên đã đặt).
+    pub(super) fn restore_plan(&self) -> (Option<bool>, Option<bool>, Option<bool>) {
+        (
+            self.applied_internet.then_some(self.pre_internet),
+            self.applied_usb.then_some(self.pre_usb),
+            self.applied_app.then_some(self.pre_app),
+        )
+    }
+}
+
 pub(super) struct ServerShared {
     pub(super) bound_tcp_port: u16,
     pub(super) active_room: RwLock<ActiveRoom>,
@@ -337,6 +402,11 @@ pub(super) struct ServerShared {
     /// `UpdateBegin`. Không bao giờ ghi khóa riêng vào nhật ký/gói tin.
     pub(super) update_signing_key: qlpm_common::update::UpdateSigningKey,
     pub(super) exam: std::sync::Arc<crate::exam::ExamManager>,
+    /// Lease khóa kiểm tra theo machine_id, sống qua ngắt kết nối của
+    /// máy học sinh; nạp lười từ `data_dir/exam_lock_leases.tsv` lần
+    /// đầu dùng sau khi máy giáo viên khởi động (`exam_lock_leases_loaded`).
+    pub(super) exam_lock_leases: Mutex<BTreeMap<String, ExamLockLease>>,
+    pub(super) exam_lock_leases_loaded: AtomicBool,
 }
 
 #[derive(Debug, Clone)]
@@ -532,4 +602,56 @@ pub(super) fn active_room_snapshot(shared: &ServerShared) -> ActiveRoom {
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .clone()
+}
+
+#[cfg(test)]
+mod exam_lock_lease_tests {
+    use super::ExamLockLease;
+
+    #[test]
+    fn restore_only_applied_part_and_keeps_preexisting_locks() {
+        // Trước ca: Internet đã khóa tay, USB mở, app mở. Ca thi khóa
+        // cả ba. Hoàn nguyên phải giữ Internet khóa, mở USB/app.
+        let lease =
+            ExamLockLease::capture_or_extend(None, "s1", (true, false, false), (true, true, true));
+        assert_eq!(lease.restore_plan(), (Some(true), Some(false), Some(false)));
+        // Ca lý thuyết không thực hành: chỉ khóa Internet + ứng dụng,
+        // không chạm USB dù USB đang khóa từ trước.
+        let theory =
+            ExamLockLease::capture_or_extend(None, "s2", (false, true, true), (true, false, true));
+        assert_eq!(theory.restore_plan(), (Some(false), None, Some(true)));
+    }
+
+    #[test]
+    fn recapture_same_or_next_session_never_overwrites_pre_state() {
+        let lease = ExamLockLease::capture_or_extend(
+            None,
+            "s1",
+            (false, false, true),
+            (true, false, false),
+        );
+        // Kết nối lại giữa ca: trạng thái hiện tại đang khóa (true) bị
+        // chụp lại thì không được thành "trước ca"; phần áp dụng hợp thêm USB.
+        let lease = ExamLockLease::capture_or_extend(
+            Some(lease),
+            "s1",
+            (true, true, true),
+            (false, true, false),
+        );
+        assert_eq!(
+            lease.restore_plan(),
+            (Some(false), Some(false), None),
+            "pre-state sớm nhất phải giữ nguyên, applied hợp cả hai lần"
+        );
+        // Ca sau bắt đầu khi lease cũ chưa hoàn nguyên (máy ngoại
+        // tuyến lúc kết thúc): vẫn giữ pre-state của ca đầu.
+        let lease = ExamLockLease::capture_or_extend(
+            Some(lease),
+            "s2",
+            (true, true, true),
+            (true, true, true),
+        );
+        assert_eq!(lease.session_id, "s2");
+        assert_eq!(lease.restore_plan(), (Some(false), Some(false), Some(true)));
+    }
 }

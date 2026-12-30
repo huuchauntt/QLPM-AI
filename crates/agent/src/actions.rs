@@ -28,6 +28,36 @@ pub struct CollectFilesReport {
     /// Số mục symlink/junction (reparse point) đã bỏ qua khi quét: không
     /// bao giờ đi theo liên kết ra ngoài thư mục thu bài.
     pub skipped_link_count: usize,
+    /// File khóa Office/LibreOffice (`~$...`, `.~lock...#`) đã bỏ qua:
+    /// không thu, không tính là bài làm/lỗi thu; chỉ để cảnh báo ứng
+    /// dụng có thể còn đang mở file chính.
+    pub lock_files: Vec<String>,
+}
+
+/// File khóa đi kèm file chính trong cùng thư mục, nếu có (so khớp
+/// không phân biệt hoa/thường như hệ tệp Windows). Không đọc được thư
+/// mục để kiểm tra thì coi như chưa chắc chắn và giữ file chính
+/// (fail-closed), trả lí do thay vì tên file khóa.
+pub fn office_lock_sibling(target: &Path, relative: &str) -> Option<String> {
+    let wanted: Vec<String> = crate::net_client::files::office_lock_file_names_for(relative)
+        .iter()
+        .map(|name| name.to_ascii_lowercase())
+        .collect();
+    let Some(parent) = target.parent() else {
+        return Some("không xác định được thư mục chứa file".to_string());
+    };
+    match fs::read_dir(parent) {
+        Ok(entries) => {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if wanted.contains(&name.to_ascii_lowercase()) {
+                    return Some(name);
+                }
+            }
+            None
+        }
+        Err(e) => Some(format!("không kiểm tra được file khóa đi kèm: {e}")),
+    }
 }
 
 /// Reparse tag nguy hiểm: junction (`IO_REPARSE_TAG_MOUNT_POINT`),
@@ -96,10 +126,7 @@ pub fn verbatim_wide_path(raw: &[u16]) -> Vec<u16> {
     let backslash = b'\\' as u16;
     let slash = b'/' as u16;
     let is_sep = |c: u16| c == backslash || c == slash;
-    let is_verbatim = raw.len() >= 3
-        && is_sep(raw[0])
-        && is_sep(raw[1])
-        && raw[2] == b'?' as u16;
+    let is_verbatim = raw.len() >= 3 && is_sep(raw[0]) && is_sep(raw[1]) && raw[2] == b'?' as u16;
     let is_device = raw.len() >= 4
         && is_sep(raw[0])
         && is_sep(raw[1])
@@ -115,7 +142,11 @@ pub fn verbatim_wide_path(raw: &[u16]) -> Vec<u16> {
     if raw.len() > 240 && !is_verbatim && !is_device && (is_unc || is_drive_absolute) {
         if is_unc {
             wide.extend(r"\\?\UNC\".encode_utf16());
-            wide.extend(raw[2..].iter().map(|c| if *c == slash { backslash } else { *c }));
+            wide.extend(
+                raw[2..]
+                    .iter()
+                    .map(|c| if *c == slash { backslash } else { *c }),
+            );
         } else {
             wide.extend(r"\\?\".encode_utf16());
             wide.extend(raw.iter().map(|c| if *c == slash { backslash } else { *c }));
@@ -259,7 +290,10 @@ pub fn clear_desktop(
     opts: &ClearDesktopOptions,
 ) -> Result<ClearDesktopReport, String> {
     if !desktop_dir.exists() {
-        return Err(format!("Không tìm thấy thư mục Desktop: {}", desktop_dir.display()));
+        return Err(format!(
+            "Không tìm thấy thư mục Desktop: {}",
+            desktop_dir.display()
+        ));
     }
 
     let protected_lower: Vec<String> = opts
@@ -297,14 +331,15 @@ pub fn clear_desktop(
             .is_some_and(|meta| is_dangerous_link(&path, meta))
         {
             if fs::remove_file(&path).is_err() {
-                fs::remove_dir(&path).map_err(|e| {
-                    format!("Không gỡ được liên kết '{}': {e}", path.display())
-                })?;
+                fs::remove_dir(&path)
+                    .map_err(|e| format!("Không gỡ được liên kết '{}': {e}", path.display()))?;
             }
             cleaned_items.push(name);
             continue;
         }
-        let entry_is_dir = entry_meta.as_ref().is_some_and(|meta| metadata_is_dir(meta));
+        let entry_is_dir = entry_meta
+            .as_ref()
+            .is_some_and(|meta| metadata_is_dir(meta));
 
         if opts.archive_first {
             if archive_created.is_none() {
@@ -316,18 +351,23 @@ pub fn clear_desktop(
             if fs::rename(&path, &dest).is_err() {
                 if entry_is_dir {
                     copy_dir_all(&path, &dest).map_err(|e| {
-                        format!("Không sao chép được thư mục '{}' vào lưu tạm: {e}", path.display())
+                        format!(
+                            "Không sao chép được thư mục '{}' vào lưu tạm: {e}",
+                            path.display()
+                        )
                     })?;
                     fs::remove_dir_all(&path).map_err(|e| {
                         format!("Không dọn được thư mục gốc '{}': {e}", path.display())
                     })?;
                 } else {
                     fs::copy(&path, &dest).map_err(|e| {
-                        format!("Không sao chép được tệp '{}' vào lưu tạm: {e}", path.display())
+                        format!(
+                            "Không sao chép được tệp '{}' vào lưu tạm: {e}",
+                            path.display()
+                        )
                     })?;
-                    fs::remove_file(&path).map_err(|e| {
-                        format!("Không dọn được tệp gốc '{}': {e}", path.display())
-                    })?;
+                    fs::remove_file(&path)
+                        .map_err(|e| format!("Không dọn được tệp gốc '{}': {e}", path.display()))?;
                 }
             }
         } else if entry_is_dir {
@@ -406,7 +446,9 @@ pub fn safe_join_filename(dest_dir: &Path, filename: &str) -> Result<PathBuf, St
         {
             Ok(dest_dir.join(base))
         }
-        _ => Err(format!("Tên tệp không an toàn (chặn path traversal): '{filename}'")),
+        _ => Err(format!(
+            "Tên tệp không an toàn (chặn path traversal): '{filename}'"
+        )),
     }
 }
 
@@ -505,9 +547,8 @@ pub fn ensure_dir_under(root: &Path, dest_dir: &Path) -> Result<PathBuf, String>
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                fs::create_dir(&cur).map_err(|e| {
-                    format!("Không tạo được thư mục đích '{}': {e}", cur.display())
-                })?;
+                fs::create_dir(&cur)
+                    .map_err(|e| format!("Không tạo được thư mục đích '{}': {e}", cur.display()))?;
             }
             Err(e) => {
                 return Err(format!(
@@ -520,7 +561,10 @@ pub fn ensure_dir_under(root: &Path, dest_dir: &Path) -> Result<PathBuf, String>
     // Canonical của `cur` (đã tạo từng cấp trong gốc), không phải của
     // dest_dir chữ: hai đường dẫn có thể khác hoa/thường.
     let canon_dest = fs::canonicalize(&cur).map_err(|e| {
-        format!("Không xác định được thư mục đích '{}': {e}", dest_dir.display())
+        format!(
+            "Không xác định được thư mục đích '{}': {e}",
+            dest_dir.display()
+        )
     })?;
     if !canon_dest.starts_with(&canon_root) {
         return Err(format!(
@@ -557,7 +601,11 @@ fn relative_under_case_insensitive(root: &Path, dest: &Path) -> Option<PathBuf> 
 /// Receive a file sent by the Teacher into `dest_dir` (auto-creates directory).
 /// A pre-planted symlink at the target path is removed first so the write
 /// can never follow it outside `dest_dir`.
-pub fn receive_teacher_file(dest_dir: &Path, filename: &str, data: &[u8]) -> Result<PathBuf, String> {
+pub fn receive_teacher_file(
+    dest_dir: &Path,
+    filename: &str,
+    data: &[u8],
+) -> Result<PathBuf, String> {
     if let Ok(meta) = fs::symlink_metadata(dest_dir) {
         if is_dangerous_link(dest_dir, &meta) {
             return Err(format!(
@@ -600,17 +648,12 @@ pub fn receive_teacher_file(dest_dir: &Path, filename: &str, data: &[u8]) -> Res
                 use std::io::Write;
                 file.set_len(0)
                     .and_then(|()| file.write_all(data))
-                    .map_err(|e| {
-                        format!("Không lưu được tệp '{}': {e}", target.display())
-                    })?;
+                    .map_err(|e| format!("Không lưu được tệp '{}': {e}", target.display()))?;
                 return Ok(target);
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => {
-                return Err(format!(
-                    "Không lưu được tệp '{}': {e}",
-                    target.display()
-                ));
+                return Err(format!("Không lưu được tệp '{}': {e}", target.display()));
             }
         }
     }
@@ -658,7 +701,10 @@ fn open_target_for_write(target: &Path, exists: bool) -> std::io::Result<fs::Fil
 }
 
 /// Recursively scan a student submission directory while strictly enforcing the 500 MB collection cap.
-pub fn collect_student_files(source_dir: &Path, max_bytes: u64) -> Result<CollectFilesReport, String> {
+pub fn collect_student_files(
+    source_dir: &Path,
+    max_bytes: u64,
+) -> Result<CollectFilesReport, String> {
     let limit = max_bytes.min(MAX_COLLECT_BYTES);
     match fs::symlink_metadata(source_dir) {
         Ok(meta) if is_dangerous_link(source_dir, &meta) => {
@@ -696,6 +742,7 @@ pub fn collect_student_files(source_dir: &Path, max_bytes: u64) -> Result<Collec
     let mut total_bytes = 0u64;
     let mut truncated = false;
     let mut skipped_link_count = 0usize;
+    let mut lock_files: Vec<String> = Vec::new();
     let mut stack = vec![source_dir.to_path_buf()];
 
     while let Some(dir) = stack.pop() {
@@ -754,6 +801,24 @@ pub fn collect_student_files(source_dir: &Path, max_bytes: u64) -> Result<Collec
             }
             if metadata_is_dir(&meta) {
                 stack.push(path);
+            } else if metadata_is_file(&meta)
+                && crate::net_client::files::is_office_lock_file_name(
+                    &path.file_name().unwrap_or_default().to_string_lossy(),
+                )
+            {
+                // File khóa của Word/Excel/PowerPoint/LibreOffice đang
+                // mở: không thu (không phải bài làm), không tính dung
+                // lượng/lỗi; ghi lại để cảnh báo lưu và đóng ứng dụng.
+                let relative = path
+                    .strip_prefix(source_dir)
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_else(|_| {
+                        path.file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned()
+                    });
+                lock_files.push(relative);
             } else if metadata_is_file(&meta) {
                 // Canonicalize lỗi hoặc đích ra ngoài gốc: không đưa
                 // vào danh sách thu. Lỗi canonicalize là fail-closed
@@ -783,11 +848,13 @@ pub fn collect_student_files(source_dir: &Path, max_bytes: u64) -> Result<Collec
         }
     }
 
+    lock_files.sort_by(|a, b| a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase()));
     Ok(CollectFilesReport {
         files,
         total_bytes,
         truncated_by_500mb_cap: truncated,
         skipped_link_count,
+        lock_files,
     })
 }
 
@@ -797,6 +864,9 @@ pub struct DeleteCollectedReport {
     pub deleted: Vec<String>,
     /// `(relative_path, lý do)` cho từng tệp không xóa được/bị từ chối.
     pub failed: Vec<(String, String)>,
+    /// Cảnh báo ứng dụng còn mở/file khóa: file khóa và file chính đi
+    /// kèm được giữ lại, giáo viên/học sinh cần lưu và đóng ứng dụng.
+    pub warnings: Vec<String>,
 }
 
 /// Xóa đúng các `relative_paths` đã thu trong `source_dir`
@@ -816,6 +886,7 @@ pub fn delete_collected_files(
     let mut report = DeleteCollectedReport {
         deleted: Vec::new(),
         failed: Vec::new(),
+        warnings: Vec::new(),
     };
     // Thiếu checks song song (gói giáo viên cũ) thì không xóa gì cả:
     // không kiểm chứng được tệp hiện tại còn đúng bản đã thu hay không.
@@ -848,9 +919,7 @@ pub fn delete_collected_files(
             for relative_path in relative_paths {
                 report.failed.push((
                     relative_path.clone(),
-                    format!(
-                        "không xác định được thư mục NopBai nên không xóa (fail-closed): {e}"
-                    ),
+                    format!("không xác định được thư mục NopBai nên không xóa (fail-closed): {e}"),
                 ));
             }
             return report;
@@ -881,6 +950,25 @@ pub fn delete_collected_files(
                 relative_path.clone(),
                 "đường dẫn không an toàn (chặn path traversal)".to_string(),
             ));
+            continue;
+        }
+        // Không bao giờ xóa file khóa; file chính còn file khóa đi
+        // kèm (ứng dụng đang mở, phần chưa lưu chưa nằm trên đĩa)
+        // cũng được giữ lại và báo cảnh báo riêng.
+        if crate::net_client::files::is_office_lock_file_name(relative_path.trim()) {
+            let warning = format!(
+                "Cảnh báo: '{relative_path}' là file khóa của ứng dụng đang mở nên không xóa; hãy lưu file và đóng Word/Excel/PowerPoint/LibreOffice rồi thu/xóa lại"
+            );
+            report.warnings.push(warning.clone());
+            report.failed.push((relative_path.clone(), warning));
+            continue;
+        }
+        if let Some(lock_name) = office_lock_sibling(&dest, relative_path.trim()) {
+            let warning = format!(
+                "Cảnh báo: chưa xóa '{relative_path}' vì ứng dụng còn đang mở file (còn file khóa {lock_name}); hãy lưu file và đóng Word/Excel/PowerPoint/LibreOffice rồi thu/xóa lại"
+            );
+            report.warnings.push(warning.clone());
+            report.failed.push((relative_path.clone(), warning));
             continue;
         }
         // Kiểm tra liên kết ở MỌI cấp thư mục con, không chỉ tệp cuối:
@@ -989,8 +1077,7 @@ pub fn delete_collected_files(
                 let Some(handle_identity) = file_identity(&file) else {
                     report.failed.push((
                         relative_path.clone(),
-                        "không xác định được danh tính tệp nên không xóa (fail-closed)"
-                            .to_string(),
+                        "không xác định được danh tính tệp nên không xóa (fail-closed)".to_string(),
                     ));
                     continue;
                 };
@@ -1013,8 +1100,7 @@ pub fn delete_collected_files(
                     }
                 };
                 let got = hex_encode(&sha256(&bytes));
-                if bytes.len() as u64 != *want_size
-                    || !got.eq_ignore_ascii_case(want_sha256.trim())
+                if bytes.len() as u64 != *want_size || !got.eq_ignore_ascii_case(want_sha256.trim())
                 {
                     report.failed.push((
                         relative_path.clone(),
@@ -1061,9 +1147,10 @@ pub fn delete_collected_files(
                 ));
             }
             Err(e) => {
-                report
-                    .failed
-                    .push((relative_path.clone(), format!("không kiểm tra được tệp: {e}")));
+                report.failed.push((
+                    relative_path.clone(),
+                    format!("không kiểm tra được tệp: {e}"),
+                ));
             }
         }
     }
@@ -1105,9 +1192,8 @@ pub fn read_collected_file_under_root(
         }
     };
     verify("trước khi đọc")?;
-    let mut file = fs::File::open(file_path).map_err(|e| {
-        format!("không mở được tệp thu bài '{}': {e}", file_path.display())
-    })?;
+    let mut file = fs::File::open(file_path)
+        .map_err(|e| format!("không mở được tệp thu bài '{}': {e}", file_path.display()))?;
     let Some(handle_identity) = file_identity(&file) else {
         return Err(format!(
             "không xác định được danh tính tệp thu bài '{}' nên không thu (fail-closed)",
@@ -1126,9 +1212,7 @@ pub fn read_collected_file_under_root(
         file.by_ref()
             .take(max_bytes.saturating_add(1))
             .read_to_end(&mut buf)
-            .map_err(|e| {
-                format!("không đọc được tệp thu bài '{}': {e}", file_path.display())
-            })?;
+            .map_err(|e| format!("không đọc được tệp thu bài '{}': {e}", file_path.display()))?;
         buf
     };
     verify("sau khi đọc")?;
@@ -1474,10 +1558,12 @@ pub fn is_anchored_system_path_with_root(normalized_path: &str, system_root: &st
     }
     // Thư mục thả tệp lồng trong cây hệ thống không bao giờ là vị trí
     // hệ thống thật (học sinh ghi được vào một số thư mục Temp).
-    if rest
-        .split('\\')
-        .any(|seg| matches!(seg, "temp" | "tmp" | "downloads" | "desktop" | "documents" | "appdata"))
-    {
+    if rest.split('\\').any(|seg| {
+        matches!(
+            seg,
+            "temp" | "tmp" | "downloads" | "desktop" | "documents" | "appdata"
+        )
+    }) {
         return false;
     }
     [
@@ -1495,7 +1581,10 @@ pub fn is_anchored_system_path_with_root(normalized_path: &str, system_root: &st
 
 /// Các đoạn của đường dẫn Windows đã chuẩn hóa (`c:`, `users`, ...).
 fn path_segments(normalized_path: &str) -> Vec<&str> {
-    normalized_path.split('\\').filter(|seg| !seg.is_empty()).collect()
+    normalized_path
+        .split('\\')
+        .filter(|seg| !seg.is_empty())
+        .collect()
 }
 
 /// Vị trí cài đặt theo người dùng hợp lệ, neo chặt cấu trúc hồ sơ
@@ -1559,9 +1648,7 @@ pub fn is_user_drop_path(normalized_path: &str) -> bool {
     if normalized_path.is_empty() {
         return false; // không biết đường dẫn: caller tự quyết fail-safe
     }
-    if is_anchored_system_path(normalized_path)
-        || is_anchored_user_install_path(normalized_path)
-    {
+    if is_anchored_system_path(normalized_path) || is_anchored_user_install_path(normalized_path) {
         // Vẫn chặn nếu lồng thư mục thả tệp trong vị trí hợp lệ, ví dụ
         // Programs\<app>\Downloads\WINWORD.EXE.
         let seg = path_segments(normalized_path);
@@ -1571,11 +1658,7 @@ pub fn is_user_drop_path(normalized_path: &str) -> bool {
     }
     // UNC / tương đối / không phải dạng ổ đĩa tuyệt đối: không đáng tin.
     let bytes = normalized_path.as_bytes();
-    if bytes.len() < 3
-        || !bytes[0].is_ascii_alphabetic()
-        || bytes[1] != b':'
-        || bytes[2] != b'\\'
-    {
+    if bytes.len() < 3 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' || bytes[2] != b'\\' {
         return true;
     }
     let seg = path_segments(normalized_path);
@@ -1710,9 +1793,9 @@ pub fn validate_process_image_name_with_own(
     }
     let stem = &low[..low.len() - 4];
     if stem.trim().is_empty()
-        || !stem
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '.' | '_' | '-' | '+' | '(' | ')'))
+        || !stem.chars().all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, ' ' | '.' | '_' | '-' | '+' | '(' | ')')
+        })
     {
         return Err(format!("Tên tiến trình không hợp lệ: '{process_name}'"));
     }
@@ -1723,9 +1806,7 @@ pub fn validate_process_image_name_with_own(
     }
     if let Some(own) = own_exe_name {
         if low == own.trim().to_ascii_lowercase() {
-            return Err(format!(
-                "Từ chối tự đóng chính MayTram đang chạy: '{name}'"
-            ));
+            return Err(format!("Từ chối tự đóng chính MayTram đang chạy: '{name}'"));
         }
     }
     Ok(name.to_string())
@@ -1869,10 +1950,10 @@ pub fn plan_close_all_student_apps_with_own(
     let mut seen_pid: Vec<u32> = Vec::new();
 
     let close_by_pid = |pid: u32,
-                            trimmed: &str,
-                            commands: &mut Vec<Vec<String>>,
-                            to_close: &mut Vec<String>,
-                            seen_pid: &mut Vec<u32>| {
+                        trimmed: &str,
+                        commands: &mut Vec<Vec<String>>,
+                        to_close: &mut Vec<String>,
+                        seen_pid: &mut Vec<u32>| {
         if pid <= 4 || Some(pid) == own_pid || seen_pid.contains(&pid) {
             return false;
         }
@@ -1919,19 +2000,13 @@ pub fn plan_close_all_student_apps_with_own(
             // không phân biệt được bản giả với watchdog/worker.
             let own_name_unverified = own_image_names.contains(&low)
                 && (candidate.exe_path.trim().is_empty()
-                    || own_path.as_ref().is_some_and(|own| {
-                        normalize_windows_path(&candidate.exe_path) == *own
-                    }));
+                    || own_path
+                        .as_ref()
+                        .is_some_and(|own| normalize_windows_path(&candidate.exe_path) == *own));
             match candidate.pid {
                 _ if own_name_unverified => preserved.push(trimmed.to_string()),
                 Some(pid)
-                    if close_by_pid(
-                        pid,
-                        trimmed,
-                        &mut commands,
-                        &mut to_close,
-                        &mut seen_pid,
-                    ) => {}
+                    if close_by_pid(pid, trimmed, &mut commands, &mut to_close, &mut seen_pid) => {}
                 _ => preserved.push(trimmed.to_string()),
             }
             continue;
@@ -1967,9 +2042,7 @@ pub fn command_targets_own_process(
     while let Some(arg) = iter.next() {
         if arg.eq_ignore_ascii_case("/PID") {
             if let Some(value) = iter.next() {
-                if own_pid.is_some()
-                    && value.trim().parse::<u32>().ok() == own_pid
-                {
+                if own_pid.is_some() && value.trim().parse::<u32>().ok() == own_pid {
                     return true;
                 }
             }
@@ -1977,8 +2050,7 @@ pub fn command_targets_own_process(
             if let Some(value) = iter.next() {
                 let low = value.trim().to_ascii_lowercase();
                 if low == "maytram.exe"
-                    || own_exe_name
-                        .is_some_and(|own| low == own.trim().to_ascii_lowercase())
+                    || own_exe_name.is_some_and(|own| low == own.trim().to_ascii_lowercase())
                 {
                     return true;
                 }
@@ -2023,7 +2095,9 @@ pub fn is_explorer_close_target(process_name: &str) -> bool {
 /// không (`extra_preserve` chứa explorer.exe/alias): có thì không
 /// đóng cửa sổ thư mục nào.
 pub fn explorer_preserved(extra_preserve: &[String]) -> bool {
-    extra_preserve.iter().any(|name| is_explorer_close_target(name))
+    extra_preserve
+        .iter()
+        .any(|name| is_explorer_close_target(name))
 }
 
 /// Lớp cửa sổ có phải cửa sổ thư mục File Explorer không (không phân
@@ -2092,11 +2166,7 @@ pub fn select_explorer_windows_to_close(
             || !candidate.visible
             || candidate.pid <= 4
             || !is_explorer_file_window_class(&candidate.class_name)
-            || !is_real_explorer_process_at(
-                &candidate.exe_name,
-                &candidate.exe_path,
-                system_root,
-            )
+            || !is_real_explorer_process_at(&candidate.exe_name, &candidate.exe_path, system_root)
         {
             continue;
         }
@@ -2131,7 +2201,10 @@ pub fn explorer_close_summary(report: &ExplorerCloseReport) -> String {
         report.posted, report.found, report.remaining
     );
     if report.post_failed > 0 {
-        summary.push_str(&format!(" ({} lệnh gửi không thành công)", report.post_failed));
+        summary.push_str(&format!(
+            " ({} lệnh gửi không thành công)",
+            report.post_failed
+        ));
     }
     if report.remaining > 0 {
         summary.push_str(" chưa đóng được");
@@ -2148,7 +2221,6 @@ pub struct TeachingApp {
     pub candidate_paths: &'static [&'static str],
 }
 
-
 /// LaunchApp allowlist: only these teaching applications may be started remotely.
 /// Anything else (URLs, .bat/.ps1/.msi, UNC paths, protocol handlers, arbitrary
 /// executables) is refused — there is no shell (`cmd /C start`) anywhere (C8).
@@ -2157,38 +2229,71 @@ pub const TEACHING_APPS: &[TeachingApp] = &[
         aliases: &["word", "winword", "microsoft word"],
         exe_name: "WINWORD.EXE",
         candidate_paths: &[
-            concat!(r"%ProgramFiles%\Microsoft Office\root\Office16\", "WINWORD.EXE"),
-            concat!(r"%ProgramFiles(x86)%\Microsoft Office\root\Office16\", "WINWORD.EXE"),
+            concat!(
+                r"%ProgramFiles%\Microsoft Office\root\Office16\",
+                "WINWORD.EXE"
+            ),
+            concat!(
+                r"%ProgramFiles(x86)%\Microsoft Office\root\Office16\",
+                "WINWORD.EXE"
+            ),
             concat!(r"%ProgramFiles%\Microsoft Office\Office15\", "WINWORD.EXE"),
-            concat!(r"%ProgramFiles(x86)%\Microsoft Office\Office15\", "WINWORD.EXE"),
+            concat!(
+                r"%ProgramFiles(x86)%\Microsoft Office\Office15\",
+                "WINWORD.EXE"
+            ),
         ],
     },
     TeachingApp {
         aliases: &["excel", "microsoft excel"],
         exe_name: "EXCEL.EXE",
         candidate_paths: &[
-            concat!(r"%ProgramFiles%\Microsoft Office\root\Office16\", "EXCEL.EXE"),
-            concat!(r"%ProgramFiles(x86)%\Microsoft Office\root\Office16\", "EXCEL.EXE"),
+            concat!(
+                r"%ProgramFiles%\Microsoft Office\root\Office16\",
+                "EXCEL.EXE"
+            ),
+            concat!(
+                r"%ProgramFiles(x86)%\Microsoft Office\root\Office16\",
+                "EXCEL.EXE"
+            ),
             concat!(r"%ProgramFiles%\Microsoft Office\Office15\", "EXCEL.EXE"),
-            concat!(r"%ProgramFiles(x86)%\Microsoft Office\Office15\", "EXCEL.EXE"),
+            concat!(
+                r"%ProgramFiles(x86)%\Microsoft Office\Office15\",
+                "EXCEL.EXE"
+            ),
         ],
     },
     TeachingApp {
         aliases: &["powerpoint", "ppt", "powerpnt", "microsoft powerpoint"],
         exe_name: "POWERPNT.EXE",
         candidate_paths: &[
-            concat!(r"%ProgramFiles%\Microsoft Office\root\Office16\", "POWERPNT.EXE"),
-            concat!(r"%ProgramFiles(x86)%\Microsoft Office\root\Office16\", "POWERPNT.EXE"),
+            concat!(
+                r"%ProgramFiles%\Microsoft Office\root\Office16\",
+                "POWERPNT.EXE"
+            ),
+            concat!(
+                r"%ProgramFiles(x86)%\Microsoft Office\root\Office16\",
+                "POWERPNT.EXE"
+            ),
             concat!(r"%ProgramFiles%\Microsoft Office\Office15\", "POWERPNT.EXE"),
-            concat!(r"%ProgramFiles(x86)%\Microsoft Office\Office15\", "POWERPNT.EXE"),
+            concat!(
+                r"%ProgramFiles(x86)%\Microsoft Office\Office15\",
+                "POWERPNT.EXE"
+            ),
         ],
     },
     TeachingApp {
         aliases: &["onenote", "microsoft onenote"],
         exe_name: "ONENOTE.EXE",
         candidate_paths: &[
-            concat!(r"%ProgramFiles%\Microsoft Office\root\Office16\", "ONENOTE.EXE"),
-            concat!(r"%ProgramFiles(x86)%\Microsoft Office\root\Office16\", "ONENOTE.EXE"),
+            concat!(
+                r"%ProgramFiles%\Microsoft Office\root\Office16\",
+                "ONENOTE.EXE"
+            ),
+            concat!(
+                r"%ProgramFiles(x86)%\Microsoft Office\root\Office16\",
+                "ONENOTE.EXE"
+            ),
         ],
     },
     TeachingApp {
@@ -2306,8 +2411,7 @@ pub const TEACHING_APPS: &[TeachingApp] = &[
 fn find_teaching_app(program: &str) -> Option<&'static TeachingApp> {
     let low = program.trim().to_ascii_lowercase();
     TEACHING_APPS.iter().find(|app| {
-        app.exe_name.eq_ignore_ascii_case(&low)
-            || app.aliases.iter().any(|a| *a == low)
+        app.exe_name.eq_ignore_ascii_case(&low) || app.aliases.iter().any(|a| *a == low)
     })
 }
 
@@ -2347,7 +2451,9 @@ fn validate_launch_arg(arg: &str) -> Result<String, String> {
         || a.contains("://")
         || a.starts_with("\\\\")
     {
-        return Err(format!("Tham số mở ứng dụng chứa ký tự không an toàn: '{arg}'"));
+        return Err(format!(
+            "Tham số mở ứng dụng chứa ký tự không an toàn: '{arg}'"
+        ));
     }
     Ok(a.to_string())
 }
@@ -2365,8 +2471,14 @@ fn reject_python_inline_code(exe_name: &str, args: &[String]) -> Result<(), Stri
             || (a.len() > 1
                 && a.starts_with('-')
                 && !a.starts_with("--")
-                && a[1..].chars().take_while(|c| c.is_ascii_alphabetic()).any(|c| c == 'c')
-                && a[1..].chars().next().is_some_and(|c| c.is_ascii_alphabetic()));
+                && a[1..]
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphabetic())
+                    .any(|c| c == 'c')
+                && a[1..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphabetic()));
         if is_inline {
             return Err(
                 "Từ chối tham số -c cho pythonw (chạy mã inline từ xa không được phép)."
@@ -2391,12 +2503,15 @@ pub fn validate_launch_request(
         return Err("Tên hoặc đường dẫn ứng dụng cần mở không được để trống.".to_string());
     }
     if raw.contains("://") || raw.starts_with("\\\\") {
-        return Err(format!(
-            "Từ chối mở URL/đường dẫn mạng từ xa: '{program}'"
-        ));
+        return Err(format!("Từ chối mở URL/đường dẫn mạng từ xa: '{program}'"));
     }
-    if raw.chars().any(|c| c.is_control() || matches!(c, '"' | '&' | '|' | ';' | '<' | '>' | '^' | '`' | '%')) {
-        return Err(format!("Tên ứng dụng chứa ký tự không an toàn: '{program}'"));
+    if raw
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '"' | '&' | '|' | ';' | '<' | '>' | '^' | '`' | '%'))
+    {
+        return Err(format!(
+            "Tên ứng dụng chứa ký tự không an toàn: '{program}'"
+        ));
     }
     if args.len() > 16 {
         return Err("Quá nhiều tham số mở ứng dụng.".to_string());
@@ -2485,8 +2600,12 @@ pub fn expand_env_vars(template: &str) -> Option<String> {
 /// Resolve a validated launch spec to an existing absolute executable path
 /// at a known install location only (no PATH scan, no renamed exe).
 pub fn resolve_launch_path(spec: &LaunchSpec) -> Result<PathBuf, String> {
-    let app = find_teaching_app(&spec.exe_name)
-        .ok_or_else(|| format!("Ứng dụng '{}' không nằm trong danh sách cho phép.", spec.exe_name))?;
+    let app = find_teaching_app(&spec.exe_name).ok_or_else(|| {
+        format!(
+            "Ứng dụng '{}' không nằm trong danh sách cho phép.",
+            spec.exe_name
+        )
+    })?;
     // Chỉ các vị trí cài đặt allowlist thật mới được chạy. Không còn
     // fallback quét PATH (thư mục trong PATH có thể do học sinh kiểm
     // soát) và đường dẫn tường minh phải khớp đúng một vị trí cài đặt
@@ -2572,7 +2691,10 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temp_test_dir(tag: &str) -> PathBuf {
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let dir = std::env::temp_dir().join(format!("qlpm_test_{tag}_{nanos}"));
         fs::create_dir_all(&dir).unwrap();
         dir
@@ -2627,7 +2749,13 @@ mod tests {
         let saved = receive_teacher_file(&nested, "Hinh1.png", b"png").unwrap();
         assert_eq!(fs::read(&saved).unwrap(), b"png");
 
-        for bad in ["../evil.exe", "ThuMucCon/evil.exe", "ThuMucCon\\evil.exe", "..", "CON.txt"] {
+        for bad in [
+            "../evil.exe",
+            "ThuMucCon/evil.exe",
+            "ThuMucCon\\evil.exe",
+            "..",
+            "CON.txt",
+        ] {
             assert!(receive_teacher_file(&baitap, bad, b"x").is_err(), "{bad}");
         }
 
@@ -2722,6 +2850,86 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[test]
+    fn collect_and_delete_skip_office_lock_files_and_keep_open_main_file() {
+        let root = temp_test_dir("office_lock_nopbai");
+        let nopbai = root.join("NopBai");
+        fs::create_dir_all(nopbai.join("Nhom1")).unwrap();
+        fs::write(nopbai.join("BaiLam.docx"), b"bai lam").unwrap();
+        // Owner file Word bỏ hai ký tự đầu; LibreOffice dùng .~lock...#
+        fs::write(nopbai.join("~$iLam.docx"), b"lock").unwrap();
+        fs::write(nopbai.join("Nhom1").join("BangDiem.xlsx"), b"bang diem").unwrap();
+        fs::write(nopbai.join("Nhom1").join(".~lock.BangDiem.xlsx#"), b"lock").unwrap();
+        fs::write(nopbai.join("DaDong.txt"), b"da dong").unwrap();
+
+        let col = collect_student_files(&nopbai, 1_000_000).unwrap();
+        let collected: Vec<String> = col
+            .files
+            .iter()
+            .map(|(path, _)| {
+                path.strip_prefix(&nopbai)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect();
+        assert_eq!(collected.len(), 3, "{collected:?}");
+        assert!(
+            collected
+                .iter()
+                .all(|name| !name.contains("~$") && !name.contains(".~lock")),
+            "không thu file khóa: {collected:?}"
+        );
+        assert_eq!(
+            col.lock_files,
+            vec![
+                "Nhom1/.~lock.BangDiem.xlsx#".to_string(),
+                "~$iLam.docx".to_string()
+            ],
+            "{:?}",
+            col.lock_files
+        );
+
+        let check = |data: &[u8]| (data.len() as u64, hex_encode(&sha256(data)));
+        let report = delete_collected_files(
+            &nopbai,
+            &[
+                "BaiLam.docx".to_string(),
+                "~$iLam.docx".to_string(),
+                "Nhom1/BangDiem.xlsx".to_string(),
+                "DaDong.txt".to_string(),
+            ],
+            &[
+                check(b"bai lam"),
+                check(b"lock"),
+                check(b"bang diem"),
+                check(b"da dong"),
+            ],
+        );
+        // Chỉ file đã đóng ứng dụng mới bị xóa; file chính còn khóa và
+        // chính file khóa đều được giữ, kèm cảnh báo riêng.
+        assert_eq!(report.deleted, vec!["DaDong.txt"], "{report:?}");
+        assert_eq!(report.failed.len(), 3, "{report:?}");
+        assert_eq!(report.warnings.len(), 3, "{report:?}");
+        assert!(
+            report.warnings.iter().all(|w| w.starts_with("Cảnh báo:")),
+            "{:?}",
+            report.warnings
+        );
+        assert!(nopbai.join("BaiLam.docx").exists());
+        assert!(nopbai.join("~$iLam.docx").exists());
+        assert!(nopbai.join("Nhom1").join("BangDiem.xlsx").exists());
+        assert!(!nopbai.join("DaDong.txt").exists());
+
+        // Đóng ứng dụng (file khóa biến mất) thì xóa được file chính.
+        fs::remove_file(nopbai.join("~$iLam.docx")).unwrap();
+        let report =
+            delete_collected_files(&nopbai, &["BaiLam.docx".to_string()], &[check(b"bai lam")]);
+        assert_eq!(report.deleted, vec!["BaiLam.docx"], "{report:?}");
+        assert!(report.warnings.is_empty(), "{report:?}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
     #[cfg(unix)]
     #[test]
     fn collect_and_delete_never_follow_symlinked_subdirs() {
@@ -2735,7 +2943,12 @@ mod tests {
         std::os::unix::fs::symlink(&outside, nopbai.join("Nhom1")).unwrap();
 
         let col = collect_student_files(&nopbai, 1_000_000).unwrap();
-        assert_eq!(col.files.len(), 1, "chỉ thu tệp thật trong NopBai: {:?}", col.files);
+        assert_eq!(
+            col.files.len(),
+            1,
+            "chỉ thu tệp thật trong NopBai: {:?}",
+            col.files
+        );
         assert_eq!(col.skipped_link_count, 1);
 
         let check = |data: &[u8]| (data.len() as u64, hex_encode(&sha256(data)));
@@ -2745,7 +2958,10 @@ mod tests {
             &[check(b"ngoai")],
         );
         assert!(report.deleted.is_empty(), "{report:?}");
-        assert!(outside.join("bi_mat.txt").exists(), "không xóa tệp ngoài qua junction/symlink trung gian");
+        assert!(
+            outside.join("bi_mat.txt").exists(),
+            "không xóa tệp ngoài qua junction/symlink trung gian"
+        );
         // ensure_dir_under không tạo thư mục ở đích của liên kết trung gian.
         assert!(ensure_dir_under(&nopbai, &nopbai.join("Nhom1").join("con")).is_err());
         assert!(!outside.join("con").exists());
@@ -2754,16 +2970,20 @@ mod tests {
 
     #[test]
     fn launch_app_rejects_python_inline_code_and_renamed_exe_paths() {
-        assert!(build_launch_app_command("python", &["-c".into(), "print(1)".into()], false).is_err());
-        assert!(build_launch_app_command("pythonw.exe", &["-Ic".into(), "print(1)".into()], false).is_err());
-        assert!(build_launch_app_command("python", &["-m".into(), "idlelib".into()], false).is_ok());
+        assert!(
+            build_launch_app_command("python", &["-c".into(), "print(1)".into()], false).is_err()
+        );
+        assert!(
+            build_launch_app_command("pythonw.exe", &["-Ic".into(), "print(1)".into()], false)
+                .is_err()
+        );
+        assert!(
+            build_launch_app_command("python", &["-m".into(), "idlelib".into()], false).is_ok()
+        );
         // Exe đổi tên ở Desktop: chặn ngay khi validate.
-        assert!(validate_launch_request(
-            r"C:\Users\hocsinh\Desktop\WINWORD.EXE",
-            &[],
-            false
-        )
-        .is_err());
+        assert!(
+            validate_launch_request(r"C:\Users\hocsinh\Desktop\WINWORD.EXE", &[], false).is_err()
+        );
         // Đường dẫn tường minh ngoài vị trí cài đặt allowlist: resolve từ chối
         // dù tên exe khớp.
         let spec = validate_launch_request(r"D:\PhanMem\WINWORD.EXE", &[], false).unwrap();
@@ -2801,7 +3021,12 @@ mod tests {
         let plan = plan_close_all_student_apps(&running, &[], true);
         assert_eq!(
             plan.processes_to_close,
-            vec!["browser.exe", "chrome.exe", "WINWORD.EXE", "RobloxPlayerBeta.exe"]
+            vec![
+                "browser.exe",
+                "chrome.exe",
+                "WINWORD.EXE",
+                "RobloxPlayerBeta.exe"
+            ]
         );
         assert!(plan.preserved_processes.iter().any(|p| p == "MayTram.exe"));
         assert!(plan.preserved_processes.iter().any(|p| p == "explorer.exe"));
@@ -2814,7 +3039,8 @@ mod tests {
         let cmd = build_launch_app_command("word", &["D:\\BaiTap\\De1.docx".into()], true).unwrap();
         assert_eq!(cmd, vec!["WINWORD.EXE", "D:\\BaiTap\\De1.docx"]);
 
-        let py = build_launch_app_command("python", &["-m".into(), "idlelib".into()], false).unwrap();
+        let py =
+            build_launch_app_command("python", &["-m".into(), "idlelib".into()], false).unwrap();
         assert_eq!(py, vec!["pythonw.exe", "-m", "idlelib"]);
 
         assert!(build_launch_app_command("   ", &[], false).is_err());
@@ -2843,7 +3069,14 @@ mod tests {
             );
         }
         // Dangerous arguments are rejected even for an allowlisted app.
-        for bad_arg in ["a&b", "x|y", "https://evil.example", "\\\\srv\\share", "%PATH%", "a;b"] {
+        for bad_arg in [
+            "a&b",
+            "x|y",
+            "https://evil.example",
+            "\\\\srv\\share",
+            "%PATH%",
+            "a;b",
+        ] {
             assert!(
                 validate_launch_request("word", &[bad_arg.into()], false).is_err(),
                 "must reject launch arg: {bad_arg}"
@@ -2958,19 +3191,23 @@ mod tests {
             CloseCandidate {
                 pid: Some(300),
                 exe_name: "RobloxPlayerBeta.exe".into(),
-                exe_path: r"C:\Users\hocsinh\AppData\Local\Roblox\RobloxPlayerBeta.exe"
-                    .into(),
+                exe_path: r"C:\Users\hocsinh\AppData\Local\Roblox\RobloxPlayerBeta.exe".into(),
             },
         ];
         let plan = plan_close_all_student_apps_at(&candidates, &[], true);
-        assert!(plan
-            .commands
-            .contains(&vec!["taskkill.exe".into(), "/F".into(), "/PID".into(), "200".into()]));
+        assert!(plan.commands.contains(&vec![
+            "taskkill.exe".into(),
+            "/F".into(),
+            "/PID".into(),
+            "200".into()
+        ]));
         assert!(!plan
             .commands
             .iter()
             .any(|cmd| cmd.contains(&"explorer.exe".to_string())));
-        assert!(plan.preserved_processes.contains(&"svchost.exe".to_string()));
+        assert!(plan
+            .preserved_processes
+            .contains(&"svchost.exe".to_string()));
         assert!(plan
             .processes_to_close
             .contains(&"RobloxPlayerBeta.exe".to_string()));
@@ -2997,7 +3234,10 @@ mod tests {
             real(5, "Shell_TrayWnd"),
             real(6, "WorkerW"),
             // Cửa sổ ẩn nội bộ của shell: không tính, không đóng.
-            ExplorerWindowCandidate { visible: false, ..real(7, "CabinetWClass") },
+            ExplorerWindowCandidate {
+                visible: false,
+                ..real(7, "CabinetWClass")
+            },
             // Exe giả mạo explorer.exe ở Desktop mở cửa sổ cùng lớp:
             // không phải shell thật, không đóng theo đường này.
             ExplorerWindowCandidate {
@@ -3064,13 +3304,22 @@ mod tests {
 
     #[test]
     fn explorer_close_target_and_summary_are_honest() {
-        for name in ["explorer.exe", "Explorer.EXE", " explorer ", "file explorer"] {
+        for name in [
+            "explorer.exe",
+            "Explorer.EXE",
+            " explorer ",
+            "file explorer",
+        ] {
             assert!(is_explorer_close_target(name), "{name}");
         }
         for name in ["WINWORD.EXE", "explorer.exe ", "svchost.exe", ""] {
             // "explorer.exe " có khoảng trắng cuối vẫn là explorer
             // sau trim; các tên còn lại không phải.
-            assert_eq!(is_explorer_close_target(name), name == "explorer.exe ", "{name}");
+            assert_eq!(
+                is_explorer_close_target(name),
+                name == "explorer.exe ",
+                "{name}"
+            );
         }
         assert!(explorer_preserved(&["explorer.exe".to_string()]));
         assert!(explorer_preserved(&["File Explorer".to_string()]));
@@ -3082,7 +3331,10 @@ mod tests {
 
         let none = explorer_close_summary(&ExplorerCloseReport::default());
         assert!(none.contains("không có cửa sổ thư mục nào"), "{none}");
-        assert!(none.contains("không đóng tiến trình explorer.exe/shell"), "{none}");
+        assert!(
+            none.contains("không đóng tiến trình explorer.exe/shell"),
+            "{none}"
+        );
         let done = explorer_close_summary(&ExplorerCloseReport {
             found: 3,
             posted: 3,
@@ -3114,7 +3366,6 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
-
     #[test]
     fn close_all_never_kills_own_pid_or_running_exe() {
         // MayTram cài trong hồ sơ người dùng/ProgramData: theo đường
@@ -3144,22 +3395,22 @@ mod tests {
                 exe_path: r"C:\Users\hocsinh\AppData\Local\Roblox\RobloxPlayerBeta.exe".into(),
             },
         ];
-        let plan = plan_close_all_student_apps_with_own(
-            &candidates,
-            &[],
-            true,
-            Some(4242),
-            Some(own_exe),
-        );
+        let plan =
+            plan_close_all_student_apps_with_own(&candidates, &[], true, Some(4242), Some(own_exe));
         assert!(
-            !plan.commands.iter().any(|cmd| cmd.contains(&"4242".to_string())
-                || cmd.contains(&"4243".to_string())),
+            !plan
+                .commands
+                .iter()
+                .any(|cmd| cmd.contains(&"4242".to_string()) || cmd.contains(&"4243".to_string())),
             "không đóng own/watchdog: {:?}",
             plan.commands
         );
-        assert!(plan
-            .commands
-            .contains(&vec!["taskkill.exe".into(), "/F".into(), "/PID".into(), "5000".into()]));
+        assert!(plan.commands.contains(&vec![
+            "taskkill.exe".into(),
+            "/F".into(),
+            "/PID".into(),
+            "5000".into()
+        ]));
         assert_eq!(plan.preserved_processes.len(), 2);
 
         // Agent bị đổi tên thành browser.exe và không nằm trong danh
@@ -3168,7 +3419,8 @@ mod tests {
             CloseCandidate {
                 pid: Some(7000),
                 exe_name: "browser.exe".into(),
-                exe_path: r"C:\Users\hocsinh\AppData\Local\CocCoc\Browser\Application\browser.exe".into(),
+                exe_path: r"C:\Users\hocsinh\AppData\Local\CocCoc\Browser\Application\browser.exe"
+                    .into(),
             },
             CloseCandidate {
                 pid: None,
@@ -3185,9 +3437,16 @@ mod tests {
         );
         assert_eq!(
             plan.commands,
-            vec![vec!["taskkill.exe".to_string(), "/F".into(), "/PID".into(), "7000".into()]]
+            vec![vec![
+                "taskkill.exe".to_string(),
+                "/F".into(),
+                "/PID".into(),
+                "7000".into()
+            ]]
         );
-        assert!(plan.preserved_processes.contains(&"browser.exe".to_string()));
+        assert!(plan
+            .preserved_processes
+            .contains(&"browser.exe".to_string()));
 
         // Tên trùng exe đang chạy, có PID nhưng không đọc được đường
         // dẫn: giữ lại, không giết theo PID mù.
@@ -3208,7 +3467,12 @@ mod tests {
 
         // Tầng thực thi cũng chặn lệnh chạm chính agent.
         assert!(command_targets_own_process(
-            &["taskkill.exe".into(), "/F".into(), "/PID".into(), "4242".into()],
+            &[
+                "taskkill.exe".into(),
+                "/F".into(),
+                "/PID".into(),
+                "4242".into()
+            ],
             Some(4242),
             Some("MayTram.exe"),
         ));
@@ -3223,7 +3487,12 @@ mod tests {
             None,
         ));
         assert!(!command_targets_own_process(
-            &["taskkill.exe".into(), "/F".into(), "/PID".into(), "7000".into()],
+            &[
+                "taskkill.exe".into(),
+                "/F".into(),
+                "/PID".into(),
+                "7000".into()
+            ],
             Some(4242),
             Some("MayTram.exe"),
         ));
@@ -3239,7 +3508,10 @@ mod tests {
             r"c:\windows\system32\svchost.exe",
             r"c:\windows"
         ));
-        assert!(is_anchored_system_path_with_root(r"c:\windows\explorer.exe", r"c:\windows"));
+        assert!(is_anchored_system_path_with_root(
+            r"c:\windows\explorer.exe",
+            r"c:\windows"
+        ));
         assert!(!is_anchored_system_path_with_root(
             r"d:\windows\system32\svchost.exe",
             r"c:\windows"
@@ -3329,11 +3601,16 @@ mod tests {
     #[test]
     fn reparse_tag_path_trailing_separator_trimmed() {
         let wide = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
-        let trimmed = |s: &str| {
-            String::from_utf16(trim_trailing_separators_wide(&wide(s))).unwrap()
-        };
-        assert_eq!(trimmed(r"C:\Users\hocsinh\Desktop\NopBai\Nhom1\"), r"C:\Users\hocsinh\Desktop\NopBai\Nhom1");
-        assert_eq!(trimmed(r"C:\Users\hocsinh\Desktop\NopBai\\"), r"C:\Users\hocsinh\Desktop\NopBai");
+        let trimmed =
+            |s: &str| String::from_utf16(trim_trailing_separators_wide(&wide(s))).unwrap();
+        assert_eq!(
+            trimmed(r"C:\Users\hocsinh\Desktop\NopBai\Nhom1\"),
+            r"C:\Users\hocsinh\Desktop\NopBai\Nhom1"
+        );
+        assert_eq!(
+            trimmed(r"C:\Users\hocsinh\Desktop\NopBai\\"),
+            r"C:\Users\hocsinh\Desktop\NopBai"
+        );
         assert_eq!(trimmed(r"C:\"), r"C:\");
         assert_eq!(trimmed(r"\\?\C:\"), r"\\?\C:\");
         assert_eq!(trimmed(r"\\server\share\"), r"\\server\share");
@@ -3371,7 +3648,10 @@ mod tests {
         );
         // Ngắn: giữ nguyên (kể cả dấu /), chỉ bỏ gạch cuối.
         assert_eq!(text("C:/Users/hocsinh/bai.txt"), "C:/Users/hocsinh/bai.txt");
-        assert_eq!(text(r"C:\Users\hocsinh\NopBai\"), r"C:\Users\hocsinh\NopBai");
+        assert_eq!(
+            text(r"C:\Users\hocsinh\NopBai\"),
+            r"C:\Users\hocsinh\NopBai"
+        );
         // Tương đối dài: không ghép verbatim (không hợp lệ).
         let relative = format!("{long_dir}/bai.txt");
         assert_eq!(text(&relative), relative);
@@ -3392,7 +3672,11 @@ mod tests {
         let report = delete_collected_files(&missing, &["Bai.txt".to_string()], &[check]);
         assert!(report.deleted.is_empty());
         assert_eq!(report.failed.len(), 1);
-        assert!(report.failed[0].1.contains("fail-closed"), "{:?}", report.failed);
+        assert!(
+            report.failed[0].1.contains("fail-closed"),
+            "{:?}",
+            report.failed
+        );
         // Thu: gốc không tồn tại -> Err, không thu lặng lẽ.
         assert!(collect_student_files(&missing, 1_000_000).is_err());
 
@@ -3409,8 +3693,7 @@ mod tests {
         );
         assert!(read_collected_file_under_root(&canon_root, &outside, 1024).is_err());
         assert!(
-            read_collected_file_under_root(&canon_root, &nopbai.join("khongco.txt"), 1024)
-                .is_err()
+            read_collected_file_under_root(&canon_root, &nopbai.join("khongco.txt"), 1024).is_err()
         );
         #[cfg(unix)]
         {
@@ -3423,5 +3706,4 @@ mod tests {
         }
         let _ = fs::remove_dir_all(&root);
     }
-
 }

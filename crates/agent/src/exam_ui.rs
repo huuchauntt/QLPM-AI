@@ -1668,7 +1668,9 @@ function askSubmit() {
   if (EXAM.practical && EXAM.practical.enabled) {
     body += "\n\nPhần thực hành trong thư mục Desktop\\" + str(EXAM.practical.folder)
       + " cũng được thu ngay. File bắt buộc: " + asArray(EXAM.practical.required_files).join(", ")
-      + ". Máy giáo viên kiểm tra đủ file rồi mới xóa bản trên máy này; thiếu file thì bản trên máy được giữ.";
+      + ". Máy giáo viên kiểm tra đủ file rồi mới xóa bản trên máy này; thiếu file thì bản trên máy được giữ."
+      + "\n\nTrước khi bấm Nộp bài, em hãy lưu file bài làm và đóng Word/Excel/PowerPoint/LibreOffice. "
+      + "Nếu ứng dụng còn mở, phần chưa lưu có thể chưa nằm trong file được thu và file chính sẽ được giữ lại trên máy này.";
   }
   body += "\n\nNộp rồi sẽ không sửa được nữa. Em chắc chắn nộp chứ?";
   const bodyEl = document.getElementById("modalBody");
@@ -2486,6 +2488,11 @@ mod tests {
         assert!(html.contains("\\u003c/script\\u003e"));
         // Chỉ còn thẻ đóng script thật của trang.
         assert_eq!(html.matches("</script>").count(), 1);
+        // Hộp xác nhận Nộp nhắc lưu file và đóng ứng dụng văn phòng.
+        assert!(
+            html.contains("lưu file bài làm và đóng Word/Excel/PowerPoint/LibreOffice"),
+            "thiếu nhắc lưu/đóng ứng dụng trong hộp xác nhận nộp"
+        );
     }
 
     /// Toàn bộ vòng đời phiên không giao diện trong một test duy nhất

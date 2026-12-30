@@ -45,6 +45,33 @@ fn send_exam_unlock_to_machine(shared: &ServerShared, machine_id: &str, session_
             },
         );
     }
+    // Giáo viên hoàn nguyên lease khóa về trạng thái trước ca (agent
+    // không tự mở khóa). Máy ngoại tuyến lúc kết thúc ca được hoàn
+    // nguyên tại đây khi kết nối lại; khóa có từ trước ca giữ nguyên.
+    restore_exam_lock_lease(shared, machine_id, 0);
+}
+
+/// Phần khóa ca thi đang áp dụng `(Internet, USB, ứng dụng)` cho đồng
+/// bộ khi máy kết nối lại/agent khởi động lại giữa ca.
+fn exam_applied_locks_shared(shared: &ServerShared) -> (bool, bool, bool) {
+    let practical = shared.exam.practical_config();
+    let practical_enabled = practical.as_ref().map(|c| c.enabled).unwrap_or(false);
+    (
+        shared.exam.active_lock_internet()
+            || practical
+                .as_ref()
+                .map(|c| c.enabled && c.lock_internet)
+                .unwrap_or(false),
+        practical
+            .as_ref()
+            .map(|c| c.enabled && c.lock_usb)
+            .unwrap_or(false),
+        if practical_enabled {
+            practical.map(|c| c.block_other_apps).unwrap_or(false)
+        } else {
+            true
+        },
+    )
 }
 
 fn send_exam_unlock_to_all_finished(shared: &ServerShared) {
@@ -665,6 +692,28 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
         agent_capabilities,
         &writer,
     );
+    // Đồng bộ khóa ca thi khi kết nối lại/agent khởi động lại giữa ca:
+    // agent có thể đã mất trạng thái khóa Internet/ứng dụng trong bộ
+    // nhớ, station phía giáo viên cũng vừa tạo mới. Chụp lease nếu
+    // chưa có (máy ngoại tuyến lúc bắt đầu ca; lease đã có thì giữ
+    // nguyên trạng thái trước ca) rồi gửi lệnh khóa + cập nhật giao
+    // diện giáo viên theo cùng lệnh. Ca đã kết thúc thì không khóa
+    // lại, phần hoàn nguyên lease ở dưới xử lí.
+    if !matches!(
+        shared.exam.session_state().as_deref(),
+        Some("finished") | None
+    ) {
+        if let Some((_, session_id, _)) = shared
+            .exam
+            .control_targets()
+            .into_iter()
+            .find(|target| target.0 == machine_id)
+        {
+            let applied = exam_applied_locks_shared(&shared);
+            capture_exam_lock_lease(&shared, &machine_id, &session_id, applied);
+            apply_exam_locks_to_machine(&shared, &machine_id, applied, 0);
+        }
+    }
     // Ca kiểm tra đang chạy: máy kết nối lại nhận đúng đề đã đảo + bài
     // đã lưu + thời gian còn lại theo đồng hồ máy giáo viên.
     if agent_capabilities & qlpm_common::wire::AGENT_CAP_EXAM != 0
@@ -728,9 +777,22 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                     }
                 }
             }
-            // Ca đang tạm dừng: máy kết nối lại cũng phải khóa nhập liệu
-            // và đóng băng đồng hồ như cả lớp.
+            // Ca đang tạm dừng: máy kết nối lại cũng phải khóa nhập liệu,
+            // đóng băng đồng hồ và đóng băng ứng dụng thực hành như cả lớp.
             if let Some(remaining) = shared.exam.paused_remaining() {
+                if agent_capabilities & qlpm_common::wire::AGENT_CAP_EXAM_V3 != 0 {
+                    let _ = write_teacher_packet(
+                        &writer,
+                        &TeacherPacket::ExamPracticalControl {
+                            request_id: 0,
+                            session_id: session_id.clone(),
+                            action: 3,
+                            remaining_secs: remaining.max(0) as u32,
+                            message: "Ca kiểm tra đang tạm dừng.".to_string(),
+                            payload: String::new(),
+                        },
+                    );
+                }
                 let pause = TeacherPacket::ExamControl {
                     request_id: 0,
                     session_id,
@@ -1429,6 +1491,16 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                         received_unix: 0,
                     },
                 );
+                // Đồng bộ trạng thái khóa trên giao diện giáo viên
+                // theo trạng thái thật agent báo về, tránh lệch khi
+                // agent khởi động lại/khôi phục khóa ngoài lệnh vừa gửi.
+                let mut guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(st) = guard.get_mut(&machine_id) {
+                    if st.conn_id == conn_id {
+                        st.internet_lock = internet_locked;
+                        st.usb_locked = usb_locked;
+                    }
+                }
             }
             AgentPacket::ExamViolation {
                 session_id,

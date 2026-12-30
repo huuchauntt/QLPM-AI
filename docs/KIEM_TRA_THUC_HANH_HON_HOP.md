@@ -1,8 +1,8 @@
-# Thi thực hành hỗn hợp lý thuyết + thực hành (v1.6.2, đợt 3)
+# Thi thực hành hỗn hợp lý thuyết + thực hành (v1.6.3, đợt 3)
 
 ## 1. Chuẩn bị
 
-1. Cập nhật cả máy giáo viên và máy học sinh lên v1.6.2. Tiêu đề máy giáo viên hiện **QLPM-AI v1.6.2**.
+1. Cập nhật cả máy giáo viên và máy học sinh lên v1.6.3. Tiêu đề máy giáo viên hiện **QLPM-AI v1.6.3**.
 2. Soạn/lưu bộ đề lý thuyết như trước.
 3. Trong panel **Kiểm tra**, mục **3A · Thi thực hành hỗn hợp**, bật phần thực hành.
 4. Nhập điểm lý thuyết quy đổi và điểm thực hành. Ví dụ 5 + 5.
@@ -10,7 +10,7 @@
 6. Chọn khóa Internet, khóa USB lưu trữ, đóng ứng dụng ngoài danh sách và chu kỳ tự sao lưu.
 7. Chọn file dữ liệu ban đầu nếu có. Tổng tối đa 8 MB. File được gửi vào thư mục riêng của ca thi, không gửi vào NopBai.
 8. Nhập hướng dẫn thực hành, file bài làm bắt buộc đúng tên, tiêu chí chấm và kiểm tra tự động gợi ý.
-9. Bấm **Kiểm tra sẵn sàng**. Máy chưa lên v1.6.2, máy ngoại tuyến hoặc cấu hình sai sẽ báo ✗ và không phát ca hỗn hợp.
+9. Bấm **Kiểm tra sẵn sàng**. Máy học sinh chưa hỗ trợ thi thực hành, máy ngoại tuyến hoặc cấu hình sai sẽ báo ✗ và không phát ca hỗn hợp.
 10. Bấm **Phát đề**.
 
 ## 2. Học sinh làm bài
@@ -67,9 +67,13 @@ Chưa chấm đủ tiêu chí thì tổng là **tạm tính**: tiêu chí đã c
 - File dữ liệu ban đầu tối đa 8 MB; bài thực hành thu về tối đa 64 MB/file và 128 MB/học sinh/ca.
 
 
-## An toàn thu bài và chuyển máy (v1.6.2)
+## An toàn thu bài và chuyển máy (v1.6.3)
 
 - Bấm kết thúc ca khi còn bài chưa thu đủ: ca ở trạng thái **Đang thu và kiểm chứng bài**, máy học sinh vẫn giữ khóa. Chỉ máy đã niêm phong lý thuyết và thực hành kiểm chứng đủ mới được mở khóa. Ép kết thúc dành cho máy hỏng/mất kết nối; bản chưa thu vẫn nằm trên máy học sinh.
 - Tạm dừng đóng băng ứng dụng thực hành đang mở; tiếp tục ca sẽ chạy tiếp đúng ứng dụng đó. Không tắt máy/đóng ứng dụng trong lúc tạm dừng nếu chưa lưu bài.
 - Mở lại bài xóa điểm chấm tay cũ. Điểm tự động chỉ chấp nhận khi đã thu đủ file bắt buộc và file đã lưu còn khớp kiểm chứng.
 - Chuyển máy thu/kiểm chứng máy cũ trước rồi mới chốt sang máy đích. Nếu chưa thu đủ, hệ thống hủy chuyển và mở lại máy cũ; chuyển cưỡng bức có thể mất phần sửa sau lần tự sao lưu cuối.
+
+- Kiểm tra tự động có ba trạng thái **Đạt / Chưa đạt / Không kết luận được**. File quá lớn để nạp kiểm tra chắc chắn (trên 32 MB) hoặc file không đọc chắc chắn được là *không kết luận được*: hàng đợi chấm và phiếu phúc khảo hiện riêng kèm số mục cần giáo viên mở file chấm tay, không coi là chưa đạt.
+- Cảnh báo ứng dụng còn mở/file khóa hiện cho giáo viên cả khi lượt tự sao lưu/thu bài trọn vẹn, tách khỏi lỗi thu bài và không làm lượt thu thành chưa trọn. Hộp xác nhận **Nộp bài** nhắc học sinh lưu file và đóng Word/Excel/PowerPoint/LibreOffice trước khi nộp.
+- Thu bài thường từ `Desktop\NopBai` cũng không thu/xóa file khóa `~$...`/`.~lock...#`; file chính còn file khóa đi kèm được giữ lại trên máy học sinh kèm cảnh báo, đóng ứng dụng rồi thu/xóa lại mới xử lí tiếp.

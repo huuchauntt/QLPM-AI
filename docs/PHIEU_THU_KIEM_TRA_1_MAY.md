@@ -1,8 +1,8 @@
-# Phiếu thử kiểm tra lý thuyết + thực hành hỗn hợp trên 1 máy cô lập (v1.6.2, đợt 3)
+# Phiếu thử kiểm tra lý thuyết + thực hành hỗn hợp trên 1 máy cô lập (v1.6.3, đợt 3)
 
 Chuẩn bị: cập nhật máy giáo viên và 1 máy học sinh cô lập lên cùng
-bản v1.6.2 (giải nén thư mục mới, Chrome chặn thì Edge > Keep).
-Tiêu đề cửa sổ máy giáo viên hiện **QLPM-AI v1.6.2**. Che mã
+bản v1.6.3 (giải nén thư mục mới, Chrome chặn thì Edge > Keep).
+Tiêu đề cửa sổ máy giáo viên hiện **QLPM-AI v1.6.3**. Che mã
 phòng/mật khẩu khi chụp ảnh gửi lại.
 
 Đề mẫu đợt 2 nên có đủ: 1 câu `[MULTI]`, 1 câu `[MATCH]`, 1 nhóm
@@ -37,7 +37,7 @@ loạt, một máy mất mạng, một máy chuyển chỗ, một máy cũ v1.4.
 trước khi dùng lấy điểm thật.
 
 
-## Phần B — Thi thực hành hỗn hợp v1.6.2
+## Phần B — Thi thực hành hỗn hợp v1.6.3
 
 Chuẩn bị mẫu: lý thuyết 5 điểm + thực hành 5 điểm; cho phép Word và Excel;
 khóa Internet, khóa USB, đóng ứng dụng ngoài danh sách; tự sao lưu 15 giây;
@@ -47,7 +47,7 @@ dữ liệu thật của thầy. Che mã phòng/mật khẩu khi chụp màn hì
 
 | # | Thao tác nhấp chuột | Dấu hiệu đạt | ✓ |
 |---|---|---|---|
-| B1 | Cập nhật máy giáo viên và 1 máy học sinh lên v1.6.2, mở panel Kiểm tra, bật mục 3A, điền mẫu, chọn file dữ liệu nhỏ, kiểm tra sẵn sàng | Máy báo sẵn sàng; không báo cần v1.6.2; cấu hình mẫu không lỗi | ☐ |
+| B1 | Cập nhật máy giáo viên và 1 máy học sinh lên v1.6.3, mở panel Kiểm tra, bật mục 3A, điền mẫu, chọn file dữ liệu nhỏ, kiểm tra sẵn sàng | Máy báo sẵn sàng; không báo cần cập nhật; cấu hình mẫu không lỗi | ☐ |
 | B2 | Phát ca hỗn hợp | Học sinh thấy panel Phần thực hành, thư mục `Desktop\ThiThucHanh_...`, file dữ liệu đã nằm trong thư mục | ☐ |
 | B3 | Học sinh bấm mở Word, tạo tiêu đề BÀI LÀM và 1 bảng, lưu `BaiLam.docx`; bấm mở Excel, tạo trang `Diem`, nhập công thức SUM ở D2, lưu `BangDiem.xlsx` | Word/Excel mở được; chuyển cửa sổ không báo vi phạm; file nằm đúng thư mục ca thi | ☐ |
 | B4 | Học sinh thử mở trình duyệt/ứng dụng ngoài danh sách, thử Internet và cắm USB lưu trữ | Ứng dụng ngoài danh sách bị đóng/ghi vi phạm; Internet ngoài LAN bị chặn; USB lưu trữ không dùng được theo policy. Ghi rõ nếu mục nào chưa đạt trên Windows thật | ☐ |
@@ -60,12 +60,12 @@ dữ liệu thật của thầy. Che mã phòng/mật khẩu khi chụp màn hì
 | B11 | Thử hết giờ với ca ngắn và thử chuyển máy/mở lại nếu có máy thứ hai | Hết giờ thu cả hai phần; chuyển máy khôi phục bản sao lưu mới nhất; mở lại sửa/nộp lại được | ☐ |
 
 Nếu một mục không đạt, chụp màn hình trạng thái ở panel Kiểm tra và thư mục ca
-thi trên máy học sinh, che mã phòng/mật khẩu, ghi số bước B1-B11 và bản v1.6.2
+thi trên máy học sinh, che mã phòng/mật khẩu, ghi số bước B1-B11 và bản v1.6.3
 đang thử. Không kết luận khóa Internet/USB/ứng dụng đạt tuyệt đối chỉ từ một
 máy; thử tiếp 5-10 máy rồi mới dùng cả lớp.
 
 
-## Phần C — Kiểm tra sửa lỗi v1.6.2 trên 1 máy cô lập
+## Phần C — Kiểm tra sửa lỗi v1.6.3 trên 1 máy cô lập
 
 | Bước | Thao tác | Dấu hiệu đạt | Kết quả |
 |---|---|---|---|
@@ -78,3 +78,16 @@ máy; thử tiếp 5-10 máy rồi mới dùng cả lớp.
 | C7 | Thu file thực hành lớn, kiểm tra máy giáo viên không treo; đổi tên file bắt buộc rồi thu | Thu theo luồng không treo; thiếu/sai tên thì không xóa bản học sinh và báo rõ | ☐ |
 | C8 | Word có chữ Heading trong nội dung nhưng không dùng style Heading; Excel SUMIF; Scratch tên nhân vật trùng opcode | Không tính nhầm tiêu đề/hàm SUM/khối lệnh Scratch; điểm tự động chỉ là gợi ý, thầy chấm cuối | ☐ |
 | C9 | Sau nộp/kết thúc/chuyển máy, thử Internet, USB và ứng dụng ngoài danh sách | Khóa hoàn nguyên đúng cấu hình: kết thúc/chuyển xong mở khóa, ca đang chạy vẫn khóa | ☐ |
+
+
+## Phần D — Kiểm tra nối dây cuối v1.6.3 trên 1 máy cô lập
+
+| Bước | Thao tác | Dấu hiệu đạt | Kết quả |
+|---|---|---|---|
+| D1 | Cập nhật máy giáo viên và 1 máy học sinh lên v1.6.3, mở chương trình máy giáo viên | Tiêu đề hiện **QLPM-AI v1.6.3**; máy học sinh kết nối lại bình thường | ☐ |
+| D2 | Ca thực hành: học sinh mở Word/Excel, lưu file bắt buộc nhưng chưa đóng ứng dụng, chờ tự sao lưu hoặc giáo viên thu bài | Máy giáo viên hiện cảnh báo ứng dụng đang mở/còn file khóa ngay cả khi thu đủ file; cảnh báo không biến lượt thu thành lỗi/chưa trọn | ☐ |
+| D3 | Học sinh bấm **Nộp bài** khi phần thực hành đang bật, đọc hộp xác nhận rồi bấm **Làm tiếp** | Hộp xác nhận nhắc lưu file bài làm và đóng Word/Excel/PowerPoint/LibreOffice trước khi nộp | ☐ |
+| D4 | Đóng ứng dụng, nộp/thu lại; mở mục 6A và phiếu phúc khảo | File chính được thu/xóa hai pha như thường; kiểm tra tự động hiện Đạt/Chưa đạt/Không kết luận được đúng từng mục | ☐ |
+| D5 | Nếu có file bài làm lớn hơn 32 MB được kiểm tra tự động, thu bài rồi mở mục 6A/phiếu phúc khảo | Mục kiểm tra của file lớn hiện **Không kết luận được** kèm số mục cần chấm tay, không hiện Chưa đạt; giáo viên mở file chấm tay | ☐ |
+| D6 | Thu bài thường: đặt file chính vào `Desktop\NopBai`, mở bằng Word/LibreOffice chưa đóng, giáo viên thu bài rồi (nếu chế độ kiểm tra) xóa bài đã thu | Không thu file khóa `~$...`/`.~lock...#`; ack hiện cảnh báo; file chính và file khóa vẫn còn trên máy học sinh tới khi đóng ứng dụng | ☐ |
+| D7 | Đóng ứng dụng ở D6, thu/xóa lại | Thu được file chính; xóa đúng file đã kiểm chứng, không còn cảnh báo file khóa | ☐ |

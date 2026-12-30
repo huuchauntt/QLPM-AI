@@ -181,6 +181,8 @@ impl TeacherServer {
             update_job: Mutex::new(None),
             update_signing_key,
             exam: Arc::new(crate::exam::ExamManager::new(data_dir.clone())),
+            exam_lock_leases: Mutex::new(BTreeMap::new()),
+            exam_lock_leases_loaded: AtomicBool::new(false),
         });
 
         update::load_persisted_queue(&shared);

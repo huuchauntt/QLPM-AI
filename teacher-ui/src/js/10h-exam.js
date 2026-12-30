@@ -831,8 +831,15 @@
       box.innerHTML = examState.practicalItems.map((item, idx) => {
         const files = (item.files || []).map(f =>
           `<li>${escapeHtml(f.relative_path)} — ${f.size} byte<br><span class="panel-note">Đã lưu: ${escapeHtml(f.saved_relative)} · SHA-256 ${escapeHtml(f.sha256)}</span></li>`).join("");
-        const checks = (item.checks || []).map(c =>
-          `<li style="color:${c.passed ? "#15803d" : "#b91c1c"}"><strong>${c.passed ? "✓" : "✗"} ${escapeHtml(c.label)}</strong> — ${(c.points_milli || 0) / 1000}/${(c.max_milli || 0) / 1000} điểm · ${escapeHtml(c.detail || "")}</li>`).join("");
+        const checks = (item.checks || []).map(c => {
+          // status phân biệt đạt / chưa đạt / không kết luận được;
+          // bản cũ chỉ có passed thì suy ra đạt/chưa đạt như trước.
+          const status = c.status || (c.passed ? "passed" : "failed");
+          const mark = status === "passed" ? "✓" : (status === "inconclusive" ? "?" : "✗");
+          const color = status === "passed" ? "#15803d" : (status === "inconclusive" ? "#b45309" : "#b91c1c");
+          const label = c.status_label || (status === "passed" ? "Đạt" : (status === "inconclusive" ? "Không kết luận được" : "Chưa đạt"));
+          return `<li style="color:${color}"><strong>${mark} ${escapeHtml(c.label)} — ${escapeHtml(label)}</strong> — ${(c.points_milli || 0) / 1000}/${(c.max_milli || 0) / 1000} điểm · ${escapeHtml(c.detail || "")}</li>`;
+        }).join("");
         const criteria = (item.criteria || []).map((criterion, cidx) => {
           const current = criterion.points_milli === null || criterion.points_milli === undefined
             ? "" : criterion.points_milli / 1000;
@@ -852,6 +859,8 @@
           · giáo viên ${item.manual_milli === null || item.manual_milli === undefined ? "chưa chấm đủ" : item.manual_milli / 1000}
           · tính vào tổng ${(item.final_milli || 0) / 1000}${item.pending ? " (tạm tính, chờ chấm)" : ""}
           ${item.message ? `<div class="panel-note">${escapeHtml(item.message)}</div>` : ""}
+          ${item.warning ? `<div style="color:#b45309;font-weight:800">${escapeHtml(item.warning)}</div>` : ""}
+          ${item.inconclusive_checks ? `<div style="color:#b45309;font-weight:800">Có ${item.inconclusive_checks} kiểm tra tự động không kết luận được — thầy mở file chấm tay, không coi là chưa đạt.</div>` : ""}
           ${item.missing && item.missing.length ? `<div style="color:#b91c1c;font-weight:800">Thiếu file bắt buộc: ${item.missing.map(escapeHtml).join(", ")} — không xóa bản học sinh.</div>` : ""}
           ${files ? `<div><strong>File đã lưu trên máy giáo viên</strong><ul style="margin:.25rem 0 .25rem 1.1rem">${files}</ul></div>` : `<div class="panel-note">Chưa có file thực hành đã lưu.</div>`}
           ${checks ? `<div><strong>Kiểm tra tự động gợi ý</strong><ul style="margin:.25rem 0 .25rem 1.1rem">${checks}</ul></div>` : ""}
@@ -1132,7 +1141,7 @@
           `<td style="padding:.2rem .4rem">${((s.auto_milli || 0) / 1000)}</td>` +
           `<td style="padding:.2rem .4rem">${((s.essay_milli || 0) / 1000)}${s.pending_essay ? `<br><span class="panel-note">chờ chấm ${s.pending_essay} câu</span>` : ""}</td>` +
           `<td style="padding:.2rem .4rem">${session.practical_enabled
-            ? `${escapeHtml(examPracticalStatusLabel(s.practical_status))}<br>${s.practical_files || 0} file · tự động ${(s.practical_auto_milli || 0) / 1000} · giáo viên ${s.practical_manual_milli === null || s.practical_manual_milli === undefined ? "chưa đủ" : s.practical_manual_milli / 1000} · tính ${(s.practical_final_milli || 0) / 1000}${s.practical_pending ? `<br><span class="panel-note">chờ chấm ${s.practical_pending} tiêu chí, tổng tạm tính</span>` : ""}${s.practical_missing && s.practical_missing.length ? `<br><span style="color:#b91c1c;font-weight:800">Thiếu: ${s.practical_missing.map(escapeHtml).join(", ")}</span>` : ""}${s.practical_message ? `<br><span class="panel-note">${escapeHtml(s.practical_message)}</span>` : ""}`
+            ? `${escapeHtml(examPracticalStatusLabel(s.practical_status))}<br>${s.practical_files || 0} file · tự động ${(s.practical_auto_milli || 0) / 1000} · giáo viên ${s.practical_manual_milli === null || s.practical_manual_milli === undefined ? "chưa đủ" : s.practical_manual_milli / 1000} · tính ${(s.practical_final_milli || 0) / 1000}${s.practical_pending ? `<br><span class="panel-note">chờ chấm ${s.practical_pending} tiêu chí, tổng tạm tính</span>` : ""}${s.practical_missing && s.practical_missing.length ? `<br><span style="color:#b91c1c;font-weight:800">Thiếu: ${s.practical_missing.map(escapeHtml).join(", ")}</span>` : ""}${s.practical_message ? `<br><span class="panel-note">${escapeHtml(s.practical_message)}</span>` : ""}${s.practical_warning ? `<br><span style="color:#b45309;font-weight:800">${escapeHtml(s.practical_warning)}</span>` : ""}${s.practical_inconclusive_checks ? `<br><span style="color:#b45309;font-weight:800">${s.practical_inconclusive_checks} kiểm tra không kết luận được — chấm tay</span>` : ""}`
             : "—"}</td>` +
           `<td style="padding:.2rem .4rem;font-weight:800">${Number(s.score10 || 0).toFixed(2)}</td>` +
           `<td style="padding:.2rem .4rem">` +

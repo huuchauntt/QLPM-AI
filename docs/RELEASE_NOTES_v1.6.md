@@ -46,3 +46,13 @@
 - Thu file lớn đồng loạt dùng file tạm trên đĩa, khoảng byte đã nhận, giới hạn lượt thu và dọn lượt bỏ dở; máy học sinh gửi/khôi phục/xóa kiểm chứng theo luồng, không nạp toàn bộ file vào RAM. File thay đổi giữa lúc thu bị báo chưa hoàn tất, không xóa bản học sinh.
 - Giảm chấm tự động sai: tiêu đề Word theo style/outline thật, bảng cấp ngoài cùng, ảnh đếm một lần, danh sách theo numId, công thức Excel khớp biên tên hàm/ô, định dạng theo đoạn, Scratch chỉ khớp opcode thật hoặc nội dung chuỗi, bỏ text xóa/chú thích ẩn và nối đúng chữ chia run.
 - Chưa kiểm chứng trên Windows/máy thật: đóng băng ứng dụng, khóa Internet/USB/ứng dụng hoàn nguyên, file Office đang mở, thu đồng loạt 30-40 máy. Chỉ thử 1 máy cô lập trước, chưa dùng chấm điểm thật.
+
+
+## v1.6.3 — Nối dây cuối: không kết luận được, cảnh báo file khóa, thu thường NopBai
+
+- Phiếu phúc khảo và JSON hàng đợi chấm thực hành hiện đúng trạng thái từng kiểm tra tự động (**Đạt / Chưa đạt / Không kết luận được**) kèm `status` và số `inconclusive_checks`; giao diện giáo viên tô riêng mục không kết luận được và nhắc mở file chấm tay.
+- Nhánh file quá lớn để kiểm tra tự động chắc chắn (trên 32 MB, kể cả khi khôi phục ca sau khi mở lại chương trình giáo viên) đặt trạng thái *không kết luận được* với chi tiết “Không kết luận được: …”, đếm số mục đúng một lần cho mỗi kiểm tra, không hạ thành chưa đạt.
+- Cảnh báo ứng dụng đang mở/file khóa từ máy học sinh được tách khỏi lỗi thu bài thành trường cảnh báo riêng: hiện cho giáo viên ở nhật ký, bảng lớp, hàng đợi chấm và phiếu phúc khảo cả khi lượt thu trọn, không làm lượt thu thành chưa trọn/lỗi.
+- Thu bài thường từ `Desktop\NopBai`: không thu/xóa file khóa Office/LibreOffice (`~$...`, `.~lock...#` ở mọi thư mục con), không xóa file chính khi còn file khóa đi kèm, và ack báo cảnh báo lưu/đóng ứng dụng.
+- Hộp xác nhận **Nộp bài** của học sinh nhắc lưu file bài làm và đóng Word/Excel/PowerPoint/LibreOffice trước khi nộp.
+- Chưa kiểm chứng trên Windows/máy thật: file khóa thật của từng bản Word/Excel/PowerPoint/LibreOffice, thu/xóa NopBai khi ứng dụng đang mở và file thực hành trên 32 MB. Chỉ thử 1 máy cô lập theo Phần D của phiếu thử trước khi dùng cả lớp.

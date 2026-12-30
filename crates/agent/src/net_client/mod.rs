@@ -21,13 +21,13 @@
 //!   so a hung write cannot block heartbeat/commands (C12).
 
 use crate::actions;
-use crate::classroom_ui;
-use crate::remote_input;
 use crate::capture::{capture_screen_jpeg, capture_state_jpeg};
+use crate::classroom_ui;
 use crate::coccoc_lock::{
     apply_lock_plan, build_browser_lock_plan, build_browser_lock_rollback_plan,
     derive_lan_subnet_from_ip, rollback_firewall_lock, BrowserLockScope,
 };
+use crate::remote_input;
 use crate::safeguard::{
     safeguard_execution_decision, ForgivenRules, GuardAction, SafeGuardEngine,
     SafeGuardRuleToggles, ViolationCooldowns,
@@ -38,7 +38,7 @@ use crate::win_os::{self, StudentPaths};
 use qlpm_common::crypto::{ct_eq, hex_encode, random_bytes};
 
 mod dispatch;
-mod files;
+pub(crate) mod files;
 mod handshake;
 mod rules;
 mod telemetry;
@@ -64,16 +64,16 @@ use qlpm_common::protocol::{
     ViolationCategory, MAX_FRAME_BYTES,
 };
 use qlpm_common::wire::{
-    agent_proof, teacher_proof, AgentPacket, SecureSession,
-    TeacherPacket, AGENT_CAPABILITIES_CURRENT, AGENT_CAP_BROADCAST_H264, PUSH_OPEN_FILE,
-    PUSH_OPEN_FOLDER, PUSH_OPEN_NONE,
+    agent_proof, teacher_proof, AgentPacket, SecureSession, TeacherPacket,
+    AGENT_CAPABILITIES_CURRENT, AGENT_CAP_BROADCAST_H264, PUSH_OPEN_FILE, PUSH_OPEN_FOLDER,
+    PUSH_OPEN_NONE,
 };
 use std::collections::HashSet;
 use std::fs;
 use std::io::Write;
-use std::net::{TcpStream, ToSocketAddrs};
 #[cfg(test)]
 use std::net::UdpSocket;
+use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -223,7 +223,6 @@ pub fn discover_teacher_lan(
 /// string cannot mean different paths on different OSes. Symlink/junction
 /// escapes are caught separately by `actions::ensure_dir_under`.
 
-
 /// Backwards-compatible dry-run entry point used by existing unit tests.
 pub fn run_agent_session(
     server_addr: &str,
@@ -254,4 +253,3 @@ pub fn run_agent_session(
         max_commands,
     )
 }
-
