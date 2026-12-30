@@ -63,13 +63,6 @@ fn lock() -> std::sync::MutexGuard<'static, Option<State>> {
     global().lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn now_unix() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
-
 fn safe_folder_name(raw: &str) -> Result<String, String> {
     let name = raw.trim();
     if name.is_empty()
@@ -416,7 +409,14 @@ fn scan_folder(folder: &Path) -> (Vec<(String, PathBuf, u64)>, Vec<String>) {
                 return;
             }
         };
-        for entry in entries.flatten() {
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(e) => {
+                    problems.push(format!("không đọc được mục trong {}: {e}", dir.display()));
+                    continue;
+                }
+            };
             let path = entry.path();
             let meta = match fs::symlink_metadata(&path) {
                 Ok(meta) => meta,
@@ -439,7 +439,16 @@ fn scan_folder(folder: &Path) -> (Vec<(String, PathBuf, u64)>, Vec<String>) {
                     .strip_prefix(root)
                     .map(|p| p.to_string_lossy().replace('\\', "/"))
                     .unwrap_or_default();
-                if relative.ends_with(".qlpm-tmp") || relative.starts_with("~$") {
+                let base = relative.rsplit('/').next().unwrap_or(&relative);
+                if relative.ends_with(".qlpm-tmp")
+                    || base.starts_with("~$")
+                    || base.starts_with(".~lock.")
+                {
+                    // File khóa của Office/LibreOffice: không thu, không xóa,
+                    // nhưng báo để không xóa bài khi ứng dụng còn mở.
+                    problems.push(format!(
+                        "ứng dụng còn đang mở file (còn file khóa {relative}); hãy lưu và đóng ứng dụng trước khi nộp/thu"
+                    ));
                     continue;
                 }
                 match normalize_relative_path(&relative) {
@@ -455,6 +464,11 @@ fn scan_folder(folder: &Path) -> (Vec<(String, PathBuf, u64)>, Vec<String>) {
 }
 
 pub fn send_transfer(kind: u8) -> Result<String, String> {
+    static TRANSFER_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    let _transfer_guard = TRANSFER_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let state = {
         let guard = lock();
         guard
@@ -462,8 +476,8 @@ pub fn send_transfer(kind: u8) -> Result<String, String> {
             .cloned()
             .ok_or_else(|| "Máy học sinh chưa có ca thực hành.".to_string())?
     };
-    if state.finished && kind == 1 {
-        return Ok("Ca thực hành đã kết thúc, không tự sao lưu nữa.".into());
+    if kind == 1 && (state.finished || state.submitted || state.paused) {
+        return Ok("Ca thực hành đã nộp/tạm dừng/kết thúc, không tự sao lưu nữa.".into());
     }
     let (scanned, mut problems) = scan_folder(&state.folder_path);
     if scanned.len() > MAX_PRACTICAL_FILES {
@@ -474,7 +488,13 @@ pub fn send_transfer(kind: u8) -> Result<String, String> {
     }
     let mut manifest: Vec<String> = Vec::new();
     let mut total: u64 = 0;
-    let transfer_id = format!("{}-{}-{}", state.session_id, kind, now_unix());
+    static TRANSFER_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = TRANSFER_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let transfer_id = format!("{}-{}-{}-{}", state.session_id, kind, nanos, seq);
     for (relative, path, size) in scanned.into_iter().take(MAX_PRACTICAL_FILES) {
         if size > MAX_PRACTICAL_FILE_BYTES {
             problems.push(format!("file {relative} vượt giới hạn 64 MB"));
@@ -550,7 +570,7 @@ pub fn send_transfer(kind: u8) -> Result<String, String> {
         if let Some(current) = guard.as_mut() {
             current.last_autosave = Instant::now();
             current.status_message = message.clone();
-            if kind == 2 {
+            if kind == 2 || kind == 3 {
                 current.submitted = true;
             }
             persist(current);
@@ -569,6 +589,10 @@ pub fn delete_verified(payload: &str) -> Result<String, String> {
     };
     let mut deleted = 0usize;
     let mut kept: Vec<String> = Vec::new();
+    let mut seen_paths = std::collections::HashSet::new();
+    if payload.lines().all(|l| l.trim().is_empty()) {
+        return Err("Manifest xóa rỗng nên không xác nhận đã xóa bài thực hành.".into());
+    }
     for line in payload.lines().filter(|l| !l.trim().is_empty()) {
         let fields: Vec<&str> = line.split('\t').collect();
         if fields.len() != 3 {
@@ -582,6 +606,9 @@ pub fn delete_verified(payload: &str) -> Result<String, String> {
                 continue;
             }
         };
+        if !seen_paths.insert(relative.to_ascii_lowercase()) {
+            continue;
+        }
         let expected_size: u64 = fields[1].parse().unwrap_or(u64::MAX);
         let expected_sha = fields[2].trim();
         let target = target_path(&state.folder_path, &relative)?;
@@ -641,7 +668,16 @@ pub fn delete_verified(payload: &str) -> Result<String, String> {
     }
 }
 
-pub fn control(action: u8, payload: &str) -> Result<String, String> {
+pub fn control_for_session(session_id: &str, action: u8, payload: &str) -> Result<String, String> {
+    {
+        let guard = lock();
+        let state = guard
+            .as_ref()
+            .ok_or_else(|| "Máy học sinh chưa có ca thực hành.".to_string())?;
+        if !session_id.is_empty() && state.session_id != session_id {
+            return Err("Lệnh thực hành thuộc ca khác nên bị từ chối.".into());
+        }
+    }
     match action {
         1 => send_transfer(3),
         2 => {

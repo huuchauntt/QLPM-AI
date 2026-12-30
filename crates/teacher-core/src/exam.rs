@@ -26,8 +26,8 @@ use qlpm_common::exam::{
 };
 use qlpm_common::practical::{
     deserialize_practical_config, evaluate_practical, normalize_relative_path,
-    practical_student_json, serialize_practical_config, validate_practical_config, PracticalConfig,
-    PracticalEvaluation, PracticalFileData,
+    practical_student_json, serialize_practical_config, serialize_practical_student_config,
+    validate_practical_config, PracticalConfig, PracticalEvaluation, PracticalFileData,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -150,7 +150,15 @@ fn atomic_write(path: &Path, content: &[u8]) -> Result<(), String> {
         std::process::id(),
         COUNTER.fetch_add(1, Ordering::Relaxed)
     ));
-    std::fs::write(&tmp, content).map_err(|e| format!("Không ghi được {}: {e}", tmp.display()))?;
+    {
+        use std::io::Write;
+        let mut file = std::fs::File::create(&tmp)
+            .map_err(|e| format!("Không ghi được {}: {e}", tmp.display()))?;
+        file.write_all(content)
+            .map_err(|e| format!("Không ghi được {}: {e}", tmp.display()))?;
+        file.sync_all()
+            .map_err(|e| format!("Không đồng bộ được {}: {e}", tmp.display()))?;
+    }
     std::fs::rename(&tmp, path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         format!("Không lưu được {}: {e}", path.display())
@@ -1786,6 +1794,28 @@ impl ExamManager {
             .unwrap_or(false)
     }
 
+    pub fn practical_needs_collect(&self, machine_id: &str) -> bool {
+        let inner = self.lock();
+        inner
+            .session
+            .as_ref()
+            .map(|s| {
+                s.practical.enabled
+                    && s.roster.iter().any(|r| {
+                        r.machine_id == machine_id
+                            && (r.practical_collect_requested
+                                || matches!(
+                                    s.state,
+                                    SessionState::Expired | SessionState::Finished
+                                ) && !matches!(
+                                    r.practical_status.as_str(),
+                                    "submitted" | "collected" | "deleted"
+                                ))
+                    })
+            })
+            .unwrap_or(false)
+    }
+
     pub fn practical_config(&self) -> Option<PracticalConfig> {
         let inner = self.lock();
         inner.session.as_ref().map(|s| s.practical.clone())
@@ -3050,7 +3080,7 @@ impl ExamManager {
             return Vec::new();
         }
         let remaining = session.remaining_secs(now_unix());
-        let config_text = serialize_practical_config(&session.practical);
+        let config_text = serialize_practical_student_config(&session.practical);
         session
             .roster
             .iter()
@@ -3123,6 +3153,14 @@ impl ExamManager {
             ));
         }
         let key = (machine_id.to_string(), transfer_id.to_string());
+        let machine_transfers = inner
+            .practical_transfers
+            .keys()
+            .filter(|(m, _)| m == machine_id)
+            .count();
+        if machine_transfers >= 4 && !inner.practical_transfers.contains_key(&key) {
+            return Err("Máy học sinh có quá nhiều lượt thu thực hành chưa hoàn tất.".into());
+        }
         // Chặn tổng lắp ráp trong bộ nhớ để một máy lỗi không làm đầy RAM.
         let current_total: u64 = inner
             .practical_transfers
@@ -3189,10 +3227,26 @@ impl ExamManager {
                 fields[2].trim().to_string(),
             ));
         }
+        if !(1..=3).contains(&kind) {
+            return Err("Loại lượt thu thực hành không hợp lệ.".into());
+        }
         if manifest.len() > qlpm_common::practical::MAX_PRACTICAL_FILES {
             return Err("Manifest file thực hành có quá nhiều file.".into());
         }
-        let total: u64 = manifest.iter().map(|(_, size, _)| *size).sum();
+        {
+            let mut seen = std::collections::HashSet::new();
+            for (path, _, _) in &manifest {
+                if !seen.insert(path.to_ascii_lowercase()) {
+                    return Err(format!(
+                        "Manifest file thực hành bị trùng đường dẫn: {path}"
+                    ));
+                }
+            }
+        }
+        let total: u64 = manifest
+            .iter()
+            .try_fold(0u64, |acc, (_, size, _)| acc.checked_add(*size))
+            .ok_or_else(|| "Manifest file thực hành tràn dung lượng.".to_string())?;
         if total > qlpm_common::practical::MAX_PRACTICAL_TOTAL_BYTES {
             return Err("Tổng file thực hành vượt giới hạn 128 MB.".into());
         }
@@ -3210,6 +3264,22 @@ impl ExamManager {
             .student(machine_id)
             .ok_or_else(|| format!("Máy {machine_id} không nằm trong danh sách lớp của ca này."))?
             .clone();
+        if kind == 1
+            && matches!(
+                student.practical_status.as_str(),
+                "submitted" | "collected" | "deleted"
+            )
+        {
+            // Autosave đến muộn sau khi đã thu/xóa không được ghi đè bản đã thu.
+            let key = (machine_id.to_string(), transfer_id.to_string());
+            inner.practical_transfers.remove(&key);
+            return Ok(PracticalRecordOutcome {
+                accepted: false,
+                message: "Bỏ qua tự sao lưu đến muộn sau khi bài thực hành đã thu.".into(),
+                complete: false,
+                delete_manifest: None,
+            });
+        }
         let key = (machine_id.to_string(), transfer_id.to_string());
         let assemblies = inner.practical_transfers.remove(&key).unwrap_or_default();
         let mut files: Vec<PracticalFileData> = Vec::new();
@@ -3296,11 +3366,25 @@ impl ExamManager {
         let target = next
             .student_mut(machine_id)
             .expect("đã kiểm tra máy thuộc danh sách lớp");
-        // Chỉ thay bản mới nhất khi lượt này có file lưu được; lượt lỗi
-        // không xóa bản sao lưu tốt trước đó.
-        if !stored.is_empty() {
-            target.practical_files = stored;
-            target.practical_evaluation = Some(evaluation.clone());
+        // Lượt chưa trọn: hợp nhất theo từng file, giữ bản cũ của file
+        // không có trong lượt này; chỉ thay toàn bộ khi lượt trọn vẹn.
+        if complete || problems.is_empty() {
+            if !stored.is_empty() {
+                target.practical_files = stored;
+                target.practical_evaluation = Some(evaluation.clone());
+            }
+        } else if !stored.is_empty() {
+            for file in stored {
+                if let Some(existing) = target
+                    .practical_files
+                    .iter_mut()
+                    .find(|f| f.relative_path.eq_ignore_ascii_case(&file.relative_path))
+                {
+                    *existing = file;
+                } else {
+                    target.practical_files.push(file);
+                }
+            }
         }
         target.practical_last_unix = Some(now_unix());
         target.last_seen_unix = Some(now_unix());
@@ -4881,7 +4965,10 @@ A. Huế  *B. Hà Nội
             )
             .unwrap();
         let payload = manager.start_payloads()[0].6.clone();
-        assert!(payload.contains("\"practical\":{\"enabled\":true"), "{payload}");
+        assert!(
+            payload.contains("\"practical\":{\"enabled\":true"),
+            "{payload}"
+        );
         assert_eq!(manager.practical_start_payloads(None)[0].5.len(), 1);
 
         // Thiếu file bắt buộc: không trả manifest xóa.
@@ -4924,8 +5011,13 @@ A. Huế  *B. Hà Nội
         assert!(queue.contains("\"pending\":false"), "{queue}");
         let restored = ExamManager::new(dir.clone());
         let restored_queue = restored.practical_queue_json();
-        assert!(restored_queue.contains("Thiếu trình bày"), "{restored_queue}");
-        assert!(restored.export_csv().contains("Điểm thực hành giáo viên chấm"));
+        assert!(
+            restored_queue.contains("Thiếu trình bày"),
+            "{restored_queue}"
+        );
+        assert!(restored
+            .export_csv()
+            .contains("Điểm thực hành giáo viên chấm"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -702,6 +702,36 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
         }
     }
 
+    if agent_capabilities & qlpm_common::wire::AGENT_CAP_EXAM_V3 != 0
+        && shared.exam.practical_needs_collect(&machine_id)
+    {
+        for (_, practical_session, config_text, folder_name, practical_remaining, _files) in
+            shared.exam.practical_start_payloads(Some(&machine_id))
+        {
+            let _ = write_teacher_packet(
+                &writer,
+                &TeacherPacket::ExamPracticalStart {
+                    request_id: 0,
+                    session_id: practical_session.clone(),
+                    config_text,
+                    folder_name,
+                    remaining_secs: practical_remaining.max(0) as u32,
+                },
+            );
+            let _ = write_teacher_packet(
+                &writer,
+                &TeacherPacket::ExamPracticalControl {
+                    request_id: 0,
+                    session_id: practical_session,
+                    action: 1,
+                    remaining_secs: 0,
+                    message: "Thu lại bài thực hành sau khi kết nối lại.".to_string(),
+                    payload: String::new(),
+                },
+            );
+        }
+    }
+
     // Keepalive: agent coi 30s không nhận khung nào là mất phiên (C12),
     // nên server gửi RequestThumb định kỳ 10s cho từng máy đang online.
     {
@@ -941,9 +971,7 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                 shared
                     .broadcast
                     .note_h264_ack(&machine_id, request_id, ok, &summary);
-                if summary.starts_with("Đã xóa ")
-                    && summary.contains("file thực hành")
-                {
+                if summary.starts_with("Đã xóa ") && summary.contains("file thực hành") {
                     shared
                         .exam
                         .mark_practical_deleted(&machine_id, ok, &summary);

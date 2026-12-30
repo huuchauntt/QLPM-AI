@@ -25,3 +25,12 @@
 
 - Test tự động và build Windows được ghi trong báo cáo phát hành kèm artifact.
 - Cần thử trên 1 máy Windows thật theo `docs/PHIEU_THU_KIEM_TRA_1_MAY.md` trước khi dùng cho cả lớp: mở ứng dụng được phép/ngoài danh sách, Internet/USB, tự sao lưu, mất mạng/khởi động lại, hết giờ thu, thiếu file không xóa, đủ file mới xóa, chấm tiêu chí và xuất Excel.
+
+## v1.6.1 — Rà soát trước khi thử máy thật
+- Không gửi tiêu chí/kiểm tra tự động (đáp án kỳ vọng) xuống máy học sinh.
+- Autosave đến muộn sau khi đã thu/xóa không ghi đè bản đã thu; lượt thu chưa trọn hợp nhất theo từng file.
+- Thu bằng lệnh giáo viên đặt trạng thái đã nộp, không tự sao lưu tiếp; mã lượt thu duy nhất, tuần tự hóa transfer.
+- File khóa Office/LibreOffice ở mọi thư mục con chặn nộp/thu và không bị thu/xóa.
+- Lệnh thực hành kiểm đúng ca; manifest trùng đường dẫn/loại thu sai bị từ chối; giới hạn lượt thu chưa hoàn tất.
+- Ghi file phía giáo viên đồng bộ đĩa trước khi cho xóa bản học sinh.
+- Máy nối lại sau khi nộp lý thuyết/hết giờ được phát lại thực hành và thu lại.

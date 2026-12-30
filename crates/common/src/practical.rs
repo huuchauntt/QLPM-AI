@@ -441,6 +441,16 @@ pub fn serialize_practical_config(config: &PracticalConfig) -> String {
     out
 }
 
+/// Cấu hình gửi xuống máy học sinh: bỏ tiêu chí và kiểm tra tự động
+/// (chứa đáp án kỳ vọng). Agent chỉ cần app được phép, file bắt buộc,
+/// file dữ liệu ban đầu, khóa và chu kỳ sao lưu.
+pub fn serialize_practical_student_config(config: &PracticalConfig) -> String {
+    let mut student = config.clone();
+    student.criteria.clear();
+    student.checks.clear();
+    serialize_practical_config(&student)
+}
+
 pub fn deserialize_practical_config(text: &str) -> Result<PracticalConfig, String> {
     let mut lines = text.lines();
     if lines.next() != Some("QLPM_PRACTICAL_V1") {
@@ -1866,6 +1876,10 @@ mod tests {
             deserialize_practical_config(&serialize_practical_config(&cfg)).unwrap(),
             cfg
         );
+        let student_text = serialize_practical_student_config(&cfg);
+        assert!(!student_text.contains("check\t"));
+        assert!(!student_text.contains("criterion\t"));
+        assert!(!student_text.contains("8,5"));
         assert!(normalize_relative_path("../Bai.docx").is_err());
         assert!(normalize_relative_path("Nhom1/Bai.docx").is_ok());
     }

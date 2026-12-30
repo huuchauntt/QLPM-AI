@@ -533,12 +533,14 @@ pub(super) fn run_command_loop(
             }
             TeacherPacket::ExamPracticalControl {
                 request_id,
+                session_id,
                 action,
                 payload,
                 ..
             } => {
                 let config_before = crate::exam_practical::config();
-                let result = crate::exam_practical::control(action, &payload);
+                let result =
+                    crate::exam_practical::control_for_session(&session_id, action, &payload);
                 let (mut ok, mut summary) = match result {
                     Ok(summary) => (true, summary),
                     Err(e) => (false, e),
