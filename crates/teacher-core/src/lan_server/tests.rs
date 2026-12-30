@@ -119,7 +119,7 @@ fn recv_teacher(stream: &mut TcpStream, session: &mut SecureSession) -> TeacherP
 fn handshake_failure_reasons_distinguish_timeout_closed_and_garbage() {
     let timeout = handshake_failure_reason("Quá hạn chờ khung dữ liệu/heartbeat");
     assert!(timeout.contains("handshake timeout"), "{timeout}");
-    assert!(timeout.contains("10 giây"), "{timeout}");
+    assert!(timeout.contains("30 giây"), "{timeout}");
     let closed = handshake_failure_reason("Kết nối đã đóng");
     assert!(closed.contains("trước khi gửi Hello"), "{closed}");
     assert_ne!(timeout, closed);
