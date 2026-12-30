@@ -1,4 +1,4 @@
-    // === KIỂM TRA TRÊN PHÒNG MÁY (exam đợt 1) ===
+    // === KIỂM TRA TRÊN PHÒNG MÁY (exam đợt 2: multi/matching/nhóm/ảnh, sẵn sàng chi tiết, chuyển máy, vi phạm, sửa đáp án, phúc khảo, thống kê) ===
     // Contract API (agent chính nối http_api vào ExamManager):
     //   GET  /api/exam/list            -> {ok, exams:[{id,title,subject,grade,question_count,essay_count,total_milli}]}
     //   POST /api/exam/preview {title,subject,grade,text}
@@ -27,9 +27,28 @@
     if (typeof POPUP_PANEL_IDS !== "undefined" && !POPUP_PANEL_IDS.includes("exam-panel")) {
       POPUP_PANEL_IDS.push("exam-panel");
     }
-    let examState = { exams: [], roster: [], session: null, essayItems: [] };
+    let examState = { exams: [], roster: [], session: null, essayItems: [], images: [], violations: [], sessionQuestions: [], keyHistory: [], stats: null };
     let examPollTimer = null;
-    const EXAM_KIND_LABELS = { mcq: "Trắc nghiệm", true_false: "Đúng/Sai", fill: "Điền khuyết", essay: "Tự luận" };
+    const EXAM_KIND_LABELS = { mcq: "Trắc nghiệm", multi: "Nhiều đáp án", matching: "Ghép nối", true_false: "Đúng/Sai", fill: "Điền khuyết", essay: "Tự luận" };
+
+    // Ảnh nhúng hiện tại của ô soạn đề (trích từ Word). Chỉ gửi ảnh còn
+    // mốc [[IMG:id]] trong văn bản để sửa đề không mang ảnh thừa.
+    function examCurrentImages(text) {
+      const used = new Set();
+      const re = /\[\[IMG:([A-Za-z0-9_-]+)\]\]/g;
+      let m;
+      while ((m = re.exec(text || "")) !== null) used.add(m[1]);
+      return (examState.images || []).filter(img => used.has(img.id));
+    }
+    function examRichText(text, images) {
+      let html = escapeHtml(text || "").replace(/\n/g, "<br>");
+      for (const img of images || []) {
+        const marker = `[[IMG:${img.id}]]`;
+        const tag = `<img alt="Hình minh họa" style="max-width:100%;max-height:320px;display:block;margin:.4rem auto;border-radius:.5rem" src="data:${escapeHtml(img.mime)};base64,${img.data_b64}">`;
+        html = html.split(marker).join(tag);
+      }
+      return html;
+    }
 
     function examSetStatus(text, isError = false) {
       const el = document.getElementById("exam-status");
@@ -117,11 +136,13 @@
     }
 
     function examFormValues() {
+      const text = document.getElementById("exam-text").value;
       return {
         title: document.getElementById("exam-title").value.trim(),
         subject: document.getElementById("exam-subject").value.trim(),
         grade: document.getElementById("exam-grade").value.trim(),
-        text: document.getElementById("exam-text").value,
+        text,
+        images: examCurrentImages(text),
       };
     }
 
@@ -140,24 +161,45 @@
         } else {
           html += `<div style="border:1px solid #86efac;background:#f0fdf4;border-radius:.7rem;padding:.5rem .65rem;color:#14532d"><strong>Đề hợp lệ: ${questions.length} câu.</strong> Kiểm tra đáp án bên dưới rồi bấm Lưu bộ đề.</div>`;
         }
+        const groups = Array.isArray(data.groups) ? data.groups : [];
+        const images = Array.isArray(data.images) ? data.images : examCurrentImages(examFormValues().text);
+        let lastGroup = "";
         html += questions.map((q, idx) => {
           const correct = Array.isArray(q.correct) ? q.correct : [];
           let detail = "";
-          if (Array.isArray(q.options) && q.options.length) {
+          if (q.kind === "matching") {
+            const right = Array.isArray(q.right_options) ? q.right_options : [];
+            detail = (q.options || []).map((opt, oi) => {
+              const target = right.find(r => r.id === correct[oi]);
+              return `<div style="font-weight:700;color:#14532d">${escapeHtml(opt.id)}. ${examRichText(opt.text, images)} → ${target ? examRichText(target.text, images) : escapeHtml(correct[oi] || "")} ✓</div>`;
+            }).join("") +
+              `<div class="panel-note" style="margin-top:0">Cột phải học sinh thấy bị đảo thứ tự: ${right.map(r => escapeHtml(r.text)).join(" · ")}</div>`;
+          } else if (Array.isArray(q.options) && q.options.length) {
             detail = q.options.map((opt, oi) => {
               const isCorrect = q.kind === "true_false"
                 ? String(correct[oi] ?? "") === "1"
                 : correct.includes(opt.id);
-              return `<div style="${isCorrect ? "font-weight:800;color:#14532d" : ""}">${escapeHtml(opt.id)}. ${escapeHtml(opt.text)}${isCorrect ? " ✓ đáp án" : ""}</div>`;
+              return `<div style="${isCorrect ? "font-weight:800;color:#14532d" : ""}">${escapeHtml(opt.id)}. ${examRichText(opt.text, images)}${isCorrect ? " ✓ đáp án" : ""}</div>`;
             }).join("");
           } else if (q.kind === "fill") {
             detail = `<div>Đáp án chấp nhận: ${correct.map(c => `<strong>${escapeHtml(c)}</strong>`).join(" · ")}</div>`;
           } else if (q.kind === "essay" && correct.length) {
             detail = `<div class="panel-note" style="margin-top:0">Gợi ý chấm: ${escapeHtml(correct[0])}</div>`;
           }
-          return `<div style="border:1px solid #d9ebf0;border-radius:.7rem;padding:.45rem .6rem;margin-top:.35rem">` +
-            `<strong>Câu ${idx + 1}</strong> · ${escapeHtml(EXAM_KIND_LABELS[q.kind] || q.kind)} · ${q.points} điểm<br>${escapeHtml(q.text)}${detail}</div>`;
+          let groupHtml = "";
+          if (q.group_id && q.group_id !== lastGroup) {
+            lastGroup = q.group_id;
+            const group = groups.find(g => g.id === q.group_id);
+            if (group) {
+              groupHtml = `<div style="border:1px solid #e8c96a;background:#fff8e6;border-radius:.7rem;padding:.45rem .6rem;margin-top:.35rem"><strong>Đoạn văn / dữ kiện dùng chung</strong><br>${examRichText(group.text, images)}</div>`;
+            }
+          }
+          return groupHtml + `<div style="border:1px solid #d9ebf0;border-radius:.7rem;padding:.45rem .6rem;margin-top:.35rem">` +
+            `<strong>Câu ${idx + 1}</strong> · ${escapeHtml(EXAM_KIND_LABELS[q.kind] || q.kind)} · ${q.points} điểm<br>${examRichText(q.text, images)}${detail}</div>`;
         }).join("");
+        if (data.needs_v2) {
+          html += `<div class="panel-note">Đề dùng tính năng đợt 2 (nhiều đáp án/ghép nối/nhóm/ảnh): máy học sinh cần bản v1.5.0.</div>`;
+        }
         if (box) box.innerHTML = html;
         examSetStatus(errors.length ? "Đề còn lỗi, chưa lưu được." : `Xem trước đạt: ${questions.length} câu.`, !!errors.length);
       } catch (err) {
@@ -262,12 +304,97 @@
         if (node.localName === "t") text += node.textContent;
         else if (node.localName === "tab") text += "\t";
         else if (node.localName === "br" || node.localName === "cr") text += "\n";
+        else if (node.localName === "blip") {
+          // Ảnh nhúng trong Word: chèn mốc [[IMG:id]] đúng vị trí.
+          let embed = "";
+          for (const attr of node.attributes || []) {
+            if (attr.localName === "embed" || attr.name.endsWith(":embed")) embed = attr.value;
+          }
+          const imageId = embed && examState.docxEmbedMap ? examState.docxEmbedMap[embed] : "";
+          if (imageId) text += ` [[IMG:${imageId}]] `;
+        }
       }
       return text.trim();
     }
 
+    function examBytesToBase64(bytes) {
+      let binary = "";
+      const chunk = 0x8000;
+      for (let i = 0; i < bytes.length; i += chunk) {
+        binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+      }
+      return btoa(binary);
+    }
+
+    function examImageMime(bytes) {
+      if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return "image/png";
+      if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
+      if (bytes.length >= 6 && String.fromCharCode.apply(null, bytes.subarray(0, 6)).startsWith("GIF8")) return "image/gif";
+      if (bytes.length >= 12 && String.fromCharCode.apply(null, bytes.subarray(0, 4)) === "RIFF"
+        && String.fromCharCode.apply(null, bytes.subarray(8, 12)) === "WEBP") return "image/webp";
+      return "";
+    }
+
+    // Trích ảnh word/media/* của .docx theo quan hệ r:embed trong
+    // document.xml.rels. Giới hạn an toàn khớp máy chủ: 20 ảnh,
+    // 512 KB/ảnh, tổng 1 MB; ảnh vượt giới hạn/sai định dạng bị bỏ và
+    // báo rõ tên file để thầy giảm kích thước rồi nhập lại.
+    function examDocxExtractImages(entries) {
+      const relsXml = examXmlText(entries, "word/_rels/document.xml.rels");
+      const embedToTarget = {};
+      if (relsXml) {
+        const relsDoc = new DOMParser().parseFromString(relsXml, "application/xml");
+        for (const rel of relsDoc.getElementsByTagName("*")) {
+          if (rel.localName !== "Relationship") continue;
+          const id = rel.getAttribute("Id");
+          const target = rel.getAttribute("Target") || "";
+          if (id && target) {
+            embedToTarget[id] = target.startsWith("word/")
+              ? target
+              : "word/" + target.replace(/^\//, "");
+          }
+        }
+      }
+      const images = [];
+      const embedMap = {};
+      const skipped = [];
+      let total = 0;
+      const targetToImageId = {};
+      for (const [embedId, target] of Object.entries(embedToTarget)) {
+        const data = entries.get(target);
+        if (!data || !target.includes("/media/")) continue;
+        if (targetToImageId[target]) {
+          embedMap[embedId] = targetToImageId[target];
+          continue;
+        }
+        const mime = examImageMime(data);
+        if (!mime) {
+          skipped.push(`${target} (không phải PNG/JPEG/GIF/WebP)`);
+          continue;
+        }
+        if (data.length > 512 * 1024) {
+          skipped.push(`${target} (${Math.round(data.length / 1024)} KB, vượt 512 KB/ảnh)`);
+          continue;
+        }
+        if (images.length >= 20 || total + data.length > 1024 * 1024) {
+          skipped.push(`${target} (vượt giới hạn 20 ảnh / tổng 1 MB)`);
+          continue;
+        }
+        const imageId = `img${images.length + 1}`;
+        images.push({ id: imageId, mime, data_b64: examBytesToBase64(data) });
+        targetToImageId[target] = imageId;
+        embedMap[embedId] = imageId;
+        total += data.length;
+      }
+      return { images, embedMap, skipped };
+    }
+
     async function examDocxToText(file) {
       const entries = await examUnzip(await file.arrayBuffer());
+      const extracted = examDocxExtractImages(entries);
+      examState.images = extracted.images;
+      examState.docxEmbedMap = extracted.embedMap;
+      examState.docxSkippedImages = extracted.skipped;
       const xml = examXmlText(entries, "word/document.xml");
       if (!xml) throw new Error("File .docx thiếu word/document.xml, có thể file hỏng hoặc không phải Word.");
       const doc = new DOMParser().parseFromString(xml, "application/xml");
@@ -311,12 +438,23 @@
         const lower = file.name.toLowerCase();
         let text;
         if (lower.endsWith(".docx")) text = await examDocxToText(file);
-        else if (lower.endsWith(".txt")) text = await file.text();
+        else if (lower.endsWith(".txt")) {
+          examState.images = [];
+          examState.docxSkippedImages = [];
+          text = await file.text();
+        }
         else throw new Error("Chỉ nhập được file đề .docx hoặc .txt.");
         document.getElementById("exam-text").value = text;
         const titleEl = document.getElementById("exam-title");
         if (!titleEl.value.trim()) titleEl.value = file.name.replace(/\.(docx|txt)$/i, "");
-        examSetStatus(`Đã đọc file “${file.name}” vào ô nội dung đề. Thầy kiểm tra/sửa rồi bấm Xem trước.`);
+        const imageNote = examState.images && examState.images.length
+          ? ` Đã trích ${examState.images.length} ảnh nhúng (mốc [[IMG:...]] trong văn bản).`
+          : "";
+        const skippedNote = examState.docxSkippedImages && examState.docxSkippedImages.length
+          ? ` Ảnh bị bỏ: ${examState.docxSkippedImages.join("; ")}. Thầy giảm kích thước ảnh trong Word rồi nhập lại.`
+          : "";
+        examSetStatus(`Đã đọc file “${file.name}” vào ô nội dung đề.${imageNote}${skippedNote} Thầy kiểm tra/sửa rồi bấm Xem trước.`,
+          !!(examState.docxSkippedImages && examState.docxSkippedImages.length));
       } catch (err) {
         examSetStatus(`Không đọc được file đề: ${err.message}`, true);
       }
@@ -562,17 +700,58 @@
       return problems;
     }
 
+    function examChecksHtml(checks) {
+      const icons = { ok: "✓", warn: "!", fail: "✗" };
+      const colors = { ok: "#15803d", warn: "#b45309", fail: "#b91c1c" };
+      return (checks || []).map(c =>
+        `<div style="color:${colors[c.status] || "#334155"}"><strong>${icons[c.status] || "?"} ${escapeHtml(c.label)}</strong> — ${escapeHtml(c.detail)}</div>`
+      ).join("");
+    }
+
+    // Sẵn sàng chi tiết từng máy: máy chủ dò thật từng máy đợt 2
+    // (phiên bản, WebView2, đồng hồ, khóa, danh tính, nhận đề/ảnh) rồi
+    // trả từng mục đạt/lưu ý/chưa đạt kèm lí do. Mục ✗ chặn phát đề.
     async function examCheckReadiness() {
       if (examRequireLive()) await loadExamStatus(true);
       renderExamRoster();
       const problems = examReadinessProblems();
       const box = document.getElementById("exam-readiness");
-      if (box) {
-        box.innerHTML = problems.length
-          ? `<div style="border:1px solid #fcd34d;background:#fffbeb;border-radius:.7rem;padding:.5rem .65rem;color:#92400e"><strong>Chưa sẵn sàng:</strong><ul style="margin:.3rem 0 0 1.1rem">${problems.map(p => `<li>${escapeHtml(p)}</li>`).join("")}</ul></div>`
-          : `<div style="border:1px solid #86efac;background:#f0fdf4;border-radius:.7rem;padding:.5rem .65rem;color:#14532d"><strong>Sẵn sàng phát đề:</strong> ${examState.roster.length} học sinh, mọi máy được gán đang trực tuyến.</div>`;
+      const sel = document.getElementById("exam-select");
+      const roster = examState.roster.filter(st => st.machine_id);
+      let data = null;
+      if (sel && sel.value && roster.length && liveMode && !forceDemoPreview) {
+        if (box) box.innerHTML = `<div class="panel-note">Đang dò từng máy (kết nối, phiên bản, nhận đề/ảnh, khóa, danh tính, đồng hồ)...</div>`;
+        try {
+          data = await examApi("/api/exam/readiness", {
+            exam_id: sel.value,
+            roster: roster.map(st => ({ student_id: st.student_id, name: st.name, machine_id: st.machine_id })),
+          });
+        } catch (err) {
+          if (box) box.innerHTML = `<div style="color:#b91c1c;font-weight:700">Không dò được sẵn sàng: ${escapeHtml(err.message)}</div>`;
+          return false;
+        }
       }
-      return problems.length === 0;
+      const failStudents = data ? data.students.filter(st => !st.ready) : [];
+      const warnStudents = data ? data.students.filter(st => (st.checks || []).some(c => c.status === "warn")) : [];
+      const ready = problems.length === 0 && (!data || data.ready);
+      if (box) {
+        let html = "";
+        if (problems.length) {
+          html += `<div style="border:1px solid #fcd34d;background:#fffbeb;border-radius:.7rem;padding:.5rem .65rem;color:#92400e"><strong>Chưa sẵn sàng:</strong><ul style="margin:.3rem 0 0 1.1rem">${problems.map(p => `<li>${escapeHtml(p)}</li>`).join("")}</ul></div>`;
+        }
+        if (data) {
+          html += `<div style="border:1px solid ${failStudents.length ? "#fca5a5" : "#86efac"};background:${failStudents.length ? "#fef2f2" : "#f0fdf4"};border-radius:.7rem;padding:.5rem .65rem;margin-top:.35rem;color:${failStudents.length ? "#991b1b" : "#14532d"}">` +
+            `<strong>Chi tiết từng máy: ${data.students.length - failStudents.length}/${data.students.length} sẵn sàng</strong>` +
+            (failStudents.length ? ` — ${failStudents.length} máy chưa đạt, lí do ở mục ✗ bên dưới.` : (warnStudents.length ? ` — ${warnStudents.length} máy có lưu ý màu vàng, vẫn phát được.` : " — mọi mục đều đạt.")) +
+            data.students.map(st =>
+              `<details style="margin-top:.3rem" ${st.ready ? "" : "open"}><summary>${escapeHtml(st.name)} — máy ${escapeHtml(st.machine_id)} ${st.ready ? "✓ sẵn sàng" : "✗ chưa đạt"}</summary>${examChecksHtml(st.checks)}</details>`
+            ).join("") + `</div>`;
+        } else if (!problems.length) {
+          html += `<div style="border:1px solid #86efac;background:#f0fdf4;border-radius:.7rem;padding:.5rem .65rem;color:#14532d"><strong>Sẵn sàng phát đề:</strong> ${examState.roster.length} học sinh, mọi máy được gán đang trực tuyến.</div>`;
+        }
+        box.innerHTML = html;
+      }
+      return ready;
     }
 
     async function examStart() {
@@ -647,7 +826,7 @@
         if (box) box.innerHTML = "";
         return;
       }
-      const stateLabel = { running: "Đang làm bài", expired: "Hết giờ", finished: "Đã kết thúc" }[session.state] || session.state;
+      const stateLabel = { running: "Đang làm bài", paused: "ĐANG TẠM DỪNG", expired: "Hết giờ", finished: "Đã kết thúc" }[session.state] || session.state;
       const sum = session.summary || {};
       if (summaryEl) {
         summaryEl.innerHTML =
@@ -655,33 +834,53 @@
           ` · Còn <strong>${examClock(session.remaining_secs)}</strong> / ${session.duration_mins} phút` +
           ` · Đã nộp ${sum.submitted ?? 0}/${sum.total ?? 0} · Máy sẵn sàng ${sum.ready ?? 0}/${sum.total ?? 0}` +
           (sum.pending_essay ? ` · Chờ chấm ${sum.pending_essay} câu tự luận` : "") +
+          (sum.violations_new ? ` · <strong style="color:#b91c1c">${sum.violations_new} vi phạm chưa xử lí (mục 5)</strong>` : "") +
+          (session.key_changes ? ` · Đã sửa đáp án ${session.key_changes} lần (mục 7)` : "") +
+          (session.image_count ? ` · Đề có ${session.image_count} ảnh` : "") +
           (session.lock_internet ? " · Khóa Internet" : "");
       }
       if (!box) return;
       const readinessLabel = {
-        ready: "Sẵn sàng", offline: "Ngoại tuyến", unsupported: "Bản cũ chưa hỗ trợ", submitted: "Đã nộp",
+        ready: "Sẵn sàng", offline: "Ngoại tuyến", unsupported: "Bản cũ chưa hỗ trợ", submitted: "Đã nộp", not_ready: "Chưa đạt (xem chi tiết)",
       };
       box.innerHTML =
         `<table style="width:100%;border-collapse:collapse;font-size:.78rem"><thead><tr>` +
-        ["Học sinh", "Máy", "Trạng thái máy", "Đã làm", "Nộp bài", "Tập trung", "Điểm tự động", "Tự luận", "Thang 10", "Thao tác"].map(h =>
+        ["Học sinh", "Máy", "Sẵn sàng chi tiết", "Đã làm", "Nộp bài", "Mất tập trung / vi phạm", "Điểm tự động", "Tự luận", "Thang 10", "Thao tác"].map(h =>
           `<th style="text-align:left;border-bottom:1px solid #cde3e9;padding:.25rem .4rem;white-space:nowrap">${h}</th>`).join("") +
         `</tr></thead><tbody>` +
-        (session.students || []).map(s =>
-          `<tr style="${s.submitted ? "background:#f0fdf4" : ""}">` +
+        (session.students || []).map(s => {
+          const assigned = new Set((session.students || []).map(x => x.machine_id));
+          const freeMachines = examOnlineStations().filter(st => !assigned.has(st.machineId));
+          const failChecks = (s.checks || []).filter(c => c.status === "fail");
+          const warnChecks = (s.checks || []).filter(c => c.status === "warn");
+          const readyHtml = failChecks.length
+            ? `<details><summary style="color:#b91c1c;font-weight:800">✗ ${failChecks.length} mục chưa đạt</summary>${examChecksHtml(s.checks)}</details>`
+            : (warnChecks.length
+              ? `<details><summary style="color:#b45309">! ${warnChecks.length} lưu ý</summary>${examChecksHtml(s.checks)}</details>`
+              : `<span style="color:#15803d">✓ ${escapeHtml(readinessLabel[s.readiness] || "Sẵn sàng")}</span>`);
+          const transferHtml = !s.submitted && freeMachines.length
+            ? `<span style="display:inline-flex;gap:.25rem;margin-top:.25rem"><select id="exam-transfer-${escapeHtml(s.machine_id)}" title="Máy trống nhận bài chuyển (giữ đề đã đảo, câu đã làm, thời gian)">${freeMachines.map(st => `<option value="${escapeHtml(st.machineId)}">${escapeHtml(st.machineId)}</option>`).join("")}</select>` +
+              `<button class="panel-btn" onclick="examTransfer(decodeURIComponent('${encodeURIComponent(s.machine_id)}'))" title="Chuyển bài học sinh này sang máy đã chọn">Chuyển máy</button></span>`
+            : "";
+          return `<tr style="${s.submitted ? "background:#f0fdf4" : ""}">` +
           `<td style="padding:.2rem .4rem">${escapeHtml(s.name)}<br><span class="panel-note">${escapeHtml(s.student_id)}</span></td>` +
-          `<td style="padding:.2rem .4rem">${escapeHtml(s.machine_id)}</td>` +
-          `<td style="padding:.2rem .4rem">${escapeHtml(readinessLabel[s.readiness] || s.readiness || "")}${s.version ? `<br><span class="panel-note">${escapeHtml(s.version)}</span>` : ""}</td>` +
+          `<td style="padding:.2rem .4rem">${escapeHtml(s.machine_id)}${s.version ? `<br><span class="panel-note">${escapeHtml(s.version)}</span>` : ""}</td>` +
+          `<td style="padding:.2rem .4rem">${readyHtml}</td>` +
           `<td style="padding:.2rem .4rem">${s.answered}/${s.total_questions}</td>` +
           `<td style="padding:.2rem .4rem">${s.submitted ? "Đã nộp" : (s.collect_requested ? "Đang thu…" : "Chưa nộp")}</td>` +
-          `<td style="padding:.2rem .4rem">${s.seq ? (s.focus ? "Có" : "Mất tập trung") : "—"}</td>` +
+          `<td style="padding:.2rem .4rem">${s.seq ? `${s.focus || 0} lần` : "—"}` +
+            (s.violations_total ? `<br><span style="color:${s.violations_new ? "#b91c1c" : "#475569"};font-weight:${s.violations_new ? "800" : "400"}">${s.violations_new}/${s.violations_total} vi phạm chưa xử lí</span>` : "") + `</td>` +
           `<td style="padding:.2rem .4rem">${((s.auto_milli || 0) / 1000)}</td>` +
           `<td style="padding:.2rem .4rem">${((s.essay_milli || 0) / 1000)}${s.pending_essay ? `<br><span class="panel-note">chờ chấm ${s.pending_essay} câu</span>` : ""}</td>` +
           `<td style="padding:.2rem .4rem;font-weight:800">${Number(s.score10 || 0).toFixed(2)}</td>` +
-          `<td style="padding:.2rem .4rem;white-space:nowrap">` +
+          `<td style="padding:.2rem .4rem">` +
           (s.submitted
             ? `<button class="panel-btn" onclick="examReopen(decodeURIComponent('${encodeURIComponent(s.machine_id)}'))" title="Mở lại bài đã nộp để học sinh sửa và nộp lại">Mở lại</button>`
             : `<button class="panel-btn" onclick="examCollectOne(decodeURIComponent('${encodeURIComponent(s.machine_id)}'))" title="Yêu cầu máy này niêm phong và gửi bài về ngay">Thu bài</button>`) +
-          `</td></tr>`).join("") +
+          ` <button class="panel-btn" onclick="examAppeal(decodeURIComponent('${encodeURIComponent(s.machine_id)}'))" title="Phiếu phúc khảo in được: đề, bài làm, đáp án, điểm, lịch sử sửa đáp án và vi phạm">Phiếu phúc khảo</button>` +
+          transferHtml +
+          `</td></tr>`;
+        }).join("") +
         `</tbody></table>`;
     }
 
@@ -719,7 +918,7 @@
     async function examFinish() {
       const ok = await showConfirmModal({
         title: "Kết thúc ca kiểm tra",
-        message: "Kết thúc ca kiểm tra? Sau đó không phát đề/gia hạn được nữa; bài niêm phong gửi chậm vẫn được nhận. Thầy xuất Excel ở mục 4 và chấm tự luận ở mục 5.",
+        message: "Kết thúc ca kiểm tra? Sau đó không phát đề/gia hạn được nữa; bài niêm phong gửi chậm vẫn được nhận. Thầy xuất Excel ở mục 4, xem vi phạm ở mục 5 và chấm tự luận ở mục 6.",
         confirmText: "Kết thúc ca",
         cancelText: "Hủy",
         danger: true,
@@ -768,6 +967,276 @@
       } catch (err) {
         examSetStatus(`Không xuất được bảng điểm: ${err.message}`, true);
       }
+    }
+
+    // ---------- Đợt 2: tạm dừng/chuyển máy/phúc khảo/vi phạm/sửa đáp án/thống kê ----------
+    async function examPause() {
+      const ok = await showConfirmModal({
+        title: "Tạm dừng ca kiểm tra",
+        message: "Tạm dừng cả ca? Đồng hồ đóng băng, máy học sinh khóa nhập liệu và hiện thông báo chờ; bài đã làm giữ nguyên. Bấm Tiếp tục ca để làm tiếp.",
+        confirmText: "Tạm dừng ca",
+        cancelText: "Hủy",
+      });
+      if (ok) await examAction("/api/exam/pause", {}, "Đã tạm dừng ca kiểm tra. Bấm Tiếp tục ca khi sẵn sàng.");
+    }
+
+    async function examResume() {
+      await examAction("/api/exam/resume", {}, "Đã tiếp tục ca kiểm tra.");
+    }
+
+    async function examProbeSession() {
+      if (!examRequireLive()) return;
+      examSetStatus("Đang dò sẵn sàng chi tiết từng máy...");
+      try {
+        const data = await examApi("/api/exam/probe-session", {});
+        examState.session = data.session || null;
+        renderExamSession();
+        examSetStatus("Đã cập nhật sẵn sàng chi tiết từng máy (cột Sẵn sàng chi tiết).");
+      } catch (err) {
+        examSetStatus(`Không dò được máy: ${err.message}`, true);
+      }
+    }
+
+    async function examTransfer(fromMachineId) {
+      const select = document.getElementById(`exam-transfer-${fromMachineId}`);
+      if (!select || !select.value) { examSetStatus("Chưa chọn máy đích trống để chuyển bài.", true); return; }
+      const toMachineId = select.value;
+      const ok = await showConfirmModal({
+        title: "Chuyển bài sang máy khác",
+        message: `Chuyển bài từ máy ${fromMachineId} sang máy ${toMachineId}? Học sinh giữ nguyên đề đã đảo, câu đã làm và thời gian còn lại; cửa sổ bài ở máy cũ đóng lại.`,
+        confirmText: "Chuyển máy",
+        cancelText: "Hủy",
+      });
+      if (!ok) return;
+      try {
+        const data = await examApi("/api/exam/transfer", {
+          from_machine_id: fromMachineId,
+          to_machine_id: toMachineId,
+          reason: "Chuyển máy theo quyết định của giáo viên",
+        });
+        examSetStatus(`Đã chuyển bài của ${data.student_name || "học sinh"} sang máy ${toMachineId}.` +
+          (data.not_ready && data.not_ready.length ? ` Máy chưa nhận được đề: ${data.not_ready.join(", ")} — kiểm tra máy đích trực tuyến/bản v1.5.0.` : ""),
+          !!(data.not_ready && data.not_ready.length));
+        await loadExamStatus();
+      } catch (err) {
+        examSetStatus(`Không chuyển được bài: ${err.message}`, true);
+      }
+    }
+
+    async function examAppeal(machineId) {
+      if (!examRequireLive()) return;
+      try {
+        const res = await fetch(`${API_BASE}/api/exam/appeal`, {
+          method: "POST",
+          cache: "no-store",
+          headers: authHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({ machine_id: machineId }),
+        });
+        if (!res.ok) {
+          let detail = `HTTP ${res.status}`;
+          try { detail = (await res.json()).error || detail; } catch (e) {}
+          throw new Error(detail);
+        }
+        const html = await res.text();
+        const url = URL.createObjectURL(new Blob([html], { type: "text/html;charset=utf-8" }));
+        const opened = window.open(url, "_blank");
+        if (!opened) {
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = `phieu-phuc-khao-${machineId}.html`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          examSetStatus(`Trình duyệt chặn cửa sổ mới nên đã tải phiếu phúc khảo máy ${machineId} về; thầy mở file rồi bấm In phiếu.`);
+        } else {
+          examSetStatus(`Đã mở phiếu phúc khảo máy ${machineId}; bấm nút In phiếu trong phiếu để in/lưu PDF.`);
+        }
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+      } catch (err) {
+        examSetStatus(`Không mở được phiếu phúc khảo: ${err.message}`, true);
+      }
+    }
+
+    async function loadExamViolations() {
+      if (!examRequireLive()) return;
+      try {
+        const data = await examApi("/api/exam/violations");
+        examState.violations = Array.isArray(data.items) ? data.items : [];
+        renderExamViolations();
+      } catch (err) {
+        examSetStatus(`Không tải được nhật ký vi phạm: ${err.message}`, true);
+      }
+    }
+
+    function renderExamViolations() {
+      const box = document.getElementById("exam-violations");
+      if (!box) return;
+      if (!examState.violations.length) {
+        box.innerHTML = `<span class="panel-note">Chưa ghi nhận vi phạm nào trong ca này.</span>`;
+        return;
+      }
+      const statusLabels = { new: "Chưa xử lí", reviewed: "Đã xem/nhắc nhở", confirmed: "Xác nhận vi phạm", dismissed: "Bỏ qua" };
+      const severityLabels = { 1: "Nhẹ", 2: "Trung bình", 3: "Nặng" };
+      box.innerHTML = examState.violations.map((v, idx) =>
+        `<div style="border:1px solid ${v.status === "new" ? "#fca5a5" : "#d9ebf0"};border-radius:.7rem;padding:.5rem .65rem;margin-top:.4rem">` +
+        `<strong>${escapeHtml(v.name)}</strong> (${escapeHtml(v.student_id)} · máy ${escapeHtml(v.machine_id)}) — ${escapeHtml(v.time_text)}<br>` +
+        `<strong style="color:${v.severity >= 3 ? "#b91c1c" : (v.severity === 2 ? "#b45309" : "#475569")}">${escapeHtml(v.label)} · mức ${escapeHtml(severityLabels[v.severity] || v.severity)}</strong>` +
+        (v.detail ? ` — ${escapeHtml(v.detail)}` : "") +
+        (v.active_app || v.window_title ? `<br><span class="panel-note" style="margin-top:0">Ứng dụng/cửa sổ: ${escapeHtml([v.active_app, v.window_title].filter(Boolean).join(" — "))}</span>` : "") +
+        `<div class="panel-actions" style="margin-top:.35rem">` +
+        `<select id="exam-violation-status-${idx}" title="Trạng thái xử lí của giáo viên">${Object.entries(statusLabels).map(([value, label]) =>
+          `<option value="${value}"${v.status === value ? " selected" : ""}>${label}</option>`).join("")}</select>` +
+        `<input id="exam-violation-note-${idx}" type="text" maxlength="300" value="${escapeHtml(v.teacher_note || "")}" placeholder="Ghi chú xử lí (ví dụ: đã nhắc nhở, trừ điểm theo quy định lớp...)" style="flex:1;min-width:200px;border:1px solid #cde3e9;border-radius:.55rem;background:#f8fbfc;padding:.38rem .5rem" />` +
+        `<button class="panel-btn panel-btn-primary" onclick="examHandleViolation(${idx})" title="Lưu trạng thái xử lí; không tự thay đổi điểm/bài làm">Lưu xử lí</button>` +
+        `</div></div>`
+      ).join("");
+    }
+
+    async function examHandleViolation(idx) {
+      const item = examState.violations[idx];
+      if (!item) return;
+      try {
+        await examApi("/api/exam/violation-handle", {
+          machine_id: item.machine_id,
+          violation_id: item.id,
+          status: document.getElementById(`exam-violation-status-${idx}`).value,
+          note: document.getElementById(`exam-violation-note-${idx}`).value.trim(),
+        });
+        examSetStatus(`Đã lưu xử lí vi phạm của ${item.name}.`);
+        await loadExamViolations();
+        await loadExamStatus(true);
+      } catch (err) {
+        examSetStatus(`Không lưu được xử lí vi phạm: ${err.message}`, true);
+      }
+    }
+
+    const EXAM_CORRECT_HINTS = {
+      mcq: "Nhập 1 chữ cái, ví dụ: C",
+      multi: "Nhập các chữ cái đáp án đúng, ví dụ: A, C",
+      true_false: "Nhập Đúng/Sai từng ý theo thứ tự, ví dụ: D,S,D,S (hoặc 1,0,1,0)",
+      matching: "Nhập từng cặp trái=phải, ví dụ: 1=b, 2=a, 3=c",
+      fill: "Nhập đáp án từng chỗ trống ngăn bằng dấu ; đáp án thay thế ngăn bằng |, ví dụ: ROM|Read Only Memory; RAM",
+      essay: "Nhập gợi ý chấm mới (không tự chấm lại điểm tự luận đã chấm tay)",
+    };
+
+    async function loadExamSessionQuestions() {
+      if (!examRequireLive()) return;
+      try {
+        const data = await examApi("/api/exam/session-questions");
+        examState.sessionQuestions = Array.isArray(data.questions) ? data.questions : [];
+        examState.keyHistory = Array.isArray(data.key_history) ? data.key_history : [];
+        renderExamCorrect();
+      } catch (err) {
+        examSetStatus(`Không tải được câu hỏi của ca: ${err.message}`, true);
+      }
+    }
+
+    function renderExamCorrect() {
+      const box = document.getElementById("exam-correct");
+      if (!box) return;
+      if (!examState.sessionQuestions.length) {
+        box.innerHTML = `<span class="panel-note">Chưa có ca kiểm tra nào để sửa đáp án.</span>`;
+        return;
+      }
+      const historyHtml = examState.keyHistory.length
+        ? `<div style="margin-top:.5rem"><strong>Lịch sử sửa đáp án</strong>` + examState.keyHistory.map(h =>
+            `<div class="panel-note" style="margin-top:.15rem">${escapeHtml(h.time_text)} · Câu ${escapeHtml(h.qid)}: ${escapeHtml((h.old_correct || []).join(", "))} → ${escapeHtml((h.new_correct || []).join(", "))} · ${h.changed_students} học sinh thay đổi điểm · Lí do: ${escapeHtml(h.reason)}</div>`
+          ).join("") + `</div>`
+        : "";
+      box.innerHTML =
+        `<div class="panel-actions" style="margin-top:0">` +
+        `<select id="exam-correct-qid" onchange="examCorrectQuestionChanged()" title="Chọn câu cần sửa đáp án" style="flex:1;min-width:260px;border:1px solid #cde3e9;border-radius:.55rem;background:#f8fbfc;padding:.4rem .55rem">` +
+        examState.sessionQuestions.map((q, idx) =>
+          `<option value="${escapeHtml(q.id)}">Câu ${idx + 1} · ${escapeHtml(EXAM_KIND_LABELS[q.kind] || q.kind)} · ${escapeHtml(String(q.text || "").slice(0, 80))}</option>`
+        ).join("") + `</select></div>` +
+        `<div id="exam-correct-current" class="panel-note"></div>` +
+        `<div class="teacher-panel-grid">` +
+        `<label>Đáp án mới<input id="exam-correct-text" type="text" maxlength="500" autocomplete="off" /></label>` +
+        `<label>Lí do sửa (bắt buộc, lưu lịch sử phúc khảo)<input id="exam-correct-reason" type="text" maxlength="300" placeholder="Ví dụ: Đề in nhầm đáp án, tổ chuyên môn xác nhận" autocomplete="off" /></label>` +
+        `</div>` +
+        `<div class="panel-actions"><button class="panel-btn panel-btn-primary" onclick="examCorrectAnswer()" title="Áp đáp án mới và chấm lại toàn lớp, giữ điểm cũ/mới từng học sinh">Sửa đáp án và chấm lại toàn lớp</button></div>` +
+        historyHtml;
+      examCorrectQuestionChanged();
+    }
+
+    function examCorrectQuestionChanged() {
+      const select = document.getElementById("exam-correct-qid");
+      const current = document.getElementById("exam-correct-current");
+      const input = document.getElementById("exam-correct-text");
+      if (!select || !current || !input) return;
+      const q = examState.sessionQuestions.find(item => item.id === select.value);
+      if (!q) return;
+      current.innerHTML = `Đáp án hiện tại: <strong>${escapeHtml(q.correct_text || (q.correct || []).join(", "))}</strong> · ${escapeHtml(EXAM_CORRECT_HINTS[q.kind] || "")}`;
+      input.placeholder = EXAM_CORRECT_HINTS[q.kind] || "";
+      input.value = "";
+    }
+
+    async function examCorrectAnswer() {
+      const qid = document.getElementById("exam-correct-qid").value;
+      const correctText = document.getElementById("exam-correct-text").value.trim();
+      const reason = document.getElementById("exam-correct-reason").value.trim();
+      if (!correctText) { examSetStatus("Thầy nhập đáp án mới trước khi chấm lại.", true); return; }
+      if (!reason) { examSetStatus("Thầy ghi lí do sửa đáp án để lưu lịch sử phúc khảo.", true); return; }
+      const ok = await showConfirmModal({
+        title: "Sửa đáp án và chấm lại",
+        message: `Áp đáp án mới “${correctText}” và chấm lại toàn lớp? Điểm cũ/mới từng học sinh, lí do và thời điểm được giữ trong lịch sử và phiếu phúc khảo.`,
+        confirmText: "Chấm lại toàn lớp",
+        cancelText: "Hủy",
+      });
+      if (!ok) return;
+      try {
+        const data = await examApi("/api/exam/correct-answer", { qid, correct_text: correctText, reason });
+        examSetStatus(data.message || "Đã sửa đáp án và chấm lại toàn lớp.");
+        await loadExamSessionQuestions();
+        await loadExamStatus(true);
+        await loadExamStats();
+      } catch (err) {
+        examSetStatus(`Không sửa được đáp án: ${err.message}`, true);
+      }
+    }
+
+    async function loadExamStats() {
+      if (!examRequireLive()) return;
+      try {
+        const data = await examApi("/api/exam/stats");
+        examState.stats = data;
+        renderExamStats();
+      } catch (err) {
+        examSetStatus(`Không tải được thống kê: ${err.message}`, true);
+      }
+    }
+
+    function renderExamStats() {
+      const box = document.getElementById("exam-stats");
+      if (!box) return;
+      const data = examState.stats;
+      if (!data || !Array.isArray(data.questions) || !data.questions.length) {
+        box.innerHTML = `<span class="panel-note">Chưa có dữ liệu thống kê (chưa có ca hoặc chưa học sinh nào vào bài).</span>`;
+        return;
+      }
+      box.innerHTML =
+        `<div class="panel-note">Tính trên ${data.students_counted} học sinh đã vào bài. Câu rất khó/sai nhiều và đáp án gây nhiễu mạnh được tô đỏ để thầy xem lại đề.</div>` +
+        `<table style="width:100%;border-collapse:collapse;font-size:.78rem;margin-top:.35rem"><thead><tr>` +
+        ["Câu", "Độ khó", "Điểm TB", "Đúng hết", "Một phần", "Sai", "Bỏ trống", "Phân bố lựa chọn / cảnh báo"].map(h =>
+          `<th style="text-align:left;border-bottom:1px solid #cde3e9;padding:.25rem .4rem;white-space:nowrap">${h}</th>`).join("") +
+        `</tr></thead><tbody>` +
+        data.questions.map(q => {
+          const danger = String(q.difficulty || "").startsWith("Rất khó") || (q.distractors || []).length;
+          const dist = (q.distribution || []).map(d =>
+            `<span style="${d.is_correct ? "font-weight:800;color:#14532d" : ""}">${escapeHtml(d.label)}: ${d.count}${d.is_correct ? " ✓" : ""}</span>`
+          ).join(" · ");
+          const warnings = [
+            ...(q.distractors || []).map(d => `<div style="color:#b91c1c;font-weight:700">⚠ ${escapeHtml(d)}</div>`),
+            ...(q.top_wrong_fill || []).map(w => `<div>Đáp án điền sai hay gặp: ${escapeHtml(w.text)} (${w.count})</div>`),
+          ].join("");
+          return `<tr style="${danger ? "background:#fef2f2" : ""}">` +
+            `<td style="padding:.25rem .4rem"><strong>Câu ${q.index}</strong> · ${escapeHtml(EXAM_KIND_LABELS[q.kind] || q.kind)}<br><span class="panel-note" style="margin-top:0">${escapeHtml(String(q.text || "").slice(0, 120))}</span></td>` +
+            `<td style="padding:.25rem .4rem;${danger ? "color:#b91c1c;font-weight:800" : ""}">${escapeHtml(q.difficulty)}</td>` +
+            `<td style="padding:.25rem .4rem">${q.avg_pct}%</td>` +
+            `<td style="padding:.25rem .4rem">${q.full}</td><td style="padding:.25rem .4rem">${q.partial}</td>` +
+            `<td style="padding:.25rem .4rem">${q.wrong}</td><td style="padding:.25rem .4rem">${q.blank}</td>` +
+            `<td style="padding:.25rem .4rem">${dist || "—"}${warnings}</td></tr>`;
+        }).join("") + `</tbody></table>`;
     }
 
     // ---------- Chấm tự luận ----------

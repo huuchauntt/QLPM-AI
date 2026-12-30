@@ -481,6 +481,12 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                     usb_locked: false,
                     usb_lock_error: String::new(),
                     agent_version: agent_version.clone(),
+                    last_seen_unix: Some(
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_secs() as i64)
+                            .unwrap_or(0),
+                    ),
                     update_state: String::new(),
                     update_percent: 0,
                     update_message: String::new(),
@@ -620,13 +626,16 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
     );
     // Ca kiểm tra đang chạy: máy kết nối lại nhận đúng đề đã đảo + bài
     // đã lưu + thời gian còn lại theo đồng hồ máy giáo viên.
-    if agent_capabilities & qlpm_common::wire::AGENT_CAP_EXAM != 0 {
+    if agent_capabilities & qlpm_common::wire::AGENT_CAP_EXAM != 0
+        && (!shared.exam.session_needs_v2()
+            || agent_capabilities & qlpm_common::wire::AGENT_CAP_EXAM_V2 != 0)
+    {
         if let Some((_, session_id, student_name, class_name, remaining, show_score, payload)) =
             shared.exam.start_payload_for(&machine_id)
         {
             let packet = TeacherPacket::ExamStart {
                 request_id: 0,
-                session_id,
+                session_id: session_id.clone(),
                 student_name,
                 class_name,
                 remaining_secs: remaining.max(0) as u32,
@@ -634,6 +643,19 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                 payload,
             };
             let _ = write_teacher_packet(&writer, &packet);
+            // Ca đang tạm dừng: máy kết nối lại cũng phải khóa nhập liệu
+            // và đóng băng đồng hồ như cả lớp.
+            if let Some(remaining) = shared.exam.paused_remaining() {
+                let pause = TeacherPacket::ExamControl {
+                    request_id: 0,
+                    session_id,
+                    action: 4,
+                    remaining_secs: remaining.max(0) as u32,
+                    message: "Ca kiểm tra đang tạm dừng. Em chờ thầy cô tiếp tục nhé."
+                        .to_string(),
+                };
+                let _ = write_teacher_packet(&writer, &pause);
+            }
         }
     }
 
@@ -764,6 +786,12 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                             st.ram_pct = ram_pct.min(100);
                             st.locked = locked;
                             st.running_apps = new_apps;
+                            st.last_seen_unix = Some(
+                                std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .map(|d| d.as_secs() as i64)
+                                    .unwrap_or(0),
+                            );
                         }
                     }
                 }
@@ -1164,7 +1192,13 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                     session_id: session_id.clone(),
                     seq,
                     submitted: submitted && accepted,
-                    message: message.clone(),
+                    message: if accepted {
+                        shared
+                            .exam
+                            .receipt_message(&machine_id, submitted, &message)
+                    } else {
+                        message.clone()
+                    },
                 };
                 let writer = {
                     let guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
@@ -1186,6 +1220,81 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                         "Học sinh đã nộp bài kiểm tra, máy giáo viên đã nhận và chốt bài"
                             .to_string(),
                     );
+                }
+            }
+            AgentPacket::ExamReadiness {
+                probe_id,
+                agent_version,
+                exam_active,
+                session_id,
+                payload_images,
+                payload_image_bytes,
+                webview_ok,
+                clock_unix,
+                user_name,
+                hostname,
+                internet_locked,
+                usb_locked,
+                screen_locked,
+            } => {
+                shared.exam.record_probe(
+                    &machine_id,
+                    crate::exam::ProbeReport {
+                        probe_id,
+                        agent_version,
+                        exam_active,
+                        session_id,
+                        payload_images,
+                        payload_image_bytes,
+                        webview_ok,
+                        clock_unix,
+                        user_name,
+                        hostname,
+                        internet_locked,
+                        usb_locked,
+                        screen_locked,
+                        received_unix: 0,
+                    },
+                );
+            }
+            AgentPacket::ExamViolation {
+                session_id,
+                kind_code,
+                detail,
+                active_app,
+                window_title,
+            } => {
+                let detail = clean_display_text(&detail, 400);
+                let active_app = clean_display_text(&active_app, 200);
+                let window_title = clean_display_text(&window_title, 300);
+                match shared.exam.record_violation(
+                    &machine_id,
+                    &session_id,
+                    kind_code,
+                    &detail,
+                    &active_app,
+                    &window_title,
+                ) {
+                    Ok(()) => {
+                        push_classroom_log(
+                            &shared,
+                            room.generation,
+                            &machine_id,
+                            0,
+                            false,
+                            format!(
+                                "Vi phạm kiểm tra: {detail}{}",
+                                if active_app.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!(" (ứng dụng: {active_app})")
+                                }
+                            ),
+                        );
+                    }
+                    Err(e) => {
+                        eprintln!("[exam] Bỏ qua vi phạm từ {machine_id}: {e}");
+                    }
                 }
             }
             AgentPacket::UpdateStatus {

@@ -1,4 +1,4 @@
-//! Đề kiểm tra lý thuyết (exam đợt 1): mô hình câu hỏi, phân tích văn bản
+//! Đề kiểm tra lý thuyết (exam đợt 1 + đợt 2): mô hình câu hỏi, phân tích văn bản
 //! đề giáo viên dán vào, kiểm tra tính hợp lệ, lưu trữ (có đáp án), payload
 //! JSON gửi học sinh (không đáp án, đảo câu/phương án theo seed) và chấm tự
 //! động phần khách quan.
@@ -13,6 +13,10 @@
 //!   bằng `|`, ví dụ `["ROM|Read Only Memory"]`.
 //! - `Essay`: `correct[0]` là gợi ý/hướng dẫn chấm (nếu có), không phải
 //!   đáp án để chấm tự động.
+//! - `Multi` (đợt 2): nhiều mã phương án đúng, ví dụ `["A", "C"]`.
+//! - `Matching` (đợt 2): `options` là cột trái (mã `"1"`, `"2"`, …),
+//!   `right_options` là cột phải (mã `"a"`, `"b"`, …), `correct[i]` là mã
+//!   cột phải đúng cho cột trái thứ `i`.
 //!
 //! Quy ước `Answer::values`:
 //! - `Mcq`: `["C"]` (mã phương án đã chọn).
@@ -24,10 +28,17 @@
 //! - `Fill`: mỗi phần tử là nội dung điền vào một chỗ trống, theo thứ tự
 //!   chỗ trống xuất hiện trong đề.
 //! - `Essay`: `values` rỗng, bài làm nằm ở `Answer::text`.
+//! - `Multi`: các mã phương án đã chọn, ví dụ `["A", "C"]`.
+//! - `Matching`: `["1=a", "2=c"]` (mã trái = mã phải đã ghép). Trong
+//!   payload học sinh mã phải được thay bằng token mờ theo seed (xem
+//!   [`matching_token`]) để học sinh không suy ra đáp án từ thứ tự mã;
+//!   máy giáo viên dịch token về mã gốc bằng [`translate_matching_answers`]
+//!   trước khi lưu/chấm.
 
 /// Loại câu hỏi.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Kind {
+    #[default]
     /// Trắc nghiệm một đáp án đúng (phương án A, B, C, D…).
     Mcq,
     /// Đúng/Sai từng ý (ý a, b, c, d…).
@@ -36,6 +47,10 @@ pub enum Kind {
     Fill,
     /// Tự luận (giáo viên chấm tay).
     Essay,
+    /// Trắc nghiệm nhiều đáp án đúng (đợt 2).
+    Multi,
+    /// Ghép nối hai cột (đợt 2).
+    Matching,
 }
 
 impl Kind {
@@ -46,6 +61,8 @@ impl Kind {
             Kind::TrueFalse => "true_false",
             Kind::Fill => "fill",
             Kind::Essay => "essay",
+            Kind::Multi => "multi",
+            Kind::Matching => "matching",
         }
     }
 
@@ -55,6 +72,8 @@ impl Kind {
             "true_false" => Some(Kind::TrueFalse),
             "fill" => Some(Kind::Fill),
             "essay" => Some(Kind::Essay),
+            "multi" => Some(Kind::Multi),
+            "matching" => Some(Kind::Matching),
             _ => None,
         }
     }
@@ -66,11 +85,13 @@ impl Kind {
             Kind::TrueFalse => "Đúng/Sai",
             Kind::Fill => "điền khuyết",
             Kind::Essay => "tự luận",
+            Kind::Multi => "nhiều đáp án",
+            Kind::Matching => "ghép nối",
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Question {
     pub id: String,
     pub kind: Kind,
@@ -81,9 +102,37 @@ pub struct Question {
     /// Xem quy ước ở đầu module.
     pub correct: Vec<String>,
     pub points_milli: i64,
+    /// Cột phải của câu ghép nối `(mã, nội dung)`; rỗng với loại khác.
+    pub right_options: Vec<(String, String)>,
+    /// Mã nhóm dùng chung đoạn văn/hình ảnh (`""` = không thuộc nhóm).
+    pub group_id: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Nhóm câu dùng chung một đoạn văn/hình ảnh/dữ kiện (đợt 2). Khi đảo đề,
+/// cả nhóm di chuyển như một khối, thứ tự câu trong nhóm giữ nguyên.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct QuestionGroup {
+    pub id: String,
+    pub text: String,
+}
+
+/// Ảnh nhúng trong đề (đợt 2, trích từ Word .docx). Nội dung câu/nhóm
+/// tham chiếu ảnh bằng mốc `[[IMG:<id>]]` đúng vị trí hiển thị.
+/// `data_b64` là base64 chuẩn của dữ liệu ảnh gốc.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ExamImage {
+    pub id: String,
+    pub mime: String,
+    pub data_b64: String,
+}
+
+/// Giới hạn ảnh an toàn: đủ cho hình minh họa đề, vẫn nằm trong trần
+/// payload 2 MiB gửi học sinh (base64 phình ~4/3).
+pub const MAX_EXAM_IMAGES: usize = 20;
+pub const MAX_IMAGE_BYTES: usize = 512 * 1024;
+pub const MAX_TOTAL_IMAGE_BYTES: usize = 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Exam {
     pub id: String,
     pub title: String,
@@ -91,6 +140,8 @@ pub struct Exam {
     /// Khối/lớp dạng chuỗi tự do, ví dụ `"7"` hoặc `"7A9"`.
     pub grade: String,
     pub questions: Vec<Question>,
+    pub groups: Vec<QuestionGroup>,
+    pub images: Vec<ExamImage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -130,6 +181,11 @@ struct Builder {
     hint_parts: Vec<String>,
     in_hint: bool,
     answer_line: Option<String>,
+    group_id: String,
+    /// Câu ghép nối: cột trái/phải và cặp đúng viết dạng `1. CPU = ...`.
+    match_left: Vec<String>,
+    match_right: Vec<String>,
+    match_pairs: Vec<(String, String)>,
 }
 
 impl Builder {
@@ -241,6 +297,8 @@ fn parse_tag(line: &str) -> Option<(Kind, Option<i64>, &str, Option<String>)> {
         "DS" => Kind::TrueFalse,
         "DIEN" => Kind::Fill,
         "TL" => Kind::Essay,
+        "MULTI" | "NHIEU" | "CHONNHIEU" => Kind::Multi,
+        "MATCH" | "GHEP" | "GHEPNOI" => Kind::Matching,
         _ => return None,
     };
     let mut points = None;
@@ -468,9 +526,15 @@ fn extract_blanks(text: &str) -> (String, Vec<String>) {
         let after_open = &rest[open + 2..];
         match after_open.find("]]") {
             Some(close) => {
+                let inner = after_open[..close].trim();
                 out.push_str(&rest[..open]);
-                out.push_str("____");
-                blanks.push(after_open[..close].trim().to_string());
+                if inner.starts_with("IMG:") {
+                    // Mốc ảnh [[IMG:id]] không phải chỗ trống điền khuyết.
+                    out.push_str(&rest[open..open + 2 + close + 2]);
+                } else {
+                    out.push_str("____");
+                    blanks.push(inner.to_string());
+                }
                 rest = &after_open[close + 2..];
             }
             None => break,
@@ -489,6 +553,41 @@ fn blank_out(text: &str) -> String {
 /// Đọc dòng `Đáp án:` cho câu trắc nghiệm/Đúng-Sai khi không đánh dấu `*`.
 fn correct_from_answer_line(kind: Kind, options: &[(String, String)], line: &str) -> Vec<String> {
     match kind {
+        Kind::Multi => {
+            // "A, C" / "AC" / "a và c": mọi chữ cái khớp phương án, bỏ trùng.
+            let mut out: Vec<String> = Vec::new();
+            for ch in line.chars() {
+                let upper = ch.to_ascii_uppercase();
+                if options.iter().any(|(id, _)| id == &upper.to_string())
+                    && !out.contains(&upper.to_string())
+                {
+                    out.push(upper.to_string());
+                }
+            }
+            out
+        }
+        Kind::Matching => {
+            // "1-b, 2-a" / "1=b 2=a": correct[i] = mã phải cho trái i+1.
+            let mut out = vec![String::new(); options.len()];
+            for token in line.split(|c: char| c.is_whitespace() || c == ',' || c == ';') {
+                let token = token.trim();
+                if token.is_empty() {
+                    continue;
+                }
+                if let Some((left, right)) = token.split_once(['-', '=', ':', '>']) {
+                    if let Ok(n) = left.trim().parse::<usize>() {
+                        if n >= 1 && n <= out.len() {
+                            out[n - 1] = right.trim().to_ascii_lowercase();
+                        }
+                    }
+                }
+            }
+            if out.iter().all(|v| v.is_empty()) {
+                Vec::new()
+            } else {
+                out
+            }
+        }
         Kind::Mcq => {
             // "C", "Đáp án C", "c." → lấy chữ cái phương án đầu tiên khớp.
             for ch in line.chars() {
@@ -558,7 +657,11 @@ fn finalize_builder(index: usize, builder: Builder) -> Question {
         .options
         .first()
         .is_some_and(|(letter, _, _)| letter.is_ascii_uppercase());
-    let kind = builder.kind.unwrap_or(if has_options && first_uppercase {
+    let marked_count = builder.options.iter().filter(|(_, _, m)| *m).count();
+    let kind = builder.kind.unwrap_or(if has_options && first_uppercase && marked_count > 1 {
+        // Không gắn thẻ mà đánh dấu * nhiều phương án: câu nhiều đáp án.
+        Kind::Multi
+    } else if has_options && first_uppercase {
         Kind::Mcq
     } else if has_options {
         Kind::TrueFalse
@@ -569,7 +672,7 @@ fn finalize_builder(index: usize, builder: Builder) -> Question {
     });
 
     // Chuẩn hóa mã phương án theo loại câu: trắc nghiệm A/B/C…, Đúng/Sai a/b/c…
-    let options: Vec<(String, String)> = builder
+    let mut options: Vec<(String, String)> = builder
         .options
         .iter()
         .map(|(letter, text, _)| {
@@ -580,9 +683,43 @@ fn finalize_builder(index: usize, builder: Builder) -> Question {
             (id, text.trim().to_string())
         })
         .collect();
+    let mut right_options: Vec<(String, String)> = Vec::new();
+    if kind == Kind::Matching {
+        // Hai cách viết: cặp `1. CPU = Bộ xử lý` (đáp án theo thứ tự cặp)
+        // hoặc hai cột riêng + dòng `Đáp án: 1-b, 2-a`.
+        let (left, right): (Vec<String>, Vec<String>) = if !builder.match_pairs.is_empty() {
+            builder.match_pairs.iter().cloned().unzip()
+        } else {
+            (builder.match_left.clone(), builder.match_right.clone())
+        };
+        options = left
+            .iter()
+            .enumerate()
+            .map(|(i, text)| ((i + 1).to_string(), text.trim().to_string()))
+            .collect();
+        right_options = right
+            .iter()
+            .enumerate()
+            .map(|(i, text)| {
+                (
+                    ((b'a' + i as u8) as char).to_string(),
+                    text.trim().to_string(),
+                )
+            })
+            .collect();
+    }
 
     let correct = match kind {
-        Kind::Mcq => {
+        Kind::Matching => {
+            if !builder.match_pairs.is_empty() {
+                right_options.iter().map(|(id, _)| id.clone()).collect()
+            } else if let Some(line) = &builder.answer_line {
+                correct_from_answer_line(kind, &options, line)
+            } else {
+                Vec::new()
+            }
+        }
+        Kind::Mcq | Kind::Multi => {
             let marked: Vec<String> = builder
                 .options
                 .iter()
@@ -641,6 +778,8 @@ fn finalize_builder(index: usize, builder: Builder) -> Question {
         options,
         correct,
         points_milli: builder.points_milli.unwrap_or(0),
+        right_options,
+        group_id: builder.group_id.clone(),
     }
 }
 
@@ -706,8 +845,33 @@ pub fn parse_exam_text(
     grade: &str,
     text: &str,
 ) -> Result<Exam, Vec<String>> {
+    parse_exam_text_with_images(id, title, subject, grade, text, Vec::new())
+}
+
+/// Như [`parse_exam_text`] nhưng kèm ảnh nhúng đã trích từ Word .docx
+/// (đợt 2). Ảnh được tham chiếu trong văn bản bằng mốc `[[IMG:<id>]]`;
+/// nhóm câu dùng chung đoạn văn viết:
+///
+/// ```text
+/// [GROUP] Đọc đoạn văn sau rồi trả lời Câu 1-2.
+/// <đoạn văn / [[IMG:img1]]>
+/// [MCQ] Câu 1: ...
+/// [MCQ] Câu 2: ...
+/// [/GROUP]
+/// ```
+pub fn parse_exam_text_with_images(
+    id: &str,
+    title: &str,
+    subject: &str,
+    grade: &str,
+    text: &str,
+    images: Vec<ExamImage>,
+) -> Result<Exam, Vec<String>> {
     let mut errors: Vec<String> = Vec::new();
     let mut builders: Vec<Builder> = Vec::new();
+    let mut groups: Vec<QuestionGroup> = Vec::new();
+    // Nhóm đang mở: (mã nhóm, các dòng đoạn văn, đã có câu nào chưa).
+    let mut current_group: Option<(String, Vec<String>, bool)> = None;
 
     // Nếu toàn văn bản không có mốc Câu/thẻ nào, coi cả đoạn là một câu
     // (ví dụ giáo viên dán một câu điền khuyết). Nếu có mốc, phần chữ trước
@@ -725,6 +889,53 @@ pub fn parse_exam_text(
         if line.is_empty() {
             continue;
         }
+        // Mở/đóng nhóm câu dùng chung đoạn văn (đợt 2).
+        let folded_line = fold_vi(line).to_ascii_uppercase();
+        if folded_line.starts_with("[GROUP]") || folded_line.starts_with("[NHOM]") {
+            if current_group.is_some() {
+                errors.push(
+                    "Nhóm câu trước chưa đóng bằng [/GROUP] đã mở nhóm mới.".to_string(),
+                );
+            }
+            let rest = line[line.find(']').map(|i| i + 1).unwrap_or(line.len())..].trim();
+            let gid = format!("g{}", groups.len() + 1);
+            let mut text_lines = Vec::new();
+            if !rest.is_empty() {
+                text_lines.push(rest.to_string());
+            }
+            current_group = Some((gid, text_lines, false));
+            continue;
+        }
+        if folded_line.starts_with("[/GROUP]") || folded_line.starts_with("[/NHOM]") {
+            match current_group.take() {
+                Some((gid, text_lines, has_question)) => {
+                    if !has_question {
+                        errors.push(format!(
+                            "Nhóm {gid} chưa có câu hỏi nào. Thầy đặt các câu của nhóm trước dòng [/GROUP]."
+                        ));
+                    }
+                    groups.push(QuestionGroup {
+                        id: gid,
+                        text: text_lines.join("\n"),
+                    });
+                }
+                None => errors.push(
+                    "Có dòng [/GROUP] nhưng chưa mở nhóm bằng [GROUP].".to_string(),
+                ),
+            }
+            continue;
+        }
+        // Trong nhóm mà chưa tới câu đầu tiên: dòng chữ là đoạn văn dùng
+        // chung (trừ thẻ loại câu / mốc Câu mở câu đầu của nhóm).
+        if let Some((_, text_lines, has_question)) = &mut current_group {
+            if !*has_question
+                && parse_tag(line).is_none()
+                && parse_question_marker(line).is_none()
+            {
+                text_lines.push(line.to_string());
+                continue;
+            }
+        }
         // Thẻ loại câu mở câu mới; phần còn lại có thể chứa "Câu n:".
         if let Some((kind, points, rest, tag_error)) = parse_tag(line) {
             if let Some(e) = tag_error {
@@ -733,8 +944,15 @@ pub fn parse_exam_text(
             let mut builder = Builder {
                 kind: Some(kind),
                 points_milli: points,
+                group_id: current_group
+                    .as_ref()
+                    .map(|(gid, _, _)| gid.clone())
+                    .unwrap_or_default(),
                 ..Builder::default()
             };
+            if let Some((_, _, has_question)) = &mut current_group {
+                *has_question = true;
+            }
             let rest = match parse_question_marker(rest) {
                 Some((marker_points, after)) => {
                     if builder.points_milli.is_none() {
@@ -754,8 +972,15 @@ pub fn parse_exam_text(
         if let Some((points, rest)) = parse_question_marker(line) {
             builders.push(Builder {
                 points_milli: points,
+                group_id: current_group
+                    .as_ref()
+                    .map(|(gid, _, _)| gid.clone())
+                    .unwrap_or_default(),
                 ..Builder::default()
             });
+            if let Some((_, _, has_question)) = &mut current_group {
+                *has_question = true;
+            }
             if !rest.is_empty() {
                 process_content_line(builders.last_mut().unwrap(), rest);
             }
@@ -767,6 +992,20 @@ pub fn parse_exam_text(
         // Chưa có câu nào: chữ dẫn nhập trước Câu 1, bỏ qua.
     }
 
+    if let Some((gid, text_lines, has_question)) = current_group.take() {
+        // Thiếu [/GROUP] ở cuối đề: vẫn nhận nhóm nhưng báo lỗi để thầy
+        // biết phạm vi nhóm có thể chưa đúng ý.
+        errors.push(format!(
+            "Nhóm {gid} chưa đóng bằng [/GROUP] ở cuối đề."
+        ));
+        if !has_question {
+            errors.push(format!("Nhóm {gid} chưa có câu hỏi nào."));
+        }
+        groups.push(QuestionGroup {
+            id: gid,
+            text: text_lines.join("\n"),
+        });
+    }
     if builders.is_empty() {
         errors.push(
             "Đề chưa có câu hỏi nào. Hãy bắt đầu mỗi câu bằng \"Câu 1:\", \"Câu 2:\"…".to_string(),
@@ -788,12 +1027,83 @@ pub fn parse_exam_text(
         subject: subject.trim().to_string(),
         grade: grade.trim().to_string(),
         questions,
+        groups,
+        images,
     };
     errors.extend(validate_exam(&exam));
     if errors.is_empty() {
         Ok(exam)
     } else {
         Err(errors)
+    }
+}
+
+/// Một dòng của câu ghép nối: cặp `1. CPU = Bộ xử lý trung tâm`, mục cột
+/// trái `1. CPU`, mục cột phải `a. Bộ xử lý trung tâm`. Dòng khác là nội
+/// dung câu hỏi.
+fn process_match_line(builder: &mut Builder, line: &str) {
+    let line = line.trim();
+    // Cặp viết sẵn: tách ở " = " hoặc " -> " đầu tiên.
+    for sep in [" = ", " -> ", " → "] {
+        if let Some((left, right)) = line.split_once(sep) {
+            let left = strip_list_marker(left.trim());
+            let right = right.trim();
+            if !left.is_empty() && !right.is_empty() {
+                builder
+                    .match_pairs
+                    .push((left.to_string(), right.to_string()));
+                return;
+            }
+        }
+    }
+    if let Some(text) = strip_numbered_item(line) {
+        builder.match_left.push(text.to_string());
+        return;
+    }
+    if let Some(text) = strip_lettered_item(line) {
+        builder.match_right.push(text.to_string());
+        return;
+    }
+    builder.push_text_line(line);
+}
+
+/// Bỏ mốc liệt kê đầu dòng (`1.` `2)` `a.` `b)` `-`) nếu có.
+fn strip_list_marker(s: &str) -> &str {
+    if let Some(t) = strip_numbered_item(s) {
+        return t;
+    }
+    if let Some(t) = strip_lettered_item(s) {
+        return t;
+    }
+    s.strip_prefix("- ").map(str::trim).unwrap_or(s)
+}
+
+fn strip_numbered_item(s: &str) -> Option<&str> {
+    let digits: usize = s.chars().take_while(|c| c.is_ascii_digit()).count();
+    if digits == 0 || digits > 2 {
+        return None;
+    }
+    let rest = &s[digits..];
+    let rest = rest.strip_prefix('.').or_else(|| rest.strip_prefix(')'))?;
+    if rest.starts_with(char::is_whitespace) && !rest.trim().is_empty() {
+        Some(rest.trim())
+    } else {
+        None
+    }
+}
+
+fn strip_lettered_item(s: &str) -> Option<&str> {
+    let mut chars = s.chars();
+    let first = chars.next()?;
+    if !first.is_ascii_alphabetic() {
+        return None;
+    }
+    let rest = chars.as_str();
+    let rest = rest.strip_prefix('.').or_else(|| rest.strip_prefix(')'))?;
+    if rest.starts_with(char::is_whitespace) && !rest.trim().is_empty() {
+        Some(rest.trim())
+    } else {
+        None
     }
 }
 
@@ -819,6 +1129,10 @@ fn process_content_line(builder: &mut Builder, line: &str) {
         builder.push_text_line(line);
         return;
     }
+    if builder.kind == Some(Kind::Matching) {
+        process_match_line(builder, line);
+        return;
+    }
     // Câu tự luận/điền khuyết đã gắn thẻ: không tách phương án, tránh hiểu
     // nhầm "a) ..." trong nội dung bài làm mẫu thành ý Đúng/Sai.
     if matches!(builder.kind, Some(Kind::Essay) | Some(Kind::Fill)) {
@@ -841,6 +1155,112 @@ fn process_content_line(builder: &mut Builder, line: &str) {
 // ---------------------------------------------------------------------------
 // Kiểm tra tính hợp lệ
 // ---------------------------------------------------------------------------
+
+/// Giải mã base64 chuẩn (có đệm `=`), trả `None` nếu sai định dạng.
+/// Dùng kiểm tra ảnh nhúng; không dùng cho mục đích bảo mật.
+pub fn base64_decode(s: &str) -> Option<Vec<u8>> {
+    fn val(c: u8) -> Option<u32> {
+        match c {
+            b'A'..=b'Z' => Some((c - b'A') as u32),
+            b'a'..=b'z' => Some((c - b'a' + 26) as u32),
+            b'0'..=b'9' => Some((c - b'0' + 52) as u32),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let bytes: Vec<u8> = s.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if bytes.is_empty() || bytes.len() % 4 != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
+    for chunk in bytes.chunks(4) {
+        let pad = chunk.iter().filter(|&&c| c == b'=').count();
+        if pad > 2 || (pad > 0 && chunk[..4 - pad].contains(&b'=')) {
+            return None;
+        }
+        let mut n: u32 = 0;
+        for (i, &c) in chunk.iter().enumerate() {
+            let v = if c == b'=' {
+                if i < 4 - pad {
+                    return None;
+                }
+                0
+            } else {
+                val(c)?
+            };
+            n = (n << 6) | v;
+        }
+        out.push((n >> 16) as u8);
+        if pad < 2 {
+            out.push((n >> 8) as u8);
+        }
+        if pad < 1 {
+            out.push(n as u8);
+        }
+    }
+    Some(out)
+}
+
+/// Mã hóa base64 chuẩn (dùng khi trích ảnh phía máy giáo viên/kiểm thử).
+pub fn base64_encode(data: &[u8]) -> String {
+    const TABLE: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let b = [
+            chunk[0] as u32,
+            *chunk.get(1).unwrap_or(&0) as u32,
+            *chunk.get(2).unwrap_or(&0) as u32,
+        ];
+        let n = (b[0] << 16) | (b[1] << 8) | b[2];
+        out.push(TABLE[(n >> 18) as usize & 63] as char);
+        out.push(TABLE[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[n as usize & 63] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+/// Nhận diện loại ảnh thật từ byte đầu (chống khai mime giả): chỉ nhận
+/// PNG/JPEG/GIF/WebP — định dạng trình duyệt học sinh hiển thị được.
+pub fn image_mime_from_bytes(data: &[u8]) -> Option<&'static str> {
+    if data.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        Some("image/png")
+    } else if data.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if data.len() >= 12 && &data[0..4] == b"RIFF" && &data[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+/// Các mã ảnh được tham chiếu bằng mốc `[[IMG:id]]` trong một đoạn chữ.
+pub fn image_refs(text: &str) -> Vec<String> {
+    let mut refs = Vec::new();
+    let mut rest = text;
+    while let Some(open) = rest.find("[[IMG:") {
+        let after = &rest[open + 6..];
+        match after.find("]]") {
+            Some(close) => {
+                refs.push(after[..close].trim().to_string());
+                rest = &after[close + 2..];
+            }
+            None => break,
+        }
+    }
+    refs
+}
 
 /// Kiểm tra đề, trả danh sách lỗi tiếng Việt (rỗng = hợp lệ). Kiểm tra:
 /// thiếu câu, thiếu nội dung câu, thiếu/trùng phương án, thiếu đáp án,
@@ -889,7 +1309,7 @@ pub fn validate_exam(exam: &Exam) -> Vec<String> {
             }
         }
         match q.kind {
-            Kind::Mcq => {
+            Kind::Mcq | Kind::Multi => {
                 if q.options.len() < 2 {
                     errors.push(format!(
                         "{label}: câu trắc nghiệm cần ít nhất 2 phương án (hiện có {}).",
@@ -900,16 +1320,87 @@ pub fn validate_exam(exam: &Exam) -> Vec<String> {
                     errors.push(format!(
                         "{label}: chưa đánh dấu đáp án đúng (đặt dấu * trước phương án đúng, ví dụ *C.)."
                     ));
-                } else if q.correct.len() > 1 {
+                } else if q.kind == Kind::Mcq && q.correct.len() > 1 {
                     errors.push(format!(
-                        "{label}: câu trắc nghiệm chỉ có một đáp án đúng nhưng đang đánh dấu {}.",
+                        "{label}: câu trắc nghiệm chỉ có một đáp án đúng nhưng đang đánh dấu {}. Thầy đổi thẻ thành [MULTI] nếu câu có nhiều đáp án đúng.",
                         q.correct.len()
                     ));
-                } else if !q.options.iter().any(|(id, _)| id == &q.correct[0]) {
+                } else if q.kind == Kind::Multi && q.correct.len() < 2 {
                     errors.push(format!(
-                        "{label}: đáp án \"{}\" không khớp phương án nào.",
-                        q.correct[0]
+                        "{label}: câu nhiều đáp án cần ít nhất 2 đáp án đúng (đang đánh dấu {}).",
+                        q.correct.len()
                     ));
+                }
+                let mut seen_correct: Vec<&str> = Vec::new();
+                for c in &q.correct {
+                    if seen_correct.contains(&c.as_str()) {
+                        errors.push(format!("{label}: đáp án \"{c}\" bị đánh dấu trùng."));
+                    }
+                    seen_correct.push(c.as_str());
+                    if !q.options.iter().any(|(id, _)| id == c) {
+                        errors.push(format!(
+                            "{label}: đáp án \"{c}\" không khớp phương án nào."
+                        ));
+                    }
+                }
+            }
+            Kind::Matching => {
+                if q.options.len() < 2 {
+                    errors.push(format!(
+                        "{label}: câu ghép nối cần ít nhất 2 mục cột trái (hiện có {}). Viết mỗi cặp một dòng, ví dụ \"1. CPU = Bộ xử lý trung tâm\".",
+                        q.options.len()
+                    ));
+                }
+                if q.right_options.len() < q.options.len() {
+                    errors.push(format!(
+                        "{label}: cột phải có {} mục, ít hơn cột trái {} mục.",
+                        q.right_options.len(),
+                        q.options.len()
+                    ));
+                }
+                for (i, (rid, rtext)) in q.right_options.iter().enumerate() {
+                    if rtext.trim().is_empty() {
+                        errors.push(format!("{label}: mục cột phải {rid} thiếu nội dung."));
+                    }
+                    for (other_id, other_text) in &q.right_options[..i] {
+                        if normalize_fill(other_text) == normalize_fill(rtext)
+                            && !rtext.trim().is_empty()
+                        {
+                            errors.push(format!(
+                                "{label}: mục cột phải {other_id} và {rid} có nội dung trùng nhau."
+                            ));
+                        }
+                    }
+                }
+                if q.correct.is_empty() {
+                    errors.push(format!(
+                        "{label}: chưa có đáp án ghép nối (viết cặp \"1. Trái = Phải\" hoặc thêm dòng \"Đáp án: 1-b, 2-a\")."
+                    ));
+                } else if q.correct.len() != q.options.len() {
+                    errors.push(format!(
+                        "{label}: số đáp án ghép nối ({}) không bằng số mục cột trái ({}).",
+                        q.correct.len(),
+                        q.options.len()
+                    ));
+                } else {
+                    let mut used: Vec<&str> = Vec::new();
+                    for (i, c) in q.correct.iter().enumerate() {
+                        if c.trim().is_empty() {
+                            errors.push(format!(
+                                "{label}: mục cột trái {} chưa có đáp án ghép.",
+                                i + 1
+                            ));
+                        } else if !q.right_options.iter().any(|(id, _)| id == c) {
+                            errors.push(format!(
+                                "{label}: đáp án ghép \"{c}\" không khớp mục cột phải nào."
+                            ));
+                        } else if used.contains(&c.as_str()) {
+                            errors.push(format!(
+                                "{label}: mục cột phải \"{c}\" được ghép cho hai mục cột trái."
+                            ));
+                        }
+                        used.push(c.as_str());
+                    }
                 }
             }
             Kind::TrueFalse => {
@@ -947,6 +1438,112 @@ pub fn validate_exam(exam: &Exam) -> Vec<String> {
             Kind::Essay => {
                 // Gợi ý chấm là tùy chọn; tự luận không bắt buộc đáp án.
             }
+        }
+        if !q.group_id.is_empty() && !exam.groups.iter().any(|g| g.id == q.group_id) {
+            errors.push(format!(
+                "{label}: thuộc nhóm \"{}\" không tồn tại trong đề.",
+                q.group_id
+            ));
+        }
+    }
+    // Nhóm dùng chung đoạn văn.
+    let mut seen_groups: Vec<&str> = Vec::new();
+    for group in &exam.groups {
+        if seen_groups.contains(&group.id.as_str()) {
+            errors.push(format!("Nhóm \"{}\" bị trùng mã.", group.id));
+        }
+        seen_groups.push(group.id.as_str());
+        if group.text.trim().is_empty() {
+            errors.push(format!(
+                "Nhóm {}: thiếu đoạn văn/hình ảnh dùng chung (viết nội dung ngay sau [GROUP]).",
+                group.id
+            ));
+        }
+        if !exam.questions.iter().any(|q| q.group_id == group.id) {
+            errors.push(format!("Nhóm {}: chưa có câu hỏi nào thuộc nhóm.", group.id));
+        }
+    }
+    // Ảnh nhúng: giới hạn số lượng/kích thước, mime thật, mốc tham chiếu.
+    if exam.images.len() > MAX_EXAM_IMAGES {
+        errors.push(format!(
+            "Đề có {} ảnh, vượt giới hạn {MAX_EXAM_IMAGES} ảnh.",
+            exam.images.len()
+        ));
+    }
+    let mut total_image_bytes = 0usize;
+    let mut seen_images: Vec<&str> = Vec::new();
+    for image in &exam.images {
+        if image.id.trim().is_empty()
+            || !image
+                .id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            errors.push(format!("Ảnh \"{}\": mã ảnh không hợp lệ.", image.id));
+        }
+        if seen_images.contains(&image.id.as_str()) {
+            errors.push(format!("Ảnh \"{}\" bị trùng mã.", image.id));
+        }
+        seen_images.push(image.id.as_str());
+        match base64_decode(&image.data_b64) {
+            None => errors.push(format!(
+                "Ảnh {}: dữ liệu ảnh hỏng (không giải mã được). Thầy nhập lại file Word.",
+                image.id
+            )),
+            Some(data) => {
+                total_image_bytes += data.len();
+                if data.len() > MAX_IMAGE_BYTES {
+                    errors.push(format!(
+                        "Ảnh {} nặng {} KB, vượt giới hạn {} KB/ảnh. Thầy giảm kích thước ảnh trong Word rồi nhập lại.",
+                        image.id,
+                        data.len() / 1024,
+                        MAX_IMAGE_BYTES / 1024
+                    ));
+                }
+                match image_mime_from_bytes(&data) {
+                    None => errors.push(format!(
+                        "Ảnh {}: không phải PNG/JPEG/GIF/WebP nên máy học sinh không hiển thị được.",
+                        image.id
+                    )),
+                    Some(real_mime) if real_mime != image.mime => errors.push(format!(
+                        "Ảnh {}: loại ảnh khai là {} nhưng dữ liệu thật là {real_mime}.",
+                        image.id, image.mime
+                    )),
+                    _ => {}
+                }
+            }
+        }
+    }
+    if total_image_bytes > MAX_TOTAL_IMAGE_BYTES {
+        errors.push(format!(
+            "Tổng ảnh trong đề nặng {} KB, vượt giới hạn {} KB. Thầy giảm số lượng/kích thước ảnh.",
+            total_image_bytes / 1024,
+            MAX_TOTAL_IMAGE_BYTES / 1024
+        ));
+    }
+    let mut referenced: Vec<String> = Vec::new();
+    for group in &exam.groups {
+        referenced.extend(image_refs(&group.text));
+    }
+    for q in &exam.questions {
+        referenced.extend(image_refs(&q.text));
+        for (_, text) in q.options.iter().chain(q.right_options.iter()) {
+            referenced.extend(image_refs(text));
+        }
+    }
+    for r in &referenced {
+        if !exam.images.iter().any(|img| &img.id == r) {
+            errors.push(format!(
+                "Mốc ảnh [[IMG:{r}]] không có ảnh tương ứng (ảnh có thể đã bị bỏ khi nhập Word vì quá nặng hoặc sai định dạng)."
+            ));
+        }
+    }
+    for image in &exam.images {
+        if !referenced.iter().any(|r| r == &image.id) {
+            errors.push(format!(
+                "Ảnh {} không được dùng ở câu/nhóm nào (thiếu mốc [[IMG:{}]]). Thầy xóa mốc thừa hoặc nhập lại.",
+                image.id, image.id
+            ));
         }
     }
     errors
@@ -994,7 +1591,9 @@ fn unescape_field(s: &str) -> Result<String, String> {
 /// để ghi tệp/cơ sở dữ liệu phía giáo viên. Không bao giờ gửi chuỗi này
 /// xuống máy học sinh — học sinh nhận `student_payload_json`.
 pub fn serialize_exam(exam: &Exam) -> String {
-    let mut out = String::from("QLPM-EXAM\t1\n");
+    // Phiên bản 2 (đợt 2): thêm dòng group/image và phần đuôi dòng q
+    // (group_id + cột phải ghép nối). deserialize vẫn đọc bản 1 của đợt 1.
+    let mut out = String::from("QLPM-EXAM\t2\n");
     out.push_str(&format!(
         "exam\t{}\t{}\t{}\t{}\n",
         escape_field(&exam.id),
@@ -1002,6 +1601,21 @@ pub fn serialize_exam(exam: &Exam) -> String {
         escape_field(&exam.subject),
         escape_field(&exam.grade),
     ));
+    for group in &exam.groups {
+        out.push_str(&format!(
+            "group\t{}\t{}\n",
+            escape_field(&group.id),
+            escape_field(&group.text)
+        ));
+    }
+    for image in &exam.images {
+        out.push_str(&format!(
+            "image\t{}\t{}\t{}\n",
+            escape_field(&image.id),
+            escape_field(&image.mime),
+            escape_field(&image.data_b64)
+        ));
+    }
     for q in &exam.questions {
         let mut fields: Vec<String> = vec![
             "q".to_string(),
@@ -1019,6 +1633,12 @@ pub fn serialize_exam(exam: &Exam) -> String {
         for c in &q.correct {
             fields.push(escape_field(c));
         }
+        fields.push(escape_field(&q.group_id));
+        fields.push(q.right_options.len().to_string());
+        for (opt_id, opt_text) in &q.right_options {
+            fields.push(escape_field(opt_id));
+            fields.push(escape_field(opt_text));
+        }
         out.push_str(&fields.join("\t"));
         out.push('\n');
     }
@@ -1029,10 +1649,15 @@ pub fn serialize_exam(exam: &Exam) -> String {
 /// `validate_exam` để kiểm tra nội dung.
 pub fn deserialize_exam(s: &str) -> Result<Exam, String> {
     let mut lines = s.lines();
-    match lines.next() {
-        Some("QLPM-EXAM\t1") => {}
-        _ => return Err("Dữ liệu đề không đúng định dạng QLPM-EXAM phiên bản 1".to_string()),
-    }
+    let version = match lines.next() {
+        Some("QLPM-EXAM\t1") => 1,
+        Some("QLPM-EXAM\t2") => 2,
+        _ => {
+            return Err(
+                "Dữ liệu đề không đúng định dạng QLPM-EXAM phiên bản 1 hoặc 2".to_string(),
+            )
+        }
+    };
     let header = lines
         .next()
         .ok_or_else(|| "Dữ liệu đề thiếu dòng thông tin đề".to_string())?;
@@ -1046,12 +1671,35 @@ pub fn deserialize_exam(s: &str) -> Result<Exam, String> {
         subject: unescape_field(hf[3])?,
         grade: unescape_field(hf[4])?,
         questions: Vec::new(),
+        groups: Vec::new(),
+        images: Vec::new(),
     };
     for line in lines {
         if line.is_empty() {
             continue;
         }
         let f: Vec<&str> = line.split('\t').collect();
+        if version == 2 && f.first() == Some(&"group") {
+            if f.len() != 3 {
+                return Err("Dòng nhóm câu không hợp lệ".to_string());
+            }
+            exam.groups.push(QuestionGroup {
+                id: unescape_field(f[1])?,
+                text: unescape_field(f[2])?,
+            });
+            continue;
+        }
+        if version == 2 && f.first() == Some(&"image") {
+            if f.len() != 4 {
+                return Err("Dòng ảnh không hợp lệ".to_string());
+            }
+            exam.images.push(ExamImage {
+                id: unescape_field(f[1])?,
+                mime: unescape_field(f[2])?,
+                data_b64: unescape_field(f[3])?,
+            });
+            continue;
+        }
         if f.len() < 7 || f[0] != "q" {
             return Err(format!("Dòng câu hỏi không hợp lệ: {line}"));
         }
@@ -1070,10 +1718,14 @@ pub fn deserialize_exam(s: &str) -> Result<Exam, String> {
         let correct_count: usize = f[correct_at]
             .parse()
             .map_err(|_| "Số đáp án không hợp lệ".to_string())?;
-        if f.len() != correct_at + 1 + correct_count {
+        let tail_at = correct_at + 1 + correct_count;
+        if version == 1 && f.len() != tail_at {
             return Err(
                 "Dòng câu hỏi thừa/thiếu trường so với số phương án/đáp án đã khai".to_string(),
             );
+        }
+        if version == 2 && f.len() < tail_at + 2 {
+            return Err("Dòng câu hỏi thiếu phần nhóm/cột phải (phiên bản 2)".to_string());
         }
         let mut options = Vec::with_capacity(option_count);
         for i in 0..option_count {
@@ -1083,6 +1735,26 @@ pub fn deserialize_exam(s: &str) -> Result<Exam, String> {
         for i in 0..correct_count {
             correct.push(unescape_field(f[correct_at + 1 + i])?);
         }
+        let (group_id, right_options) = if version == 2 {
+            let right_count: usize = f[tail_at + 1]
+                .parse()
+                .map_err(|_| "Số mục cột phải không hợp lệ".to_string())?;
+            if f.len() != tail_at + 2 + right_count * 2 {
+                return Err(
+                    "Dòng câu hỏi thừa/thiếu trường so với số mục cột phải đã khai".to_string(),
+                );
+            }
+            let mut right = Vec::with_capacity(right_count);
+            for i in 0..right_count {
+                right.push((
+                    unescape_field(f[tail_at + 2 + i * 2])?,
+                    unescape_field(f[tail_at + 3 + i * 2])?,
+                ));
+            }
+            (unescape_field(f[tail_at])?, right)
+        } else {
+            (String::new(), Vec::new())
+        };
         exam.questions.push(Question {
             id: unescape_field(f[1])?,
             kind,
@@ -1090,6 +1762,8 @@ pub fn deserialize_exam(s: &str) -> Result<Exam, String> {
             options,
             correct,
             points_milli,
+            right_options,
+            group_id,
         });
     }
     Ok(exam)
@@ -1260,9 +1934,98 @@ fn shuffled_indices(len: usize, rng: &mut XorShift64) -> Vec<usize> {
 ///    "options":[{"id":"C","text":"…"}],
 ///    "answer":{"values":["C"],"text":""}}]}
 /// ```
+/// Token mờ thay mã cột phải trong payload học sinh của câu ghép nối.
+/// Nếu gửi mã gốc `a/b/c` mà giáo viên viết cặp theo thứ tự, học sinh xem
+/// payload thô sẽ suy ra `1-a, 2-b…`; token phụ thuộc seed riêng từng học
+/// sinh nên không suy ra được, máy giáo viên dịch ngược khi nhận bài.
+pub fn matching_token(seed: u64, qid: &str, right_id: &str) -> String {
+    // FNV-1a 64 — chỉ để làm mờ mã, không phải bảo mật.
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut mix = |bytes: &[u8]| {
+        for &b in bytes {
+            hash ^= b as u64;
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
+    mix(&seed.to_le_bytes());
+    mix(qid.as_bytes());
+    mix(&[0]);
+    mix(right_id.as_bytes());
+    format!("r{hash:016x}")
+}
+
+/// Dịch bài làm ghép nối từ token payload về mã cột phải gốc để lưu/chấm.
+/// Giá trị không phải token hợp lệ giữ nguyên (chấm sẽ tính sai).
+pub fn translate_matching_answers(exam: &Exam, seed: u64, answers: &[Answer]) -> Vec<Answer> {
+    answers
+        .iter()
+        .map(|a| {
+            let Some(q) = exam
+                .questions
+                .iter()
+                .find(|q| q.id == a.qid && q.kind == Kind::Matching)
+            else {
+                return a.clone();
+            };
+            let values = a
+                .values
+                .iter()
+                .map(|v| match v.split_once('=') {
+                    Some((left, token)) => {
+                        let orig = q
+                            .right_options
+                            .iter()
+                            .find(|(rid, _)| matching_token(seed, &q.id, rid) == token.trim())
+                            .map(|(rid, _)| rid.clone())
+                            .unwrap_or_else(|| token.trim().to_string());
+                        format!("{}={}", left.trim(), orig)
+                    }
+                    None => v.clone(),
+                })
+                .collect();
+            Answer {
+                qid: a.qid.clone(),
+                values,
+                text: a.text.clone(),
+            }
+        })
+        .collect()
+}
+
+/// Thứ tự câu hiển thị cho một seed: câu thuộc cùng nhóm đi liền nhau
+/// theo thứ tự gốc trong nhóm, các khối (nhóm/câu lẻ) đảo với nhau.
+pub fn question_display_order(exam: &Exam, seed: u64) -> Vec<usize> {
+    let mut rng = XorShift64::new(seed);
+    let mut units: Vec<Vec<usize>> = Vec::new();
+    let mut seen_groups: Vec<&str> = Vec::new();
+    for (i, q) in exam.questions.iter().enumerate() {
+        if q.group_id.is_empty() {
+            units.push(vec![i]);
+        } else if !seen_groups.contains(&q.group_id.as_str()) {
+            seen_groups.push(q.group_id.as_str());
+            units.push(
+                exam.questions
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, other)| other.group_id == q.group_id)
+                    .map(|(j, _)| j)
+                    .collect(),
+            );
+        }
+    }
+    shuffled_indices(units.len(), &mut rng)
+        .into_iter()
+        .flat_map(|u| units[u].iter().copied())
+        .collect()
+}
+
 pub fn student_payload_json(exam: &Exam, seed: u64, prior: &[Answer]) -> String {
     let mut rng = XorShift64::new(seed);
-    let question_order = shuffled_indices(exam.questions.len(), &mut rng);
+    // Đảo theo khối nhóm/câu lẻ; rng tiếp tục từ cùng seed cho phương án
+    // (question_display_order dùng rng riêng từ seed nên thứ tự câu ở đây
+    // tính lại đúng như hàm đó, phần đảo phương án vẫn xác định theo seed).
+    let question_order = question_display_order(exam, seed);
+    let _ = shuffled_indices(exam.questions.len(), &mut rng);
 
     let mut out = String::new();
     out.push_str("{\"exam_id\":");
@@ -1273,7 +2036,31 @@ pub fn student_payload_json(exam: &Exam, seed: u64, prior: &[Answer]) -> String 
     out.push_str(&json_escape(&exam.subject));
     out.push_str(",\"grade\":");
     out.push_str(&json_escape(&exam.grade));
-    out.push_str(",\"questions\":[");
+    out.push_str(",\"groups\":[");
+    for (i, group) in exam.groups.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str("{\"id\":");
+        out.push_str(&json_escape(&group.id));
+        out.push_str(",\"text\":");
+        out.push_str(&json_escape(&blank_out(&group.text)));
+        out.push('}');
+    }
+    out.push_str("],\"images\":[");
+    for (i, image) in exam.images.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str("{\"id\":");
+        out.push_str(&json_escape(&image.id));
+        out.push_str(",\"mime\":");
+        out.push_str(&json_escape(&image.mime));
+        out.push_str(",\"data_b64\":");
+        out.push_str(&json_escape(&image.data_b64));
+        out.push('}');
+    }
+    out.push_str("],\"questions\":[");
 
     for (pos, &qi) in question_order.iter().enumerate() {
         let q = &exam.questions[qi];
@@ -1291,7 +2078,7 @@ pub fn student_payload_json(exam: &Exam, seed: u64, prior: &[Answer]) -> String 
         } else {
             q.options.clone()
         };
-        let option_order = if matches!(q.kind, Kind::Mcq | Kind::TrueFalse) {
+        let option_order = if matches!(q.kind, Kind::Mcq | Kind::Multi | Kind::TrueFalse) {
             shuffled_indices(display_options.len(), &mut rng)
         } else {
             (0..display_options.len()).collect()
@@ -1300,7 +2087,19 @@ pub fn student_payload_json(exam: &Exam, seed: u64, prior: &[Answer]) -> String 
         let prior_answer = prior.iter().rev().find(|a| a.qid == q.id);
         let (prior_values, prior_text): (Vec<String>, String) = match prior_answer {
             Some(a) => {
-                let values = if q.kind == Kind::TrueFalse {
+                let values = if q.kind == Kind::Matching {
+                    a.values
+                        .iter()
+                        .map(|v| match v.split_once('=') {
+                            Some((left, right)) => format!(
+                                "{}={}",
+                                left.trim(),
+                                matching_token(seed, &q.id, right.trim())
+                            ),
+                            None => v.clone(),
+                        })
+                        .collect()
+                } else if q.kind == Kind::TrueFalse {
                     // values gốc song song thứ tự ý gốc → sắp lại theo thứ
                     // tự hiển thị; ý chưa trả lời để chuỗi rỗng.
                     option_order
@@ -1334,6 +2133,24 @@ pub fn student_payload_json(exam: &Exam, seed: u64, prior: &[Answer]) -> String 
             out.push_str(&json_escape(&blank_out(opt_text)));
             out.push('}');
         }
+        out.push_str("],\"group_id\":");
+        out.push_str(&json_escape(&q.group_id));
+        out.push_str(",\"right_options\":[");
+        if q.kind == Kind::Matching {
+            // Cột phải đảo thứ tự hiển thị, mã thay bằng token mờ.
+            let right_order = shuffled_indices(q.right_options.len(), &mut rng);
+            for (rpos, &ri) in right_order.iter().enumerate() {
+                if rpos > 0 {
+                    out.push(',');
+                }
+                let (rid, rtext) = &q.right_options[ri];
+                out.push_str("{\"id\":");
+                out.push_str(&json_escape(&matching_token(seed, &q.id, rid)));
+                out.push_str(",\"text\":");
+                out.push_str(&json_escape(&blank_out(rtext)));
+                out.push('}');
+            }
+        }
         out.push_str("],\"answer\":{\"values\":[");
         for (vpos, v) in prior_values.iter().enumerate() {
             if vpos > 0 {
@@ -1359,6 +2176,20 @@ pub fn student_payload_json(exam: &Exam, seed: u64, prior: &[Answer]) -> String 
         }
         first_prior = false;
         let (values, text): (Vec<String>, String) = match q.kind {
+            Kind::Matching => (
+                a.values
+                    .iter()
+                    .map(|v| match v.split_once('=') {
+                        Some((left, right)) => format!(
+                            "{}={}",
+                            left.trim(),
+                            matching_token(seed, &q.id, right.trim())
+                        ),
+                        None => v.clone(),
+                    })
+                    .collect(),
+                String::new(),
+            ),
             Kind::TrueFalse => {
                 let given = true_false_given(q, Some(a));
                 let values = q
@@ -1590,9 +2421,157 @@ fn fill_given(q: &Question, answer: Option<&Answer>) -> Vec<String> {
     Vec::new()
 }
 
-/// Chấm tự động phần khách quan. Trắc nghiệm đúng trọn câu mới có điểm;
-/// Đúng/Sai và điền khuyết chia đều điểm cho từng ý/chỗ trống (đúng hết
-/// được trọn điểm câu); tự luận để chờ giáo viên chấm (`pending_essay`).
+/// Chuẩn hóa bài làm ghép nối về dãy mã phải song song cột trái.
+/// Chấp nhận `["1=a", "2=c"]` lẫn dãy mã phải thuần theo thứ tự trái.
+pub fn matching_given(q: &Question, answer: Option<&Answer>) -> Vec<String> {
+    let mut given = vec![String::new(); q.options.len()];
+    let Some(answer) = answer else { return given };
+    for (i, value) in answer.values.iter().enumerate() {
+        match value.split_once('=') {
+            Some((left, right)) => {
+                if let Some(idx) = q.options.iter().position(|(id, _)| id == left.trim()) {
+                    given[idx] = right.trim().to_ascii_lowercase();
+                }
+            }
+            None => {
+                if i < given.len() {
+                    given[i] = value.trim().to_ascii_lowercase();
+                }
+            }
+        }
+    }
+    given
+}
+
+fn option_text<'a>(options: &'a [(String, String)], id: &str) -> Option<&'a str> {
+    options
+        .iter()
+        .find(|(oid, _)| oid.eq_ignore_ascii_case(id))
+        .map(|(_, text)| text.as_str())
+}
+
+/// Mô tả đáp án đúng của một câu bằng chữ (phiếu phúc khảo/thống kê).
+/// Chỉ dùng phía giáo viên — không đưa vào payload học sinh.
+pub fn describe_correct(q: &Question) -> String {
+    match q.kind {
+        Kind::Mcq | Kind::Multi => q
+            .correct
+            .iter()
+            .map(|c| match option_text(&q.options, c) {
+                Some(text) => format!("{c}. {text}"),
+                None => c.clone(),
+            })
+            .collect::<Vec<_>>()
+            .join("; "),
+        Kind::TrueFalse => q
+            .options
+            .iter()
+            .zip(&q.correct)
+            .map(|((id, text), c)| {
+                format!("{id}) {text} — {}", if c == "1" { "Đúng" } else { "Sai" })
+            })
+            .collect::<Vec<_>>()
+            .join("; "),
+        Kind::Fill => q
+            .correct
+            .iter()
+            .enumerate()
+            .map(|(i, c)| format!("Chỗ {}: {}", i + 1, c.replace('|', " / ")))
+            .collect::<Vec<_>>()
+            .join("; "),
+        Kind::Matching => q
+            .options
+            .iter()
+            .zip(&q.correct)
+            .map(|((id, text), c)| {
+                format!(
+                    "{id}. {text} → {}",
+                    option_text(&q.right_options, c).unwrap_or(c.as_str())
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("; "),
+        Kind::Essay => q.correct.first().cloned().unwrap_or_default(),
+    }
+}
+
+/// Mô tả bài làm của học sinh cho một câu bằng chữ (phiếu phúc khảo).
+pub fn describe_answer(q: &Question, answer: Option<&Answer>) -> String {
+    let Some(answer) = answer else {
+        return "(chưa làm)".to_string();
+    };
+    let text = match q.kind {
+        Kind::Mcq | Kind::Multi => answer
+            .values
+            .iter()
+            .filter(|v| !v.trim().is_empty())
+            .map(|v| {
+                let id = v.trim().to_ascii_uppercase();
+                match option_text(&q.options, &id) {
+                    Some(t) => format!("{id}. {t}"),
+                    None => id,
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("; "),
+        Kind::TrueFalse => {
+            let given = true_false_given(q, Some(answer));
+            q.options
+                .iter()
+                .zip(&given)
+                .map(|((id, t), g)| {
+                    format!(
+                        "{id}) {t} — {}",
+                        match g {
+                            Some(true) => "Đúng",
+                            Some(false) => "Sai",
+                            None => "(chưa chọn)",
+                        }
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("; ")
+        }
+        Kind::Fill => fill_given(q, Some(answer))
+            .iter()
+            .enumerate()
+            .map(|(i, v)| format!("Chỗ {}: {}", i + 1, v))
+            .collect::<Vec<_>>()
+            .join("; "),
+        Kind::Matching => {
+            let given = matching_given(q, Some(answer));
+            q.options
+                .iter()
+                .zip(&given)
+                .map(|((id, t), g)| {
+                    format!(
+                        "{id}. {t} → {}",
+                        if g.is_empty() {
+                            "(chưa ghép)".to_string()
+                        } else {
+                            option_text(&q.right_options, g)
+                                .unwrap_or(g.as_str())
+                                .to_string()
+                        }
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("; ")
+        }
+        Kind::Essay => answer.text.clone(),
+    };
+    if text.trim().is_empty() {
+        "(chưa làm)".to_string()
+    } else {
+        text
+    }
+}
+
+/// Chấm tự động phần khách quan. Trắc nghiệm một đáp án đúng trọn câu mới
+/// có điểm; nhiều đáp án chấm một phần (đúng cộng, sai trừ, sàn 0);
+/// Đúng/Sai, điền khuyết và ghép nối chia đều điểm cho từng ý/chỗ
+/// trống/cặp (đúng hết được trọn điểm câu); tự luận để chờ giáo viên
+/// chấm (`pending_essay`).
 /// Bài làm trùng `qid`: bản cuối thắng. Câu không có bài làm: 0 điểm.
 pub fn grade(exam: &Exam, answers: &[Answer]) -> Grade {
     let mut result = Grade {
@@ -1604,6 +2583,59 @@ pub fn grade(exam: &Exam, answers: &[Answer]) -> Grade {
     for q in &exam.questions {
         let answer = answers.iter().rev().find(|a| a.qid == q.id);
         let (earned, full) = match q.kind {
+            Kind::Multi => {
+                // Chấm một phần hợp lí: mỗi đáp án đúng chọn được cộng
+                // 1/tổng đáp án đúng, mỗi đáp án sai chọn phải trừ tương
+                // đương, không xuống dưới 0. Chọn hết mọi phương án khi
+                // có phương án sai sẽ bị trừ nên không lợi hơn chọn đúng.
+                let chosen: Vec<String> = answer
+                    .map(|a| {
+                        let mut v: Vec<String> = Vec::new();
+                        for value in &a.values {
+                            let value = value.trim().to_ascii_uppercase();
+                            if !value.is_empty() && !v.contains(&value) {
+                                v.push(value);
+                            }
+                        }
+                        v
+                    })
+                    .unwrap_or_default();
+                let correct: Vec<String> = q
+                    .correct
+                    .iter()
+                    .map(|c| c.trim().to_ascii_uppercase())
+                    .collect();
+                if correct.is_empty() {
+                    (0, Some(false))
+                } else {
+                    let hit = chosen.iter().filter(|c| correct.contains(c)).count() as i64;
+                    let miss = chosen.len() as i64 - hit;
+                    let net = (hit - miss).max(0);
+                    let earned = q.points_milli * net / correct.len() as i64;
+                    (earned, Some(hit == correct.len() as i64 && miss == 0))
+                }
+            }
+            Kind::Matching => {
+                let n = q.options.len();
+                if n == 0 {
+                    (0, Some(false))
+                } else {
+                    let given = matching_given(q, answer);
+                    let mut right = 0i64;
+                    for i in 0..n {
+                        if given.get(i).map(|g| g.as_str())
+                            == q.correct.get(i).map(|c| c.as_str())
+                            && q.correct.get(i).is_some_and(|c| !c.is_empty())
+                        {
+                            right += 1;
+                        }
+                    }
+                    (
+                        q.points_milli * right / n as i64,
+                        Some(right == n as i64),
+                    )
+                }
+            }
             Kind::Mcq => {
                 let chosen: Vec<String> = answer
                     .map(|a| {
@@ -1824,6 +2856,8 @@ A. giống nhau  *B. giống nhau
                     options: vec![],
                     correct: vec![],
                     points_milli: 1000,
+                    right_options: vec![],
+                    group_id: String::new(),
                 },
                 Question {
                     id: "q1".into(),
@@ -1832,8 +2866,10 @@ A. giống nhau  *B. giống nhau
                     options: vec![("A".into(), "x".into())],
                     correct: vec!["Z".into()],
                     points_milli: 0,
+                    ..Default::default()
                 },
             ],
+            ..Default::default()
         };
         let errors = validate_exam(&exam);
         assert!(
@@ -1946,7 +2982,9 @@ A. giống nhau  *B. giống nhau
                 options: vec![],
                 correct: vec!["gợi ý bí mật".into()],
                 points_milli: 1000,
+                ..Default::default()
             }],
+            ..Default::default()
         };
         let payload = student_payload_json(&exam, 0, &[]);
         assert!(payload.contains("\\\""), "{payload}");
@@ -2040,5 +3078,253 @@ A. giống nhau  *B. giống nhau
         // Dấu phẩy không phải thập phân thì giữ nguyên.
         assert_eq!(normalize_fill("a, b"), "a, b");
         assert_eq!(normalize_fill("-0,0"), "0");
+    }
+
+    const SAMPLE2: &str = "\
+[MULTI|diem=2] Câu 1: Thiết bị nào là bộ nhớ trong?
+*A. RAM  B. Ổ cứng  *C. ROM  D. Màn hình
+
+[MATCH|diem=2] Câu 2: Ghép thiết bị với chức năng.
+1. CPU = Bộ xử lý trung tâm
+2. RAM = Bộ nhớ tạm
+3. Chuột = Thiết bị nhập
+
+[GROUP] Đọc đoạn văn: Mạng LAN kết nối các máy trong một phòng.
+[[IMG:img1]]
+[MCQ|diem=1] Câu 3: LAN kết nối các máy ở đâu?
+A. Toàn cầu  *B. Một phòng  C. Vệ tinh
+[MCQ|diem=1] Câu 4: Đoạn văn nhắc tới loại mạng nào?
+*A. LAN  B. WAN
+[/GROUP]
+
+[MCQ|diem=1] Câu 5: Câu lẻ ngoài nhóm?
+*A. Đúng  B. Sai
+";
+
+    fn sample2() -> Exam {
+        // PNG 1x1 hợp lệ tối thiểu (chữ ký + IHDR rỗng vẫn qua kiểm tra
+        // byte đầu; nội dung thật do Word trích).
+        let png = base64_encode(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0]);
+        parse_exam_text_with_images(
+            "de2",
+            "Kiểm tra đợt 2",
+            "Tin học",
+            "7",
+            SAMPLE2,
+            vec![ExamImage {
+                id: "img1".into(),
+                mime: "image/png".into(),
+                data_b64: png,
+            }],
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn parse_multi_matching_group_and_image() {
+        let exam = sample2();
+        assert_eq!(exam.questions.len(), 5);
+        let multi = &exam.questions[0];
+        assert_eq!(multi.kind, Kind::Multi);
+        assert_eq!(multi.correct, vec!["A", "C"]);
+        let matching = &exam.questions[1];
+        assert_eq!(matching.kind, Kind::Matching);
+        assert_eq!(matching.options.len(), 3);
+        assert_eq!(matching.options[0], ("1".into(), "CPU".into()));
+        assert_eq!(matching.right_options[1], ("b".into(), "Bộ nhớ tạm".into()));
+        assert_eq!(matching.correct, vec!["a", "b", "c"]);
+        assert_eq!(exam.groups.len(), 1);
+        assert!(exam.groups[0].text.contains("Mạng LAN"));
+        assert!(exam.groups[0].text.contains("[[IMG:img1]]"));
+        assert_eq!(exam.questions[2].group_id, "g1");
+        assert_eq!(exam.questions[3].group_id, "g1");
+        assert_eq!(exam.questions[4].group_id, "");
+        assert_eq!(exam.images.len(), 1);
+    }
+
+    #[test]
+    fn parse_matching_two_columns_with_answer_line_and_multi_answer_line() {
+        let text = "\
+[MATCH] Câu 1: Ghép nối.
+1. CPU
+2. RAM
+a. Bộ nhớ tạm
+b. Bộ xử lý trung tâm
+Đáp án: 1-b, 2-a
+[MULTI] Câu 2: Chọn các số chẵn.
+A. 1  B. 2  C. 3  D. 4
+Đáp án: B, D
+Câu 3: Không thẻ, đánh dấu hai đáp án.
+*A. Một  B. Hai  *C. Ba
+";
+        let exam = parse_exam_text("d", "t", "s", "7", text).unwrap();
+        assert_eq!(exam.questions[0].correct, vec!["b", "a"]);
+        assert_eq!(exam.questions[1].correct, vec!["B", "D"]);
+        assert_eq!(exam.questions[2].kind, Kind::Multi);
+        assert_eq!(exam.questions[2].correct, vec!["A", "C"]);
+    }
+
+    #[test]
+    fn grade_multi_partial_and_matching_per_pair() {
+        let exam = sample2();
+        let ans = |qid: &str, values: &[&str]| Answer {
+            qid: qid.into(),
+            values: values.iter().map(|v| v.to_string()).collect(),
+            text: String::new(),
+        };
+        // Multi 2 điểm, đúng A,C: chọn A,C trọn; A một nửa; A,B,C trừ sai
+        // còn một nửa; chọn hết A,B,C,D còn 0; chỉ sai 0.
+        let g = grade(&exam, &[ans("q1", &["A", "C"])]);
+        assert_eq!(g.per_question[0], ("q1".into(), 2000, 2000, Some(true)));
+        let g = grade(&exam, &[ans("q1", &["A"])]);
+        assert_eq!(g.per_question[0].1, 1000);
+        let g = grade(&exam, &[ans("q1", &["A", "B", "C"])]);
+        assert_eq!(g.per_question[0].1, 1000);
+        let g = grade(&exam, &[ans("q1", &["A", "B", "C", "D"])]);
+        assert_eq!(g.per_question[0].1, 0);
+        let g = grade(&exam, &[ans("q1", &["B", "D"])]);
+        assert_eq!(g.per_question[0].1, 0);
+        // Matching 2 điểm 3 cặp: đúng 2 cặp.
+        let g = grade(&exam, &[ans("q2", &["1=a", "2=c", "3=c"])]);
+        assert_eq!(g.per_question[1].1, 2000 * 2 / 3);
+        assert_eq!(g.per_question[1].3, Some(false));
+        let g = grade(&exam, &[ans("q2", &["a", "b", "c"])]);
+        assert_eq!(g.per_question[1].3, Some(true));
+    }
+
+    #[test]
+    fn group_questions_stay_together_when_shuffled() {
+        let exam = sample2();
+        for seed in 0..50u64 {
+            let order = question_display_order(&exam, seed);
+            assert_eq!(order.len(), 5);
+            let pos3 = order.iter().position(|&i| i == 2).unwrap();
+            let pos4 = order.iter().position(|&i| i == 3).unwrap();
+            assert_eq!(pos4, pos3 + 1, "seed {seed}: nhóm bị tách {order:?}");
+        }
+        // Đề đợt 1 không nhóm: thứ tự vẫn là hoán vị đầy đủ.
+        let old = parse_exam_text("d", "t", "s", "7", SAMPLE).unwrap();
+        let mut order = question_display_order(&old, 42);
+        order.sort_unstable();
+        assert_eq!(order, vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn student_payload_matching_tokens_hide_mapping_and_translate_back() {
+        let exam = sample2();
+        let payload = student_payload_json(&exam, 7, &[]);
+        assert!(payload.contains("\"kind\":\"multi\""), "{payload}");
+        assert!(payload.contains("\"kind\":\"matching\""), "{payload}");
+        assert!(payload.contains("\"groups\":[{"), "{payload}");
+        assert!(payload.contains("\"images\":[{"), "{payload}");
+        assert!(payload.contains("[[IMG:img1]]"), "{payload}");
+        // Mã phải gốc a/b/c không xuất hiện làm id cột phải.
+        assert!(!payload.contains("\"right_options\":[{\"id\":\"a\""), "{payload}");
+        let token_a = matching_token(7, "q2", "a");
+        assert!(payload.contains(&token_a), "{payload}");
+        assert!(!payload.contains("correct"), "{payload}");
+        // Bài làm bằng token dịch về mã gốc rồi chấm trọn.
+        let student_answers = vec![Answer {
+            qid: "q2".into(),
+            values: vec![
+                format!("1={}", matching_token(7, "q2", "a")),
+                format!("2={}", matching_token(7, "q2", "b")),
+                format!("3={}", matching_token(7, "q2", "c")),
+            ],
+            text: String::new(),
+        }];
+        let translated = translate_matching_answers(&exam, 7, &student_answers);
+        assert_eq!(translated[0].values, vec!["1=a", "2=b", "3=c"]);
+        assert_eq!(grade(&exam, &translated).per_question[1].3, Some(true));
+        // Token của seed khác không dịch được thành đáp án đúng.
+        let wrong = translate_matching_answers(&exam, 8, &student_answers);
+        assert_ne!(grade(&exam, &wrong).per_question[1].3, Some(true));
+    }
+
+    #[test]
+    fn serialize_v2_roundtrip_and_v1_still_readable() {
+        let exam = sample2();
+        let stored = serialize_exam(&exam);
+        assert!(stored.starts_with("QLPM-EXAM\t2\n"));
+        assert_eq!(deserialize_exam(&stored).unwrap(), exam);
+        // File đợt 1 (phiên bản 1, không nhóm/ảnh/cột phải).
+        let v1 = "QLPM-EXAM\t1\nexam\tde1\tKiểm tra\tTin học\t7\nq\tq1\tmcq\t500\tThủ đô?\t2\tA\tHuế\tB\tHà Nội\t1\tB\n";
+        let old = deserialize_exam(v1).unwrap();
+        assert_eq!(old.questions.len(), 1);
+        assert_eq!(old.questions[0].correct, vec!["B"]);
+        assert!(old.groups.is_empty() && old.images.is_empty());
+        assert!(validate_exam(&old).is_empty());
+    }
+
+    #[test]
+    fn validate_images_and_group_errors() {
+        // Mốc ảnh không có ảnh + ảnh thừa không dùng + mime giả.
+        let mut exam = sample2();
+        exam.images[0].mime = "image/jpeg".into();
+        let errors = validate_exam(&exam);
+        assert!(errors.iter().any(|e| e.contains("dữ liệu thật")), "{errors:?}");
+        let mut exam = sample2();
+        exam.images.clear();
+        let errors = validate_exam(&exam);
+        assert!(errors.iter().any(|e| e.contains("[[IMG:img1]]")), "{errors:?}");
+        // Ảnh quá nặng.
+        let mut exam = sample2();
+        exam.images[0].data_b64 = base64_encode(&{
+            let mut data = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+            data.resize(MAX_IMAGE_BYTES + 1, 0);
+            data
+        });
+        let errors = validate_exam(&exam);
+        assert!(errors.iter().any(|e| e.contains("vượt giới hạn")), "{errors:?}");
+        // Nhóm không đóng / không câu.
+        let errors = parse_exam_text(
+            "d",
+            "t",
+            "s",
+            "7",
+            "[GROUP] Đoạn văn.\n[MCQ] Câu 1: Hỏi?\nA. x  *B. y\n",
+        )
+        .unwrap_err();
+        assert!(errors.iter().any(|e| e.contains("[/GROUP]")), "{errors:?}");
+        // Multi chỉ một đáp án, matching thiếu đáp án.
+        let errors = parse_exam_text(
+            "d",
+            "t",
+            "s",
+            "7",
+            "[MULTI] Câu 1: Hỏi?\n*A. x  B. y\n[MATCH] Câu 2: Ghép.\n1. CPU\n2. RAM\na. Tạm\nb. Xử lý\n",
+        )
+        .unwrap_err();
+        assert!(errors.iter().any(|e| e.contains("ít nhất 2 đáp án")), "{errors:?}");
+        assert!(errors.iter().any(|e| e.contains("chưa có đáp án ghép")), "{errors:?}");
+    }
+
+    #[test]
+    fn describe_correct_and_answer_for_appeal() {
+        let exam = sample2();
+        assert!(describe_correct(&exam.questions[0]).contains("A. RAM"));
+        assert!(describe_correct(&exam.questions[1]).contains("CPU → Bộ xử lý"));
+        let answer = Answer {
+            qid: "q2".into(),
+            values: vec!["1=b".into()],
+            text: String::new(),
+        };
+        let described = describe_answer(&exam.questions[1], Some(&answer));
+        assert!(described.contains("CPU → Bộ nhớ tạm"), "{described}");
+        assert!(described.contains("chưa ghép"), "{described}");
+        assert_eq!(describe_answer(&exam.questions[0], None), "(chưa làm)");
+    }
+
+    #[test]
+    fn base64_roundtrip_and_rejects_garbage() {
+        for data in [&b""[..], b"a", b"ab", b"abc", b"abcd", &[0u8, 255, 128, 7]] {
+            if data.is_empty() {
+                assert_eq!(base64_decode(""), None);
+                continue;
+            }
+            assert_eq!(base64_decode(&base64_encode(data)).unwrap(), data);
+        }
+        assert_eq!(base64_decode("!!!="), None);
+        assert_eq!(base64_decode("abc"), None);
     }
 }

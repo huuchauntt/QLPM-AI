@@ -269,6 +269,28 @@ pub(super) fn run_command_loop(
                             },
                         );
                     });
+                let violation_writer = Arc::clone(&writer);
+                let violation_session = session_id.clone();
+                let violation_shared = Arc::clone(shared);
+                let violation_send: crate::exam_ui::ViolationFn =
+                    Arc::new(move |kind_code: u8, detail: String| {
+                        // Bằng chứng kèm theo: ứng dụng/cửa sổ đang mở
+                        // trên máy học sinh tại thời điểm vi phạm.
+                        let (active_app, window_title) = violation_shared
+                            .lock()
+                            .map(|st| (st.active_app.clone(), st.window_title.clone()))
+                            .unwrap_or_default();
+                        let _ = write_packet(
+                            &violation_writer,
+                            &AgentPacket::ExamViolation {
+                                session_id: violation_session.clone(),
+                                kind_code,
+                                detail,
+                                active_app,
+                                window_title,
+                            },
+                        );
+                    });
                 if options.execute_os_actions {
                     crate::exam_ui::start_exam(
                         session_id,
@@ -278,6 +300,7 @@ pub(super) fn run_command_loop(
                         show_score,
                         payload,
                         send,
+                        violation_send,
                     );
                 }
                 write_packet(
@@ -298,11 +321,15 @@ pub(super) fn run_command_loop(
                 ..
             } => {
                 // Ánh xạ lệnh máy giáo viên sang hằng giao diện học sinh:
-                // 1 gia hạn, 2 thu bài, 3 kết thúc/đóng.
+                // 1 gia hạn, 2 thu bài, 3 kết thúc/đóng, 4 tạm dừng ca,
+                // 5 tiếp tục ca, 6 đóng để chuyển máy, 7 mở lại bài.
                 let ui_action = match action {
                     1 => crate::exam_ui::ACTION_EXTEND_TIME,
                     2 => crate::exam_ui::ACTION_FORCE_SUBMIT,
-                    3 => crate::exam_ui::ACTION_CLOSE,
+                    3 | 6 => crate::exam_ui::ACTION_CLOSE,
+                    4 => crate::exam_ui::ACTION_PAUSE,
+                    5 => crate::exam_ui::ACTION_RESUME,
+                    7 => crate::exam_ui::ACTION_REOPEN,
                     other => other,
                 };
                 if options.execute_os_actions {
@@ -328,6 +355,39 @@ pub(super) fn run_command_loop(
                 if submitted {
                     crate::exam_ui::clear_sealed();
                 }
+                commands_handled += 1;
+            }
+            TeacherPacket::ExamProbe {
+                probe_id,
+                ..
+            } => {
+                // Dò sẵn sàng đợt 2: báo phiên bản, đề/ảnh đang giữ,
+                // WebView2, đồng hồ máy, danh tính và trạng thái khóa.
+                let (exam_active, session_id, payload_images, payload_image_bytes, webview_ok) =
+                    crate::exam_ui::probe_info();
+                let (usb_locked, _usb_error) =
+                    usb_lock::current_status(usb_state_path, options.execute_os_actions);
+                write_packet(
+                    &writer,
+                    &AgentPacket::ExamReadiness {
+                        probe_id,
+                        agent_version: env!("CARGO_PKG_VERSION").to_string(),
+                        exam_active,
+                        session_id,
+                        payload_images,
+                        payload_image_bytes,
+                        webview_ok,
+                        clock_unix: std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_secs() as i64)
+                            .unwrap_or(0),
+                        user_name: win_os::detect_student_name(),
+                        hostname: win_os::detect_machine_id(),
+                        internet_locked: shared_rules.desired_rules().internet_lock,
+                        usb_locked,
+                        screen_locked: screen_lock.is_locked(),
+                    },
+                )?;
                 commands_handled += 1;
             }
             TeacherPacket::Challenge { .. }

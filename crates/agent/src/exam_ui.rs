@@ -1,4 +1,6 @@
-//! Cửa sổ làm bài kiểm tra trên máy học sinh (exam đợt 1).
+//! Cửa sổ làm bài kiểm tra trên máy học sinh (exam đợt 1 + đợt 2:
+//! nhiều đáp án, ghép nối, nhóm câu dùng chung đoạn văn, ảnh nhúng,
+//! báo vi phạm chi tiết, mở lại bài đã nộp).
 //!
 //! Module này CHỈ lo phía hiển thị + lưu niêm phong cục bộ; việc nối
 //! gói tin mạng (dispatch) do agent chính đảm nhiệm qua các hàm công
@@ -112,8 +114,13 @@ pub const ACTION_CLOSE: u8 = 4;
 pub const ACTION_MESSAGE: u8 = 5;
 /// Gia hạn/đổi thời gian: như [`ACTION_SYNC_TIME`] kèm thông báo.
 pub const ACTION_EXTEND_TIME: u8 = 6;
+/// Mở lại bài đã nộp (đợt 2): bỏ khóa nộp, học sinh sửa và nộp lại.
+pub const ACTION_REOPEN: u8 = 7;
 
 type SendFn = Arc<dyn Fn(String, bool, u32) + Send + Sync>;
+/// Báo một vi phạm (mã loại theo `qlpm_common::wire::EXAM_VIOLATION_*`,
+/// chi tiết ngắn) về máy giáo viên ngay khi xảy ra.
+pub type ViolationFn = Arc<dyn Fn(u8, String) + Send + Sync>;
 
 #[derive(Default)]
 struct ExamState {
@@ -125,6 +132,10 @@ struct ExamState {
     show_score: bool,
     payload_json: String,
     send: Option<SendFn>,
+    violation_send: Option<ViolationFn>,
+    /// Số ảnh/dung lượng base64 trong payload đang giữ (dò sẵn sàng).
+    payload_images: u32,
+    payload_image_bytes: u32,
     /// Bài mã hóa gần nhất giao diện báo về (rỗng nếu chưa có).
     answers_encoded: String,
     submitted: bool,
@@ -206,6 +217,116 @@ fn enqueue_send(send: SendFn, answers: String, submitted: bool, focus: u32) {
     }
 }
 
+/// Đếm ảnh trong payload JSON (mốc `"data_b64":"..."`) mà không cần bộ
+/// phân tích JSON đầy đủ: trả (số ảnh, tổng byte base64).
+fn payload_image_stats(payload_json: &str) -> (u32, u32) {
+    let needle = "\"data_b64\":\"";
+    let mut count = 0u32;
+    let mut bytes = 0u32;
+    let mut rest = payload_json;
+    while let Some(at) = rest.find(needle) {
+        let after = &rest[at + needle.len()..];
+        match after.find('"') {
+            Some(end) => {
+                count += 1;
+                bytes = bytes.saturating_add(end as u32);
+                rest = &after[end..];
+            }
+            None => break,
+        }
+    }
+    (count, bytes)
+}
+
+/// Thông tin dò sẵn sàng đợt 2: (đang mở bài, mã ca, số ảnh đã nhận,
+/// byte ảnh, WebView2 sẵn sàng). Ngoài Windows không có cửa sổ WebView2
+/// nên coi như sẵn sàng (chỉ dùng kiểm thử).
+pub fn probe_info() -> (bool, String, u32, u32, bool) {
+    let st = state().lock().unwrap_or_else(|e| e.into_inner());
+    (
+        st.active,
+        if st.active {
+            st.session_id.clone()
+        } else {
+            String::new()
+        },
+        if st.active { st.payload_images } else { 0 },
+        if st.active { st.payload_image_bytes } else { 0 },
+        webview2_ready(),
+    )
+}
+
+#[cfg(not(windows))]
+fn webview2_ready() -> bool {
+    true
+}
+
+/// WebView2 Runtime có trên máy không (khóa registry EdgeUpdate, cùng
+/// cách máy giáo viên kiểm tra). Chỉ để báo sẵn sàng; lỗi dựng WebView
+/// thật vẫn là kết luận cuối khi mở bài.
+#[cfg(windows)]
+fn webview2_ready() -> bool {
+    use std::ffi::c_void;
+    use std::ptr::null_mut;
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegGetValueW(
+            key: *mut c_void,
+            sub_key: *const u16,
+            value: *const u16,
+            flags: u32,
+            value_type: *mut u32,
+            data: *mut c_void,
+            size: *mut u32,
+        ) -> i32;
+    }
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+    const CLIENT: &str =
+        "Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
+    let roots: [(isize, String); 3] = [
+        (
+            0x8000_0002u32 as i32 as isize,
+            format!("SOFTWARE\\WOW6432Node\\{CLIENT}"),
+        ),
+        (
+            0x8000_0002u32 as i32 as isize,
+            format!("SOFTWARE\\{CLIENT}"),
+        ),
+        (
+            0x8000_0001u32 as i32 as isize,
+            format!("Software\\{CLIENT}"),
+        ),
+    ];
+    for (root, sub_key) in roots {
+        let mut buf = [0u16; 64];
+        let mut size = (buf.len() * 2) as u32;
+        // RRF_RT_REG_SZ = 0x00000002
+        let rc = unsafe {
+            RegGetValueW(
+                root as *mut c_void,
+                wide(&sub_key).as_ptr(),
+                wide("pv").as_ptr(),
+                0x0000_0002,
+                null_mut(),
+                buf.as_mut_ptr() as *mut c_void,
+                &mut size,
+            )
+        };
+        if rc == 0 {
+            let version = String::from_utf16_lossy(&buf)
+                .trim_matches(char::from(0))
+                .trim()
+                .to_string();
+            if !version.is_empty() && version != "0.0.0.0" {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Mở cửa sổ làm bài (Windows) hoặc bắt đầu phiên không giao diện
 /// (hệ điều hành khác). Gọi lại với cùng `session_id` khi đang mở
 /// (kết nối lại) chỉ đồng bộ đồng hồ + đưa cửa sổ lên trước, không
@@ -219,13 +340,18 @@ pub fn start_exam(
     show_score: bool,
     payload_json: String,
     send: Arc<dyn Fn(String, bool, u32) + Send + Sync>,
+    violation_send: ViolationFn,
 ) {
+    let (payload_images, payload_image_bytes) = payload_image_stats(&payload_json);
     let (generation, same_session, prev_generation) = {
         let mut st = state().lock().unwrap_or_else(|e| e.into_inner());
         let prev_generation = if st.active { Some(st.generation) } else { None };
         let same_session = st.active && st.session_id == session_id;
         if same_session {
             st.send = Some(send);
+            st.violation_send = Some(violation_send);
+            st.payload_images = payload_images;
+            st.payload_image_bytes = payload_image_bytes;
             st.remaining_secs = remaining_secs;
             st.remaining_at = Some(Instant::now());
             (st.generation, true, prev_generation)
@@ -238,6 +364,9 @@ pub fn start_exam(
             st.show_score = show_score;
             st.payload_json = payload_json;
             st.send = Some(send);
+            st.violation_send = Some(violation_send);
+            st.payload_images = payload_images;
+            st.payload_image_bytes = payload_image_bytes;
             st.answers_encoded = String::new();
             st.submitted = false;
             st.submitted_confirmed = false;
@@ -301,6 +430,15 @@ pub fn control_exam(action: u8, remaining_secs: u32, message: String) {
                 st.active = false;
                 st.paused = false;
             }
+            ACTION_REOPEN => {
+                st.submitted = false;
+                st.submitted_confirmed = false;
+                st.paused = false;
+                if remaining_secs > 0 {
+                    st.remaining_secs = remaining_secs;
+                    st.remaining_at = Some(Instant::now());
+                }
+            }
             _ => {}
         }
         (
@@ -339,7 +477,7 @@ pub fn control_exam(action: u8, remaining_secs: u32, message: String) {
                 }
             }
         }
-        ACTION_RESUME => {
+        ACTION_RESUME | ACTION_REOPEN => {
             queue_ui(UiCmd::Eval(format!(
                 "window.__examControl&&window.__examControl({action},{remaining_secs},{})",
                 js_string(&message)
@@ -471,6 +609,24 @@ fn on_focus_from_ui(focus_warnings: u32) {
     }
 }
 
+/// Giao diện báo một vi phạm: chuyển ngay về máy giáo viên qua callback
+/// của dispatch. Không tự khóa/hủy bài — giáo viên xem nhật ký xử lí.
+fn on_violation_from_ui(kind: u8, detail: String) {
+    let send = {
+        let st = state().lock().unwrap_or_else(|e| e.into_inner());
+        if !st.active || st.submitted_confirmed {
+            return;
+        }
+        st.violation_send.clone()
+    };
+    if let Some(send) = send {
+        let detail: String = detail.chars().take(400).collect();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            send(kind, detail)
+        }));
+    }
+}
+
 /// Học sinh bấm đóng sau khi bài nộp đã được xác nhận.
 fn on_close_from_ui() {
     let confirmed = {
@@ -508,6 +664,14 @@ fn handle_ipc(body: &str) {
             if let Some(focus) = parts.next().and_then(|v| v.parse::<u32>().ok()) {
                 on_focus_from_ui(focus);
             }
+        }
+        Some("violation") => {
+            let kind = parts
+                .next()
+                .and_then(|v| v.parse::<u8>().ok())
+                .unwrap_or(9);
+            let detail = parts.collect::<Vec<_>>().join(" ");
+            on_violation_from_ui(kind, detail);
         }
         Some("close") => on_close_from_ui(),
         // "ready" và lệnh lạ: không cần làm gì phía Rust, giao diện
@@ -781,6 +945,13 @@ const EXAM_HTML: &str = r##"<!DOCTYPE html>
   textarea { min-height: 220px; resize: vertical; }
   .blankrow { margin: 12px 0; }
   .blankrow label { display: block; font-weight: 700; margin-bottom: 6px; color: #0e4d64; }
+  .groupbox { background: #fff8e6; border: 1.5px solid #e8c96a; border-radius: 12px; padding: 16px 20px; margin-bottom: 16px; line-height: 1.6; font-size: 18px; }
+  .groupbox .glabel { font-weight: 800; color: #7a5b00; margin-bottom: 8px; font-size: 15px; text-transform: uppercase; letter-spacing: .04em; }
+  .qimg { max-width: 100%; max-height: 420px; display: block; margin: 10px auto; border-radius: 8px; border: 1px solid #d4e2e7; }
+  .matchrow { display: flex; gap: 14px; align-items: center; border: 1.5px solid #d4e2e7; border-radius: 10px; padding: 12px 16px; margin: 10px 0; }
+  .matchrow .left { flex: 1; line-height: 1.5; }
+  .matchrow select { font: inherit; max-width: 46%; padding: 9px 10px; border: 1.5px solid #b9cdd4; border-radius: 8px; background: #fff; }
+  .matchrow.done { border-color: #1e7d46; background: #eaf6ee; }
   .navrow { display: flex; gap: 12px; margin-top: 16px; align-items: center; }
   .navrow .spacer { flex: 1; }
   #flagBtn.on { background: #fdeeda; border-color: #f28c13; font-weight: 700; }
@@ -865,6 +1036,13 @@ function esc(s) {
     .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
 function rich(s) { return esc(s).replace(/\r\n|\r|\n/g, "<br>"); }
+function richImg(s) {
+  // Mốc [[IMG:id]] -> thẻ ảnh dữ liệu nhúng trong payload (không tải mạng).
+  return rich(s).replace(/\[\[IMG:([A-Za-z0-9_-]+)\]\]/g, function (m, id) {
+    const src = EXAM.images[id];
+    return src ? "<img class='qimg' alt='Hình minh họa' src='" + src + "'>" : "";
+  });
+}
 function asArray(v) { return Array.isArray(v) ? v : []; }
 function str(v) { return v == null ? "" : String(v); }
 
@@ -873,6 +1051,8 @@ function normalizeKind(raw) {
   if (["ds", "dung_sai", "dungsai", "dung-sai", "true_false", "truefalse", "tf"].includes(k)) return "ds"; // common: "true_false"
   if (["dien", "dien_khuyet", "dienkhuyet", "fill", "fill_blank", "blank", "cloze"].includes(k)) return "dien"; // common: "fill"
   if (["tl", "tu_luan", "tuluan", "tu-luan", "essay", "free_text", "text"].includes(k)) return "tl"; // common: "essay"
+  if (["multi", "nhieu", "chon_nhieu", "multiple"].includes(k)) return "multi"; // common đợt 2
+  if (["matching", "match", "ghep", "ghep_noi"].includes(k)) return "match"; // common đợt 2
   return "mcq";
 }
 function normalizeOptions(raw) {
@@ -902,6 +1082,8 @@ function normalizePayload() {
       kind: normalizeKind(q.kind || q.type),
       text: str(q.text != null ? q.text : (q.question != null ? q.question : q.content)),
       options: normalizeOptions(q.options || q.choices),
+      rightOptions: normalizeOptions(q.right_options || q.rightOptions),
+      groupId: str(q.group_id || q.groupId),
       points: points,
       // Bài làm trước gắn trong từng câu (common cũng gửi kèm dạng
       // này bên cạnh prior cấp trên cùng).
@@ -926,7 +1108,17 @@ function normalizePayload() {
       prior[qid] = { values: asArray(a.values).map(str), text: str(a.text) };
     });
   }
-  return { title: str(p.title || p.name), questions: questions, prior: prior };
+  const groups = {};
+  asArray(p.groups).forEach(function (g) {
+    if (g && typeof g === "object") groups[str(g.id)] = str(g.text);
+  });
+  const images = {};
+  asArray(p.images).forEach(function (img) {
+    if (img && typeof img === "object" && img.data_b64) {
+      images[str(img.id)] = "data:" + str(img.mime || "image/png") + ";base64," + str(img.data_b64);
+    }
+  });
+  return { title: str(p.title || p.name), questions: questions, prior: prior, groups: groups, images: images };
 }
 
 const EXAM = normalizePayload();
@@ -946,7 +1138,7 @@ let saveTimer = null;
 let toastTimer = null;
 let warnTimer = null;
 
-function blankAnswer() { return { choice: "", ds: {}, blanks: {}, text: "" }; }
+function blankAnswer() { return { choice: "", choices: [], ds: {}, blanks: {}, match: {}, text: "" }; }
 function pctDecode(s) {
   return s.replace(/%09/gi, "\t").replace(/%0A/gi, "\n").replace(/%2C/gi, ",").replace(/%25/gi, "%");
 }
@@ -958,13 +1150,42 @@ function restorePrior() {
     const a = blankAnswer();
     const prior = EXAM.prior[q.id] || q.answerRaw;
     if (prior) {
-      if (q.kind === "mcq") {
+      if (q.kind === "multi") {
+        a.choices = prior.values.filter(function (v) {
+          return q.options.some(function (o) { return o.id === v; });
+        });
+      } else if (q.kind === "match") {
+        prior.values.forEach(function (v) {
+          const eq = v.indexOf("=");
+          if (eq > 0) a.match[v.slice(0, eq)] = v.slice(eq + 1);
+        });
+      } else if (q.kind === "mcq") {
         const v = prior.values[0] || "";
         const byId = q.options.find(function (o) { return o.id === v; });
         const byText = q.options.find(function (o) { return o.text === v && v !== ""; });
         const byLetter = /^[A-Ha-h]$/.test(v) ? q.options[v.toUpperCase().charCodeAt(0) - 65] : null;
         a.choice = byId ? byId.id : (byText ? byText.id : (byLetter ? byLetter.id : v));
-      } else if (q.kind === "ds") {
+      } else if (q.kind === "match") {
+    q.options.forEach(function (o, i) {
+      const chosen = a.match[o.id] || "";
+      html += "<div class='matchrow" + (chosen ? " done" : "") + "'><div class='left'><b>"
+        + (i + 1) + ".</b> " + richImg(o.text) + "</div>"
+        + "<select data-match='" + esc(o.id) + "'" + dis + ">"
+        + "<option value=''>— chọn mục ghép đúng —</option>"
+        + q.rightOptions.map(function (r, ri) {
+            return "<option value='" + esc(r.id) + "'" + (chosen === r.id ? " selected" : "") + ">"
+              + String.fromCharCode(97 + ri) + ". " + esc(r.text.replace(/\[\[IMG:[^\]]+\]\]/g, "(hình)")) + "</option>";
+          }).join("")
+        + "</select></div>";
+    });
+    // Ảnh ở cột phải (nếu có) hiện dưới để học sinh đối chiếu.
+    q.rightOptions.forEach(function (r, ri) {
+      if (/\[\[IMG:/.test(r.text)) {
+        html += "<div class='matchrow'><div class='left'><b>" + String.fromCharCode(97 + ri)
+          + ".</b> " + richImg(r.text) + "</div></div>";
+      }
+    });
+  } else if (q.kind === "ds") {
         prior.values.forEach(function (v, i) {
           const m = v.match(/^(.*)[:=]([DdSs]|true|false|dung|sai)$/i);
           if (m) {
@@ -1005,6 +1226,11 @@ restorePrior();
 function questionState(q) {
   const a = answers[q.id] || blankAnswer();
   if (q.kind === "mcq") return a.choice ? "answered" : "empty";
+  if (q.kind === "multi") return a.choices.length ? "answered" : "empty";
+  if (q.kind === "match") {
+    const done = q.options.filter(function (o) { return a.match[o.id]; }).length;
+    return done === 0 ? "empty" : (done >= q.options.length ? "answered" : "partial");
+  }
   if (q.kind === "ds") {
     const total = Math.max(1, q.options.length);
     const done = q.options.length
@@ -1031,6 +1257,10 @@ function encodeAnswers() {
     let text = "";
     if (q.kind === "mcq") {
       if (a.choice) values = [a.choice];
+    } else if (q.kind === "multi") {
+      values = a.choices.slice();
+    } else if (q.kind === "match") {
+      q.options.forEach(function (o) { if (a.match[o.id]) values.push(o.id + "=" + a.match[o.id]); });
     } else if (q.kind === "ds") {
       const opts = q.options.length ? q.options : [{ id: "1", text: "" }];
       opts.forEach(function (o) { if (a.ds[o.id]) values.push(o.id + ":" + a.ds[o.id]); });
@@ -1127,6 +1357,15 @@ window.__examControl = function (action, remainingSecs, message) {
       toast(message || "Thầy cô thu bài ngay bây giờ.");
       submitNow();
     }
+  } else if (action === 7) {
+    // Giáo viên mở lại bài đã nộp: bỏ khóa, làm tiếp từ bài đã lưu.
+    submitted = false;
+    confirmed = false;
+    paused = false;
+    if (remainingSecs > 0) deadline = Date.now() + remainingSecs * 1000;
+    hideOverlay();
+    toast(message || "Thầy cô đã mở lại bài. Em sửa và nộp lại nhé!");
+    renderAll();
   } else if (action === 4) {
     showOverlay("Kết thúc bài kiểm tra", message || "Thầy cô đã kết thúc phiên làm bài trên máy này.", false);
   } else {
@@ -1154,7 +1393,7 @@ function showOverlay(title, body, canClose) {
 function hideOverlay() { document.getElementById("overlay").hidden = true; }
 
 function kindLabel(kind) {
-  return { mcq: "Trắc nghiệm", ds: "Đúng / Sai", dien: "Điền khuyết", tl: "Tự luận" }[kind] || "Câu hỏi";
+  return { mcq: "Trắc nghiệm", multi: "Nhiều đáp án — chọn tất cả đáp án đúng", match: "Ghép nối", ds: "Đúng / Sai", dien: "Điền khuyết", tl: "Tự luận" }[kind] || "Câu hỏi";
 }
 function fmtPoints(p) {
   if (p == null || !isFinite(p)) return "";
@@ -1172,26 +1411,31 @@ function renderQuestion() {
   }
   const a = answers[q.id];
   const dis = locked() ? " disabled" : "";
-  let html = "<div class='qhead'><span class='qno'>Câu " + (current + 1) + "/" + EXAM.questions.length + "</span>"
+  let html = "";
+  if (q.groupId && EXAM.groups[q.groupId]) {
+    html += "<div class='groupbox'><div class='glabel'>Đoạn văn / dữ kiện dùng chung</div>"
+      + richImg(EXAM.groups[q.groupId]) + "</div>";
+  }
+  html += "<div class='qhead'><span class='qno'>Câu " + (current + 1) + "/" + EXAM.questions.length + "</span>"
     + "<span class='kind'>" + kindLabel(q.kind) + "</span>"
     + (q.points != null ? "<span class='points'>" + fmtPoints(q.points) + "</span>" : "")
-    + "</div><div class='qtext'>" + rich(q.text) + "</div>";
-  if (q.kind === "mcq") {
+    + "</div><div class='qtext'>" + richImg(q.text) + "</div>";
+  if (q.kind === "mcq" || q.kind === "multi") {
     q.options.forEach(function (o, i) {
       const letter = String.fromCharCode(65 + i);
-      const sel = a.choice === o.id;
+      const sel = q.kind === "multi" ? a.choices.includes(o.id) : a.choice === o.id;
       html += "<label class='opt" + (sel ? " selected" : "") + "'>"
-        + "<input type='radio' name='mcq' value='" + esc(o.id) + "'" + (sel ? " checked" : "") + dis + ">"
-        + "<span class='letter'>" + letter + ".</span><span>" + rich(o.text) + "</span></label>";
+        + "<input type='" + (q.kind === "multi" ? "checkbox" : "radio") + "' name='mcq' value='" + esc(o.id) + "'" + (sel ? " checked" : "") + dis + ">"
+        + "<span class='letter'>" + letter + ".</span><span>" + richImg(o.text) + "</span></label>";
     });
-    if (a.choice && !locked()) {
+    if ((a.choice || a.choices.length) && !locked()) {
       html += "<button type='button' class='clearchoice' id='clearChoice'>Xóa lựa chọn</button>";
     }
   } else if (q.kind === "ds") {
     const opts = q.options.length ? q.options : [{ id: "1", text: "Ý trên đúng hay sai?" }];
     opts.forEach(function (o, i) {
       const v = a.ds[o.id] || "";
-      html += "<div class='dsrow'><div class='statement'><b>" + String.fromCharCode(97 + i) + ")</b> " + rich(o.text) + "</div>"
+      html += "<div class='dsrow'><div class='statement'><b>" + String.fromCharCode(97 + i) + ")</b> " + richImg(o.text) + "</div>"
         + "<div class='choices'>"
         + "<button type='button' data-ds='" + esc(o.id) + "' data-v='D' class='" + (v === "D" ? "sel-d" : "") + "'" + dis + ">Đúng</button>"
         + "<button type='button' data-ds='" + esc(o.id) + "' data-v='S' class='" + (v === "S" ? "sel-s" : "") + "'" + dis + ">Sai</button>"
@@ -1213,7 +1457,20 @@ function renderQuestion() {
 
   card.querySelectorAll("input[name='mcq']").forEach(function (input) {
     input.addEventListener("change", function () {
-      a.choice = input.value;
+      if (q.kind === "multi") {
+        if (input.checked) { if (!a.choices.includes(input.value)) a.choices.push(input.value); }
+        else a.choices = a.choices.filter(function (v) { return v !== input.value; });
+      } else {
+        a.choice = input.value;
+      }
+      renderAll();
+      scheduleSave();
+    });
+  });
+  card.querySelectorAll("select[data-match]").forEach(function (sel) {
+    sel.addEventListener("change", function () {
+      const id = sel.getAttribute("data-match");
+      if (sel.value) a.match[id] = sel.value; else delete a.match[id];
       renderAll();
       scheduleSave();
     });
@@ -1221,6 +1478,7 @@ function renderQuestion() {
   const clearBtn = document.getElementById("clearChoice");
   if (clearBtn) clearBtn.addEventListener("click", function () {
     a.choice = "";
+    a.choices = [];
     renderAll();
     scheduleSave();
   });
@@ -1342,11 +1600,20 @@ function tickClock() {
   }
 }
 
+const lastViolationAt = {};
+function reportViolation(kind, detail) {
+  if (submitted || paused) return;
+  const now = Date.now();
+  if (now - (lastViolationAt[kind] || 0) < 2000) return; // chống ngập nhật ký
+  lastViolationAt[kind] = now;
+  ipc("violation\t" + kind + "\t" + String(detail || "").replace(/[\t\r\n]+/g, " ").slice(0, 300));
+}
 function noteFocusLost() {
   if (submitted || paused || away) return;
   if (Date.now() - readyAt < 1000) return;
   away = true;
   focusWarnings++;
+  reportViolation(1, "Chuyển khỏi cửa sổ làm bài (lần " + focusWarnings + ")");
   const badge = document.getElementById("focusBadge");
   badge.textContent = "Cảnh báo chuyển cửa sổ: " + focusWarnings;
   badge.className = "warn";
@@ -1361,15 +1628,22 @@ function noteFocusLost() {
 window.addEventListener("focus", function () { hadFocus = true; away = false; });
 window.addEventListener("blur", function () { if (hadFocus) noteFocusLost(); });
 document.addEventListener("visibilitychange", function () {
-  if (document.hidden) noteFocusLost();
+  if (document.hidden) { reportViolation(2, "Cửa sổ làm bài bị ẩn/thu nhỏ"); noteFocusLost(); }
   else away = false;
 });
 
 // Chặn sao chép/dán/menu chuột phải và phím tắt rời bài (mức JS;
 // Alt+Tab là phím hệ điều hành nên chỉ đếm cảnh báo ở trên).
-document.addEventListener("contextmenu", function (e) { e.preventDefault(); });
+document.addEventListener("contextmenu", function (e) {
+  e.preventDefault();
+  reportViolation(5, "Mở menu chuột phải trong giờ kiểm tra");
+});
 ["copy", "cut", "paste", "drop", "dragstart"].forEach(function (name) {
-  document.addEventListener(name, function (e) { e.preventDefault(); });
+  document.addEventListener(name, function (e) {
+    e.preventDefault();
+    if (name === "copy" || name === "cut") reportViolation(3, "Thử sao chép/cắt nội dung đề");
+    if (name === "paste" || name === "drop") reportViolation(4, "Thử dán/thả nội dung vào bài làm");
+  });
 });
 document.addEventListener("dragover", function (e) { e.preventDefault(); });
 document.addEventListener("selectstart", function (e) {
@@ -1384,6 +1658,13 @@ document.addEventListener("keydown", function (e) {
       || (e.ctrlKey && e.shiftKey && ["i", "j", "c"].includes(key))) {
     e.preventDefault();
     e.stopPropagation();
+    if (e.key === "F12" || (e.ctrlKey && e.shiftKey)) {
+      reportViolation(7, "Thử mở công cụ phát triển (DevTools)");
+    } else if (e.altKey && e.key === "F4") {
+      reportViolation(8, "Thử đóng cửa sổ làm bài (Alt+F4)");
+    } else {
+      reportViolation(6, "Phím tắt bị chặn: " + (e.ctrlKey ? "Ctrl+" : "") + (e.altKey ? "Alt+" : "") + e.key);
+    }
     return;
   }
   const t = e.target;
@@ -1393,12 +1674,20 @@ document.addEventListener("keydown", function (e) {
   else if (e.key === "ArrowLeft" && current > 0) { current--; renderAll(); }
   else {
     const q = EXAM.questions[current];
-    if (q && q.kind === "mcq") {
+    if (q && (q.kind === "mcq" || q.kind === "multi")) {
       let idx = -1;
       if (/^[a-h]$/.test(key)) idx = key.charCodeAt(0) - 97;
       else if (/^[1-8]$/.test(key)) idx = Number(key) - 1;
       if (idx >= 0 && q.options[idx]) {
-        answers[q.id].choice = q.options[idx].id;
+        const a = answers[q.id];
+        if (q.kind === "multi") {
+          const id = q.options[idx].id;
+          a.choices = a.choices.includes(id)
+            ? a.choices.filter(function (v) { return v !== id; })
+            : a.choices.concat([id]);
+        } else {
+          a.choice = q.options[idx].id;
+        }
         renderAll();
         scheduleSave();
       }
@@ -2086,6 +2375,11 @@ mod tests {
         let send: SendFn = Arc::new(move |answers, submitted, focus| {
             recorder.lock().unwrap().push((answers, submitted, focus));
         });
+        let violations: Arc<StdMutex<Vec<(u8, String)>>> = Arc::new(StdMutex::new(Vec::new()));
+        let vrec = Arc::clone(&violations);
+        let violation_send: ViolationFn = Arc::new(move |kind, detail| {
+            vrec.lock().unwrap().push((kind, detail));
+        });
         let wait_sent = |count: usize| {
             let deadline = StdInstant::now() + Duration::from_secs(5);
             while StdInstant::now() < deadline {
@@ -2105,6 +2399,7 @@ mod tests {
             true,
             "{\"exam_id\":\"e1\",\"title\":\"Kiểm tra\",\"questions\":[],\"prior\":[]}".to_string(),
             Arc::clone(&send),
+            Arc::clone(&violation_send),
         );
         assert!(is_exam_active());
         assert_eq!(
@@ -2128,6 +2423,15 @@ mod tests {
                 2
             ))
         );
+
+        // Vi phạm chi tiết chuyển ngay qua callback riêng.
+        handle_ipc("violation\t3\tSao chép nội dung");
+        assert_eq!(
+            violations.lock().unwrap().clone(),
+            vec![(3, "Sao chép nội dung".to_string())]
+        );
+        let (active, sid, imgs, _bytes, _wv) = probe_info();
+        assert!(active && sid == "session-1" && imgs == 0);
 
         // Cảnh báo chuyển cửa sổ tăng: gửi lại kèm số mới; số cũ bị bỏ.
         handle_ipc("focus\t3");
@@ -2166,6 +2470,7 @@ mod tests {
             false,
             "{}".to_string(),
             Arc::clone(&send),
+            Arc::clone(&violation_send),
         );
         handle_ipc("answers\t1\t0\nq1\tB\t");
         wait_sent(4);

@@ -172,7 +172,7 @@ pub fn serialize_station_json(st: &ConnectedStationSnapshot) -> String {
         None => "null".to_string(),
     };
     format!(
-        r#"{{"machine_id":"{}","hostname":"{}","student_name":"{}","user_name":"{}","mac_address":"{}","peer_addr":"{}","active_app":"{}","window_title":"{}","cpu_pct":{},"ram_pct":{},"locked":{},"running_apps":{},"has_thumb":{},"thumb_size":{},"thumb_format":"{}","thumb_seq":{},"violations_count":{},"collected_files":{},"last_ack":{},"hand":{},"help":{},"done":{},"student_message":"{}","student_event_at":"{}","checkin_pending":{},"collected_dir":"{}","last_collect_summary":"{}","machine_number":"{}","bubble_enabled":{},"bubble_locked":{},"chat_enabled":{},"internet_lock":{},"app_lock":{},"sensitive_keywords":{},"coccoc_lock":{},"usb_locked":{},"usb_lock_error":"{}","agent_version":"{}","update_supported":{},"exam_supported":{},"update_state":"{}","update_percent":{},"update_message":"{}"}}"#,
+        r#"{{"machine_id":"{}","hostname":"{}","student_name":"{}","user_name":"{}","mac_address":"{}","peer_addr":"{}","active_app":"{}","window_title":"{}","cpu_pct":{},"ram_pct":{},"locked":{},"running_apps":{},"has_thumb":{},"thumb_size":{},"thumb_format":"{}","thumb_seq":{},"violations_count":{},"collected_files":{},"last_ack":{},"hand":{},"help":{},"done":{},"student_message":"{}","student_event_at":"{}","checkin_pending":{},"collected_dir":"{}","last_collect_summary":"{}","machine_number":"{}","bubble_enabled":{},"bubble_locked":{},"chat_enabled":{},"internet_lock":{},"app_lock":{},"sensitive_keywords":{},"coccoc_lock":{},"usb_locked":{},"usb_lock_error":"{}","agent_version":"{}","update_supported":{},"exam_supported":{},"exam_v2_supported":{},"update_state":"{}","update_percent":{},"update_message":"{}"}}"#,
         json_escape(&st.machine_id),
         json_escape(&st.hostname),
         json_escape(&st.student_name),
@@ -213,6 +213,7 @@ pub fn serialize_station_json(st: &ConnectedStationSnapshot) -> String {
         json_escape(&st.agent_version),
         st.update_supported,
         st.exam_supported,
+        st.exam_v2_supported,
         json_escape(&st.update_state),
         st.update_percent,
         json_escape(&st.update_message),

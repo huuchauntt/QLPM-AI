@@ -68,6 +68,13 @@ pub const AGENT_CAP_SELF_UPDATE_ED25519: u32 = 1 << 6;
 /// gửi `ExamAnswer`. Teacher chỉ gửi gói kiểm tra cho agent quảng bá cờ
 /// này; agent cũ nhận tag lạ sẽ ngắt phiên nên không được gửi thử.
 pub const AGENT_CAP_EXAM: u32 = 1 << 7;
+/// Agent hỗ trợ kiểm tra đợt 2 (tags 13/14/138): câu nhiều đáp án/ghép
+/// nối/nhóm/ảnh trong payload, gói dò sẵn sàng `ExamProbe`/`ExamReadiness`,
+/// báo vi phạm chi tiết `ExamViolation`, lệnh tạm dừng/tiếp tục/chuyển máy/
+/// mở lại bài. Teacher chỉ gửi `ExamProbe` và lệnh đợt 2 cho agent quảng
+/// bá cờ này; agent đợt 1 (chỉ `AGENT_CAP_EXAM`) vẫn nhận đề đợt 1 như cũ
+/// và được báo rõ chưa đủ khả năng khi đề có tính năng đợt 2.
+pub const AGENT_CAP_EXAM_V2: u32 = 1 << 8;
 /// Mọi khả năng bản agent hiện tại có thể quảng bá trong Hello. Cờ
 /// H.264 chỉ được bật khi `qlpm_common::h264::h264_decoder_available`
 /// đúng trên máy đó (xem phía agent), nên hằng này là trần khả năng.
@@ -78,7 +85,8 @@ pub const AGENT_CAPABILITIES_CURRENT: u32 = AGENT_CAP_DELETE_COLLECTED_CHECKS
     | AGENT_CAP_BROADCAST_H264
     | AGENT_CAP_SELF_UPDATE
     | AGENT_CAP_SELF_UPDATE_ED25519
-    | AGENT_CAP_EXAM;
+    | AGENT_CAP_EXAM
+    | AGENT_CAP_EXAM_V2;
 
 /// Giới hạn gói kiểm tra lý thuyết: payload đề gửi học sinh (JSON không
 /// đáp án, xem `crate::exam::student_payload_json`) và bài làm gửi về
@@ -90,6 +98,20 @@ pub const MAX_EXAM_ANSWERS_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_EXAM_SESSION_CHARS: usize = 128;
 pub const MAX_EXAM_NAME_CHARS: usize = 256;
 pub const MAX_EXAM_MESSAGE_CHARS: usize = 2000;
+/// Giới hạn gói sẵn sàng/vi phạm kiểm tra đợt 2.
+pub const MAX_EXAM_PROBE_CHARS: usize = 128;
+pub const MAX_EXAM_DETAIL_CHARS: usize = 512;
+
+/// ExamViolation.kind_code (đợt 2).
+pub const EXAM_VIOLATION_FOCUS_LOST: u8 = 1;
+pub const EXAM_VIOLATION_VISIBILITY_HIDDEN: u8 = 2;
+pub const EXAM_VIOLATION_COPY: u8 = 3;
+pub const EXAM_VIOLATION_PASTE: u8 = 4;
+pub const EXAM_VIOLATION_CONTEXT_MENU: u8 = 5;
+pub const EXAM_VIOLATION_FORBIDDEN_KEY: u8 = 6;
+pub const EXAM_VIOLATION_DEVTOOLS_KEY: u8 = 7;
+pub const EXAM_VIOLATION_CLOSE_ATTEMPT: u8 = 8;
+pub const EXAM_VIOLATION_OTHER: u8 = 9;
 
 /// BroadcastStart.mode: 1 = toàn màn hình & khóa chuột/phím, 2 = cửa sổ thu phóng không tự đóng.
 pub const BROADCAST_MODE_LOCKED: u8 = 1;
@@ -244,6 +266,37 @@ pub enum AgentPacket {
         answers: String,
         submitted: bool,
         focus_warnings: u32,
+    },
+    /// Trả lời dò sẵn sàng kiểm tra đợt 2 (tag 13, chỉ agent quảng bá
+    /// `AGENT_CAP_EXAM_V2`). `payload_images`/`payload_image_bytes` là số
+    /// ảnh/dung lượng base64 trong đề máy đang giữ (0 khi chưa nhận đề);
+    /// `clock_unix` là đồng hồ máy học sinh để máy giáo viên tính lệch giờ.
+    ExamReadiness {
+        probe_id: String,
+        agent_version: String,
+        exam_active: bool,
+        session_id: String,
+        payload_images: u32,
+        payload_image_bytes: u32,
+        webview_ok: bool,
+        clock_unix: i64,
+        user_name: String,
+        hostname: String,
+        internet_locked: bool,
+        usb_locked: bool,
+        screen_locked: bool,
+    },
+    /// Một sự kiện vi phạm trong giờ kiểm tra (tag 14, đợt 2): thời điểm
+    /// do máy giáo viên ghi khi nhận, `active_app`/`window_title` là ứng
+    /// dụng/cửa sổ đang mở trên máy học sinh lúc sự kiện xảy ra (bằng
+    /// chứng kèm theo). Chỉ ghi nhật ký cho giáo viên xử lí, không tự
+    /// hủy bài.
+    ExamViolation {
+        session_id: String,
+        kind_code: u8,
+        detail: String,
+        active_app: String,
+        window_title: String,
     },
 }
 
@@ -565,6 +618,17 @@ pub enum TeacherPacket {
         submitted: bool,
         message: String,
     },
+    /// Dò sẵn sàng kiểm tra đợt 2 (tag 138, chỉ agent quảng bá
+    /// `AGENT_CAP_EXAM_V2`): máy học sinh trả `ExamReadiness` cùng
+    /// `probe_id`. `expected_images`/`expected_image_bytes` là số ảnh và
+    /// tổng dung lượng ảnh của đề sắp phát (0 nếu chưa chọn đề) để đối
+    /// chiếu khi máy đã nhận đề.
+    ExamProbe {
+        request_id: u64,
+        probe_id: String,
+        expected_images: u32,
+        expected_image_bytes: u32,
+    },
 }
 
 struct Enc(Vec<u8>);
@@ -848,6 +912,52 @@ impl AgentPacket {
                 e.u32(*focus_warnings);
                 e.finish()
             }
+            Self::ExamReadiness {
+                probe_id,
+                agent_version,
+                exam_active,
+                session_id,
+                payload_images,
+                payload_image_bytes,
+                webview_ok,
+                clock_unix,
+                user_name,
+                hostname,
+                internet_locked,
+                usb_locked,
+                screen_locked,
+            } => {
+                let mut e = Enc::new(13);
+                e.str(probe_id);
+                e.str(agent_version);
+                e.bool(*exam_active);
+                e.str(session_id);
+                e.u32(*payload_images);
+                e.u32(*payload_image_bytes);
+                e.bool(*webview_ok);
+                e.u64(*clock_unix as u64);
+                e.str(user_name);
+                e.str(hostname);
+                e.bool(*internet_locked);
+                e.bool(*usb_locked);
+                e.bool(*screen_locked);
+                e.finish()
+            }
+            Self::ExamViolation {
+                session_id,
+                kind_code,
+                detail,
+                active_app,
+                window_title,
+            } => {
+                let mut e = Enc::new(14);
+                e.str(session_id);
+                e.u8(*kind_code);
+                e.str(detail);
+                e.str(active_app);
+                e.str(window_title);
+                e.finish()
+            }
         }
     }
 
@@ -951,6 +1061,57 @@ impl AgentPacket {
                     }
                 }
                 d.finish("ExamAnswer")?;
+                Ok(packet)
+            }
+            13 => {
+                let packet = Self::ExamReadiness {
+                    probe_id: d.str_limit("ExamReadiness.probe_id", MAX_EXAM_PROBE_CHARS)?,
+                    agent_version: d.str_limit("ExamReadiness.agent_version", 32)?,
+                    exam_active: d.bool_strict("ExamReadiness.exam_active")?,
+                    session_id: d.str_limit("ExamReadiness.session_id", MAX_EXAM_SESSION_CHARS)?,
+                    payload_images: d.u32()?,
+                    payload_image_bytes: d.u32()?,
+                    webview_ok: d.bool_strict("ExamReadiness.webview_ok")?,
+                    clock_unix: d.u64()? as i64,
+                    user_name: d.str_limit("ExamReadiness.user_name", MAX_EXAM_NAME_CHARS)?,
+                    hostname: d.str_limit("ExamReadiness.hostname", MAX_EXAM_NAME_CHARS)?,
+                    internet_locked: d.bool_strict("ExamReadiness.internet_locked")?,
+                    usb_locked: d.bool_strict("ExamReadiness.usb_locked")?,
+                    screen_locked: d.bool_strict("ExamReadiness.screen_locked")?,
+                };
+                if let Self::ExamReadiness { probe_id, .. } = &packet {
+                    if probe_id.trim().is_empty() {
+                        return Err("ExamReadiness.probe_id không được rỗng".to_string());
+                    }
+                }
+                d.finish("ExamReadiness")?;
+                Ok(packet)
+            }
+            14 => {
+                let packet = Self::ExamViolation {
+                    session_id: d.str_limit("ExamViolation.session_id", MAX_EXAM_SESSION_CHARS)?,
+                    kind_code: d.u8()?,
+                    detail: d.str_limit("ExamViolation.detail", MAX_EXAM_DETAIL_CHARS)?,
+                    active_app: d.str_limit("ExamViolation.active_app", MAX_EXAM_DETAIL_CHARS)?,
+                    window_title: d
+                        .str_limit("ExamViolation.window_title", MAX_EXAM_DETAIL_CHARS)?,
+                };
+                if let Self::ExamViolation {
+                    session_id,
+                    kind_code,
+                    ..
+                } = &packet
+                {
+                    if session_id.trim().is_empty() {
+                        return Err("ExamViolation.session_id không được rỗng".to_string());
+                    }
+                    if *kind_code == 0 || *kind_code > EXAM_VIOLATION_OTHER {
+                        return Err(format!(
+                            "ExamViolation.kind_code không hợp lệ: {kind_code}"
+                        ));
+                    }
+                }
+                d.finish("ExamViolation")?;
                 Ok(packet)
             }
             tag => Err(format!("Mã gói AgentPacket không hợp lệ: {tag}")),
@@ -1549,6 +1710,19 @@ impl TeacherPacket {
                 e.str(message);
                 e.finish()
             }
+            Self::ExamProbe {
+                request_id,
+                probe_id,
+                expected_images,
+                expected_image_bytes,
+            } => {
+                let mut e = Enc::new(138);
+                e.u64(*request_id);
+                e.str(probe_id);
+                e.u32(*expected_images);
+                e.u32(*expected_image_bytes);
+                e.finish()
+            }
         }
     }
 
@@ -2111,6 +2285,21 @@ impl TeacherPacket {
                     }
                 }
                 d.finish("ExamReceipt")?;
+                Ok(packet)
+            }
+            138 => {
+                let packet = Self::ExamProbe {
+                    request_id: d.u64()?,
+                    probe_id: d.str_limit("ExamProbe.probe_id", MAX_EXAM_PROBE_CHARS)?,
+                    expected_images: d.u32()?,
+                    expected_image_bytes: d.u32()?,
+                };
+                if let Self::ExamProbe { probe_id, .. } = &packet {
+                    if probe_id.trim().is_empty() {
+                        return Err("ExamProbe.probe_id không được rỗng".to_string());
+                    }
+                }
+                d.finish("ExamProbe")?;
                 Ok(packet)
             }
             tag => Err(format!("Mã gói TeacherPacket không hợp lệ: {tag}")),
@@ -3194,6 +3383,60 @@ mod tests {
     fn exam_packets_roundtrip_and_tags() {
         assert_eq!(AGENT_CAP_EXAM, 1 << 7);
         assert_ne!(AGENT_CAPABILITIES_CURRENT & AGENT_CAP_EXAM, 0);
+
+        assert_eq!(AGENT_CAP_EXAM_V2, 1 << 8);
+        assert_ne!(AGENT_CAPABILITIES_CURRENT & AGENT_CAP_EXAM_V2, 0);
+
+        let probe = TeacherPacket::ExamProbe {
+            request_id: 902,
+            probe_id: "probe-1".into(),
+            expected_images: 2,
+            expected_image_bytes: 123_456,
+        };
+        assert_eq!(probe.encode()[0], 138);
+        assert_eq!(TeacherPacket::decode(&probe.encode()).unwrap(), probe);
+
+        let readiness = AgentPacket::ExamReadiness {
+            probe_id: "probe-1".into(),
+            agent_version: "1.5.0".into(),
+            exam_active: true,
+            session_id: "phien-7a9-001".into(),
+            payload_images: 2,
+            payload_image_bytes: 123_456,
+            webview_ok: true,
+            clock_unix: 1_800_000_000,
+            user_name: "hs01".into(),
+            hostname: "MAY01".into(),
+            internet_locked: true,
+            usb_locked: false,
+            screen_locked: false,
+        };
+        assert_eq!(readiness.encode()[0], 13);
+        assert_eq!(
+            AgentPacket::decode(&readiness.encode()).unwrap(),
+            readiness
+        );
+
+        let violation = AgentPacket::ExamViolation {
+            session_id: "phien-7a9-001".into(),
+            kind_code: EXAM_VIOLATION_DEVTOOLS_KEY,
+            detail: "Thử mở DevTools".into(),
+            active_app: "chrome.exe".into(),
+            window_title: "Trang web".into(),
+        };
+        assert_eq!(violation.encode()[0], 14);
+        assert_eq!(
+            AgentPacket::decode(&violation.encode()).unwrap(),
+            violation
+        );
+        let bad_violation = AgentPacket::ExamViolation {
+            session_id: "phien-7a9-001".into(),
+            kind_code: 99,
+            detail: String::new(),
+            active_app: String::new(),
+            window_title: String::new(),
+        };
+        assert!(AgentPacket::decode(&bad_violation.encode()).is_err());
 
         let answer = AgentPacket::ExamAnswer {
             session_id: "phien-7a9-001".into(),

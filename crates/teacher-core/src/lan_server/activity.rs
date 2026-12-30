@@ -204,7 +204,7 @@ pub(super) fn teacher_command_activity(packet: &TeacherPacket) -> Option<(&'stat
             "exam-control",
             format!("Giáo viên điều khiển ca kiểm tra (lệnh {action})"),
         )),
-        TeacherPacket::ExamReceipt { .. } => None,
+        TeacherPacket::ExamReceipt { .. } | TeacherPacket::ExamProbe { .. } => None,
         TeacherPacket::UpdateChunk { .. } | TeacherPacket::UpdateCommit { .. } => None,
         TeacherPacket::Challenge { .. }
         | TeacherPacket::Welcome { .. }

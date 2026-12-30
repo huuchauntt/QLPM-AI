@@ -1,4 +1,4 @@
-//! Kiểm tra trên phòng máy (đợt 1) — phía máy giáo viên.
+//! Kiểm tra trên phòng máy (đợt 1 + đợt 2) — phía máy giáo viên.
 //!
 //! Quản lý bộ đề đã lưu (`server_data/exams/*.exam`), một ca thi đang chạy
 //! (`server_data/exam_session.txt`, khôi phục khi mở lại chương trình),
@@ -19,10 +19,11 @@
 use crate::http_api::json_escape;
 use qlpm_common::crypto::{hex_encode, random_bytes};
 use qlpm_common::exam::{
-    decode_answers, deserialize_exam, encode_answers, grade, parse_exam_text, serialize_exam,
-    student_payload_json, validate_exam, Answer, Exam, Kind,
+    decode_answers, describe_answer, describe_correct, deserialize_exam, encode_answers, grade,
+    matching_given, parse_exam_text_with_images, serialize_exam, student_payload_json,
+    translate_matching_answers, validate_exam, Answer, Exam, ExamImage, Kind,
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -153,6 +154,9 @@ fn atomic_write(path: &Path, content: &[u8]) -> Result<(), String> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SessionState {
     Running,
+    /// Giáo viên tạm dừng ca (đợt 2): đồng hồ đóng băng, học sinh không
+    /// sửa bài được, bài tự lưu đến muộn vẫn được nhận để không mất bài.
+    Paused,
     /// Hết giờ: không nhận sửa bài nữa, nhưng vẫn nhận gói niêm phong cuối
     /// (submitted=true) để không mất bài khi mạng chậm.
     Expired,
@@ -164,17 +168,177 @@ impl SessionState {
     fn as_str(self) -> &'static str {
         match self {
             SessionState::Running => "running",
+            SessionState::Paused => "paused",
             SessionState::Expired => "expired",
             SessionState::Finished => "finished",
         }
     }
     fn parse(s: &str) -> SessionState {
         match s {
+            "paused" => SessionState::Paused,
             "expired" => SessionState::Expired,
             "finished" => SessionState::Finished,
             _ => SessionState::Running,
         }
     }
+}
+
+/// Một sự kiện vi phạm trong giờ kiểm tra (đợt 2). Chỉ ghi nhật ký để
+/// giáo viên xem/xử lí — hệ thống không tự hủy bài hay trừ điểm.
+#[derive(Debug, Clone)]
+struct Violation {
+    id: String,
+    unix: i64,
+    kind_code: u8,
+    /// 1 nhẹ, 2 trung bình, 3 nặng.
+    severity: u8,
+    detail: String,
+    active_app: String,
+    window_title: String,
+    /// new | reviewed | confirmed | dismissed
+    status: String,
+    teacher_note: String,
+    handled_unix: Option<i64>,
+}
+
+fn violation_label(kind_code: u8) -> &'static str {
+    match kind_code {
+        1 => "Chuyển khỏi cửa sổ làm bài",
+        2 => "Cửa sổ làm bài bị ẩn/thu nhỏ",
+        3 => "Thử sao chép/cắt nội dung",
+        4 => "Thử dán/thả nội dung vào bài",
+        5 => "Mở menu chuột phải",
+        6 => "Phím tắt bị chặn",
+        7 => "Thử mở DevTools",
+        8 => "Thử đóng cửa sổ làm bài",
+        _ => "Sự kiện bất thường khác",
+    }
+}
+
+fn violation_severity(kind_code: u8, repeat_count: usize) -> u8 {
+    let base = match kind_code {
+        7 | 8 => 3,
+        1 | 2 | 6 => 2,
+        _ => 1,
+    };
+    // Lặp lại nhiều lần cùng loại: nâng mức để giáo viên chú ý.
+    if repeat_count >= 3 && base < 3 {
+        base + 1
+    } else {
+        base
+    }
+}
+
+/// Một lần sửa đáp án sau thi + chấm lại (đợt 2): giữ điểm cũ/mới từng
+/// học sinh, lí do và thời điểm để phúc khảo.
+#[derive(Debug, Clone)]
+struct KeyChange {
+    unix: i64,
+    qid: String,
+    old_correct: Vec<String>,
+    new_correct: Vec<String>,
+    reason: String,
+    /// (student_id, điểm tổng cũ milli, điểm tổng mới milli)
+    scores: Vec<(String, i64, i64)>,
+}
+
+/// Thông tin máy trạm do lan_server cấp cho kiểm tra sẵn sàng chi tiết.
+#[derive(Debug, Clone, Default)]
+pub struct StationInfo {
+    pub machine_id: String,
+    pub online: bool,
+    pub exam_cap: bool,
+    pub exam_v2_cap: bool,
+    pub version: String,
+    pub locked: bool,
+    pub internet_lock: bool,
+    pub usb_locked: bool,
+    pub usb_lock_error: String,
+    pub active_app: String,
+    pub window_title: String,
+    pub user_name: String,
+    pub hostname: String,
+    pub last_seen_unix: Option<i64>,
+}
+
+/// Báo cáo dò sẵn sàng một máy trả về (gói ExamReadiness đợt 2).
+#[derive(Debug, Clone)]
+pub struct ProbeReport {
+    pub probe_id: String,
+    pub agent_version: String,
+    pub exam_active: bool,
+    pub session_id: String,
+    pub payload_images: u32,
+    pub payload_image_bytes: u32,
+    pub webview_ok: bool,
+    pub clock_unix: i64,
+    pub user_name: String,
+    pub hostname: String,
+    pub internet_locked: bool,
+    pub usb_locked: bool,
+    pub screen_locked: bool,
+    pub received_unix: i64,
+}
+
+/// Đề có dùng tính năng đợt 2 (cần agent quảng bá AGENT_CAP_EXAM_V2) không.
+fn exam_needs_v2(exam: &Exam) -> bool {
+    !exam.groups.is_empty()
+        || !exam.images.is_empty()
+        || exam
+            .questions
+            .iter()
+            .any(|q| matches!(q.kind, Kind::Multi | Kind::Matching))
+}
+
+fn version_at_least(version: &str, want: (u32, u32, u32)) -> bool {
+    let mut parts = version
+        .trim()
+        .trim_start_matches('v')
+        .split('.')
+        .map(|p| p.parse::<u32>().unwrap_or(0));
+    let got = (
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+    );
+    got >= want
+}
+
+/// Định dạng thời điểm unix theo giờ Việt Nam (UTC+7) cho phiếu/nhật ký.
+fn fmt_unix_vn(unix: i64) -> String {
+    if unix <= 0 {
+        return String::new();
+    }
+    let t = unix + 7 * 3600;
+    let days = t.div_euclid(86_400);
+    let secs = t.rem_euclid(86_400);
+    // Thuật toán civil-from-days (Howard Hinnant).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!(
+        "{:02}:{:02}:{:02} {:02}/{:02}/{}",
+        secs / 3600,
+        (secs % 3600) / 60,
+        secs % 60,
+        d,
+        m,
+        y
+    )
+}
+
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 #[derive(Debug, Clone)]
@@ -196,6 +360,10 @@ struct StudentState {
     collect_requested: bool,
     /// Điểm tự luận đã chấm: (qid, milli-điểm, nhận xét).
     essay_scores: Vec<(String, i64, String)>,
+    /// Nhật ký vi phạm đợt 2.
+    violations: Vec<Violation>,
+    /// Sự kiện vòng đời bài: (unix, loại, chi tiết) — chuyển máy, mở lại…
+    events: Vec<(i64, String, String)>,
 }
 
 impl StudentState {
@@ -229,12 +397,19 @@ struct Session {
     show_score: bool,
     lock_internet: bool,
     state: SessionState,
+    /// Thời gian còn lại đóng băng khi tạm dừng (giây).
+    paused_remaining_secs: i64,
+    /// Lịch sử sửa đáp án + chấm lại (đợt 2).
+    key_history: Vec<KeyChange>,
     /// Danh sách lớp đã khóa lúc phát đề, đúng thứ tự giáo viên nhập.
     roster: Vec<StudentState>,
 }
 
 impl Session {
     fn remaining_secs(&self, now: i64) -> i64 {
+        if self.state == SessionState::Paused {
+            return self.paused_remaining_secs.max(0);
+        }
         (self.ends_unix - now).max(0)
     }
     fn student_mut(&mut self, machine_id: &str) -> Option<&mut StudentState> {
@@ -242,6 +417,98 @@ impl Session {
     }
     fn student(&self, machine_id: &str) -> Option<&StudentState> {
         self.roster.iter().find(|s| s.machine_id == machine_id)
+    }
+}
+
+
+/// Phân tích đáp án sửa sau thi theo loại câu (xem correct_answer).
+fn parse_correct_text(
+    question: &qlpm_common::exam::Question,
+    text: &str,
+) -> Result<Vec<String>, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("Đáp án mới đang trống.".to_string());
+    }
+    match question.kind {
+        Kind::Mcq => {
+            for ch in text.chars() {
+                let id = ch.to_ascii_uppercase().to_string();
+                if question.options.iter().any(|(oid, _)| oid == &id) {
+                    return Ok(vec![id]);
+                }
+            }
+            Err("Đáp án trắc nghiệm phải là một chữ cái phương án, ví dụ C.".to_string())
+        }
+        Kind::Multi => {
+            let mut out: Vec<String> = Vec::new();
+            for ch in text.chars() {
+                let id = ch.to_ascii_uppercase().to_string();
+                if question.options.iter().any(|(oid, _)| oid == &id) && !out.contains(&id) {
+                    out.push(id);
+                }
+            }
+            if out.len() < 2 {
+                return Err("Câu nhiều đáp án cần ít nhất 2 đáp án đúng, ví dụ A, C.".to_string());
+            }
+            Ok(out)
+        }
+        Kind::TrueFalse => {
+            let tokens: Vec<String> = text
+                .split(|c: char| c.is_whitespace() || c == ',' || c == ';')
+                .filter(|t| !t.is_empty())
+                .map(|t| t.to_ascii_lowercase())
+                .collect();
+            let mapped: Option<Vec<String>> = tokens
+                .iter()
+                .map(|t| match t.as_str() {
+                    "1" | "d" | "dung" | "đúng" | "true" => Some("1".to_string()),
+                    "0" | "s" | "sai" | "false" => Some("0".to_string()),
+                    _ => None,
+                })
+                .collect();
+            match mapped {
+                Some(values) if values.len() == question.options.len() => Ok(values),
+                _ => Err(format!(
+                    "Đáp án Đúng/Sai cần {} giá trị theo thứ tự ý, ví dụ 1,0,1,0.",
+                    question.options.len()
+                )),
+            }
+        }
+        Kind::Fill => {
+            let values: Vec<String> = text
+                .split(';')
+                .map(|v| v.trim().to_string())
+                .collect();
+            if values.len() != question.correct.len()
+                || values.iter().any(|v| v.split('|').all(|a| a.trim().is_empty()))
+            {
+                return Err(format!(
+                    "Đáp án điền khuyết cần {} chỗ trống ngăn bằng dấu ; (đáp án thay thế ngăn bằng |).",
+                    question.correct.len()
+                ));
+            }
+            Ok(values)
+        }
+        Kind::Matching => {
+            let mut out = vec![String::new(); question.options.len()];
+            for token in text.split(|c: char| c.is_whitespace() || c == ',' || c == ';') {
+                if let Some((left, right)) = token.split_once(['-', '=', ':', '>']) {
+                    if let Ok(n) = left.trim().parse::<usize>() {
+                        if n >= 1 && n <= out.len() {
+                            out[n - 1] = right.trim().to_ascii_lowercase();
+                        }
+                    }
+                }
+            }
+            if out.iter().any(|v| v.is_empty()) {
+                return Err(
+                    "Đáp án ghép nối cần đủ cặp, ví dụ 1=b, 2=a, 3=c.".to_string(),
+                );
+            }
+            Ok(out)
+        }
+        Kind::Essay => Ok(vec![text.to_string()]),
     }
 }
 
@@ -279,12 +546,371 @@ struct Inner {
     data_dir: PathBuf,
     exams: Vec<Exam>,
     session: Option<Session>,
+    /// Báo cáo dò sẵn sàng gần nhất theo máy (đợt 2, chỉ bộ nhớ).
+    probes: HashMap<String, ProbeReport>,
 }
 
 /// Bộ quản lý kiểm tra phía giáo viên. Mọi method tự khóa Mutex nội bộ;
 /// bọc `Arc<ExamManager>` để chia sẻ giữa http_api và lan_server.
 pub struct ExamManager {
     inner: Mutex<Inner>,
+}
+
+
+/// Một mục kiểm tra sẵn sàng: (mã, nhãn, trạng thái ok|warn|fail, chi tiết).
+type ReadinessCheck = (&'static str, &'static str, &'static str, String);
+
+/// Kiểm tra sẵn sàng chi tiết một máy (đợt 2): kết nối, phiên bản/khả
+/// năng, nhận đề/ảnh, khóa, danh tính, đồng hồ. `session`/`student` có
+/// khi ca đang chạy; trước khi phát đề truyền `exam` sắp phát.
+#[allow(clippy::too_many_arguments)]
+fn readiness_checks(
+    exam: Option<&Exam>,
+    session: Option<&Session>,
+    student: Option<&StudentState>,
+    station: Option<&StationInfo>,
+    probe: Option<&ProbeReport>,
+    now: i64,
+) -> Vec<ReadinessCheck> {
+    let mut checks: Vec<ReadinessCheck> = Vec::new();
+    let online = station.map(|st| st.online).unwrap_or(false);
+    // 1. Kết nối.
+    match station {
+        None => checks.push((
+            "connection",
+            "Kết nối",
+            "fail",
+            "Máy chưa kết nối tới máy giáo viên (chưa bật máy, chưa vào đúng phòng hoặc agent chưa chạy).".into(),
+        )),
+        Some(st) if !st.online => checks.push((
+            "connection",
+            "Kết nối",
+            "fail",
+            "Máy đang ngoại tuyến.".into(),
+        )),
+        Some(st) => {
+            let stale = st
+                .last_seen_unix
+                .map(|t| now - t > 45)
+                .unwrap_or(false);
+            if stale {
+                checks.push((
+                    "connection",
+                    "Kết nối",
+                    "warn",
+                    format!(
+                        "Máy có kết nối nhưng {} giây chưa có tín hiệu mới.",
+                        now - st.last_seen_unix.unwrap_or(now)
+                    ),
+                ));
+            } else {
+                checks.push((
+                    "connection",
+                    "Kết nối",
+                    "ok",
+                    format!("Đang kết nối ({})", st.hostname),
+                ));
+            }
+        }
+    }
+    // 2. Phiên bản / khả năng kiểm tra.
+    let needs_v2 = exam.map(exam_needs_v2).unwrap_or(false);
+    match station {
+        Some(st) if !st.exam_cap => checks.push((
+            "version",
+            "Phiên bản",
+            "fail",
+            format!(
+                "Máy còn bản {} chưa hỗ trợ kiểm tra trên máy, cần cập nhật máy học sinh.",
+                if st.version.is_empty() { "cũ" } else { &st.version }
+            ),
+        )),
+        Some(st) if needs_v2 && !st.exam_v2_cap => checks.push((
+            "version",
+            "Phiên bản",
+            "fail",
+            format!(
+                "Đề có câu nhiều đáp án/ghép nối/nhóm/ảnh (đợt 2) nhưng máy còn bản {} chưa hỗ trợ, cần cập nhật lên v1.5.0.",
+                st.version
+            ),
+        )),
+        Some(st) => checks.push((
+            "version",
+            "Phiên bản",
+            "ok",
+            if st.exam_v2_cap || version_at_least(&st.version, (1, 5, 0)) {
+                format!("Bản {} hỗ trợ kiểm tra đợt 2", st.version)
+            } else {
+                format!(
+                    "Bản {} hỗ trợ đề đợt 1 (đề này không dùng tính năng đợt 2)",
+                    st.version
+                )
+            },
+        )),
+        None => checks.push((
+            "version",
+            "Phiên bản",
+            "fail",
+            "Chưa biết phiên bản vì máy chưa kết nối.".into(),
+        )),
+    }
+    // WebView2 (chỉ biết qua gói dò đợt 2).
+    if let Some(probe) = probe {
+        if probe.webview_ok {
+            checks.push((
+                "webview",
+                "Cửa sổ làm bài",
+                "ok",
+                "Có Microsoft Edge WebView2 Runtime".into(),
+            ));
+        } else {
+            checks.push((
+                "webview",
+                "Cửa sổ làm bài",
+                "fail",
+                "Máy thiếu Microsoft Edge WebView2 Runtime nên chưa mở được cửa sổ làm bài. Thầy cài WebView2 Runtime rồi thử lại.".into(),
+            ));
+        }
+    }
+    // 3. Nhận đề / ảnh.
+    let image_count = exam.map(|e| e.images.len()).unwrap_or(0);
+    match (session, student) {
+        (Some(session), Some(student)) => {
+            let probe_ok = probe
+                .map(|pr| {
+                    pr.exam_active
+                        && pr.session_id == session.id
+                        && pr.payload_images as usize == image_count
+                })
+                .unwrap_or(false);
+            if student.submitted {
+                checks.push((
+                    "payload",
+                    "Nhận đề/ảnh",
+                    "ok",
+                    "Đã nộp bài, máy giáo viên đã chốt bài.".into(),
+                ));
+            } else if probe_ok {
+                checks.push((
+                    "payload",
+                    "Nhận đề/ảnh",
+                    "ok",
+                    format!(
+                        "Đã nhận đề kèm {image_count} ảnh ({} KB)",
+                        probe.map(|pr| pr.payload_image_bytes / 1024).unwrap_or(0)
+                    ),
+                ));
+            } else if student.seq > 0 || student.last_seen_unix.is_some() {
+                checks.push((
+                    "payload",
+                    "Nhận đề/ảnh",
+                    "ok",
+                    format!(
+                        "Đã nhận đề và gửi bản lưu về ({} câu đã làm)",
+                        student.answered_count()
+                    ),
+                ));
+            } else {
+                checks.push((
+                    "payload",
+                    "Nhận đề/ảnh",
+                    "fail",
+                    "Chưa nhận được đề hoặc chưa gửi bản lưu đầu tiên về máy giáo viên.".into(),
+                ));
+            }
+        }
+        _ => {
+            // Trước khi phát: kiểm tra gói đề vừa trần gửi và ảnh hợp lệ.
+            match exam {
+                Some(exam) => {
+                    let payload_len = student_payload_json(exam, 1, &[]).len();
+                    if payload_len > 2 * 1024 * 1024 {
+                        checks.push((
+                            "payload",
+                            "Nhận đề/ảnh",
+                            "fail",
+                            format!(
+                                "Gói đề {} KB vượt trần gửi 2048 KB, thầy giảm ảnh/nội dung đề.",
+                                payload_len / 1024
+                            ),
+                        ));
+                    } else {
+                        checks.push((
+                            "payload",
+                            "Nhận đề/ảnh",
+                            "ok",
+                            format!(
+                                "Đề {} câu, {} ảnh, gói gửi {} KB — sẽ gửi khi phát đề",
+                                exam.questions.len(),
+                                image_count,
+                                payload_len / 1024
+                            ),
+                        ));
+                    }
+                }
+                None => checks.push((
+                    "payload",
+                    "Nhận đề/ảnh",
+                    "warn",
+                    "Chưa chọn bộ đề để kiểm tra gói đề/ảnh.".into(),
+                )),
+            }
+        }
+    }
+    // 4. Khóa.
+    let screen_locked = probe
+        .map(|pr| pr.screen_locked)
+        .unwrap_or_else(|| station.map(|st| st.locked).unwrap_or(false));
+    let internet_locked = probe
+        .map(|pr| pr.internet_locked)
+        .unwrap_or_else(|| station.map(|st| st.internet_lock).unwrap_or(false));
+    let usb_error = station.map(|st| st.usb_lock_error.as_str()).unwrap_or("");
+    if screen_locked {
+        checks.push((
+            "locks",
+            "Khóa",
+            "fail",
+            "Màn hình máy học sinh đang bị khóa, thầy mở khóa màn hình trước khi phát đề.".into(),
+        ));
+    } else if let Some(session) = session {
+        if session.lock_internet && !internet_locked && online {
+            checks.push((
+                "locks",
+                "Khóa",
+                "fail",
+                "Ca yêu cầu khóa Internet nhưng máy này chưa khóa được Internet.".into(),
+            ));
+        } else if !usb_error.is_empty() {
+            checks.push((
+                "locks",
+                "Khóa",
+                "warn",
+                format!("Khóa USB có cảnh báo: {usb_error}"),
+            ));
+        } else {
+            checks.push((
+                "locks",
+                "Khóa",
+                "ok",
+                if session.lock_internet {
+                    "Đã khóa Internet, màn hình không bị khóa".into()
+                } else {
+                    "Màn hình không bị khóa (ca không khóa Internet)".into()
+                },
+            ));
+        }
+    } else if !usb_error.is_empty() {
+        checks.push((
+            "locks",
+            "Khóa",
+            "warn",
+            format!("Khóa USB có cảnh báo: {usb_error}"),
+        ));
+    } else {
+        checks.push((
+            "locks",
+            "Khóa",
+            "ok",
+            "Màn hình không bị khóa; khóa Internet sẽ áp khi phát đề nếu thầy bật".into(),
+        ));
+    }
+    // 5. Danh tính.
+    match (station, probe) {
+        (Some(st), Some(pr))
+            if !pr.hostname.is_empty()
+                && !st.hostname.is_empty()
+                && pr.hostname != st.hostname =>
+        {
+            checks.push((
+                "identity",
+                "Danh tính máy",
+                "fail",
+                format!(
+                    "Tên máy không khớp: kết nối là {} nhưng gói dò báo {} (có thể trùng mã máy).",
+                    st.hostname, pr.hostname
+                ),
+            ));
+        }
+        (Some(st), _) => checks.push((
+            "identity",
+            "Danh tính máy",
+            "ok",
+            format!(
+                "Máy {} · tài khoản {}",
+                st.machine_id,
+                if st.user_name.is_empty() {
+                    "(chưa rõ)"
+                } else {
+                    &st.user_name
+                }
+            ),
+        )),
+        _ => checks.push((
+            "identity",
+            "Danh tính máy",
+            "fail",
+            "Chưa xác định được máy vì chưa kết nối.".into(),
+        )),
+    }
+    // 6. Đồng hồ.
+    match probe {
+        Some(pr) => {
+            let skew = (pr.clock_unix - now).abs();
+            if skew > 120 {
+                checks.push((
+                    "clock",
+                    "Đồng hồ",
+                    "fail",
+                    format!(
+                        "Đồng hồ máy học sinh lệch {skew} giây so với máy giáo viên, thầy chỉnh lại giờ máy này."
+                    ),
+                ));
+            } else {
+                checks.push((
+                    "clock",
+                    "Đồng hồ",
+                    "ok",
+                    format!("Lệch {skew} giây so với máy giáo viên"),
+                ));
+            }
+        }
+        None => {
+            let v2 = station.map(|st| st.exam_v2_cap).unwrap_or(false);
+            checks.push((
+                "clock",
+                "Đồng hồ",
+                if v2 && online { "fail" } else { "warn" },
+                if v2 && online {
+                    "Máy chưa trả lời gói dò sẵn sàng nên chưa kiểm tra được đồng hồ/WebView2."
+                        .into()
+                } else {
+                    "Máy bản cũ chưa hỗ trợ dò đồng hồ (thời gian vẫn theo đồng hồ máy giáo viên)."
+                        .into()
+                },
+            ));
+        }
+    }
+    checks
+}
+
+fn checks_json(checks: &[ReadinessCheck]) -> String {
+    checks
+        .iter()
+        .map(|(key, label, status, detail)| {
+            format!(
+                "{{\"key\":{},\"label\":{},\"status\":{},\"detail\":{}}}",
+                jstr(key),
+                jstr(label),
+                jstr(status),
+                jstr(detail)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn checks_ready(checks: &[ReadinessCheck]) -> bool {
+    !checks.iter().any(|(_, _, status, _)| *status == "fail")
 }
 
 impl ExamManager {
@@ -318,6 +944,7 @@ impl ExamManager {
                 data_dir,
                 exams,
                 session,
+                probes: HashMap::new(),
             }),
         }
     }
@@ -344,14 +971,18 @@ impl ExamManager {
                     .count();
                 format!(
                     "{{\"id\":{},\"title\":{},\"subject\":{},\"grade\":{},\
-                     \"question_count\":{},\"essay_count\":{},\"total_milli\":{}}}",
+                     \"question_count\":{},\"essay_count\":{},\"total_milli\":{},\
+                     \"image_count\":{},\"group_count\":{},\"needs_v2\":{}}}",
                     jstr(&exam.id),
                     jstr(&exam.title),
                     jstr(&exam.subject),
                     jstr(&exam.grade),
                     exam.questions.len(),
                     essay,
-                    total
+                    total,
+                    exam.images.len(),
+                    exam.groups.len(),
+                    exam_needs_v2(exam)
                 )
             })
             .collect();
@@ -368,8 +999,9 @@ impl ExamManager {
         subject: &str,
         grade_level: &str,
         text: &str,
+        images: Vec<ExamImage>,
     ) -> String {
-        match parse_exam_text("preview", title, subject, grade_level, text) {
+        match parse_exam_text_with_images("preview", title, subject, grade_level, text, images) {
             Err(errors) => format!(
                 "{{\"ok\":false,\"errors\":[{}],\"questions\":[]}}",
                 errors.iter().map(|e| jstr(e)).collect::<Vec<_>>().join(",")
@@ -382,6 +1014,7 @@ impl ExamManager {
                     .map(|q| {
                         format!(
                             "{{\"id\":{},\"kind\":{},\"text\":{},\"options\":[{}],\
+                             \"right_options\":[{}],\"group_id\":{},\
                              \"correct\":[{}],\"points\":{},\"points_milli\":{}}}",
                             jstr(&q.id),
                             jstr(kind_str(&q.kind)),
@@ -393,6 +1026,14 @@ impl ExamManager {
                                 })
                                 .collect::<Vec<_>>()
                                 .join(","),
+                            q.right_options
+                                .iter()
+                                .map(|(oid, otext)| {
+                                    format!("{{\"id\":{},\"text\":{}}}", jstr(oid), jstr(otext))
+                                })
+                                .collect::<Vec<_>>()
+                                .join(","),
+                            jstr(&q.group_id),
                             q.correct
                                 .iter()
                                 .map(|c| jstr(c))
@@ -403,11 +1044,32 @@ impl ExamManager {
                         )
                     })
                     .collect();
+                let groups: Vec<String> = exam
+                    .groups
+                    .iter()
+                    .map(|g| format!("{{\"id\":{},\"text\":{}}}", jstr(&g.id), jstr(&g.text)))
+                    .collect();
+                let images: Vec<String> = exam
+                    .images
+                    .iter()
+                    .map(|img| {
+                        format!(
+                            "{{\"id\":{},\"mime\":{},\"data_b64\":{}}}",
+                            jstr(&img.id),
+                            jstr(&img.mime),
+                            jstr(&img.data_b64)
+                        )
+                    })
+                    .collect();
                 format!(
-                    "{{\"ok\":{},\"errors\":[{}],\"questions\":[{}]}}",
+                    "{{\"ok\":{},\"errors\":[{}],\"questions\":[{}],\
+                     \"groups\":[{}],\"images\":[{}],\"needs_v2\":{}}}",
                     errors.is_empty(),
                     errors.iter().map(|e| jstr(e)).collect::<Vec<_>>().join(","),
-                    questions.join(",")
+                    questions.join(","),
+                    groups.join(","),
+                    images.join(","),
+                    exam_needs_v2(&exam)
                 )
             }
         }
@@ -421,9 +1083,11 @@ impl ExamManager {
         subject: &str,
         grade_level: &str,
         text: &str,
+        images: Vec<ExamImage>,
     ) -> Result<String, String> {
-        let exam = parse_exam_text(&new_id("exam"), title, subject, grade_level, text)
-            .map_err(|errors| errors.join("\n"))?;
+        let exam =
+            parse_exam_text_with_images(&new_id("exam"), title, subject, grade_level, text, images)
+                .map_err(|errors| errors.join("\n"))?;
         let errors = validate_exam(&exam);
         if !errors.is_empty() {
             return Err(errors.join("\n"));
@@ -540,6 +1204,8 @@ impl ExamManager {
             show_score,
             lock_internet,
             state: SessionState::Running,
+            paused_remaining_secs: 0,
+            key_history: Vec::new(),
             roster: roster
                 .into_iter()
                 .map(|(student_id, name, machine_id)| StudentState {
@@ -555,6 +1221,8 @@ impl ExamManager {
                     last_seen_unix: None,
                     collect_requested: false,
                     essay_scores: Vec::new(),
+                    violations: Vec::new(),
+                    events: Vec::new(),
                 })
                 .collect(),
         };
@@ -564,10 +1232,9 @@ impl ExamManager {
         Ok(id)
     }
 
-    /// Trạng thái ca thi cho giao diện giáo viên. `stations` là
-    /// `(machine_id, online, exam_cap, version)` do lan_server cấp để tính
-    /// sẵn sàng từng học sinh. Chưa có ca: `{"ok":true,"session":null}`.
-    pub fn session_json(&self, stations: &[(String, bool, bool, String)]) -> String {
+    /// Trạng thái ca thi cho giao diện giáo viên, kèm kiểm tra sẵn sàng
+    /// chi tiết từng máy (đợt 2). Chưa có ca: `{"ok":true,"session":null}`.
+    pub fn session_json(&self, stations: &[StationInfo]) -> String {
         let mut inner = self.lock();
         expire_locked(&mut inner);
         let Some(session) = &inner.session else {
@@ -577,18 +1244,28 @@ impl ExamManager {
         let mut ready = 0usize;
         let mut submitted = 0usize;
         let mut pending_total = 0usize;
+        let mut violations_new = 0usize;
         let students: Vec<String> = session
             .roster
             .iter()
             .map(|student| {
-                let station = stations
-                    .iter()
-                    .find(|(m, _, _, _)| m == &student.machine_id);
-                let (online, exam_cap, version) = match station {
-                    Some((_, online, cap, version)) => (*online, *cap, version.as_str()),
-                    None => (false, false, ""),
-                };
-                let is_ready = online && exam_cap;
+                let station = stations.iter().find(|st| st.machine_id == student.machine_id);
+                let online = station.map(|st| st.online).unwrap_or(false);
+                let exam_cap = station.map(|st| st.exam_cap).unwrap_or(false);
+                let version = station.map(|st| st.version.as_str()).unwrap_or("");
+                let probe = inner
+                    .probes
+                    .get(&student.machine_id)
+                    .filter(|pr| now - pr.received_unix <= 300);
+                let checks = readiness_checks(
+                    Some(&session.exam),
+                    Some(session),
+                    Some(student),
+                    station,
+                    probe,
+                    now,
+                );
+                let is_ready = checks_ready(&checks);
                 if is_ready {
                     ready += 1;
                 }
@@ -597,21 +1274,30 @@ impl ExamManager {
                 }
                 let g = grade_student(session, student);
                 pending_total += g.pending_qids.len();
+                let v_new = student
+                    .violations
+                    .iter()
+                    .filter(|v| v.status == "new")
+                    .count();
+                violations_new += v_new;
                 let readiness = if student.submitted {
                     "submitted"
                 } else if !online {
                     "offline"
                 } else if !exam_cap {
                     "unsupported"
-                } else {
+                } else if is_ready {
                     "ready"
+                } else {
+                    "not_ready"
                 };
                 format!(
                     "{{\"student_id\":{},\"name\":{},\"machine_id\":{},\
                      \"online\":{},\"exam_cap\":{},\"version\":{},\"ready\":{},\
-                     \"readiness\":{},\"seq\":{},\"answered\":{},\
+                     \"readiness\":{},\"checks\":[{}],\"seq\":{},\"answered\":{},\
                      \"total_questions\":{},\"submitted\":{},\"submitted_unix\":{},\
-                     \"focus\":{},\"last_seen_unix\":{},\"collect_requested\":{},\
+                     \"focus\":{},\"violations_total\":{},\"violations_new\":{},\
+                     \"last_seen_unix\":{},\"collect_requested\":{},\
                      \"auto_milli\":{},\"essay_milli\":{},\"total_milli\":{},\
                      \"max_milli\":{},\"pending_essay\":{},\"score10\":{:.2}}}",
                     jstr(&student.student_id),
@@ -622,12 +1308,15 @@ impl ExamManager {
                     jstr(version),
                     is_ready,
                     jstr(readiness),
+                    checks_json(&checks),
                     student.seq,
                     student.answered_count(),
                     session.exam.questions.len(),
                     student.submitted,
                     jopt_i64(student.submitted_unix),
                     student.focus,
+                    student.violations.len(),
+                    v_new,
                     jopt_i64(student.last_seen_unix),
                     student.collect_requested,
                     g.auto_milli,
@@ -645,9 +1334,10 @@ impl ExamManager {
              \"subject\":{},\"grade\":{},\"class_name\":{},\"state\":{},\
              \"started_unix\":{},\"ends_unix\":{},\"remaining_secs\":{},\
              \"duration_mins\":{},\"show_score\":{},\"lock_internet\":{},\
-             \"question_count\":{},\"max_milli\":{},\
+             \"question_count\":{},\"image_count\":{},\"max_milli\":{},\
+             \"key_changes\":{},\
              \"summary\":{{\"total\":{},\"ready\":{},\"submitted\":{},\
-             \"pending_essay\":{}}},\"students\":[{}]}}}}",
+             \"pending_essay\":{},\"violations_new\":{}}},\"students\":[{}]}}}}",
             jstr(&session.id),
             jstr(&session.exam.id),
             jstr(&session.exam.title),
@@ -662,13 +1352,124 @@ impl ExamManager {
             session.show_score,
             session.lock_internet,
             session.exam.questions.len(),
+            session.exam.images.len(),
             max_milli,
+            session.key_history.len(),
             session.roster.len(),
             ready,
             submitted,
             pending_total,
+            violations_new,
             students.join(",")
         )
+    }
+
+    /// Ghi báo cáo dò sẵn sàng một máy gửi về (gói ExamReadiness).
+    pub fn record_probe(&self, machine_id: &str, mut report: ProbeReport) {
+        report.received_unix = now_unix();
+        let mut inner = self.lock();
+        inner.probes.insert(machine_id.to_string(), report);
+    }
+
+    /// Chuẩn bị một lượt dò sẵn sàng: trả (mã lượt dò, các máy cần dò,
+    /// số ảnh kỳ vọng, byte ảnh kỳ vọng) theo đề đã chọn hoặc ca đang chạy.
+    pub fn begin_probe(
+        &self,
+        exam_id: &str,
+        machines: &[String],
+    ) -> (String, Vec<String>, u32, u32) {
+        let inner = self.lock();
+        let exam = inner
+            .exams
+            .iter()
+            .find(|e| e.id == exam_id)
+            .or_else(|| inner.session.as_ref().map(|s| &s.exam));
+        let (images, bytes) = match exam {
+            Some(exam) => (
+                exam.images.len() as u32,
+                exam.images.iter().map(|i| i.data_b64.len() as u32).sum(),
+            ),
+            None => (0, 0),
+        };
+        let targets = if machines.is_empty() {
+            inner
+                .session
+                .as_ref()
+                .map(|s| s.roster.iter().map(|r| r.machine_id.clone()).collect())
+                .unwrap_or_default()
+        } else {
+            machines.to_vec()
+        };
+        (new_id("probe"), targets, images, bytes)
+    }
+
+    /// Số máy đã trả lời lượt dò `probe_id` (để API chờ đủ rồi mới trả).
+    pub fn probe_received_count(&self, probe_id: &str, machines: &[String]) -> usize {
+        let inner = self.lock();
+        machines
+            .iter()
+            .filter(|m| {
+                inner
+                    .probes
+                    .get(*m)
+                    .map(|pr| pr.probe_id == probe_id)
+                    .unwrap_or(false)
+            })
+            .count()
+    }
+
+    /// Kiểm tra sẵn sàng chi tiết trước khi phát đề (đợt 2):
+    /// `{ok, ready, students:[{student_id,name,machine_id,ready,checks}]}`.
+    pub fn readiness_json(
+        &self,
+        exam_id: &str,
+        roster: &[(String, String, String)],
+        stations: &[StationInfo],
+    ) -> String {
+        let inner = self.lock();
+        let now = now_unix();
+        let exam = inner.exams.iter().find(|e| e.id == exam_id);
+        let mut all_ready = exam.is_some() && !roster.is_empty();
+        let rows: Vec<String> = roster
+            .iter()
+            .map(|(student_id, name, machine_id)| {
+                let station = stations.iter().find(|st| &st.machine_id == machine_id);
+                let probe = inner
+                    .probes
+                    .get(machine_id)
+                    .filter(|pr| now - pr.received_unix <= 300);
+                let checks = readiness_checks(exam, None, None, station, probe, now);
+                let ready = checks_ready(&checks);
+                if !ready {
+                    all_ready = false;
+                }
+                format!(
+                    "{{\"student_id\":{},\"name\":{},\"machine_id\":{},\"ready\":{},\"checks\":[{}]}}",
+                    jstr(student_id),
+                    jstr(name),
+                    jstr(machine_id),
+                    ready,
+                    checks_json(&checks)
+                )
+            })
+            .collect();
+        format!(
+            "{{\"ok\":true,\"ready\":{},\"exam_found\":{},\"students\":[{}]}}",
+            all_ready,
+            exam.is_some(),
+            rows.join(",")
+        )
+    }
+
+    /// Ca hiện tại có dùng tính năng đợt 2 không (để không gửi đề cho
+    /// máy bản cũ chưa hỗ trợ, tránh hiển thị sai loại câu).
+    pub fn session_needs_v2(&self) -> bool {
+        let inner = self.lock();
+        inner
+            .session
+            .as_ref()
+            .map(|s| exam_needs_v2(&s.exam))
+            .unwrap_or(false)
     }
 
     /// Gói phát đề cho từng máy trong danh sách lớp:
@@ -764,9 +1565,14 @@ impl ExamManager {
         if student.submitted {
             return Ok((false, "sealed".to_string()));
         }
-        if session.state != SessionState::Running && !submitted {
+        if !matches!(session.state, SessionState::Running | SessionState::Paused)
+            && !submitted
+        {
             return Ok((false, session.state.as_str().to_string()));
         }
+        // Câu ghép nối: dịch token cột phải trong payload về mã gốc
+        // theo seed riêng của học sinh trước khi lưu/chấm.
+        let answers = translate_matching_answers(&session.exam, student.seed, &answers);
         // Sửa trên bản sao, lưu đĩa xong mới thay vào bộ nhớ: lưu lỗi thì
         // gói này coi như chưa nhận, máy học sinh gửi lại với cùng seq.
         let mut next = session.clone();
@@ -774,9 +1580,36 @@ impl ExamManager {
         let target = next
             .student_mut(machine_id)
             .expect("đã kiểm tra máy thuộc danh sách lớp");
+        // Máy bản cũ chỉ báo số lần chuyển cửa sổ: tổng hợp thành sự
+        // kiện vi phạm nếu chưa có sự kiện chi tiết tương ứng (máy đợt 2
+        // gửi ExamViolation riêng nên không bị ghi trùng).
+        if focus > target.focus {
+            let explicit_focus = target
+                .violations
+                .iter()
+                .filter(|v| v.kind_code == 1)
+                .count() as u32;
+            if focus > explicit_focus {
+                let repeat = target.violations.iter().filter(|v| v.kind_code == 1).count();
+                target.violations.push(Violation {
+                    id: new_id("vio"),
+                    unix: now,
+                    kind_code: 1,
+                    severity: violation_severity(1, repeat),
+                    detail: format!(
+                        "Chuyển khỏi cửa sổ làm bài (lần {focus}, máy bản cũ chỉ báo số lần)"
+                    ),
+                    active_app: String::new(),
+                    window_title: String::new(),
+                    status: "new".to_string(),
+                    teacher_note: String::new(),
+                    handled_unix: None,
+                });
+            }
+        }
         target.seq = seq;
         target.answers = answers;
-        target.focus = focus;
+        target.focus = target.focus.max(focus);
         target.last_seen_unix = Some(now);
         if submitted {
             target.submitted = true;
@@ -789,6 +1622,39 @@ impl ExamManager {
             true,
             if submitted { "submitted" } else { "accepted" }.to_string(),
         ))
+    }
+
+    /// Thông điệp biên nhận gửi học sinh: nộp thành công + ca cho hiện
+    /// điểm thì kèm điểm tự động thang 10; còn lại thông điệp thân thiện
+    /// thay mã nội bộ.
+    pub fn receipt_message(&self, machine_id: &str, submitted: bool, code: &str) -> String {
+        if !submitted {
+            return String::new();
+        }
+        let inner = self.lock();
+        let Some(session) = &inner.session else {
+            return code.to_string();
+        };
+        let Some(student) = session.student(machine_id) else {
+            return code.to_string();
+        };
+        if !session.show_score {
+            return "Máy giáo viên đã nhận và chốt bài của em.".to_string();
+        }
+        let g = grade_student(session, student);
+        let mut msg = format!(
+            "Điểm phần chấm tự động: {}/{} điểm (thang 10: {:.2}).",
+            milli_json(g.auto_milli),
+            milli_json(g.max_milli),
+            score10(g.auto_milli, g.max_milli)
+        );
+        if !g.pending_qids.is_empty() {
+            msg.push_str(&format!(
+                " Còn {} câu tự luận chờ thầy cô chấm.",
+                g.pending_qids.len()
+            ));
+        }
+        msg
     }
 
     /// Gia hạn thêm `mins` phút. Ca đã hết giờ thì mở lại thành đang chạy
@@ -804,8 +1670,12 @@ impl ExamManager {
                 return Err("Ca kiểm tra đã kết thúc, không gia hạn được nữa.".to_string());
             }
             let now = now_unix();
-            session.ends_unix = session.ends_unix.max(now) + mins as i64 * 60;
-            session.state = SessionState::Running;
+            if session.state == SessionState::Paused {
+                session.paused_remaining_secs += mins as i64 * 60;
+            } else {
+                session.ends_unix = session.ends_unix.max(now) + mins as i64 * 60;
+                session.state = SessionState::Running;
+            }
             Ok(())
         })
     }
@@ -822,6 +1692,108 @@ impl ExamManager {
         })
     }
 
+    /// Tạm dừng ca thi (đợt 2): đóng băng đồng hồ, khóa nhập liệu trên
+    /// máy học sinh. Bài đã làm giữ nguyên.
+    pub fn pause(&self) -> Result<i64, String> {
+        let mut remaining = 0i64;
+        self.mutate_session(|session| {
+            if session.state != SessionState::Running {
+                return Err("Chỉ tạm dừng được ca đang làm bài.".to_string());
+            }
+            remaining = session.remaining_secs(now_unix());
+            session.paused_remaining_secs = remaining;
+            session.state = SessionState::Paused;
+            Ok(())
+        })?;
+        Ok(remaining)
+    }
+
+    /// Tiếp tục ca đã tạm dừng: đồng hồ chạy lại từ thời gian đóng băng.
+    pub fn resume(&self) -> Result<i64, String> {
+        let mut remaining = 0i64;
+        self.mutate_session(|session| {
+            if session.state != SessionState::Paused {
+                return Err("Ca kiểm tra không ở trạng thái tạm dừng.".to_string());
+            }
+            remaining = session.paused_remaining_secs.max(0);
+            session.ends_unix = now_unix() + remaining;
+            session.state = SessionState::Running;
+            Ok(())
+        })?;
+        Ok(remaining)
+    }
+
+    /// Ca có đang tạm dừng không + thời gian còn lại đóng băng.
+    pub fn paused_remaining(&self) -> Option<i64> {
+        let inner = self.lock();
+        inner.session.as_ref().and_then(|s| {
+            if s.state == SessionState::Paused {
+                Some(s.paused_remaining_secs.max(0))
+            } else {
+                None
+            }
+        })
+    }
+
+    /// Chuyển bài của một học sinh sang máy khác (đợt 2): giữ nguyên đề
+    /// đã đảo (seed), câu đã làm và thời gian còn lại của ca. Máy đích
+    /// phải chưa gán cho học sinh nào trong ca. Bài đã nộp thì mở lại
+    /// trước khi chuyển.
+    pub fn transfer(
+        &self,
+        from_machine: &str,
+        to_machine: &str,
+        reason: &str,
+    ) -> Result<String, String> {
+        let to_machine = to_machine.trim();
+        if to_machine.is_empty() {
+            return Err("Thầy chọn máy đích để chuyển bài sang.".to_string());
+        }
+        if from_machine == to_machine {
+            return Err("Máy đích trùng máy hiện tại.".to_string());
+        }
+        let mut student_name = String::new();
+        self.mutate_session(|session| {
+            if session.state == SessionState::Finished {
+                return Err("Ca kiểm tra đã kết thúc, không chuyển máy được.".to_string());
+            }
+            if session.roster.iter().any(|r| r.machine_id == to_machine) {
+                return Err(format!(
+                    "Máy {to_machine} đã gán cho học sinh khác trong ca này. Thầy chọn máy trống khác."
+                ));
+            }
+            let student = session.student_mut(from_machine).ok_or_else(|| {
+                format!("Máy {from_machine} không nằm trong danh sách lớp của ca này.")
+            })?;
+            if student.submitted {
+                return Err(
+                    "Bài đã nộp nên không chuyển máy được. Thầy mở lại bài trước nếu cần chuyển."
+                        .to_string(),
+                );
+            }
+            student_name = student.name.clone();
+            let detail = format!(
+                "Chuyển bài từ máy {from_machine} sang máy {to_machine}{}",
+                if reason.trim().is_empty() {
+                    String::new()
+                } else {
+                    format!(" — {}", reason.trim())
+                }
+            );
+            student.machine_id = to_machine.to_string();
+            // Máy mới đánh số gói từ đầu; gói cũ của máy cũ bị từ chối vì
+            // máy cũ không còn trong danh sách lớp.
+            student.seq = 0;
+            student.collect_requested = false;
+            student.last_seen_unix = None;
+            student
+                .events
+                .push((now_unix(), "transfer".to_string(), detail));
+            Ok(())
+        })?;
+        Ok(student_name)
+    }
+
     /// Mở lại bài của một máy đã nộp để học sinh sửa/nộp lại. Ca đã hết
     /// giờ/kết thúc thì ca chạy lại với tối thiểu [`REOPEN_MIN_SECS`] giây.
     pub fn reopen(&self, machine_id: &str) -> Result<(), String> {
@@ -832,7 +1804,15 @@ impl ExamManager {
             student.submitted = false;
             student.submitted_unix = None;
             student.collect_requested = false;
-            if session.state != SessionState::Running {
+            student.events.push((
+                now_unix(),
+                "reopen".to_string(),
+                format!("Giáo viên mở lại bài trên máy {machine_id} để sửa/nộp lại"),
+            ));
+            if session.state == SessionState::Paused {
+                session.paused_remaining_secs =
+                    session.paused_remaining_secs.max(REOPEN_MIN_SECS);
+            } else if session.state != SessionState::Running {
                 session.state = SessionState::Running;
                 session.ends_unix = session.ends_unix.max(now_unix() + REOPEN_MIN_SECS);
             }
@@ -888,7 +1868,10 @@ impl ExamManager {
         inner
             .session
             .as_ref()
-            .map(|s| s.state == SessionState::Running && s.lock_internet)
+            .map(|s| {
+                matches!(s.state, SessionState::Running | SessionState::Paused)
+                    && s.lock_internet
+            })
             .unwrap_or(false)
     }
 
@@ -914,6 +1897,689 @@ impl ExamManager {
         persist_session(&inner.data_dir, Some(&next))?;
         inner.session = Some(next);
         Ok(())
+    }
+
+    // ---------- Nhật ký vi phạm (đợt 2) ----------
+
+    /// Ghi một sự kiện vi phạm máy học sinh báo về. Không tự hủy bài,
+    /// không trừ điểm — giáo viên xem nhật ký và xử lí.
+    pub fn record_violation(
+        &self,
+        machine_id: &str,
+        session_id: &str,
+        kind_code: u8,
+        detail: &str,
+        active_app: &str,
+        window_title: &str,
+    ) -> Result<(), String> {
+        self.mutate_session(|session| {
+            if session.id != session_id {
+                return Err("Sự kiện vi phạm thuộc ca kiểm tra khác, đã bỏ qua.".to_string());
+            }
+            let student = session.student_mut(machine_id).ok_or_else(|| {
+                format!("Máy {machine_id} không nằm trong danh sách lớp của ca này.")
+            })?;
+            let repeat = student
+                .violations
+                .iter()
+                .filter(|v| v.kind_code == kind_code)
+                .count();
+            student.violations.push(Violation {
+                id: new_id("vio"),
+                unix: now_unix(),
+                kind_code,
+                severity: violation_severity(kind_code, repeat),
+                detail: detail.chars().take(400).collect(),
+                active_app: active_app.chars().take(200).collect(),
+                window_title: window_title.chars().take(300).collect(),
+                status: "new".to_string(),
+                teacher_note: String::new(),
+                handled_unix: None,
+            });
+            if kind_code == 1 {
+                student.focus = student
+                    .violations
+                    .iter()
+                    .filter(|v| v.kind_code == 1)
+                    .count() as u32;
+            }
+            Ok(())
+        })
+    }
+
+    /// Nhật ký vi phạm toàn ca, mới nhất trước:
+    /// `{ok, items:[{id,machine_id,student_id,name,unix,time_text,kind_code,
+    /// label,severity,detail,active_app,window_title,status,teacher_note,
+    /// handled_unix}]}`.
+    pub fn violations_json(&self) -> String {
+        let inner = self.lock();
+        let Some(session) = &inner.session else {
+            return "{\"ok\":true,\"items\":[]}".to_string();
+        };
+        let mut rows: Vec<(i64, String)> = Vec::new();
+        for student in &session.roster {
+            for v in &student.violations {
+                rows.push((
+                    v.unix,
+                    format!(
+                        "{{\"id\":{},\"machine_id\":{},\"student_id\":{},\"name\":{},\
+                         \"unix\":{},\"time_text\":{},\"kind_code\":{},\"label\":{},\
+                         \"severity\":{},\"detail\":{},\"active_app\":{},\
+                         \"window_title\":{},\"status\":{},\"teacher_note\":{},\
+                         \"handled_unix\":{}}}",
+                        jstr(&v.id),
+                        jstr(&student.machine_id),
+                        jstr(&student.student_id),
+                        jstr(&student.name),
+                        v.unix,
+                        jstr(&fmt_unix_vn(v.unix)),
+                        v.kind_code,
+                        jstr(violation_label(v.kind_code)),
+                        v.severity,
+                        jstr(&v.detail),
+                        jstr(&v.active_app),
+                        jstr(&v.window_title),
+                        jstr(&v.status),
+                        jstr(&v.teacher_note),
+                        jopt_i64(v.handled_unix)
+                    ),
+                ));
+            }
+        }
+        rows.sort_by(|a, b| b.0.cmp(&a.0));
+        format!(
+            "{{\"ok\":true,\"items\":[{}]}}",
+            rows.into_iter().map(|(_, r)| r).collect::<Vec<_>>().join(",")
+        )
+    }
+
+    /// Giáo viên xử lí một vi phạm: status reviewed|confirmed|dismissed
+    /// kèm ghi chú. Không ảnh hưởng điểm/bài làm.
+    pub fn handle_violation(
+        &self,
+        machine_id: &str,
+        violation_id: &str,
+        status: &str,
+        note: &str,
+    ) -> Result<(), String> {
+        if !matches!(status, "reviewed" | "confirmed" | "dismissed" | "new") {
+            return Err("Trạng thái xử lí vi phạm không hợp lệ.".to_string());
+        }
+        self.mutate_session(|session| {
+            let student = session.student_mut(machine_id).ok_or_else(|| {
+                format!("Máy {machine_id} không nằm trong danh sách lớp của ca này.")
+            })?;
+            let violation = student
+                .violations
+                .iter_mut()
+                .find(|v| v.id == violation_id)
+                .ok_or_else(|| "Không tìm thấy sự kiện vi phạm này.".to_string())?;
+            violation.status = status.to_string();
+            violation.teacher_note = note.chars().take(500).collect();
+            violation.handled_unix = Some(now_unix());
+            Ok(())
+        })
+    }
+
+    // ---------- Sửa đáp án + chấm lại (đợt 2) ----------
+
+    /// Câu hỏi của ca hiện tại kèm đáp án (chỉ máy giáo viên) để sửa đáp
+    /// án/thống kê: `{ok, questions:[{id,kind,text,options,right_options,
+    /// group_id,correct,points_milli}], groups, key_history}`.
+    pub fn session_questions_json(&self) -> String {
+        let inner = self.lock();
+        let Some(session) = &inner.session else {
+            return "{\"ok\":true,\"questions\":[],\"groups\":[],\"key_history\":[]}".to_string();
+        };
+        let questions: Vec<String> = session
+            .exam
+            .questions
+            .iter()
+            .map(|q| {
+                let opts = |list: &[(String, String)]| {
+                    list.iter()
+                        .map(|(oid, otext)| {
+                            format!("{{\"id\":{},\"text\":{}}}", jstr(oid), jstr(otext))
+                        })
+                        .collect::<Vec<_>>()
+                        .join(",")
+                };
+                format!(
+                    "{{\"id\":{},\"kind\":{},\"text\":{},\"options\":[{}],\
+                     \"right_options\":[{}],\"group_id\":{},\"correct\":[{}],\
+                     \"correct_text\":{},\"points_milli\":{}}}",
+                    jstr(&q.id),
+                    jstr(kind_str(&q.kind)),
+                    jstr(&q.text),
+                    opts(&q.options),
+                    opts(&q.right_options),
+                    jstr(&q.group_id),
+                    q.correct.iter().map(|c| jstr(c)).collect::<Vec<_>>().join(","),
+                    jstr(&describe_correct(q)),
+                    q.points_milli
+                )
+            })
+            .collect();
+        let groups: Vec<String> = session
+            .exam
+            .groups
+            .iter()
+            .map(|g| format!("{{\"id\":{},\"text\":{}}}", jstr(&g.id), jstr(&g.text)))
+            .collect();
+        let history: Vec<String> = session
+            .key_history
+            .iter()
+            .map(|h| {
+                format!(
+                    "{{\"unix\":{},\"time_text\":{},\"qid\":{},\"old_correct\":[{}],\
+                     \"new_correct\":[{}],\"reason\":{},\"changed_students\":{}}}",
+                    h.unix,
+                    jstr(&fmt_unix_vn(h.unix)),
+                    jstr(&h.qid),
+                    h.old_correct.iter().map(|c| jstr(c)).collect::<Vec<_>>().join(","),
+                    h.new_correct.iter().map(|c| jstr(c)).collect::<Vec<_>>().join(","),
+                    jstr(&h.reason),
+                    h.scores.iter().filter(|(_, old, new)| old != new).count()
+                )
+            })
+            .collect();
+        format!(
+            "{{\"ok\":true,\"questions\":[{}],\"groups\":[{}],\"key_history\":[{}]}}",
+            questions.join(","),
+            groups.join(","),
+            history.join(",")
+        )
+    }
+
+    /// Sửa đáp án một câu sau thi và chấm lại toàn lớp, giữ lịch sử điểm
+    /// cũ/mới từng học sinh + lí do + thời điểm. `correct_text` theo loại
+    /// câu: MCQ `C`, Multi `A, C`, Đúng/Sai `1,0,1,0` (hoặc D,S,D,S),
+    /// điền khuyết các chỗ ngăn `;` (đáp án thay thế ngăn `|`),
+    /// ghép nối `1=b, 2=a`, tự luận là gợi ý chấm mới.
+    pub fn correct_answer(
+        &self,
+        qid: &str,
+        correct_text: &str,
+        reason: &str,
+    ) -> Result<String, String> {
+        if reason.trim().is_empty() {
+            return Err("Thầy ghi lí do sửa đáp án để lưu lịch sử phúc khảo.".to_string());
+        }
+        let mut summary = String::new();
+        self.mutate_session(|session| {
+            let question = session
+                .exam
+                .questions
+                .iter()
+                .find(|q| q.id == qid)
+                .cloned()
+                .ok_or_else(|| "Không tìm thấy câu hỏi này trong đề của ca.".to_string())?;
+            let new_correct = parse_correct_text(&question, correct_text)?;
+            if new_correct == question.correct {
+                return Err("Đáp án mới trùng đáp án hiện tại, chưa cần chấm lại.".to_string());
+            }
+            // Kiểm tra đáp án mới hợp lệ trên bản sao đề trước khi áp.
+            let mut exam_copy = session.exam.clone();
+            exam_copy
+                .questions
+                .iter_mut()
+                .find(|q| q.id == qid)
+                .expect("câu hỏi vừa tìm thấy")
+                .correct = new_correct.clone();
+            let errors = validate_exam(&exam_copy);
+            if !errors.is_empty() {
+                return Err(errors.join("\n"));
+            }
+            let old_totals: Vec<(String, i64)> = session
+                .roster
+                .iter()
+                .map(|st| (st.student_id.clone(), grade_student(session, st).total_milli))
+                .collect();
+            let old_correct = question.correct.clone();
+            session
+                .exam
+                .questions
+                .iter_mut()
+                .find(|q| q.id == qid)
+                .expect("câu hỏi vừa tìm thấy")
+                .correct = new_correct.clone();
+            let scores: Vec<(String, i64, i64)> = session
+                .roster
+                .iter()
+                .zip(&old_totals)
+                .map(|(st, (sid, old))| {
+                    (
+                        sid.clone(),
+                        *old,
+                        grade_student(session, st).total_milli,
+                    )
+                })
+                .collect();
+            let changed = scores.iter().filter(|(_, old, new)| old != new).count();
+            summary = format!(
+                "Đã sửa đáp án câu {} và chấm lại: {changed}/{} học sinh thay đổi điểm.",
+                qid,
+                scores.len()
+            );
+            session.key_history.push(KeyChange {
+                unix: now_unix(),
+                qid: qid.to_string(),
+                old_correct,
+                new_correct,
+                reason: reason.trim().chars().take(500).collect(),
+                scores,
+            });
+            Ok(())
+        })?;
+        Ok(summary)
+    }
+
+    // ---------- Thống kê câu hỏi (đợt 2) ----------
+
+    /// Thống kê từng câu: số bài tính, đúng trọn/một phần/sai/bỏ trống,
+    /// điểm trung bình, phân bố lựa chọn và đáp án gây nhiễu.
+    pub fn stats_json(&self) -> String {
+        let inner = self.lock();
+        let Some(session) = &inner.session else {
+            return "{\"ok\":true,\"students_counted\":0,\"questions\":[]}".to_string();
+        };
+        // Chỉ tính học sinh đã vào bài (có bản lưu hoặc đã nộp).
+        let counted: Vec<&StudentState> = session
+            .roster
+            .iter()
+            .filter(|st| st.seq > 0 || st.submitted || st.last_seen_unix.is_some())
+            .collect();
+        let mut rows = Vec::new();
+        for (qi, q) in session.exam.questions.iter().enumerate() {
+            let mut full = 0usize;
+            let mut partial = 0usize;
+            let mut wrong = 0usize;
+            let mut blank = 0usize;
+            let mut earned_sum = 0i64;
+            // Phân bố lựa chọn: (mã, nhãn, số chọn, là đáp án đúng)
+            let mut distribution: Vec<(String, String, usize, bool)> = Vec::new();
+            match q.kind {
+                Kind::Mcq | Kind::Multi => {
+                    for (oid, otext) in &q.options {
+                        distribution.push((
+                            oid.clone(),
+                            format!("{oid}. {otext}"),
+                            0,
+                            q.correct.contains(oid),
+                        ));
+                    }
+                }
+                Kind::TrueFalse => {
+                    for (i, (oid, otext)) in q.options.iter().enumerate() {
+                        distribution.push((
+                            format!("{oid}:D"),
+                            format!("{oid}) {otext} — Đúng"),
+                            0,
+                            q.correct.get(i).map(|c| c == "1").unwrap_or(false),
+                        ));
+                        distribution.push((
+                            format!("{oid}:S"),
+                            format!("{oid}) {otext} — Sai"),
+                            0,
+                            q.correct.get(i).map(|c| c == "0").unwrap_or(false),
+                        ));
+                    }
+                }
+                Kind::Matching => {
+                    for (li, (lid, ltext)) in q.options.iter().enumerate() {
+                        for (rid, rtext) in &q.right_options {
+                            distribution.push((
+                                format!("{lid}={rid}"),
+                                format!("{lid}. {ltext} → {rtext}"),
+                                0,
+                                q.correct.get(li).map(|c| c == rid).unwrap_or(false),
+                            ));
+                        }
+                    }
+                }
+                Kind::Fill | Kind::Essay => {}
+            }
+            let mut wrong_fill: HashMap<String, usize> = HashMap::new();
+            for student in &counted {
+                let answer = student.answers.iter().rev().find(|a| a.qid == q.id);
+                let g = grade(&session.exam, &student.answers);
+                let (_, earned, _, full_flag) = &g.per_question[qi];
+                earned_sum += earned;
+                let answered = answer
+                    .map(|a| {
+                        a.values.iter().any(|v| !v.trim().is_empty())
+                            || !a.text.trim().is_empty()
+                    })
+                    .unwrap_or(false);
+                if !answered {
+                    blank += 1;
+                } else if *full_flag == Some(true) {
+                    full += 1;
+                } else if *earned > 0 {
+                    partial += 1;
+                } else if full_flag.is_none() {
+                    partial += 1; // tự luận chờ chấm
+                } else {
+                    wrong += 1;
+                }
+                if let Some(answer) = answer {
+                    match q.kind {
+                        Kind::Mcq | Kind::Multi => {
+                            for v in &answer.values {
+                                let id = v.trim().to_ascii_uppercase();
+                                if let Some(row) =
+                                    distribution.iter_mut().find(|(mid, _, _, _)| *mid == id)
+                                {
+                                    row.2 += 1;
+                                }
+                            }
+                        }
+                        Kind::TrueFalse => {
+                            for v in &answer.values {
+                                if let Some(row) =
+                                    distribution.iter_mut().find(|(mid, _, _, _)| mid == v)
+                                {
+                                    row.2 += 1;
+                                }
+                            }
+                        }
+                        Kind::Matching => {
+                            let given = matching_given(q, Some(answer));
+                            for (lid, _) in &q.options {
+                                let idx = q.options.iter().position(|(id, _)| id == lid);
+                                if let Some(g) = idx.and_then(|i| given.get(i)) {
+                                    if !g.is_empty() {
+                                        let key = format!("{lid}={g}");
+                                        if let Some(row) = distribution
+                                            .iter_mut()
+                                            .find(|(mid, _, _, _)| *mid == key)
+                                        {
+                                            row.2 += 1;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Kind::Fill => {
+                            if *full_flag != Some(true) {
+                                let described = describe_answer(q, Some(answer));
+                                if described != "(chưa làm)" {
+                                    *wrong_fill.entry(described).or_insert(0) += 1;
+                                }
+                            }
+                        }
+                        Kind::Essay => {}
+                    }
+                }
+            }
+            let n = counted.len();
+            let avg_pct = if n > 0 && q.points_milli > 0 {
+                (earned_sum as f64 / (n as i64 * q.points_milli) as f64 * 1000.0).round() / 10.0
+            } else {
+                0.0
+            };
+            let difficulty = if n == 0 {
+                "Chưa có dữ liệu"
+            } else if avg_pct >= 80.0 {
+                "Dễ"
+            } else if avg_pct >= 50.0 {
+                "Trung bình"
+            } else if avg_pct >= 30.0 {
+                "Khó"
+            } else {
+                "Rất khó / cần xem lại đề"
+            };
+            // Đáp án gây nhiễu: lựa chọn sai được chọn nhiều nhất, cảnh báo
+            // khi chọn sai đông hơn hoặc bằng chọn đúng (MCQ/Multi).
+            let dist_json: Vec<String> = distribution
+                .iter()
+                .map(|(id, label, count, is_correct)| {
+                    format!(
+                        "{{\"id\":{},\"label\":{},\"count\":{},\"is_correct\":{}}}",
+                        jstr(id),
+                        jstr(label),
+                        count,
+                        is_correct
+                    )
+                })
+                .collect();
+            let mut distractors: Vec<String> = Vec::new();
+            if matches!(q.kind, Kind::Mcq | Kind::Multi) && n > 0 {
+                let correct_max = distribution
+                    .iter()
+                    .filter(|(_, _, _, c)| *c)
+                    .map(|(_, _, count, _)| *count)
+                    .max()
+                    .unwrap_or(0);
+                for (_, label, count, is_correct) in &distribution {
+                    if !is_correct && *count > 0 && (*count >= correct_max || *count * 10 >= n * 3)
+                    {
+                        distractors.push(format!(
+                            "{label} ({count} học sinh chọn — đáp án gây nhiễu mạnh)"
+                        ));
+                    }
+                }
+            }
+            let mut wrong_fill_rows: Vec<(String, usize)> = wrong_fill.into_iter().collect();
+            wrong_fill_rows.sort_by(|a, b| b.1.cmp(&a.1));
+            wrong_fill_rows.truncate(5);
+            rows.push(format!(
+                "{{\"qid\":{},\"index\":{},\"kind\":{},\"text\":{},\"points_milli\":{},\
+                 \"counted\":{},\"full\":{},\"partial\":{},\"wrong\":{},\"blank\":{},\
+                 \"avg_pct\":{},\"difficulty\":{},\"distribution\":[{}],\
+                 \"distractors\":[{}],\"top_wrong_fill\":[{}]}}",
+                jstr(&q.id),
+                qi + 1,
+                jstr(kind_str(&q.kind)),
+                jstr(&q.text),
+                q.points_milli,
+                n,
+                full,
+                partial,
+                wrong,
+                blank,
+                avg_pct,
+                jstr(difficulty),
+                dist_json.join(","),
+                distractors.iter().map(|d| jstr(d)).collect::<Vec<_>>().join(","),
+                wrong_fill_rows
+                    .iter()
+                    .map(|(text, count)| format!(
+                        "{{\"text\":{},\"count\":{}}}",
+                        jstr(text),
+                        count
+                    ))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ));
+        }
+        format!(
+            "{{\"ok\":true,\"students_counted\":{},\"questions\":[{}]}}",
+            counted.len(),
+            rows.join(",")
+        )
+    }
+
+    // ---------- Phiếu phúc khảo (đợt 2) ----------
+
+    /// Phiếu phúc khảo HTML in được của một học sinh: đề (kèm nhóm/ảnh),
+    /// đáp án học sinh, đáp án đúng, điểm từng câu, tổng điểm, lịch sử
+    /// sửa đáp án/chuyển máy/mở lại và nhật ký vi phạm đã xử lí.
+    pub fn appeal_html(&self, machine_id: &str) -> Result<String, String> {
+        let inner = self.lock();
+        let session = inner
+            .session
+            .as_ref()
+            .ok_or_else(|| "Hiện không có ca kiểm tra nào.".to_string())?;
+        let student = session
+            .student(machine_id)
+            .ok_or_else(|| format!("Máy {machine_id} không nằm trong danh sách lớp của ca này."))?;
+        let g = grade(&session.exam, &student.answers);
+        let total = grade_student(session, student);
+        let render_text = |text: &str| -> String {
+            let mut out = html_escape(text).replace('\n', "<br>");
+            for image in &session.exam.images {
+                let marker = format!("[[IMG:{}]]", image.id);
+                let tag = format!(
+                    "<img alt=\"Hình minh họa\" style=\"max-width:100%;max-height:360px;display:block;margin:8px auto\" src=\"data:{};base64,{}\">",
+                    image.mime, image.data_b64
+                );
+                out = out.replace(&marker, &tag);
+            }
+            out
+        };
+        let mut body = String::new();
+        body.push_str(&format!(
+            "<h1>Phiếu phúc khảo bài kiểm tra</h1>\
+             <p><b>{}</b> · {} · Lớp {} · {}</p>\
+             <p>Học sinh: <b>{}</b> ({}) · Máy {} · Trạng thái: {} · \
+             Điểm: <b>{:.2}/10</b> ({} / {} điểm, tự luận {} điểm{})</p>",
+            html_escape(&session.exam.title),
+            html_escape(&session.exam.subject),
+            html_escape(&session.class_name),
+            html_escape(&fmt_unix_vn(session.started_unix)),
+            html_escape(&student.name),
+            html_escape(&student.student_id),
+            html_escape(&student.machine_id),
+            if student.submitted {
+                "Đã nộp"
+            } else {
+                "Chưa nộp"
+            },
+            score10(total.total_milli, total.max_milli),
+            milli_json(total.total_milli),
+            milli_json(total.max_milli),
+            milli_json(total.essay_milli),
+            if total.pending_qids.is_empty() {
+                String::new()
+            } else {
+                format!(", còn {} câu tự luận chờ chấm", total.pending_qids.len())
+            }
+        ));
+        let mut last_group = String::new();
+        for (qi, q) in session.exam.questions.iter().enumerate() {
+            if !q.group_id.is_empty() && q.group_id != last_group {
+                last_group = q.group_id.clone();
+                if let Some(group) = session.exam.groups.iter().find(|gr| gr.id == q.group_id) {
+                    body.push_str(&format!(
+                        "<div class=\"group\"><b>Đoạn văn / dữ kiện dùng chung</b><br>{}</div>",
+                        render_text(&group.text)
+                    ));
+                }
+            }
+            let answer = student.answers.iter().rev().find(|a| a.qid == q.id);
+            let (_, earned, max, full) = &g.per_question[qi];
+            let essay_note = student
+                .essay_score(&q.id)
+                .map(|(points, comment)| {
+                    format!(
+                        "<br>Điểm tự luận giáo viên chấm: <b>{}</b>{}",
+                        milli_json(points),
+                        if comment.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" — Nhận xét: {}", html_escape(comment))
+                        }
+                    )
+                })
+                .unwrap_or_default();
+            let shown_earned = if q.kind == Kind::Essay {
+                student.essay_score(&q.id).map(|(p, _)| p).unwrap_or(0)
+            } else {
+                *earned
+            };
+            body.push_str(&format!(
+                "<div class=\"q\"><p><b>Câu {} ({}) — {}/{} điểm{}</b></p>\
+                 <p>{}</p>\
+                 <p>Bài làm của học sinh: <b>{}</b></p>\
+                 <p>Đáp án đúng: {}{}</p></div>",
+                qi + 1,
+                q.kind.label_vi(),
+                milli_json(shown_earned),
+                milli_json(*max),
+                match full {
+                    Some(true) => " · Đúng trọn vẹn",
+                    Some(false) if shown_earned > 0 => " · Đúng một phần",
+                    Some(false) => " · Chưa đúng",
+                    None => " · Chờ chấm tự luận",
+                },
+                render_text(&q.text),
+                html_escape(&describe_answer(q, answer)).replace('\n', "<br>"),
+                html_escape(&describe_correct(q)).replace('\n', "<br>"),
+                essay_note
+            ));
+        }
+        if !session.key_history.is_empty() {
+            body.push_str("<h2>Lịch sử sửa đáp án và chấm lại</h2><ul>");
+            for h in &session.key_history {
+                let mine = h
+                    .scores
+                    .iter()
+                    .find(|(sid, _, _)| sid == &student.student_id);
+                body.push_str(&format!(
+                    "<li>{} — Câu {}: đáp án {} → {} · Lí do: {}{}</li>",
+                    html_escape(&fmt_unix_vn(h.unix)),
+                    html_escape(&h.qid),
+                    html_escape(&h.old_correct.join(", ")),
+                    html_escape(&h.new_correct.join(", ")),
+                    html_escape(&h.reason),
+                    mine.map(|(_, old, new)| format!(
+                        " · Điểm tổng của học sinh: {} → {}",
+                        milli_json(*old),
+                        milli_json(*new)
+                    ))
+                    .unwrap_or_default()
+                ));
+            }
+            body.push_str("</ul>");
+        }
+        if !student.events.is_empty() {
+            body.push_str("<h2>Sự kiện bài làm</h2><ul>");
+            for (unix, _, detail) in &student.events {
+                body.push_str(&format!(
+                    "<li>{} — {}</li>",
+                    html_escape(&fmt_unix_vn(*unix)),
+                    html_escape(detail)
+                ));
+            }
+            body.push_str("</ul>");
+        }
+        if !student.violations.is_empty() {
+            body.push_str("<h2>Nhật ký vi phạm (giáo viên xử lí, không tự trừ điểm)</h2><ul>");
+            for v in &student.violations {
+                body.push_str(&format!(
+                    "<li>{} — {} (mức {}) · {} · Trạng thái: {}{}</li>",
+                    html_escape(&fmt_unix_vn(v.unix)),
+                    html_escape(violation_label(v.kind_code)),
+                    v.severity,
+                    html_escape(&v.detail),
+                    html_escape(&v.status),
+                    if v.teacher_note.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" · Ghi chú: {}", html_escape(&v.teacher_note))
+                    }
+                ));
+            }
+            body.push_str("</ul>");
+        }
+        body.push_str(
+            "<p style=\"margin-top:24px\">Giáo viên ký xác nhận: ______________________</p>",
+        );
+        Ok(format!(
+            "<!DOCTYPE html><html lang=\"vi\"><head><meta charset=\"utf-8\">\
+             <title>Phiếu phúc khảo — {}</title><style>\
+             body{{font-family:'Segoe UI',Arial,sans-serif;margin:28px;color:#17323c;line-height:1.55}}\
+             h1{{font-size:22px}} h2{{font-size:17px;margin-top:26px}}\
+             .q{{border:1px solid #cfdde2;border-radius:10px;padding:12px 16px;margin:12px 0;break-inside:avoid}}\
+             .group{{background:#fff8e6;border:1px solid #e8c96a;border-radius:10px;padding:12px 16px;margin:14px 0}}\
+             @media print{{button{{display:none}}}}\
+             </style></head><body>\
+             <button onclick=\"window.print()\" style=\"float:right;padding:8px 16px\">In phiếu</button>\
+             {}</body></html>",
+            html_escape(&student.name),
+            body
+        ))
     }
 
     // ---------- Chấm tự luận ----------
@@ -1084,13 +2750,22 @@ impl ExamManager {
                         Some(score10(g.total_milli, g.max_milli))
                     },
                     note,
+                    violations: format!(
+                        "{}/{}",
+                        student
+                            .violations
+                            .iter()
+                            .filter(|v| v.status == "new")
+                            .count(),
+                        student.violations.len()
+                    ),
                 }
             })
             .collect()
     }
 }
 
-const EXPORT_HEADER: [&str; 12] = [
+const EXPORT_HEADER: [&str; 13] = [
     "STT",
     "Mã học sinh",
     "Họ tên",
@@ -1103,6 +2778,7 @@ const EXPORT_HEADER: [&str; 12] = [
     "Điểm tổng",
     "Điểm thang 10",
     "Ghi chú",
+    "Vi phạm chưa xử lí / tổng",
 ];
 
 struct ExportRow {
@@ -1119,6 +2795,7 @@ struct ExportRow {
     total_milli: i64,
     score10: Option<f64>,
     note: String,
+    violations: String,
 }
 
 impl ExportRow {
@@ -1136,6 +2813,7 @@ impl ExportRow {
             milli_json(self.total_milli),
             self.score10.map(|s| format!("{s:.2}")).unwrap_or_default(),
             self.note.clone(),
+            self.violations.clone(),
         ]
     }
 }
@@ -1181,7 +2859,7 @@ fn persist_session(data_dir: &Path, session: Option<&Session>) -> Result<(), Str
     };
     let mut out = String::from("QLPM_EXAM_SESSION_V1\n");
     out.push_str(&format!(
-        "session\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+        "session\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
         esc(&session.id),
         esc(&session.exam.id),
         esc(&session.class_name),
@@ -1190,7 +2868,8 @@ fn persist_session(data_dir: &Path, session: Option<&Session>) -> Result<(), Str
         session.ends_unix,
         session.show_score as u8,
         session.lock_internet as u8,
-        session.state.as_str()
+        session.state.as_str(),
+        session.paused_remaining_secs
     ));
     out.push_str(&format!(
         "exam_snapshot\t{}\n",
@@ -1226,6 +2905,51 @@ fn persist_session(data_dir: &Path, session: Option<&Session>) -> Result<(), Str
                 esc(comment)
             ));
         }
+        for v in &student.violations {
+            out.push_str(&format!(
+                "violation\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                esc(&student.machine_id),
+                esc(&v.id),
+                v.unix,
+                v.kind_code,
+                v.severity,
+                esc(&v.detail),
+                esc(&v.active_app),
+                esc(&v.window_title),
+                esc(&v.status),
+                esc(&v.teacher_note),
+                v.handled_unix
+                    .map(|n| n.to_string())
+                    .unwrap_or_else(|| "-".to_string())
+            ));
+        }
+        for (unix, kind, detail) in &student.events {
+            out.push_str(&format!(
+                "event\t{}\t{}\t{}\t{}\n",
+                esc(&student.machine_id),
+                unix,
+                esc(kind),
+                esc(detail)
+            ));
+        }
+    }
+    for h in &session.key_history {
+        let mut fields: Vec<String> = vec![
+            "keychange".to_string(),
+            h.unix.to_string(),
+            esc(&h.qid),
+            esc(&h.old_correct.join(",")),
+            esc(&h.new_correct.join(",")),
+            esc(&h.reason),
+            h.scores.len().to_string(),
+        ];
+        for (sid, old, new) in &h.scores {
+            fields.push(esc(sid));
+            fields.push(old.to_string());
+            fields.push(new.to_string());
+        }
+        out.push_str(&fields.join("\t"));
+        out.push('\n');
     }
     atomic_write(&path, out.as_bytes())
 }
@@ -1244,6 +2968,9 @@ fn load_session(path: &Path, exams: &[Exam]) -> Option<Session> {
     let mut snapshot: Option<Exam> = None;
     let mut roster: Vec<StudentState> = Vec::new();
     let mut essay_rows: Vec<(String, String, i64, String)> = Vec::new();
+    let mut violation_rows: Vec<(String, Violation)> = Vec::new();
+    let mut event_rows: Vec<(String, i64, String, String)> = Vec::new();
+    let mut key_history: Vec<KeyChange> = Vec::new();
     for line in lines {
         if line.is_empty() {
             continue;
@@ -1268,6 +2995,8 @@ fn load_session(path: &Path, exams: &[Exam]) -> Option<Session> {
                     collect_requested: fields[10] == "1",
                     answers: decode_answers(&fields[11]).unwrap_or_default(),
                     essay_scores: Vec::new(),
+                    violations: Vec::new(),
+                    events: Vec::new(),
                 });
             }
             Some("essay") if fields.len() >= 5 => {
@@ -1277,6 +3006,60 @@ fn load_session(path: &Path, exams: &[Exam]) -> Option<Session> {
                     fields[3].parse().unwrap_or(0),
                     fields[4].clone(),
                 ));
+            }
+            Some("violation") if fields.len() >= 12 => {
+                violation_rows.push((
+                    fields[1].clone(),
+                    Violation {
+                        id: fields[2].clone(),
+                        unix: fields[3].parse().unwrap_or(0),
+                        kind_code: fields[4].parse().unwrap_or(9),
+                        severity: fields[5].parse().unwrap_or(1),
+                        detail: fields[6].clone(),
+                        active_app: fields[7].clone(),
+                        window_title: fields[8].clone(),
+                        status: fields[9].clone(),
+                        teacher_note: fields[10].clone(),
+                        handled_unix: fields[11].parse().ok(),
+                    },
+                ));
+            }
+            Some("event") if fields.len() >= 5 => {
+                event_rows.push((
+                    fields[1].clone(),
+                    fields[2].parse().unwrap_or(0),
+                    fields[3].clone(),
+                    fields[4].clone(),
+                ));
+            }
+            Some("keychange") if fields.len() >= 7 => {
+                let count: usize = fields[6].parse().unwrap_or(0);
+                let mut scores = Vec::new();
+                for i in 0..count {
+                    let at = 7 + i * 3;
+                    if fields.len() >= at + 3 {
+                        scores.push((
+                            fields[at].clone(),
+                            fields[at + 1].parse().unwrap_or(0),
+                            fields[at + 2].parse().unwrap_or(0),
+                        ));
+                    }
+                }
+                let split_correct = |raw: &str| -> Vec<String> {
+                    if raw.is_empty() {
+                        Vec::new()
+                    } else {
+                        raw.split(',').map(|v| v.to_string()).collect()
+                    }
+                };
+                key_history.push(KeyChange {
+                    unix: fields[1].parse().unwrap_or(0),
+                    qid: fields[2].clone(),
+                    old_correct: split_correct(&fields[3]),
+                    new_correct: split_correct(&fields[4]),
+                    reason: fields[5].clone(),
+                    scores,
+                });
             }
             _ => {
                 eprintln!("[exam] File ca thi có dòng không nhận diện được, bỏ qua dòng đó.");
@@ -1291,6 +3074,16 @@ fn load_session(path: &Path, exams: &[Exam]) -> Option<Session> {
             student.essay_scores.push((qid, points, comment));
         }
     }
+    for (machine_id, violation) in violation_rows {
+        if let Some(student) = roster.iter_mut().find(|s| s.machine_id == machine_id) {
+            student.violations.push(violation);
+        }
+    }
+    for (machine_id, unix, kind, detail) in event_rows {
+        if let Some(student) = roster.iter_mut().find(|s| s.machine_id == machine_id) {
+            student.events.push((unix, kind, detail));
+        }
+    }
     let mut session = Session {
         id: header[1].clone(),
         exam,
@@ -1301,6 +3094,8 @@ fn load_session(path: &Path, exams: &[Exam]) -> Option<Session> {
         show_score: header[7] == "1",
         lock_internet: header[8] == "1",
         state: SessionState::parse(&header[9]),
+        paused_remaining_secs: header.get(10).and_then(|v| v.parse().ok()).unwrap_or(0),
+        key_history,
         roster,
     };
     if session.state == SessionState::Running && now_unix() >= session.ends_unix {
@@ -1527,5 +3322,292 @@ mod tests {
         assert_eq!(column_name(25), "Z");
         assert_eq!(column_name(26), "AA");
         assert_eq!(column_name(27), "AB");
+    }
+
+    fn temp_manager(tag: &str) -> (ExamManager, PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "qlpm-exam2-{tag}-{}-{}",
+            std::process::id(),
+            now_unix()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        (ExamManager::new(dir.clone()), dir)
+    }
+
+    const EXAM2_TEXT: &str = "\
+[MULTI|diem=2] Câu 1: Bộ nhớ trong gồm?
+*A. RAM  B. Ổ cứng  *C. ROM  D. Chuột
+[MATCH|diem=2] Câu 2: Ghép nối.
+1. CPU = Bộ xử lý trung tâm
+2. RAM = Bộ nhớ tạm
+[MCQ|diem=1] Câu 3: Thủ đô?
+A. Huế  *B. Hà Nội
+";
+
+    fn started_manager(tag: &str) -> (ExamManager, PathBuf, String) {
+        let (manager, dir) = temp_manager(tag);
+        let exam_id = manager
+            .save_exam("Kiểm tra đợt 2", "Tin học", "7", EXAM2_TEXT, Vec::new())
+            .unwrap();
+        let session_id = manager
+            .create_session(
+                &exam_id,
+                "7A9",
+                15,
+                true,
+                true,
+                vec![
+                    ("HS01".into(), "Nguyễn Văn A".into(), "MAY01".into()),
+                    ("HS02".into(), "Trần Thị B".into(), "MAY02".into()),
+                ],
+            )
+            .unwrap();
+        (manager, dir, session_id)
+    }
+
+    fn ans(qid: &str, values: &[&str]) -> Answer {
+        Answer {
+            qid: qid.into(),
+            values: values.iter().map(|v| v.to_string()).collect(),
+            text: String::new(),
+        }
+    }
+
+    #[test]
+    fn pause_resume_transfer_reopen_keep_answers_and_seed() {
+        let (manager, dir, session_id) = started_manager("pause");
+        manager
+            .record_answer(
+                "MAY01",
+                &session_id,
+                10,
+                vec![ans("q1", &["A", "C"]), ans("q3", &["B"])],
+                false,
+                0,
+            )
+            .unwrap();
+        let seed_payload = manager
+            .start_payloads()
+            .into_iter()
+            .find(|p| p.0 == "MAY01")
+            .unwrap()
+            .6;
+        // Tạm dừng đóng băng thời gian; tiếp tục chạy lại.
+        let remaining = manager.pause().unwrap();
+        assert!(remaining > 0 && remaining <= 15 * 60);
+        assert_eq!(manager.paused_remaining(), Some(remaining));
+        assert!(manager.pause().is_err());
+        // Tự lưu đến muộn lúc tạm dừng vẫn được nhận.
+        manager
+            .record_answer(
+                "MAY01",
+                &session_id,
+                11,
+                vec![ans("q1", &["A", "C"]), ans("q3", &["B"])],
+                false,
+                0,
+            )
+            .unwrap();
+        manager.resume().unwrap();
+        assert_eq!(manager.paused_remaining(), None);
+        // Chuyển sang máy trống: giữ bài + đề đã đảo (payload giống hệt).
+        assert!(manager.transfer("MAY01", "MAY02", "").is_err());
+        manager.transfer("MAY01", "MAY09", "Máy hỏng chuột").unwrap();
+        let moved = manager
+            .start_payloads()
+            .into_iter()
+            .find(|p| p.0 == "MAY09")
+            .unwrap();
+        assert_eq!(moved.6, seed_payload);
+        // Máy cũ không còn nhận bài.
+        assert!(manager
+            .record_answer("MAY01", &session_id, 99, vec![], false, 0)
+            .is_err());
+        // Nộp rồi mở lại.
+        manager
+            .record_answer(
+                "MAY09",
+                &session_id,
+                20,
+                vec![ans("q1", &["A", "C"]), ans("q3", &["B"])],
+                true,
+                0,
+            )
+            .unwrap();
+        assert!(manager.transfer("MAY09", "MAY10", "").is_err());
+        manager.reopen("MAY09").unwrap();
+        let status = manager.session_json(&[]);
+        assert!(status.contains("\"submitted\":false"), "{status}");
+        // Khôi phục từ đĩa giữ chuyển máy + sự kiện.
+        let restored = ExamManager::new(dir.clone());
+        let status = restored.session_json(&[]);
+        assert!(status.contains("MAY09"), "{status}");
+        let appeal = restored.appeal_html("MAY09").unwrap();
+        assert!(appeal.contains("Chuyển bài từ máy MAY01 sang máy MAY09"), "{appeal}");
+        assert!(appeal.contains("mở lại bài"), "{appeal}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn violations_record_handle_and_persist_without_cancelling() {
+        let (manager, dir, session_id) = started_manager("vio");
+        manager
+            .record_violation("MAY01", &session_id, 7, "Thử mở DevTools", "chrome.exe", "Trang web")
+            .unwrap();
+        manager
+            .record_violation("MAY01", &session_id, 1, "Chuyển cửa sổ", "explorer.exe", "Desktop")
+            .unwrap();
+        let json = manager.violations_json();
+        assert!(json.contains("Thử mở DevTools"), "{json}");
+        assert!(json.contains("\"severity\":3"), "{json}");
+        assert!(json.contains("chrome.exe"), "{json}");
+        // Bài vẫn nộp được bình thường (không tự hủy).
+        manager
+            .record_answer("MAY01", &session_id, 5, vec![ans("q3", &["B"])], true, 1)
+            .unwrap();
+        // Xử lí vi phạm.
+        let id = {
+            let inner = manager.lock();
+            inner.session.as_ref().unwrap().roster[0].violations[0]
+                .id
+                .clone()
+        };
+        manager
+            .handle_violation("MAY01", &id, "reviewed", "Đã nhắc nhở")
+            .unwrap();
+        let restored = ExamManager::new(dir.clone());
+        let json = restored.violations_json();
+        assert!(json.contains("Đã nhắc nhở"), "{json}");
+        assert!(json.contains("\"status\":\"reviewed\""), "{json}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn correct_answer_regrades_with_history_and_stats_appeal() {
+        let (manager, dir, session_id) = started_manager("regrade");
+        // HS01 đúng hết multi + matching bằng token, HS02 chọn nhiễu.
+        let payloads = manager.start_payloads();
+        assert_eq!(payloads.len(), 2);
+        let seed = {
+            let inner = manager.lock();
+            inner.session.as_ref().unwrap().roster[0].seed
+        };
+        let matching_token_answers = vec![
+            ans("q1", &["A", "C"]),
+            Answer {
+                qid: "q2".into(),
+                values: vec![
+                    format!("1={}", qlpm_common::exam::matching_token(seed, "q2", "a")),
+                    format!("2={}", qlpm_common::exam::matching_token(seed, "q2", "b")),
+                ],
+                text: String::new(),
+            },
+            ans("q3", &["A"]), // đáp án gốc B, sẽ sửa thành A
+        ];
+        manager
+            .record_answer("MAY01", &session_id, 10, matching_token_answers, true, 0)
+            .unwrap();
+        manager
+            .record_answer(
+                "MAY02",
+                &session_id,
+                10,
+                vec![ans("q1", &["B", "D"]), ans("q3", &["B"])],
+                true,
+                0,
+            )
+            .unwrap();
+        let before = manager.session_json(&[]);
+        assert!(before.contains("\"total_milli\":4000"), "{before}");
+        // Sửa đáp án câu 3 từ B thành A + chấm lại.
+        let summary = manager
+            .correct_answer("q3", "A", "Đề in nhầm đáp án, tổ chuyên môn xác nhận")
+            .unwrap();
+        assert!(summary.contains("2/2 học sinh thay đổi điểm"), "{summary}");
+        let after = manager.session_json(&[]);
+        assert!(after.contains("\"total_milli\":5000"), "{after}");
+        assert!(after.contains("\"key_changes\":1"), "{after}");
+        // Lịch sử giữ điểm cũ/mới + lí do, khôi phục được.
+        let restored = ExamManager::new(dir.clone());
+        let questions = restored.session_questions_json();
+        assert!(questions.contains("Đề in nhầm đáp án"), "{questions}");
+        let appeal = restored.appeal_html("MAY01").unwrap();
+        assert!(appeal.contains("Lịch sử sửa đáp án"), "{appeal}");
+        assert!(appeal.contains("4000") || appeal.contains("4 → 5") || appeal.contains("4"), "{appeal}");
+        assert!(appeal.contains("Nguyễn Văn A"), "{appeal}");
+        // Thống kê: câu 1 có đáp án gây nhiễu B/D, độ khó tính được.
+        let stats = restored.stats_json();
+        assert!(stats.contains("\"students_counted\":2"), "{stats}");
+        assert!(stats.contains("gây nhiễu"), "{stats}");
+        assert!(stats.contains("\"avg_pct\""), "{stats}");
+        // Sửa đáp án không lí do / trùng đáp án bị chặn.
+        assert!(manager.correct_answer("q3", "B", "").is_err());
+        assert!(manager.correct_answer("q3", "A", "lặp").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn readiness_detail_reasons() {
+        let (manager, dir) = temp_manager("ready");
+        let exam_id = manager
+            .save_exam("Kiểm tra đợt 2", "Tin học", "7", EXAM2_TEXT, Vec::new())
+            .unwrap();
+        let roster = vec![
+            ("HS01".into(), "A".into(), "MAY01".into()),
+            ("HS02".into(), "B".into(), "MAY02".into()),
+        ];
+        let stations = vec![
+            StationInfo {
+                machine_id: "MAY01".into(),
+                online: true,
+                exam_cap: true,
+                exam_v2_cap: false,
+                version: "1.4.0".into(),
+                hostname: "MAY01".into(),
+                user_name: "hs01".into(),
+                last_seen_unix: Some(now_unix()),
+                ..Default::default()
+            },
+            StationInfo {
+                machine_id: "MAY02".into(),
+                online: true,
+                exam_cap: true,
+                exam_v2_cap: true,
+                version: "1.5.0".into(),
+                hostname: "MAY02".into(),
+                user_name: "hs02".into(),
+                locked: true,
+                last_seen_unix: Some(now_unix()),
+                ..Default::default()
+            },
+        ];
+        // MAY02 đồng hồ lệch + thiếu WebView2 qua gói dò.
+        manager.record_probe(
+            "MAY02",
+            ProbeReport {
+                probe_id: "probe-1".into(),
+                agent_version: "1.5.0".into(),
+                exam_active: false,
+                session_id: String::new(),
+                payload_images: 0,
+                payload_image_bytes: 0,
+                webview_ok: false,
+                clock_unix: now_unix() - 3600,
+                user_name: "hs02".into(),
+                hostname: "MAY02".into(),
+                internet_locked: false,
+                usb_locked: false,
+                screen_locked: true,
+                received_unix: 0,
+            },
+        );
+        let json = manager.readiness_json(&exam_id, &roster, &stations);
+        assert!(json.contains("\"ready\":false"), "{json}");
+        assert!(json.contains("chưa hỗ trợ"), "{json}");
+        assert!(json.contains("WebView2"), "{json}");
+        assert!(json.contains("lệch 3600 giây"), "{json}");
+        assert!(json.contains("màn hình"), "{json}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

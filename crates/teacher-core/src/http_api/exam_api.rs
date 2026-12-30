@@ -1,5 +1,8 @@
 //! API kiểm tra lý thuyết (chỉ máy giáo viên): ngân hàng đề, ca thi,
-//! chấm tự luận, xuất điểm. Điện thoại LAN bị chặn ở is_desktop_only_route.
+//! chấm tự luận, xuất điểm; đợt 2 thêm ảnh Word, sẵn sàng chi tiết,
+//! tạm dừng/tiếp tục, chuyển máy, nhật ký vi phạm, sửa đáp án chấm lại,
+//! thống kê câu hỏi và phiếu phúc khảo. Điện thoại LAN bị chặn ở
+//! is_desktop_only_route.
 use super::*;
 
 #[derive(Debug, Clone)]
@@ -204,19 +207,54 @@ fn respond_ok(stream: &mut TcpStream) {
     respond_json(stream, "200 OK", r#"{"ok":true}"#);
 }
 
-fn stations_tuples(server: &TeacherServerHandle) -> Vec<(String, bool, bool, String)> {
+fn stations_info(server: &TeacherServerHandle) -> Vec<crate::exam::StationInfo> {
     server
         .connected_stations()
         .iter()
-        .map(|st| {
-            (
-                st.machine_id.clone(),
-                true,
-                st.exam_supported,
-                st.agent_version.clone(),
-            )
+        .map(|st| crate::exam::StationInfo {
+            machine_id: st.machine_id.clone(),
+            online: true,
+            exam_cap: st.exam_supported,
+            exam_v2_cap: st.exam_v2_supported,
+            version: st.agent_version.clone(),
+            locked: st.locked,
+            internet_lock: st.internet_lock,
+            usb_locked: st.usb_locked,
+            usb_lock_error: st.usb_lock_error.clone(),
+            active_app: st.active_app.clone(),
+            window_title: st.window_title.clone(),
+            user_name: st.user_name.clone(),
+            hostname: st.hostname.clone(),
+            last_seen_unix: st.last_seen_unix,
         })
         .collect()
+}
+
+/// Ảnh nhúng trích từ Word gửi kèm preview/save:
+/// `images:[{id,mime,data_b64}]` (giới hạn kiểm tra ở validate_exam).
+fn images_from_json(v: &Json) -> Vec<qlpm_common::exam::ExamImage> {
+    match v.get("images") {
+        Some(Json::Arr(items)) => items
+            .iter()
+            .take(64)
+            .map(|item| qlpm_common::exam::ExamImage {
+                id: item.s("id"),
+                mime: item.s("mime"),
+                data_b64: item.s("data_b64"),
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn roster_from_json(v: &Json) -> Vec<(String, String, String)> {
+    let mut roster = Vec::new();
+    if let Some(Json::Arr(items)) = v.get("roster") {
+        for item in items {
+            roster.push((item.s("student_id"), item.s("name"), item.s("machine_id")));
+        }
+    }
+    roster
 }
 
 fn send_start_payloads(
@@ -224,11 +262,25 @@ fn send_start_payloads(
     next_req_id: &AtomicU64,
 ) -> (usize, Vec<String>) {
     let manager = server.exam_manager();
+    let needs_v2 = manager.session_needs_v2();
+    let stations = server.connected_stations();
     let mut sent = 0usize;
     let mut not_ready = Vec::new();
     for (machine_id, session_id, student_name, class_name, remaining, show_score, payload) in
         manager.start_payloads()
     {
+        // Không gửi gói kiểm tra cho máy bản cũ chưa quảng bá khả năng
+        // (gói lạ làm agent cũ ngắt phiên); đề đợt 2 cũng không gửi cho
+        // máy chỉ hỗ trợ đợt 1.
+        let supported = stations
+            .iter()
+            .find(|st| st.machine_id == machine_id)
+            .map(|st| st.exam_supported && (!needs_v2 || st.exam_v2_supported))
+            .unwrap_or(false);
+        if !supported {
+            not_ready.push(machine_id);
+            continue;
+        }
         let packet = TeacherPacket::ExamStart {
             request_id: next_req_id.fetch_add(1, Ordering::SeqCst),
             session_id,
@@ -254,12 +306,25 @@ fn send_control(
     message: &str,
 ) -> usize {
     let manager = server.exam_manager();
+    let stations = server.connected_stations();
     let mut sent = 0usize;
     for (machine_id, session_id, _, _, remaining, _, _) in manager.start_payloads() {
         if let Some(only) = only_machine {
             if only != machine_id {
                 continue;
             }
+        }
+        // Lệnh đợt 2 (4 tạm dừng, 5 tiếp tục, 6 chuyển máy, 7 mở lại)
+        // chỉ gửi máy đợt 2: agent đợt 1 hiểu mã 4 là đóng bài.
+        let supported = stations
+            .iter()
+            .find(|st| st.machine_id == machine_id)
+            .map(|st| {
+                st.exam_supported && (action <= 3 || st.exam_v2_supported)
+            })
+            .unwrap_or(false);
+        if !supported {
+            continue;
         }
         let packet = TeacherPacket::ExamControl {
             request_id: next_req_id.fetch_add(1, Ordering::SeqCst),
@@ -273,6 +338,51 @@ fn send_control(
         }
     }
     sent
+}
+
+/// Gửi gói dò sẵn sàng tới các máy đợt 2 rồi chờ tối đa ~2,5 giây cho
+/// máy trả lời. Trả số máy đã trả lời.
+fn probe_machines(
+    server: &TeacherServerHandle,
+    next_req_id: &AtomicU64,
+    exam_id: &str,
+    machines: &[String],
+) -> usize {
+    let manager = server.exam_manager();
+    let (probe_id, targets, expected_images, expected_bytes) =
+        manager.begin_probe(exam_id, machines);
+    let stations = server.connected_stations();
+    let mut sent_to: Vec<String> = Vec::new();
+    for machine_id in &targets {
+        let v2 = stations
+            .iter()
+            .find(|st| &st.machine_id == machine_id)
+            .map(|st| st.exam_v2_supported)
+            .unwrap_or(false);
+        if !v2 {
+            continue;
+        }
+        let packet = TeacherPacket::ExamProbe {
+            request_id: next_req_id.fetch_add(1, Ordering::SeqCst),
+            probe_id: probe_id.clone(),
+            expected_images,
+            expected_image_bytes: expected_bytes,
+        };
+        if server.send_to_station(machine_id, &packet).is_ok() {
+            sent_to.push(machine_id.clone());
+        }
+    }
+    if sent_to.is_empty() {
+        return 0;
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(2500);
+    loop {
+        let received = manager.probe_received_count(&probe_id, &sent_to);
+        if received >= sent_to.len() || std::time::Instant::now() >= deadline {
+            return received;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
 }
 
 pub(super) fn handle_exam_api(
@@ -310,14 +420,20 @@ pub(super) fn handle_exam_api(
                     &v.s("subject"),
                     &v.s("grade"),
                     &v.s("text"),
+                    images_from_json(&v),
                 );
                 respond_json(stream, "200 OK", &out);
             }
         }
         ("POST", "/api/exam/save") => {
             if let Some(v) = json_body(stream) {
-                match manager.save_exam(&v.s("title"), &v.s("subject"), &v.s("grade"), &v.s("text"))
-                {
+                match manager.save_exam(
+                    &v.s("title"),
+                    &v.s("subject"),
+                    &v.s("grade"),
+                    &v.s("text"),
+                    images_from_json(&v),
+                ) {
                     Ok(id) => respond_json(
                         stream,
                         "200 OK",
@@ -349,17 +465,12 @@ pub(super) fn handle_exam_api(
             respond_json(
                 stream,
                 "200 OK",
-                &manager.session_json(&stations_tuples(server)),
+                &manager.session_json(&stations_info(server)),
             );
         }
         ("POST", "/api/exam/start") => {
             if let Some(v) = json_body(stream) {
-                let mut roster = Vec::new();
-                if let Some(Json::Arr(items)) = v.get("roster") {
-                    for item in items {
-                        roster.push((item.s("student_id"), item.s("name"), item.s("machine_id")));
-                    }
-                }
+                let roster = roster_from_json(&v);
                 let lock_internet = v.b("lock_internet", true);
                 match manager.create_session(
                     &v.s("exam_id"),
@@ -458,14 +569,205 @@ pub(super) fn handle_exam_api(
                 let machine = v.s("machine_id");
                 match manager.reopen(&machine) {
                     Ok(()) => {
-                        // Gửi lại đề + bài đã làm để học sinh làm tiếp.
+                        // Gửi lại đề + bài đã làm, rồi lệnh mở khóa nộp
+                        // (máy đợt 2) để học sinh sửa và nộp lại.
                         let (sent, _) = send_start_payloads(server, next_req_id);
                         let _ = sent;
+                        send_control(
+                            server,
+                            next_req_id,
+                            7,
+                            Some(&machine),
+                            "Thầy cô đã mở lại bài. Em sửa và nộp lại nhé!",
+                        );
+                        if manager.paused_remaining().is_some() {
+                            send_control(
+                                server,
+                                next_req_id,
+                                4,
+                                Some(&machine),
+                                "Ca kiểm tra đang tạm dừng. Em chờ thầy cô tiếp tục nhé.",
+                            );
+                        }
                         respond_ok(stream);
                     }
                     Err(e) => respond_err(stream, &e),
                 }
             }
+        }
+        ("POST", "/api/exam/readiness") => {
+            if let Some(v) = json_body(stream) {
+                let roster = roster_from_json(&v);
+                let machines: Vec<String> = roster.iter().map(|r| r.2.clone()).collect();
+                // Dò thật từng máy đợt 2 (đồng hồ/WebView2/khóa/danh tính)
+                // rồi mới kết luận sẵn sàng chi tiết.
+                probe_machines(server, next_req_id, &v.s("exam_id"), &machines);
+                respond_json(
+                    stream,
+                    "200 OK",
+                    &manager.readiness_json(&v.s("exam_id"), &roster, &stations_info(server)),
+                );
+            }
+        }
+        ("POST", "/api/exam/pause") => match manager.pause() {
+            Ok(remaining) => {
+                send_control(
+                    server,
+                    next_req_id,
+                    4,
+                    None,
+                    "Thầy cô tạm dừng bài kiểm tra. Em chờ hướng dẫn tiếp theo nhé.",
+                );
+                respond_json(
+                    stream,
+                    "200 OK",
+                    &format!(r#"{{"ok":true,"remaining_secs":{remaining}}}"#),
+                );
+            }
+            Err(e) => respond_err(stream, &e),
+        },
+        ("POST", "/api/exam/resume") => match manager.resume() {
+            Ok(remaining) => {
+                send_control(
+                    server,
+                    next_req_id,
+                    5,
+                    None,
+                    "Tiếp tục làm bài nhé!",
+                );
+                let _ = remaining;
+                respond_ok(stream);
+            }
+            Err(e) => respond_err(stream, &e),
+        },
+        ("POST", "/api/exam/transfer") => {
+            if let Some(v) = json_body(stream) {
+                let from = v.s("from_machine_id");
+                let to = v.s("to_machine_id");
+                match manager.transfer(&from, &to, &v.s("reason")) {
+                    Ok(student_name) => {
+                        // Đóng cửa sổ bài ở máy cũ, phát lại đúng đề đã
+                        // đảo + bài đã làm sang máy mới.
+                        // Máy cũ không còn trong danh sách lớp nên gửi
+                        // trực tiếp lệnh đóng nếu máy cũ là bản đợt 2.
+                        let stations = server.connected_stations();
+                        if stations
+                            .iter()
+                            .find(|st| st.machine_id == from)
+                            .map(|st| st.exam_v2_supported)
+                            .unwrap_or(false)
+                        {
+                            if let Some((_, session_id, _, _, remaining, _, _)) = manager
+                                .start_payloads()
+                                .into_iter()
+                                .find(|p| p.0 == to)
+                            {
+                                let packet = TeacherPacket::ExamControl {
+                                    request_id: next_req_id.fetch_add(1, Ordering::SeqCst),
+                                    session_id,
+                                    action: 6,
+                                    remaining_secs: remaining.max(0) as u32,
+                                    message: "Bài của em đã được chuyển sang máy khác theo hướng dẫn của thầy cô.".to_string(),
+                                };
+                                let _ = server.send_to_station(&from, &packet);
+                            }
+                        }
+                        if manager.active_lock_internet() {
+                            let _ = server.send_rules(
+                                Some(&[to.clone()]),
+                                next_req_id.fetch_add(1, Ordering::SeqCst),
+                                Some(true),
+                                None,
+                                None,
+                                None,
+                            );
+                        }
+                        let (sent, not_ready) = send_start_payloads(server, next_req_id);
+                        let _ = sent;
+                        if manager.paused_remaining().is_some() {
+                            send_control(
+                                server,
+                                next_req_id,
+                                4,
+                                Some(&to),
+                                "Ca kiểm tra đang tạm dừng. Em chờ thầy cô tiếp tục nhé.",
+                            );
+                        }
+                        respond_json(
+                            stream,
+                            "200 OK",
+                            &format!(
+                                r#"{{"ok":true,"student_name":"{}","not_ready":[{}]}}"#,
+                                json_escape(&student_name),
+                                not_ready
+                                    .iter()
+                                    .map(|m| format!("\"{}\"", json_escape(m)))
+                                    .collect::<Vec<_>>()
+                                    .join(",")
+                            ),
+                        );
+                    }
+                    Err(e) => respond_err(stream, &e),
+                }
+            }
+        }
+        ("GET", "/api/exam/violations") => {
+            respond_json(stream, "200 OK", &manager.violations_json());
+        }
+        ("POST", "/api/exam/violation-handle") => {
+            if let Some(v) = json_body(stream) {
+                match manager.handle_violation(
+                    &v.s("machine_id"),
+                    &v.s("violation_id"),
+                    &v.s("status"),
+                    &v.s("note"),
+                ) {
+                    Ok(()) => respond_ok(stream),
+                    Err(e) => respond_err(stream, &e),
+                }
+            }
+        }
+        ("GET", "/api/exam/session-questions") => {
+            respond_json(stream, "200 OK", &manager.session_questions_json());
+        }
+        ("POST", "/api/exam/correct-answer") => {
+            if let Some(v) = json_body(stream) {
+                match manager.correct_answer(&v.s("qid"), &v.s("correct_text"), &v.s("reason")) {
+                    Ok(summary) => respond_json(
+                        stream,
+                        "200 OK",
+                        &format!(r#"{{"ok":true,"message":"{}"}}"#, json_escape(&summary)),
+                    ),
+                    Err(e) => respond_err(stream, &e),
+                }
+            }
+        }
+        ("GET", "/api/exam/stats") => {
+            respond_json(stream, "200 OK", &manager.stats_json());
+        }
+        ("POST", "/api/exam/appeal") => {
+            if let Some(v) = json_body(stream) {
+                match manager.appeal_html(&v.s("machine_id")) {
+                    Ok(html) => {
+                        let _ = write_http_response(
+                            stream,
+                            "200 OK",
+                            "text/html; charset=utf-8",
+                            html.as_bytes(),
+                        );
+                    }
+                    Err(e) => respond_err(stream, &e),
+                }
+            }
+        }
+        ("POST", "/api/exam/probe-session") => {
+            // Dò lại sẵn sàng cho ca đang chạy (cập nhật checks từng máy).
+            probe_machines(server, next_req_id, "", &[]);
+            respond_json(
+                stream,
+                "200 OK",
+                &manager.session_json(&stations_info(server)),
+            );
         }
         ("GET", "/api/exam/essay-queue") => {
             respond_json(stream, "200 OK", &manager.essay_queue_json());

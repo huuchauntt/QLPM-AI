@@ -60,6 +60,11 @@ pub struct ConnectedStationSnapshot {
     pub agent_version: String,
     pub update_supported: bool,
     pub exam_supported: bool,
+    /// Agent hỗ trợ kiểm tra đợt 2 (AGENT_CAP_EXAM_V2).
+    pub exam_v2_supported: bool,
+    pub agent_capabilities: u32,
+    /// Lần cuối nhận gói tin từ máy (unix), cho kiểm tra sẵn sàng.
+    pub last_seen_unix: Option<i64>,
     pub update_state: String,
     pub update_percent: u8,
     pub update_message: String,
@@ -154,6 +159,7 @@ pub(super) struct StationState {
     pub(super) usb_locked: bool,
     pub(super) usb_lock_error: String,
     pub(super) agent_version: String,
+    pub(super) last_seen_unix: Option<i64>,
     pub(super) update_state: String,
     pub(super) update_percent: u8,
     pub(super) update_message: String,
@@ -220,6 +226,11 @@ impl StationState {
                 & qlpm_common::wire::AGENT_CAP_SELF_UPDATE_ED25519
                 != 0,
             exam_supported: self.agent_capabilities & qlpm_common::wire::AGENT_CAP_EXAM != 0,
+            exam_v2_supported: self.agent_capabilities
+                & qlpm_common::wire::AGENT_CAP_EXAM_V2
+                != 0,
+            agent_capabilities: self.agent_capabilities,
+            last_seen_unix: self.last_seen_unix,
             update_state: self.update_state.clone(),
             update_percent: self.update_percent,
             update_message: self.update_message.clone(),
