@@ -699,11 +699,11 @@ fn attendance_and_activity_log_persist_filter_noise_and_allow_name_fix() {
     );
     assert!(wait_until(1000, || {
         server
-            .attendance_entries(&today)
+            .attendance_entries(&today, None)
             .map(|v| v.len() == 1)
             .unwrap_or(false)
     }));
-    let entry = server.attendance_entries(&today).unwrap()[0].clone();
+    let entry = server.attendance_entries(&today, None).unwrap()[0].clone();
     assert_eq!(entry.room, "Phòng Tin 1");
     assert_eq!(entry.machine_number, "07");
     assert_eq!(entry.user_name, "HS07");
@@ -783,7 +783,7 @@ fn attendance_and_activity_log_persist_filter_noise_and_allow_name_fix() {
 
     let kinds = |server: &TeacherServerHandle| -> Vec<String> {
         server
-            .activity_entries(&today)
+            .activity_entries(&today, None)
             .unwrap()
             .iter()
             .map(|e| e.kind.clone())
@@ -819,7 +819,7 @@ fn attendance_and_activity_log_persist_filter_noise_and_allow_name_fix() {
         );
     }
     let details: Vec<String> = server
-        .activity_entries(&today)
+        .activity_entries(&today, None)
         .unwrap()
         .iter()
         .map(|e| e.detail.clone())
@@ -845,7 +845,7 @@ fn attendance_and_activity_log_persist_filter_noise_and_allow_name_fix() {
         "Nguyễn Văn An (7A10)"
     );
     assert_eq!(
-        server.attendance_entries(&today).unwrap()[0].student_name,
+        server.attendance_entries(&today, None).unwrap()[0].student_name,
         "Nguyễn Văn An"
     );
     assert!(kinds(&server).iter().any(|k| k == "attendance-updated"));
@@ -859,7 +859,7 @@ fn attendance_and_activity_log_persist_filter_noise_and_allow_name_fix() {
         .join("Phòng Tin 1")
         .join(format!("{today}.tsv"))
         .exists());
-    let csv = server.attendance_csv(&today).unwrap();
+    let csv = server.attendance_csv(&today, None).unwrap();
     assert_eq!(&csv[..3], &[0xEF, 0xBB, 0xBF]);
     assert!(String::from_utf8_lossy(&csv).contains("Nguyễn Văn An"));
 
@@ -3297,6 +3297,247 @@ fn broadcast_and_screen_lock_blocked_during_theory_exam() {
             .unwrap(),
         1
     );
+
+    server.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn stream_mode_skips_exhibit_source_for_hd_and_thumb() {
+    use qlpm_common::wire::BROADCAST_MODE_WINDOW;
+    let dir = temp_data_dir("stream-exhibit-skip");
+    fs::create_dir_all(&dir).unwrap();
+    let server = TeacherServer::start("127.0.0.1", 0, 0, TEST_SECRET.into(), dir.clone()).unwrap();
+    let port = server.bound_tcp_port();
+    let (mut c_src, mut s_src) = connect_agent(port, TEST_SECRET, "MAY01", "Nguồn");
+    let (mut c_dst, mut s_dst) = connect_agent(port, TEST_SECRET, "MAY02", "Đích");
+    assert!(wait_until(2000, || server.connected_stations().len() == 2));
+
+    server
+        .start_broadcast(
+            30,
+            BroadcastSource::Student {
+                machine_id: "MAY01".to_string(),
+            },
+            BROADCAST_MODE_WINDOW,
+            10,
+            BroadcastProfile::Slide,
+            None,
+            false,
+            None,
+        )
+        .expect("start exhibit broadcast");
+    // Máy nguồn nhận thông số chiếu; máy đích nhận BroadcastStart.
+    match recv_teacher(&mut c_src, &mut s_src) {
+        TeacherPacket::SetStreamMode { hd: true, .. } => {}
+        other => panic!("expected exhibit SetStreamMode on source, got {other:?}"),
+    }
+    match recv_teacher(&mut c_dst, &mut s_dst) {
+        TeacherPacket::BroadcastStart { .. } => {}
+        other => panic!("expected BroadcastStart on peer, got {other:?}"),
+    }
+
+    let thumb = TeacherPacket::SetStreamMode {
+        request_id: 31,
+        hd: false,
+        width: 480,
+        height: 270,
+        interval_ms: 2500,
+        quality: 70,
+    };
+    let hd = TeacherPacket::SetStreamMode {
+        request_id: 32,
+        hd: true,
+        width: 1280,
+        height: 720,
+        interval_ms: 700,
+        quality: 72,
+    };
+    // Danh sách gồm cả nguồn: chỉ máy đích nhận thumb, nguồn giữ
+    // nguyên thông số chiếu (không gói nào tới nguồn).
+    assert_eq!(
+        server
+            .send_to_targets(&["MAY01".to_string(), "MAY02".to_string()], &thumb)
+            .unwrap(),
+        1
+    );
+    match recv_teacher(&mut c_dst, &mut s_dst) {
+        TeacherPacket::SetStreamMode { hd: false, .. } => {}
+        other => panic!("expected thumb SetStreamMode on peer, got {other:?}"),
+    }
+    c_src
+        .set_read_timeout(Some(Duration::from_millis(300)))
+        .unwrap();
+    assert!(
+        read_frame(&mut c_src).is_err(),
+        "máy nguồn không được nhận thumb làm tụt thông số chiếu"
+    );
+    // Cả lớp xin HD: cũng chỉ máy đích, nguồn không bị đổi thông số.
+    assert_eq!(server.send_to_all(&hd).unwrap(), 1);
+    match recv_teacher(&mut c_dst, &mut s_dst) {
+        TeacherPacket::SetStreamMode { hd: true, .. } => {}
+        other => panic!("expected HD SetStreamMode on peer, got {other:?}"),
+    }
+    assert!(
+        read_frame(&mut c_src).is_err(),
+        "máy nguồn không được nhận HD của modal/hover"
+    );
+    // Đường một máy: bỏ qua lặng lẽ, không lỗi.
+    server.send_to_station("MAY01", &thumb).unwrap();
+    assert!(read_frame(&mut c_src).is_err());
+
+    // Dừng chiếu: nguồn được khôi phục thumb bởi chính đường chiếu,
+    // sau đó stream-mode tới nguồn hoạt động lại như thường.
+    server.stop_broadcast(33);
+    c_src
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    match recv_teacher(&mut c_src, &mut s_src) {
+        TeacherPacket::SetStreamMode { hd: false, .. } => {}
+        other => panic!("expected thumb restore after exhibit stop, got {other:?}"),
+    }
+    assert_eq!(
+        server.send_to_targets(&["MAY01".to_string()], &hd).unwrap(),
+        1
+    );
+    match recv_teacher(&mut c_src, &mut s_src) {
+        TeacherPacket::SetStreamMode { hd: true, .. } => {}
+        other => panic!("expected HD after exhibit stop, got {other:?}"),
+    }
+
+    server.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn checkin_blocked_explicit_and_skipped_whole_class_during_theory_exam() {
+    let dir = temp_data_dir("exam-checkin-block");
+    let server = TeacherServer::start_with_room_name(
+        "127.0.0.1",
+        0,
+        0,
+        TEST_SECRET.into(),
+        "Phòng Tin 1".into(),
+        dir.clone(),
+    )
+    .unwrap();
+    let port = server.bound_tcp_port();
+    let (mut c_exam, mut s_exam) = connect_agent(port, TEST_SECRET, "MAY01", "Đang thi");
+    let (mut c_free, mut s_free) = connect_agent(port, TEST_SECRET, "MAY02", "Ngoài ca");
+    assert!(wait_until(2000, || server.connected_stations().len() == 2));
+    start_exam_in_room(&server, "Phòng Tin 1", &["MAY01"]);
+
+    let checkin = TeacherPacket::RequestCheckIn {
+        request_id: 40,
+        prompt: "Nhập họ tên và lớp".into(),
+    };
+    // Đích chỉ định có máy đang thi: chặn hẳn, không gửi máy nào,
+    // kể cả máy ngoài ca trong cùng danh sách.
+    let err = server
+        .send_checkin(Some(&["MAY01".to_string(), "MAY02".to_string()]), &checkin)
+        .unwrap_err();
+    assert!(err.contains("đang làm bài kiểm tra lý thuyết"), "{err}");
+    assert!(err.contains("MAY01"), "{err}");
+    assert!(server
+        .send_to_targets(&["MAY01".to_string()], &checkin)
+        .is_err());
+    assert!(server.send_to_station("MAY01", &checkin).is_err());
+    for (client, _session) in [(&mut c_exam, &mut s_exam), (&mut c_free, &mut s_free)] {
+        client
+            .set_read_timeout(Some(Duration::from_millis(300)))
+            .unwrap();
+        // Chỉ có thể còn SetBubble lúc kết nối; không RequestCheckIn.
+        loop {
+            match read_frame(client) {
+                Ok(frame) => {
+                    let pkt = TeacherPacket::decode(&_session.open(&frame).unwrap()).unwrap();
+                    assert!(
+                        matches!(pkt, TeacherPacket::SetBubble { .. }),
+                        "điểm danh bị chặn không được tới máy nào: {pkt:?}"
+                    );
+                }
+                Err(_) => break,
+            }
+        }
+    }
+    assert!(server
+        .connected_stations()
+        .iter()
+        .all(|st| !st.checkin_pending));
+
+    // Đích cả lớp: bỏ qua máy đang thi, báo đúng máy bỏ qua, máy
+    // ngoài ca vẫn nhận điểm danh và chỉ máy đó chờ điểm danh.
+    let (sent, skipped) = server.send_checkin(None, &checkin).unwrap();
+    assert_eq!(sent, 1);
+    assert_eq!(skipped, vec!["MAY01".to_string()]);
+    c_free
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    match recv_teacher(&mut c_free, &mut s_free) {
+        TeacherPacket::RequestCheckIn { .. } => {}
+        other => panic!("expected RequestCheckIn on free machine, got {other:?}"),
+    }
+    assert!(read_frame(&mut c_exam).is_err(), "máy đang thi bị bỏ qua");
+    let stations = server.connected_stations();
+    assert!(
+        !stations
+            .iter()
+            .find(|st| st.machine_id == "MAY01")
+            .unwrap()
+            .checkin_pending
+    );
+    assert!(
+        stations
+            .iter()
+            .find(|st| st.machine_id == "MAY02")
+            .unwrap()
+            .checkin_pending
+    );
+    // Đường cả lớp chung cũng tự bỏ qua máy đang thi.
+    assert_eq!(server.send_to_all(&checkin).unwrap(), 1);
+    match recv_teacher(&mut c_free, &mut s_free) {
+        TeacherPacket::RequestCheckIn { .. } => {}
+        other => panic!("expected second RequestCheckIn on free machine, got {other:?}"),
+    }
+
+    // Kết thúc ca: điểm danh đích chỉ định tới máy cũ lại được.
+    server.exam_manager().finish(true).unwrap();
+    let (sent, skipped) = server
+        .send_checkin(Some(&["MAY01".to_string()]), &checkin)
+        .unwrap();
+    assert_eq!((sent, skipped.len()), (1, 0));
+    c_exam
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    match recv_teacher(&mut c_exam, &mut s_exam) {
+        TeacherPacket::RequestCheckIn { .. } => {}
+        other => panic!("expected RequestCheckIn after exam finish, got {other:?}"),
+    }
+    // Agent báo hoãn điểm danh (máy đang thi, đua thời gian): cờ chờ
+    // điểm danh được gỡ, không treo badge.
+    assert!(
+        server
+            .connected_stations()
+            .iter()
+            .find(|st| st.machine_id == "MAY01")
+            .unwrap()
+            .checkin_pending
+    );
+    send_agent(
+        &mut c_exam,
+        &mut s_exam,
+        &AgentPacket::ActionAck {
+            request_id: 40,
+            ok: false,
+            summary: "Máy đang làm bài kiểm tra lý thuyết: đã hoãn điểm danh để không chiếm màn hình làm bài, giáo viên gửi lại sau ca thi nhé".into(),
+        },
+    );
+    assert!(wait_until(1000, || !server
+        .connected_stations()
+        .iter()
+        .find(|st| st.machine_id == "MAY01")
+        .unwrap()
+        .checkin_pending));
 
     server.shutdown();
     let _ = fs::remove_dir_all(&dir);

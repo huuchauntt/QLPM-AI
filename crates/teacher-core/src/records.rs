@@ -493,6 +493,19 @@ impl RecordsStore {
     /// All attendance rows for one date across every room, sorted by
     /// room, class, period, machine number, machine id.
     pub fn list_attendance(&self, date: &str) -> Result<Vec<AttendanceEntry>, String> {
+        self.list_attendance_for_room(date, None)
+    }
+
+    /// Attendance rows for one date, optionally restricted to one room
+    /// (`None` = every room). The room value is only compared with the
+    /// stored `room` field, never used as a path component, so a crafted
+    /// room parameter cannot traverse the data directory. Row ids are
+    /// unchanged, so editing by id works the same in either view.
+    pub fn list_attendance_for_room(
+        &self,
+        date: &str,
+        room: Option<&str>,
+    ) -> Result<Vec<AttendanceEntry>, String> {
         if !validate_date(date) {
             return Err(format!("Ngày không hợp lệ: '{date}' (cần YYYY-MM-DD)"));
         }
@@ -501,6 +514,12 @@ impl RecordsStore {
             entries.extend(read_attendance_file(&path));
         }
         entries.retain(|e| e.date == date);
+        if let Some(room) = room {
+            // Exact match (stored room names are trimmed on write); an
+            // empty filter matches nothing rather than widening to all.
+            let room = room.trim();
+            entries.retain(|e| e.room == room);
+        }
         entries.sort_by(|a, b| {
             (
                 &a.room,
@@ -608,6 +627,16 @@ impl RecordsStore {
 
     /// All activity rows for one date across every room, in time order.
     pub fn list_activity(&self, date: &str) -> Result<Vec<ActivityEntry>, String> {
+        self.list_activity_for_room(date, None)
+    }
+
+    /// Activity rows for one date, optionally restricted to one room
+    /// (`None` = every room); see `list_attendance_for_room`.
+    pub fn list_activity_for_room(
+        &self,
+        date: &str,
+        room: Option<&str>,
+    ) -> Result<Vec<ActivityEntry>, String> {
         if !validate_date(date) {
             return Err(format!("Ngày không hợp lệ: '{date}' (cần YYYY-MM-DD)"));
         }
@@ -616,6 +645,12 @@ impl RecordsStore {
             entries.extend(read_activity_file(&path));
         }
         entries.retain(|e| e.at.starts_with(date));
+        if let Some(room) = room {
+            // Exact match (stored room names are trimmed on write); an
+            // empty filter matches nothing rather than widening to all.
+            let room = room.trim();
+            entries.retain(|e| e.room == room);
+        }
         entries
             .sort_by(|a, b| (&a.at, &a.room, &a.machine_id).cmp(&(&b.at, &b.room, &b.machine_id)));
         Ok(entries)
@@ -720,11 +755,30 @@ impl RecordsStore {
     }
 
     pub fn attendance_csv(&self, date: &str) -> Result<Vec<u8>, String> {
-        Ok(attendance_csv_bytes(&self.list_attendance(date)?))
+        self.attendance_csv_for_room(date, None)
+    }
+
+    /// CSV of exactly the attendance view `list_attendance_for_room`
+    /// returns for the same room filter (the Phòng column is always
+    /// present, in both the current-room and all-rooms views).
+    pub fn attendance_csv_for_room(
+        &self,
+        date: &str,
+        room: Option<&str>,
+    ) -> Result<Vec<u8>, String> {
+        Ok(attendance_csv_bytes(
+            &self.list_attendance_for_room(date, room)?,
+        ))
     }
 
     pub fn activity_csv(&self, date: &str) -> Result<Vec<u8>, String> {
-        Ok(activity_csv_bytes(&self.list_activity(date)?))
+        self.activity_csv_for_room(date, None)
+    }
+
+    pub fn activity_csv_for_room(&self, date: &str, room: Option<&str>) -> Result<Vec<u8>, String> {
+        Ok(activity_csv_bytes(
+            &self.list_activity_for_room(date, room)?,
+        ))
     }
 }
 
@@ -1304,6 +1358,133 @@ mod tests {
             .is_err());
         assert!(store.list_attendance("2026-02-30").is_err());
         assert!(store.list_attendance("../../etc").is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn room_filter_scopes_attendance_activity_and_csv() {
+        let dir = temp_dir("room-filter");
+        let store = RecordsStore::new(dir.clone());
+        let room1 = store
+            .record_checkin(
+                "Phòng Tin 1",
+                "MAY01",
+                "01",
+                "HS01",
+                "Nguyễn Văn A",
+                "7A9",
+                &at("2026-12-27", "07:01:00"),
+            )
+            .unwrap();
+        let room2 = store
+            .record_checkin(
+                "Phòng Tin 2",
+                "MAY01",
+                "01",
+                "HS01",
+                "Trần Thị B",
+                "8A11",
+                &at("2026-12-27", "07:02:00"),
+            )
+            .unwrap();
+        for (room, detail) in [
+            ("Phòng Tin 1", "Giơ tay phòng 1"),
+            ("Phòng Tin 2", "Giơ tay phòng 2"),
+        ] {
+            store
+                .append_activity(&ActivityEntry {
+                    at: "2026-12-27T07:03:00".into(),
+                    room: room.into(),
+                    machine_id: "MAY01".into(),
+                    machine_number: "01".into(),
+                    student_name: String::new(),
+                    kind: "hand-raise".into(),
+                    detail: detail.into(),
+                })
+                .unwrap();
+        }
+
+        // One room only / every room / unknown room (never widens).
+        let only1 = store
+            .list_attendance_for_room("2026-12-27", Some("Phòng Tin 1"))
+            .unwrap();
+        assert_eq!(only1.len(), 1);
+        assert_eq!(only1[0].id, room1.id);
+        assert_eq!(only1[0].room, "Phòng Tin 1");
+        assert_eq!(
+            store
+                .list_attendance_for_room("2026-12-27", None)
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(store
+            .list_attendance_for_room("2026-12-27", Some("Phòng không có"))
+            .unwrap()
+            .is_empty());
+        assert!(store
+            .list_attendance_for_room("2026-12-27", Some(""))
+            .unwrap()
+            .is_empty());
+        let log1 = store
+            .list_activity_for_room("2026-12-27", Some("Phòng Tin 1"))
+            .unwrap();
+        assert_eq!(log1.len(), 1);
+        assert_eq!(log1[0].detail, "Giơ tay phòng 1");
+        assert_eq!(
+            store
+                .list_activity_for_room("2026-12-27", None)
+                .unwrap()
+                .len(),
+            2
+        );
+
+        // CSV follows the same filter and always carries the Phòng column.
+        let csv1 = String::from_utf8(
+            store
+                .attendance_csv_for_room("2026-12-27", Some("Phòng Tin 1"))
+                .unwrap()[3..]
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(csv1.starts_with("Ngày,Phòng,"), "{csv1}");
+        assert!(
+            csv1.contains("Nguyễn Văn A") && !csv1.contains("Trần Thị B"),
+            "{csv1}"
+        );
+        let csv_all = String::from_utf8(
+            store.attendance_csv_for_room("2026-12-27", None).unwrap()[3..].to_vec(),
+        )
+        .unwrap();
+        assert!(
+            csv_all.contains("Phòng Tin 1") && csv_all.contains("Phòng Tin 2"),
+            "{csv_all}"
+        );
+        let log_csv1 = String::from_utf8(
+            store
+                .activity_csv_for_room("2026-12-27", Some("Phòng Tin 1"))
+                .unwrap()[3..]
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(log_csv1.starts_with("Thời gian,Phòng,"), "{log_csv1}");
+        assert!(!log_csv1.contains("Giơ tay phòng 2"), "{log_csv1}");
+
+        // Editing by id still works for a row seen in the all-rooms
+        // view (and in its own room view afterwards).
+        let fixed = store
+            .update_attendance(
+                &room2.id,
+                Some("Trần Thị Bình"),
+                None,
+                &at("2026-12-27", "07:10:00"),
+            )
+            .unwrap();
+        assert_eq!(fixed.room, "Phòng Tin 2");
+        let only2 = store
+            .list_attendance_for_room("2026-12-27", Some("Phòng Tin 2"))
+            .unwrap();
+        assert_eq!(only2[0].student_name, "Trần Thị Bình");
         let _ = fs::remove_dir_all(&dir);
     }
 

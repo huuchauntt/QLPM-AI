@@ -568,44 +568,56 @@ impl TeacherServerHandle {
             .collect()
     }
 
-    /// Attendance rows saved for one date (all rooms), from
-    /// `data_dir/DiemDanh/<phòng>/<date>.tsv`.
-    pub fn attendance_entries(&self, date: &str) -> Result<Vec<AttendanceEntry>, String> {
+    /// Attendance rows saved for one date, from
+    /// `data_dir/DiemDanh/<phòng>/<date>.tsv`. `room` restricts the
+    /// view to that room; `None` returns every room. The HTTP layer
+    /// defaults an absent `room` parameter to the current room, so
+    /// callers here must choose the scope explicitly.
+    pub fn attendance_entries(
+        &self,
+        date: &str,
+        room: Option<&str>,
+    ) -> Result<Vec<AttendanceEntry>, String> {
         let _guard = self
             .shared
             .records_mutex
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        self.shared.records.list_attendance(date)
+        self.shared.records.list_attendance_for_room(date, room)
     }
 
-    pub fn attendance_csv(&self, date: &str) -> Result<Vec<u8>, String> {
+    pub fn attendance_csv(&self, date: &str, room: Option<&str>) -> Result<Vec<u8>, String> {
         let _guard = self
             .shared
             .records_mutex
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        self.shared.records.attendance_csv(date)
+        self.shared.records.attendance_csv_for_room(date, room)
     }
 
-    /// Activity-log rows saved for one date (all rooms), from
-    /// `data_dir/NhatKyHoatDong/<phòng>/<date>.tsv`.
-    pub fn activity_entries(&self, date: &str) -> Result<Vec<ActivityEntry>, String> {
+    /// Activity-log rows saved for one date, from
+    /// `data_dir/NhatKyHoatDong/<phòng>/<date>.tsv`; same room scope
+    /// rule as `attendance_entries`.
+    pub fn activity_entries(
+        &self,
+        date: &str,
+        room: Option<&str>,
+    ) -> Result<Vec<ActivityEntry>, String> {
         let _guard = self
             .shared
             .records_mutex
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        self.shared.records.list_activity(date)
+        self.shared.records.list_activity_for_room(date, room)
     }
 
-    pub fn activity_csv(&self, date: &str) -> Result<Vec<u8>, String> {
+    pub fn activity_csv(&self, date: &str, room: Option<&str>) -> Result<Vec<u8>, String> {
         let _guard = self
             .shared
             .records_mutex
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        self.shared.records.activity_csv(date)
+        self.shared.records.activity_csv_for_room(date, room)
     }
 
     /// Today's classroom log for the active room (local date), merged

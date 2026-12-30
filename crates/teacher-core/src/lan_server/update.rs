@@ -316,8 +316,7 @@ pub(super) fn resume_update_after_exam(shared: &Arc<ServerShared>) {
             if let Some(job) = job.as_mut() {
                 for target in job.targets.values_mut() {
                     if target.state == "queued" {
-                        target.message =
-                            "Ca kiểm tra đã kết thúc, tự tiếp tục cập nhật".into();
+                        target.message = "Ca kiểm tra đã kết thúc, tự tiếp tục cập nhật".into();
                     }
                 }
             }

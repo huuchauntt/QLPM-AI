@@ -128,19 +128,28 @@ pub(super) fn serialize_attendance_entry_json(e: &AttendanceEntry) -> String {
     )
 }
 
-pub fn serialize_attendance_json(date: &str, entries: &[AttendanceEntry]) -> String {
+pub fn serialize_attendance_json(
+    date: &str,
+    room_filter: Option<&str>,
+    entries: &[AttendanceEntry],
+) -> String {
     let rows: Vec<String> = entries
         .iter()
         .map(serialize_attendance_entry_json)
         .collect();
     format!(
-        r#"{{"date":"{}","entries":[{}]}}"#,
+        r#"{{"date":"{}","room_filter":"{}","entries":[{}]}}"#,
         json_escape(date),
+        json_escape(room_filter.unwrap_or("all")),
         rows.join(",")
     )
 }
 
-pub fn serialize_activity_json(date: &str, entries: &[ActivityEntry]) -> String {
+pub fn serialize_activity_json(
+    date: &str,
+    room_filter: Option<&str>,
+    entries: &[ActivityEntry],
+) -> String {
     let rows: Vec<String> = entries
         .iter()
         .map(|e| {
@@ -157,8 +166,9 @@ pub fn serialize_activity_json(date: &str, entries: &[ActivityEntry]) -> String 
         })
         .collect();
     format!(
-        r#"{{"date":"{}","entries":[{}]}}"#,
+        r#"{{"date":"{}","room_filter":"{}","entries":[{}]}}"#,
         json_escape(date),
+        json_escape(room_filter.unwrap_or("all")),
         rows.join(",")
     )
 }

@@ -1,8 +1,8 @@
-# Phiếu thử kiểm tra lý thuyết + thực hành hỗn hợp + ngân hàng đề trên 1 máy cô lập (v1.7.2, đợt 4)
+# Phiếu thử kiểm tra lý thuyết + thực hành hỗn hợp + ngân hàng đề trên 1 máy cô lập (v1.7.3, đợt 4)
 
 Chuẩn bị: cập nhật máy giáo viên và 1 máy học sinh cô lập lên cùng
-bản v1.7.2 (giải nén thư mục mới, Chrome chặn thì Edge > Keep). Phần E chỉ cần cập nhật máy giáo viên.
-Tiêu đề cửa sổ máy giáo viên hiện **QLPM-AI v1.7.2**. Che mã
+bản v1.7.3 (giải nén thư mục mới, Chrome chặn thì Edge > Keep). Phần E chỉ cần cập nhật máy giáo viên.
+Tiêu đề cửa sổ máy giáo viên hiện **QLPM-AI v1.7.3**. Che mã
 phòng/mật khẩu khi chụp ảnh gửi lại.
 
 Đề mẫu đợt 2 nên có đủ: 1 câu `[MULTI]`, 1 câu `[MATCH]`, 1 nhóm
@@ -92,7 +92,7 @@ máy; thử tiếp 5-10 máy rồi mới dùng cả lớp.
 | D6 | Thu bài thường: đặt file chính vào `Desktop\NopBai`, mở bằng Word/LibreOffice chưa đóng, giáo viên thu bài rồi (nếu chế độ kiểm tra) xóa bài đã thu | Không thu file khóa `~$...`/`.~lock...#`; ack hiện cảnh báo; file chính và file khóa vẫn còn trên máy học sinh tới khi đóng ứng dụng | ☐ |
 | D7 | Đóng ứng dụng ở D6, thu/xóa lại | Thu được file chính; xóa đúng file đã kiểm chứng, không còn cảnh báo file khóa | ☐ |
 
-## Phần E — Ngân hàng đề đợt 4 v1.7.2 (chỉ máy giáo viên)
+## Phần E — Ngân hàng đề đợt 4 v1.7.3 (chỉ máy giáo viên)
 
 Chuẩn bị: sao lưu thư mục `server_data` của máy giáo viên trước khi
 thử khôi phục thay thế. Máy học sinh không cần cập nhật cho phần này.
@@ -100,7 +100,7 @@ Dùng đề mẫu không chứa đáp án thật của kì thi sắp tới khi t
 
 | Bước | Thao tác | Dấu hiệu đạt | Kết quả |
 |---|---|---|---|
-| E1 | Cập nhật máy giáo viên lên v1.7.2, mở panel Kiểm tra | Tiêu đề hiện **QLPM-AI v1.7.2**; bộ đề cũ vẫn hiện đủ ở mục 2; có mục 2A Ngân hàng đề và mục 8 Lịch sử | ☐ |
+| E1 | Cập nhật máy giáo viên lên v1.7.3, mở panel Kiểm tra | Tiêu đề hiện **QLPM-AI v1.7.3**; bộ đề cũ vẫn hiện đủ ở mục 2; có mục 2A Ngân hàng đề và mục 8 Lịch sử | ☐ |
 | E2 | Lưu 1 đề mới có mức độ Thông hiểu + nhãn `giữa kì, bộ nhớ` | Danh sách mục 2 hiện mức độ và nhãn; đóng/mở lại chương trình vẫn còn | ☐ |
 | E3 | Mục 2A: tìm `bo nho` (không dấu), lọc mức độ/nhãn/loại câu, rồi Bỏ lọc | Chỉ đề khớp còn trong danh sách, câu khớp được liệt kê; Bỏ lọc hiện lại tất cả | ☐ |
 | E4 | Chọn 1 đề, đổi tên/môn/khối/mức độ ở mục 2A, bấm Nhân bản | Có bộ đề mới đúng thông tin đã đổi, đề gốc giữ nguyên | ☐ |
@@ -113,3 +113,12 @@ Dùng đề mẫu không chứa đáp án thật của kì thi sắp tới khi t
 | E11 | Đặt mật khẩu, Sao lưu toàn bộ; kiểm tra gói trên máy thử rồi Nhập thêm | Gói `.qlpmbk` kiểm tra đạt, hiện số bộ đề/ca thi/bảng điểm; nhập thêm không mất dữ liệu hiện có | ☐ |
 | E12 | Trên máy thử riêng (không phải máy đang dạy thật): Khôi phục thay thế toàn bộ từ gói E11 | Ngân hàng/ca thi/bảng điểm đúng như gói; trong `server_data` có file `exam_bank_before_restore_*.qlpmbk` giữ bản trước khôi phục | ☐ |
 | E13 | Đang có ca chưa kết thúc, thử khôi phục thay thế hoặc nhập gói có ca thi | Bị từ chối rõ lí do tránh mất bài học sinh; nhập thêm bộ đề từ gói chia sẻ vẫn được | ☐ |
+
+## Phần F — Giao thoa chức năng v1.7.3
+
+| Bước | Thao tác | Dấu hiệu đạt | Kết quả |
+|---|---|---|---|
+| F1 | Chiếu bài bạn, mở rồi đóng Điều khiển HD trên máy nguồn | Hình chiếu cả lớp giữ rõ và nhịp chiếu, không mờ/giật | ☐ |
+| F2 | Dạy 2 phòng cùng ngày, mở Điểm danh và Nhật ký | Mặc định chỉ phòng hiện tại, có cột Phòng; chọn Tất cả mới gộp; CSV khớp bộ lọc | ☐ |
+| F3 | Trong ca thi lý thuyết mở chat với giáo viên; giáo viên điểm danh cả lớp | Chat không ghi vi phạm oan; bong bóng không đè đồng hồ; máy đang thi bị bỏ qua và báo số máy | ☐ |
+| F4 | Nhập gói sao lưu có ca thiếu phòng hoặc phòng lạ | Ca thiếu phòng gắn phòng hiện tại; ca phòng lạ cảnh báo và chờ chọn, không tự đổi | ☐ |

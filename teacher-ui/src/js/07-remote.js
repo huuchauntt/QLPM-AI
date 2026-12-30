@@ -178,6 +178,18 @@
       openRemoteModal(selected[0].uid, startControlling);
     }
 
+    // Máy nguồn "Chiếu bài bạn" đang phát ở thông số chiếu riêng:
+    // modal Điều khiển HD không được đổi thông số của nó (xin HD
+    // 1280x720/700ms hay tụt thumb 480x270/2500ms đều hỏng hình cả
+    // lớp đang xem), giống hover xem trước đã né. Server cũng bỏ
+    // qua SetStreamMode tới máy nguồn; né ở đây để không gửi lệnh
+    // thừa và không phụ thuộc một phía.
+    function isBroadcastExhibitSource(machineId) {
+      return !!machineId
+        && typeof broadcastStatus !== "undefined" && !!broadcastStatus.active
+        && broadcastStatus.source_machine_id === machineId;
+    }
+
     function openRemoteModal(uidOrId, startControlling = false) {
       const s = stations.find(x => x.uid === uidOrId || x.id === uidOrId);
       if (!s || s.status === "offline") {
@@ -199,7 +211,11 @@
       closeAllPopups();
       if (liveMode && !forceDemoPreview && remoteMachineId && remoteMachineId !== s.machineId) {
         const previous = remoteMachineId;
-        postApi(`/api/action/stream-mode?mode=thumb&targets=${encodeURIComponent(previous)}`).catch(() => {});
+        // Mở modal máy khác không được làm máy trước tụt về thumb
+        // nếu máy trước là nguồn Chiếu bài bạn.
+        if (!isBroadcastExhibitSource(previous)) {
+          postApi(`/api/action/stream-mode?mode=thumb&targets=${encodeURIComponent(previous)}`).catch(() => {});
+        }
       }
       inspectedUid = s.uid;
       inspectedId = s.id;
@@ -209,7 +225,10 @@
       refreshOpenRemoteModal();
       if (liveMode && !forceDemoPreview && s.machineId) {
         remoteMachineId = s.machineId;
-        postApi(`/api/action/stream-mode?mode=hd&targets=${encodeURIComponent(s.machineId)}`).catch(() => {});
+        // Chính máy nguồn: đã ở thông số chiếu, không xin HD modal.
+        if (!isBroadcastExhibitSource(s.machineId)) {
+          postApi(`/api/action/stream-mode?mode=hd&targets=${encodeURIComponent(s.machineId)}`).catch(() => {});
+        }
         if (remotePollTimer) clearInterval(remotePollTimer);
         // Single-station lightweight HD polling (500 ms) via /api/station/<id>.
         remotePollTimer = setInterval(() => {
@@ -304,7 +323,10 @@
       if (!skipServerNotify && liveMode && !forceDemoPreview && remoteMachineId) {
         const mid = remoteMachineId;
         remoteMachineId = null;
-        postApi(`/api/action/stream-mode?mode=thumb&targets=${encodeURIComponent(mid)}`).catch(() => {});
+        // Đóng modal không tụt máy nguồn Chiếu bài bạn về thumb.
+        if (!isBroadcastExhibitSource(mid)) {
+          postApi(`/api/action/stream-mode?mode=thumb&targets=${encodeURIComponent(mid)}`).catch(() => {});
+        }
       } else {
         remoteMachineId = null;
       }

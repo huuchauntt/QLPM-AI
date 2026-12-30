@@ -420,6 +420,9 @@ pub fn start_exam(
             (st.generation, false, prev_generation)
         }
     };
+    // Kiosk thi mở: hạ bong bóng giao tiếp xuống dưới cửa sổ làm
+    // bài ngay, không chờ timer bong bóng.
+    crate::classroom_ui::notify_zorder_changed();
     if same_session {
         queue_ui(UiCmd::Eval(format!(
             "window.__examControl&&window.__examControl({ACTION_REOPEN},{remaining_secs},\"\")"
@@ -498,6 +501,8 @@ pub fn control_exam(action: u8, remaining_secs: u32, message: String) {
                 clear_sealed();
             }
             queue_ui(UiCmd::Close);
+            // Kiosk đóng: bong bóng khôi phục topmost như thường.
+            crate::classroom_ui::notify_zorder_changed();
         }
         ACTION_FORCE_SUBMIT => {
             #[cfg(windows)]
@@ -560,6 +565,17 @@ pub fn receipt(seq: u64, submitted: bool, message: String) {
     }
 }
 
+/// Khóa tuần tự hóa test dùng trạng thái thi toàn cục với các test
+/// phiên mạng (điểm danh bị hoãn khi thi đang mở nên hai nhóm test
+/// không được chạy song song).
+#[cfg(test)]
+pub(crate) fn test_state_guard() -> std::sync::MutexGuard<'static, ()> {
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+    TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// Đang có phiên làm bài mở trên máy này hay không.
 pub fn is_exam_active() -> bool {
     state()
@@ -603,15 +619,18 @@ fn current_remaining(st: &ExamState) -> u32 {
 
 /// Lớp cửa sổ của chính QLPM-AI có thể chiếm tiêu điểm giữa giờ
 /// lý thuyết (chiếu màn hình, khóa màn hình, hộp mật khẩu của hai
-/// bề mặt đó, điểm danh do giáo viên đẩy). Nhận diện kèm kiểm tra
-/// cùng tiến trình ở phía Windows để ứng dụng khác đặt trùng tên
-/// lớp không tự miễn vi phạm được.
+/// bề mặt đó, điểm danh do giáo viên đẩy, panel nhắn tin/giơ tay
+/// của bong bóng giao tiếp). Học sinh bấm bong bóng mở panel chat
+/// với giáo viên giữa giờ thi không phải vi phạm chuyển cửa sổ.
+/// Nhận diện kèm kiểm tra cùng tiến trình ở phía Windows để ứng
+/// dụng khác đặt trùng tên lớp không tự miễn vi phạm được.
 const QLPM_OVERLAY_WINDOW_CLASSES: &[&str] = &[
     "QLPM_BroadcastViewerClass",
     "QLPM_BroadcastUnlockClass",
     "QLPM_LockOverlayClass",
     "QLPM_UnlockPromptClass",
     "QLPM_CheckInClass",
+    "QLPM_PanelClass",
 ];
 
 fn is_qlpm_overlay_window_class(class_name: &str) -> bool {
@@ -698,6 +717,7 @@ fn attempt_exam_emergency_unlock_with(
             crate::screen_lock::log_unlock_event(
                 "Kiosk thi đã thoát bằng mở khóa khẩn cấp cục bộ; bài làm đã niêm phong trên máy học sinh.",
             );
+            crate::classroom_ui::notify_zorder_changed();
             // Người gọi xếp hàng đóng cửa sổ sau khi đã báo kết quả
             // vào giao diện (xem nhánh IPC), để giáo viên thấy xác
             // nhận bài đã niêm phong trước khi cửa sổ biến mất.
@@ -835,6 +855,7 @@ fn on_close_from_ui() {
         clear_sealed();
     }
     queue_ui(UiCmd::Close);
+    crate::classroom_ui::notify_zorder_changed();
 }
 
 /// Phân tích một thông điệp IPC từ giao diện. Dòng đầu là lệnh,
@@ -2948,6 +2969,10 @@ mod tests {
             true
         ));
         assert!(!focus_loss_suppressed(None, false, true));
+        // Panel chat của bong bóng: mở giữa giờ thi không tính vi
+        // phạm, kể cả khi không chiếu/khóa.
+        assert!(is_qlpm_overlay_window_class("QLPM_PanelClass"));
+        assert!(focus_loss_suppressed(Some("QLPM_PanelClass"), true, false));
         // Không chiếu/khóa: cửa sổ lạ cùng tiến trình không được miễn.
         assert!(!focus_loss_suppressed(
             Some("QLPM_BubbleClass"),
@@ -2962,6 +2987,7 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn session_lifecycle_without_ui() {
+        let _guard = test_state_guard();
         let dir = std::env::temp_dir().join(format!("qlpm-exam-life-{}", std::process::id()));
         let sealed = dir.join("exam_sealed.txt");
         std::env::set_var("QLPM_EXAM_SEALED_PATH", &sealed);

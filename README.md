@@ -1,6 +1,6 @@
-# QLPM-AI v1.7.2 (Kiến trúc Rust thuần · 100% Offline)
+# QLPM-AI v1.7.3 (Kiến trúc Rust thuần · 100% Offline)
 
-Mã nguồn **QLPM-AI (v1.7.2)** xây dựng trên nền **Rust** (lõi máy học sinh/máy giáo viên thuần Rust; cửa sổ chương trình máy giáo viên và cửa sổ làm bài kiểm tra trên máy học sinh trên Windows đều nhúng WebView2 qua crate `wry`, cần Microsoft Edge WebView2 Runtime ở cả hai phía) + giao diện **NetSupport School Monitor-First** 100% offline (nhúng CSS nội tuyến, không CDN) kết hợp bảng màu Dashboard 5 màu (`#ffffff`, `#a6d9e5`, `#209fbd`, `#ffd467`, `#fdb666`).
+Mã nguồn **QLPM-AI (v1.7.3)** xây dựng trên nền **Rust** (lõi máy học sinh/máy giáo viên thuần Rust; cửa sổ chương trình máy giáo viên và cửa sổ làm bài kiểm tra trên máy học sinh trên Windows đều nhúng WebView2 qua crate `wry`, cần Microsoft Edge WebView2 Runtime ở cả hai phía) + giao diện **NetSupport School Monitor-First** 100% offline (nhúng CSS nội tuyến, không CDN) kết hợp bảng màu Dashboard 5 màu (`#ffffff`, `#a6d9e5`, `#209fbd`, `#ffd467`, `#fdb666`).
 
 ## Kiểm tra lý thuyết và thi thực hành hỗn hợp
 

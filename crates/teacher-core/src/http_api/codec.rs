@@ -50,6 +50,47 @@ pub(super) fn respond_action_result(
     }
 }
 
+/// Như `respond_action_result`, kèm máy đang thi lý thuyết bị bỏ
+/// qua (điểm danh cả lớp): giao diện báo số máy bỏ qua và không
+/// đánh dấu chờ điểm danh lên các máy đó.
+pub(super) fn respond_checkin_result(
+    stream: &mut TcpStream,
+    req_id: u64,
+    res: Result<(usize, Vec<String>), ActionError>,
+) {
+    match res {
+        Ok((sent, skipped)) => {
+            let skipped_ids = skipped
+                .iter()
+                .map(|id| format!("\"{}\"", json_escape(id)))
+                .collect::<Vec<_>>()
+                .join(",");
+            let body = format!(
+                r#"{{"ok":true,"request_id":{req_id},"sent":{sent},"skipped_exam":{},"skipped_machine_ids":[{skipped_ids}]}}"#,
+                skipped.len()
+            );
+            let _ = write_http_response(
+                stream,
+                "200 OK",
+                "application/json; charset=utf-8",
+                body.as_bytes(),
+            );
+        }
+        Err(err) => {
+            let body = format!(
+                r#"{{"ok":false,"request_id":{req_id},"error":"{}"}}"#,
+                json_escape(&err.message)
+            );
+            let _ = write_http_response(
+                stream,
+                err.status,
+                "application/json; charset=utf-8",
+                body.as_bytes(),
+            );
+        }
+    }
+}
+
 pub(super) fn respond_bad_request(stream: &mut TcpStream, message: &str) {
     let body = format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(message));
     let _ = write_http_response(

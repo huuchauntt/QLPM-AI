@@ -807,9 +807,15 @@
         <label style="flex-direction:row;align-items:center;gap:.4rem">Ngày
           <input id="attendance-date" type="date" onchange="loadAttendancePanel()" title="Chọn ngày xem điểm danh và nhật ký" style="border:1px solid #cde3e9;border-radius:.55rem;background:#f8fbfc;padding:.4rem .55rem" />
         </label>
+        <label style="flex-direction:row;align-items:center;gap:.4rem">Phòng
+          <select id="attendance-room-filter" onchange="loadAttendancePanel()" title="Mặc định chỉ xem điểm danh và nhật ký của phòng đang giám sát; chọn Tất cả các phòng để xem gộp mọi phòng. CSV xuất đúng phạm vi đang xem" style="border:1px solid #cde3e9;border-radius:.55rem;background:#f8fbfc;padding:.4rem .55rem">
+            <option value="current" selected>Phòng hiện tại</option>
+            <option value="all">Tất cả các phòng</option>
+          </select>
+        </label>
         <button class="panel-btn panel-btn-primary" onclick="loadAttendancePanel()" title="Tải lại bảng điểm danh và nhật ký của ngày đã chọn"><svg class="ic " aria-hidden="true"><use href="#i-refresh"></use></svg>Làm mới</button>
-        <button class="panel-btn" onclick="exportAttendanceCsv('attendance')" title="Tải file CSV điểm danh của ngày đã chọn về máy giáo viên"><svg class="ic " aria-hidden="true"><use href="#i-download"></use></svg>CSV điểm danh</button>
-        <button class="panel-btn" onclick="exportAttendanceCsv('activity-log')" title="Tải file CSV nhật ký hoạt động của ngày đã chọn về máy giáo viên"><svg class="ic " aria-hidden="true"><use href="#i-download"></use></svg>CSV nhật ký</button>
+        <button class="panel-btn" onclick="exportAttendanceCsv('attendance')" title="Tải file CSV điểm danh của ngày và phạm vi phòng đang xem về máy giáo viên"><svg class="ic " aria-hidden="true"><use href="#i-download"></use></svg>CSV điểm danh</button>
+        <button class="panel-btn" onclick="exportAttendanceCsv('activity-log')" title="Tải file CSV nhật ký hoạt động của ngày, phạm vi phòng và bộ lọc đang xem về máy giáo viên"><svg class="ic " aria-hidden="true"><use href="#i-download"></use></svg>CSV nhật ký</button>
       </div>
       <div id="attendance-status" class="panel-status" role="status" aria-live="polite"></div>
       <h2 style="margin-top:.45rem">Bảng điểm danh <span class="panel-note">(sửa rồi bấm Lưu từng dòng)</span></h2>

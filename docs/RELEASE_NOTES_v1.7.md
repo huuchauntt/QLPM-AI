@@ -100,3 +100,17 @@
 - Dọn cảnh báo biên dịch MSVC và chú thích tài liệu lệch phiên bản.
 - Chưa kiểm chứng trên Windows/máy thật; thử một máy cô lập trước
   khi gộp và dùng cả phòng.
+
+## v1.7.3 — Sửa 4 điểm giao thoa chức năng
+
+- Điều khiển HD không làm tụt chất lượng máy nguồn Chiếu bài bạn:
+  máy chủ và giao diện đều né máy nguồn khi đổi chế độ truyền hình.
+- Điểm danh và nhật ký hoạt động mặc định lọc phòng hiện tại, có
+  bộ lọc Tất cả, cột Phòng và CSV theo đúng phạm vi đang xem.
+- Chat với giáo viên trong giờ thi lý thuyết không ghi vi phạm oan;
+  bong bóng hạ xuống dưới kiosk thi/chiếu khóa; điểm danh bỏ qua
+  máy đang thi và báo số máy bị bỏ qua.
+- Nhập gói sao lưu gắn phòng hiện tại cho ca thiếu phòng; ca phòng
+  lạ cảnh báo và chờ giáo viên chọn, không tự đổi lặng lẽ.
+- Chưa kiểm chứng trên Windows/máy thật; thử một máy cô lập trước
+  khi gộp và dùng cả phòng.

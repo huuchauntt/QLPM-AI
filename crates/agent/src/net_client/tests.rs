@@ -10,10 +10,16 @@ use std::net::TcpListener;
 /// on a dev box). Serialize the session tests; assertions unchanged.
 static SESSION_TEST_LOCK: Mutex<()> = Mutex::new(());
 
-fn session_test_guard() -> std::sync::MutexGuard<'static, ()> {
-    SESSION_TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+fn session_test_guard() -> (
+    std::sync::MutexGuard<'static, ()>,
+    std::sync::MutexGuard<'static, ()>,
+) {
+    (
+        SESSION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        crate::exam_ui::test_state_guard(),
+    )
 }
 
 fn temp_session_dir(tag: &str) -> PathBuf {

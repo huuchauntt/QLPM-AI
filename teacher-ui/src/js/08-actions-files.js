@@ -275,8 +275,16 @@
           try {
             const prompt = encodeURIComponent("Nhập Họ và tên + Lớp để điểm danh đầu tiết:");
             const res = await postApi(`/api/action/checkin?prompt=${prompt}&${tq}`);
-            targets.forEach(s => { ensureStationSignals(s); s.checkin_pending = true; });
-            addLog("info", ` Đã gửi điểm danh tới ${res.sent ?? targets.length} máy (${scope}) — máy đang chờ sẽ hiện badge Chờ điểm danh`);
+            // Cả lớp: máy đang thi lý thuyết bị server bỏ qua (không
+            // mở điểm danh giữa giờ) — không đánh dấu chờ lên chúng
+            // và báo rõ số máy bỏ qua.
+            const skippedIds = new Set(Array.isArray(res.skipped_machine_ids) ? res.skipped_machine_ids : []);
+            const skippedExam = Number(res.skipped_exam || skippedIds.size || 0);
+            targets.forEach(s => {
+              ensureStationSignals(s);
+              if (!skippedIds.has(s.machineId)) s.checkin_pending = true;
+            });
+            addLog("info", ` Đã gửi điểm danh tới ${res.sent ?? targets.length} máy (${scope}) — máy đang chờ sẽ hiện badge Chờ điểm danh${skippedExam > 0 ? `; đã bỏ qua ${skippedExam} máy đang thi lý thuyết (hoãn điểm danh tới sau ca thi)` : ""}`);
           } catch (err) {
             addLog("alert", `Lỗi gửi điểm danh: ${err.message}`);
           }

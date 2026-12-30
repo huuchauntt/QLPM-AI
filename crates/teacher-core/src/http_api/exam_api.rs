@@ -1651,7 +1651,11 @@ pub(super) fn handle_exam_api(
             if let Some(v) = json_body(stream) {
                 match qlpm_common::exam::base64_decode(&v.s("package_b64")) {
                     Some(bytes) => {
-                        match manager.import_package_preview_json(&bytes, &v.s("password")) {
+                        match manager.import_package_preview_json(
+                            &bytes,
+                            &v.s("password"),
+                            &server.room_name(),
+                        ) {
                             Ok(out) => respond_json(stream, "200 OK", &out),
                             Err(e) => respond_err(stream, &e),
                         }
@@ -1668,6 +1672,10 @@ pub(super) fn handle_exam_api(
                         &v.s("password"),
                         &v.s("mode"),
                         v.b("import_duplicates", false),
+                        &server.room_name(),
+                        // "current" | "keep" | "" (chưa chọn): ca phòng
+                        // lạ chưa chọn sẽ bị từ chối, không tự đổi phòng.
+                        &v.s("session_room_choice"),
                     ) {
                         Ok(message) => respond_json(
                             stream,

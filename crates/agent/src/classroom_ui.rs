@@ -427,6 +427,11 @@ pub struct ClassroomZOrderPlan {
     pub checkin_foreground: bool,
     pub checkin_focus: bool,
     pub bubble_topmost: bool,
+    /// Chủ động hạ bong bóng xuống HWND_NOTOPMOST (kiosk thi lý
+    /// thuyết hoặc chiếu khóa đang chiếm màn hình), không chỉ thôi
+    /// đẩy topmost: bong bóng có thể đã topmost từ trước khi thi/
+    /// chiếu bắt đầu.
+    pub bubble_demote: bool,
     pub panel_topmost: bool,
     pub panel_foreground: bool,
     pub panel_focus: bool,
@@ -439,12 +444,14 @@ pub fn classroom_zorder_plan(
     bubble_enabled: bool,
     panel_open: bool,
     chat_enabled: bool,
+    bubble_demote: bool,
 ) -> ClassroomZOrderPlan {
     if screen_locked {
         // Đang khóa: overlay khóa/prompt mật khẩu giữ topmost+focus;
         // điểm danh/bong bóng/panel chỉ hạ xuống, không giành chỗ.
         return ClassroomZOrderPlan {
             demote_all: true,
+            bubble_demote: true,
             ..Default::default()
         };
     }
@@ -457,11 +464,37 @@ pub fn classroom_zorder_plan(
         // điểm danh thì mới đặt lại, tránh nhảy con trỏ khi đang gõ).
         checkin_foreground: checkin_open,
         checkin_focus: checkin_open && just_unlocked,
-        bubble_topmost: bubble_enabled,
+        // Kiosk thi lý thuyết/chiếu khóa: bong bóng hạ xuống dưới
+        // cửa sổ thi/chiếu, không đè topmost lên bài làm/hình chiếu.
+        // Panel chat vẫn topmost được (mở panel không tính vi phạm
+        // chuyển cửa sổ, xem QLPM_PanelClass phía exam_ui).
+        bubble_topmost: bubble_enabled && !bubble_demote,
+        bubble_demote,
         panel_topmost: panel_open && !checkin_open,
         panel_foreground: panel_open && !checkin_open && just_unlocked,
         panel_focus: panel_open && !checkin_open && just_unlocked && chat_enabled,
     }
+}
+
+/// Bong bóng phải hạ topmost khi kiosk thi lý thuyết đang mở hoặc
+/// chiếu màn hình ở chế độ khóa (logic thuần).
+pub fn bubble_should_demote(exam_active: bool, broadcast_locked: bool) -> bool {
+    exam_active || broadcast_locked
+}
+
+/// Trạng thái hiện tại trên máy này có buộc hạ bong bóng không.
+pub fn bubble_demote_now() -> bool {
+    bubble_should_demote(
+        crate::exam_ui::is_exam_active(),
+        crate::broadcast_viewer::shared_broadcast_locked(),
+    )
+}
+
+/// Điểm danh bị chặn khi đang thi lý thuyết: cửa sổ điểm danh
+/// chiếm tiêu điểm kiosk và ghi vi phạm chuyển cửa sổ oan, nên
+/// hoãn tới sau ca thi (logic thuần).
+pub fn checkin_blocked_by_exam(exam_active: bool) -> bool {
+    exam_active
 }
 
 /// Vùng bấm trên bong bóng (logic thuần để test hit-test).
@@ -597,6 +630,16 @@ pub fn request_checkin(
     event_sender: EventSender,
     execute_os: bool,
 ) -> Result<String, String> {
+    // Lớp phòng thủ phía agent (server đã chặn/bỏ qua máy đang thi):
+    // lệnh điểm danh tới giữa kiosk thi lý thuyết — kể cả do đua
+    // thời gian ca thi vừa bắt đầu — không mở cửa sổ, báo rõ để
+    // giáo viên hoãn điểm danh tới sau ca thi.
+    if checkin_blocked_by_exam(crate::exam_ui::is_exam_active()) {
+        return Err(
+            "Máy đang làm bài kiểm tra lý thuyết: đã hoãn điểm danh để không chiếm màn hình làm bài, giáo viên gửi lại sau ca thi nhé"
+                .to_string(),
+        );
+    }
     let refreshed = with_inner(|inner| {
         inner.submit = Some(submit);
         inner.event_sender = Some(event_sender);
@@ -704,6 +747,15 @@ pub fn clear_session_callbacks(execute_os: bool) {
 /// Đánh thức luồng giao diện lớp học ngay khi trạng thái khóa/mở khóa
 /// màn hình thay đổi (không tạo luồng mới nếu UI lớp học chưa chạy).
 pub fn notify_screen_lock_changed() {
+    notify_zorder_changed();
+}
+
+/// Đánh thức luồng giao diện lớp học khi thứ tự lớp cửa sổ cần tính
+/// lại ngay: khóa/mở khóa màn hình, kiosk thi lý thuyết mở/đóng,
+/// chiếu khóa bắt đầu/dừng. Bong bóng được hạ (hoặc khôi phục)
+/// topmost ngay thay vì chờ timer 2 giây. Không tạo luồng mới nếu
+/// UI lớp học chưa chạy; timer bong bóng vẫn là lưới an toàn.
+pub fn notify_zorder_changed() {
     #[cfg(windows)]
     {
         if win32::thread_started() {
@@ -715,8 +767,8 @@ pub fn notify_screen_lock_changed() {
 #[cfg(windows)]
 mod win32 {
     use super::{
-        bubble_hit, bubble_width, classroom_zorder_plan, hand_polygon, student_event_label,
-        validate_checkin_input, validate_student_event, with_inner, BubbleHit,
+        bubble_demote_now, bubble_hit, bubble_width, classroom_zorder_plan, hand_polygon,
+        student_event_label, validate_checkin_input, validate_student_event, with_inner, BubbleHit,
         ScreenLockTransition, BUBBLE_CHAT_W, BUBBLE_HAND_W, BUBBLE_MACHINE_W,
     };
     use qlpm_common::wire::STUDENT_EVENT_MESSAGE;
@@ -1596,6 +1648,7 @@ mod win32 {
             state.bubble_enabled,
             state.panel_open,
             state.chat_enabled,
+            bubble_demote_now(),
         );
         // Chỉ cửa sổ còn pending mới được foreground/focus: pending
         // kia có thể đã bị timer của nó lấy trước.
@@ -1606,6 +1659,13 @@ mod win32 {
             HWND_NOTOPMOST
         } else {
             HWND_TOPMOST
+        };
+        // Bong bóng hạ riêng khi thi lý thuyết/chiếu khóa, kể cả khi
+        // màn hình không khóa; điểm danh/panel giữ insert_after trên.
+        let bubble_insert_after = if plan.bubble_demote {
+            HWND_NOTOPMOST
+        } else {
+            insert_after
         };
 
         // Điểm danh
@@ -1677,7 +1737,7 @@ mod win32 {
                 y = y.clamp(vy, (vy + vh - BUBBLE_H).max(vy));
                 SetWindowPos(
                     bubble,
-                    insert_after,
+                    bubble_insert_after,
                     x,
                     y,
                     w,
@@ -1854,6 +1914,7 @@ mod win32 {
                     bubble_enabled,
                     panel_open,
                     chat_enabled,
+                    bubble_demote_now(),
                 );
                 if plan.checkin_topmost {
                     SetWindowPos(
@@ -2290,8 +2351,22 @@ mod win32 {
                     enabled,
                     panel_open,
                     chat_enabled,
+                    bubble_demote_now(),
                 );
-                if plan.bubble_topmost {
+                if plan.bubble_demote {
+                    // Thi lý thuyết/chiếu khóa bắt đầu sau khi bong
+                    // bóng đã topmost: hạ chủ động mỗi nhịp timer,
+                    // không chỉ thôi đẩy lên.
+                    SetWindowPos(
+                        hwnd,
+                        HWND_NOTOPMOST,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    );
+                } else if plan.bubble_topmost {
                     // Bong bóng luôn topmost khi bật (không kích hoạt);
                     // điểm danh/panel được timer/apply_sync đưa lên
                     // trên bong bóng theo thứ tự ưu tiên của chúng.
@@ -2379,13 +2454,14 @@ mod win32 {
                         });
                         let nx = (wx + dx).clamp(vx, (vx + vw - w).max(vx));
                         let ny = (wy + dy).clamp(vy, (vy + vh - BUBBLE_H).max(vy));
-                        // Kéo trong lúc khóa vừa bật: không đẩy bong
-                        // bóng lên topmost trên overlay khóa.
-                        let insert_after = if crate::screen_lock::shared_desired_locked() {
-                            HWND_NOTOPMOST
-                        } else {
-                            HWND_TOPMOST
-                        };
+                        // Kéo trong lúc khóa/thi/chiếu khóa vừa bật:
+                        // không đẩy bong bóng lên topmost trên overlay.
+                        let insert_after =
+                            if crate::screen_lock::shared_desired_locked() || bubble_demote_now() {
+                                HWND_NOTOPMOST
+                            } else {
+                                HWND_TOPMOST
+                            };
                         SetWindowPos(
                             hwnd,
                             insert_after,
@@ -2790,6 +2866,7 @@ mod tests {
             true,
             true,
             true,
+            false,
         );
         assert!(plan.demote_all);
         assert!(!plan.checkin_topmost && !plan.checkin_focus);
@@ -2804,6 +2881,7 @@ mod tests {
             true,
             true,
             true,
+            false,
         );
         assert!(plan.checkin_topmost && plan.checkin_foreground && plan.checkin_focus);
         assert!(plan.bubble_topmost);
@@ -2817,14 +2895,59 @@ mod tests {
             true,
             true,
             true,
+            false,
         );
         assert!(plan.panel_topmost && plan.panel_foreground && plan.panel_focus);
         assert!(plan.bubble_topmost);
         // Định kỳ sau đó: giữ topmost nhưng không cướp focus lại.
-        let plan =
-            classroom_zorder_plan(ScreenLockTransition::None, false, false, true, true, true);
+        let plan = classroom_zorder_plan(
+            ScreenLockTransition::None,
+            false,
+            false,
+            true,
+            true,
+            true,
+            false,
+        );
         assert!(plan.panel_topmost && !plan.panel_foreground && !plan.panel_focus);
         assert_eq!(tracker.observe(false), ScreenLockTransition::None);
+    }
+
+    #[test]
+    fn bubble_demotes_during_theory_exam_or_locked_broadcast() {
+        assert!(bubble_should_demote(true, false), "kiosk thi lý thuyết");
+        assert!(bubble_should_demote(false, true), "chiếu khóa");
+        assert!(bubble_should_demote(true, true));
+        assert!(!bubble_should_demote(false, false));
+        assert!(checkin_blocked_by_exam(true));
+        assert!(!checkin_blocked_by_exam(false));
+
+        // Đang thi/chiếu khóa: bong bóng bị hạ chủ động, panel chat
+        // vẫn topmost (mở panel không tính vi phạm), điểm danh giữ
+        // nguyên kế hoạch cũ.
+        let plan = classroom_zorder_plan(
+            ScreenLockTransition::None,
+            false,
+            false,
+            true,
+            true,
+            true,
+            true,
+        );
+        assert!(plan.bubble_demote && !plan.bubble_topmost);
+        assert!(plan.panel_topmost);
+        assert!(!plan.demote_all);
+        // Hết thi/chiếu: bong bóng topmost lại như thường.
+        let plan = classroom_zorder_plan(
+            ScreenLockTransition::None,
+            false,
+            false,
+            true,
+            true,
+            true,
+            false,
+        );
+        assert!(!plan.bubble_demote && plan.bubble_topmost);
     }
 
     #[test]

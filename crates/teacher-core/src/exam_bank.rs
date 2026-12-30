@@ -1681,10 +1681,15 @@ impl ExamManager {
 
     /// Kiểm tra gói trước khi nhập: giải mã/kiểm tra toàn vẹn, liệt kê
     /// bộ đề, đánh dấu trùng với ngân hàng hiện tại. Không ghi gì.
+    /// Ca thi trong gói được đối chiếu với `current_room`: thiếu phòng
+    /// thì báo sẽ gắn phòng hiện tại khi nhập; thuộc phòng khác thì
+    /// cảnh báo và đánh dấu phải chọn gắn phòng hiện tại hay giữ
+    /// nguyên (`session_room_choice` lúc nhập), không tự đổi lặng lẽ.
     pub fn import_package_preview_json(
         &self,
         bytes: &[u8],
         password: &str,
+        current_room: &str,
     ) -> Result<String, String> {
         let data = decode_package(bytes, password)?;
         let inner = self.lock();
@@ -1720,8 +1725,33 @@ impl ExamManager {
             .as_deref()
             .map(session_text_summary)
             .unwrap_or_default();
+        let current_room = current_room.trim();
+        let session_room = data
+            .session_text
+            .as_deref()
+            .and_then(session_text_room)
+            .unwrap_or_default();
+        let (session_room_status, session_room_warning) = if data.session_text.is_none() {
+            ("none", String::new())
+        } else if session_room.is_empty() {
+            (
+                "missing",
+                format!(
+                    "Ca thi trong gói chưa có phòng; khi nhập sẽ gắn vào phòng hiện tại “{current_room}”."
+                ),
+            )
+        } else if session_room == current_room {
+            ("current", String::new())
+        } else {
+            (
+                "foreign",
+                format!(
+                    "Ca thi trong gói thuộc phòng “{session_room}”, khác phòng hiện tại “{current_room}”. Thầy chọn gắn ca vào phòng hiện tại hoặc giữ nguyên phòng “{session_room}” trước khi nhập; chương trình không tự đổi phòng của ca."
+                ),
+            )
+        };
         Ok(format!(
-            "{{\"ok\":true,\"kind\":{},\"created_unix\":{},\"encrypted\":{},\"exams\":[{}],\"usage_sessions\":{},\"has_session\":{},\"session_summary\":{},\"has_scoreboard\":{},\"practical_files\":{},\"practical_bytes\":{}}}",
+            "{{\"ok\":true,\"kind\":{},\"created_unix\":{},\"encrypted\":{},\"exams\":[{}],\"usage_sessions\":{},\"has_session\":{},\"session_summary\":{},\"session_room_name\":{},\"current_room_name\":{},\"session_room_status\":{},\"session_room_warning\":{},\"requires_session_room_choice\":{},\"has_scoreboard\":{},\"practical_files\":{},\"practical_bytes\":{}}}",
             jstr(&data.kind),
             data.created_unix,
             data.encrypted,
@@ -1729,6 +1759,11 @@ impl ExamManager {
             data.usage.len(),
             data.session_text.is_some(),
             jstr(&session_summary),
+            jstr(&session_room),
+            jstr(current_room),
+            jstr(session_room_status),
+            jstr(&session_room_warning),
+            session_room_status == "foreign",
             data.scoreboard_csv.is_some(),
             data.practical_files.len(),
             data.practical_files.iter().map(|(_, b)| b.len()).sum::<usize>()
@@ -1745,14 +1780,27 @@ impl ExamManager {
     ///   tại vào server_data trước khi thay.
     /// Đang có ca chưa kết thúc thì từ chối khôi phục ca/thay toàn bộ để
     /// không mất bài học sinh đang làm.
+    /// Phòng của ca trong gói (cả hợp nhất lẫn thay thế): thiếu phòng
+    /// thì gắn ngay `current_room` lúc nhập; thuộc phòng khác thì
+    /// `session_room_choice` phải là `"current"` (gắn phòng hiện tại)
+    /// hoặc `"keep"` (giữ nguyên phòng của ca) — chưa chọn thì từ chối
+    /// trước khi ghi bất cứ thứ gì, không tự đổi phòng lặng lẽ.
     pub fn import_package(
         &self,
         bytes: &[u8],
         password: &str,
         mode: &str,
         import_duplicates: bool,
+        current_room: &str,
+        session_room_choice: &str,
     ) -> Result<String, String> {
-        let data = decode_package(bytes, password)?;
+        let mut data = decode_package(bytes, password)?;
+        let (resolved_session_text, session_room_note) = resolve_import_session_room(
+            data.session_text.as_deref(),
+            current_room,
+            session_room_choice,
+        )?;
+        data.session_text = resolved_session_text;
         if mode != "merge" && mode != "replace" {
             return Err("Cách nhập không hợp lệ (merge/replace).".to_string());
         }
@@ -1776,7 +1824,12 @@ impl ExamManager {
         }
 
         if mode == "replace" {
-            return self.restore_replace_locked(&mut inner, &data, password);
+            return self.restore_replace_locked(
+                &mut inner,
+                &data,
+                password,
+                session_room_note.as_deref(),
+            );
         }
 
         // Merge: thêm đề mới.
@@ -1897,7 +1950,11 @@ impl ExamManager {
             } else {
                 ""
             }
-        ))
+        ) + session_room_note
+            .as_deref()
+            .map(|note| format!(" {note}"))
+            .unwrap_or_default()
+            .as_str())
     }
 
     fn restore_replace_locked(
@@ -1905,6 +1962,7 @@ impl ExamManager {
         inner: &mut Inner,
         data: &PackageData,
         password: &str,
+        session_room_note: Option<&str>,
     ) -> Result<String, String> {
         // Nén nhật ký tự lưu vào bản chụp trước: bản an toàn và bản
         // hoàn nguyên khi lỗi đều đọc file ca, không được thiếu bài
@@ -2090,7 +2148,7 @@ impl ExamManager {
         inner.usage = data.usage.clone();
         inner.session = load_session(&inner.data_dir.join(SESSION_FILE), &inner.exams);
         Ok(format!(
-            "Đã khôi phục toàn bộ: {} bộ đề, {} ca trong lịch sử{}. Bản trước khi khôi phục được giữ tại server_data\\{} (và thư mục exams_before_restore_*), thầy kiểm tra xong có thể xóa.",
+            "Đã khôi phục toàn bộ: {} bộ đề, {} ca trong lịch sử{}{}. Bản trước khi khôi phục được giữ tại server_data\\{} (và thư mục exams_before_restore_*), thầy kiểm tra xong có thể xóa.",
             data.exams.len(),
             data.usage.len(),
             if data.session_text.is_some() {
@@ -2098,6 +2156,9 @@ impl ExamManager {
             } else {
                 ""
             },
+            session_room_note
+                .map(|note| format!("; {}", note.trim_end_matches('.')))
+                .unwrap_or_default(),
             safety_name
         ))
     }
@@ -2114,4 +2175,120 @@ fn session_text_summary(text: &str) -> String {
         }
     }
     "Có ca thi trong gói".to_string()
+}
+
+/// Phòng của ca trong `session_text` đóng gói: cột 12 của dòng
+/// `session` (file ca cũ thiếu cột này trả chuỗi rỗng). `None` khi
+/// không đọc được dòng `session` hợp lệ.
+fn session_text_room(text: &str) -> Option<String> {
+    for line in text.lines() {
+        let fields: Vec<&str> = line.split('\t').collect();
+        if fields.first() == Some(&"session") && fields.len() >= 10 {
+            return Some(
+                fields
+                    .get(12)
+                    .map(|room| unesc(room).trim().to_string())
+                    .unwrap_or_default(),
+            );
+        }
+    }
+    None
+}
+
+/// Viết lại cột phòng của dòng `session`, giữ nguyên mọi dòng/cột còn
+/// lại. File ca cũ thiếu cột phòng/cờ chờ thu được bổ sung đủ cột để
+/// bản đã gắn phòng đọc lại được như ca mới.
+fn rewrite_session_text_room(text: &str, room: &str) -> Result<String, String> {
+    let mut rewritten = false;
+    let mut lines: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let mut fields: Vec<String> = line.split('\t').map(str::to_string).collect();
+        if !rewritten && fields.first().map(String::as_str) == Some("session") {
+            if fields.len() < 10 {
+                return Err(
+                    "Ca thi trong gói không đọc được (dòng session thiếu cột) nên chưa nhập được."
+                        .to_string(),
+                );
+            }
+            while fields.len() < 13 {
+                fields.push(String::new());
+            }
+            fields[12] = esc(room);
+            if fields.len() < 14 {
+                fields.push("0".to_string());
+            }
+            rewritten = true;
+            lines.push(fields.join("\t"));
+        } else {
+            lines.push(line.to_string());
+        }
+    }
+    if !rewritten {
+        return Err(
+            "Ca thi trong gói không đọc được (thiếu dòng session) nên chưa nhập được.".to_string(),
+        );
+    }
+    let mut out = lines.join("\n");
+    if text.ends_with('\n') {
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+/// Quyết định phòng của ca sắp nhập TRƯỚC khi ghi dữ liệu nào: thiếu
+/// phòng thì gắn phòng hiện tại; phòng khác thì bắt buộc có lựa chọn
+/// rõ ràng của giáo viên. Trả về session_text sẽ ghi và câu thông báo
+/// kèm kết quả nhập (nếu có thay đổi/giữ nguyên cần nói rõ).
+fn resolve_import_session_room(
+    session_text: Option<&str>,
+    current_room: &str,
+    session_room_choice: &str,
+) -> Result<(Option<String>, Option<String>), String> {
+    let choice = session_room_choice.trim();
+    if !matches!(choice, "" | "current" | "keep") {
+        return Err(
+            "Lựa chọn phòng cho ca thi trong gói không hợp lệ (current/keep).".to_string(),
+        );
+    }
+    let Some(text) = session_text else {
+        return Ok((None, None));
+    };
+    let session_room = session_text_room(text).ok_or_else(|| {
+        "Ca thi trong gói không đọc được (thiếu dòng session) nên chưa nhập được.".to_string()
+    })?;
+    let current_room = current_room.trim();
+    if session_room.is_empty() {
+        if current_room.is_empty() {
+            return Err(
+                "Ca thi trong gói chưa có phòng và chương trình chưa xác định được phòng hiện tại để gắn. Thầy chọn phòng đang giám sát rồi nhập lại."
+                    .to_string(),
+            );
+        }
+        return Ok((
+            Some(rewrite_session_text_room(text, current_room)?),
+            Some(format!(
+                "Ca thi trong gói chưa có phòng nên đã gắn vào phòng hiện tại “{current_room}”."
+            )),
+        ));
+    }
+    if session_room == current_room {
+        return Ok((Some(text.to_string()), None));
+    }
+    match choice {
+        "current" => Ok((
+            Some(rewrite_session_text_room(text, current_room)?),
+            Some(format!(
+                "Đã gắn ca thi từ phòng “{session_room}” vào phòng hiện tại “{current_room}” theo lựa chọn của thầy."
+            )),
+        )),
+        "keep" => Ok((
+            Some(text.to_string()),
+            Some(format!(
+                "Đã giữ nguyên ca thi thuộc phòng “{session_room}” theo lựa chọn của thầy; ca này chỉ điều khiển được khi thầy chuyển sang đúng phòng đó."
+            )),
+        )),
+        _ => Err(format!(
+            "Ca thi trong gói thuộc phòng “{session_room}”, khác phòng hiện tại “{current_room}”. Thầy bấm Kiểm tra gói và chọn gắn ca vào phòng hiện tại hoặc giữ nguyên phòng “{session_room}” rồi nhập lại; chương trình không tự đổi phòng của ca."
+        )),
+    }
 }

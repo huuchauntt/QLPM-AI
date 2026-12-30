@@ -1090,8 +1090,7 @@ struct Inner {
     /// Lắp ráp đoạn file thực hành đang nhận: (ca, máy, transfer) ->
     /// file. Gắn ca để lượt thu còn sót của ca/phòng cũ không lẫn vào
     /// ca mới trên máy trùng mã.
-    practical_transfers:
-        HashMap<(String, String, String), HashMap<String, PracticalAssembly>>,
+    practical_transfers: HashMap<(String, String, String), HashMap<String, PracticalAssembly>>,
 }
 
 #[derive(Debug, Clone)]
@@ -2512,7 +2511,10 @@ impl ExamManager {
         let Some(session) = &inner.session else {
             return Vec::new();
         };
-        if room_name.map(|room| !session.matches_room(room)).unwrap_or(false) {
+        if room_name
+            .map(|room| !session.matches_room(room))
+            .unwrap_or(false)
+        {
             return Vec::new();
         }
         if matches!(
@@ -2560,10 +2562,7 @@ impl ExamManager {
     /// `room_name` (lệnh thu/mở khóa/điều khiển không tới máy phòng
     /// khác trùng mã). Đường sản xuất luôn truyền phòng đang phục vụ
     /// hoặc phòng của ca.
-    pub fn control_targets_for_room(
-        &self,
-        room_name: Option<&str>,
-    ) -> Vec<(String, String, i64)> {
+    pub fn control_targets_for_room(&self, room_name: Option<&str>) -> Vec<(String, String, i64)> {
         let mut inner = self.lock();
         expire_locked(&mut inner);
         match &inner.session {
@@ -3370,10 +3369,7 @@ impl ExamManager {
     /// `(machine_id, session_id, thu_lý_thuyết, thu_thực_hành)`. Chỉ
     /// máy chưa nộp/chưa thu đủ mới có mặt, nên máy đã nộp đúng giây
     /// hết giờ không bị thu lại và máy còn lại vẫn nhận lệnh.
-    pub fn expire_collect_targets(
-        &self,
-        room_name: &str,
-    ) -> Vec<(String, String, bool, bool)> {
+    pub fn expire_collect_targets(&self, room_name: &str) -> Vec<(String, String, bool, bool)> {
         let mut inner = self.lock();
         expire_locked(&mut inner);
         let Some(session) = &inner.session else {
@@ -4285,7 +4281,10 @@ impl ExamManager {
         let Some(session) = &inner.session else {
             return Vec::new();
         };
-        if room_name.map(|room| !session.matches_room(room)).unwrap_or(false) {
+        if room_name
+            .map(|room| !session.matches_room(room))
+            .unwrap_or(false)
+        {
             return Vec::new();
         }
         if !session.practical.enabled {
@@ -4551,10 +4550,10 @@ impl ExamManager {
             )
         {
             let key = (
-            session_id.to_string(),
-            machine_id.to_string(),
-            transfer_id.to_string(),
-        );
+                session_id.to_string(),
+                machine_id.to_string(),
+                transfer_id.to_string(),
+            );
             if let Some(files) = inner.practical_transfers.remove(&key) {
                 for assembly in files.values() {
                     let _ = std::fs::remove_file(&assembly.path);
@@ -6357,7 +6356,10 @@ A. Huế  *B. Hà Nội
                 "MAY01",
                 &session_id,
                 2,
-                vec![tok_ans(&manager, "MAY01", "q1", &["B"]), essay("bản hai khác hẳn")],
+                vec![
+                    tok_ans(&manager, "MAY01", "q1", &["B"]),
+                    essay("bản hai khác hẳn"),
+                ],
                 false,
                 0,
             )
@@ -6373,7 +6375,10 @@ A. Huế  *B. Hà Nội
                 "MAY01",
                 &session_id,
                 3,
-                vec![tok_ans(&manager, "MAY01", "q1", &["B"]), essay("bản hai khác hẳn")],
+                vec![
+                    tok_ans(&manager, "MAY01", "q1", &["B"]),
+                    essay("bản hai khác hẳn"),
+                ],
                 true,
                 0,
             )
@@ -6405,7 +6410,10 @@ A. Huế  *B. Hà Nội
                 "MAY01",
                 &session_id,
                 10,
-                vec![tok_ans(&manager, "MAY01", "q1", &["A", "C"]), tok_ans(&manager, "MAY01", "q3", &["B"])],
+                vec![
+                    tok_ans(&manager, "MAY01", "q1", &["A", "C"]),
+                    tok_ans(&manager, "MAY01", "q3", &["B"]),
+                ],
                 false,
                 0,
             )
@@ -6427,7 +6435,10 @@ A. Huế  *B. Hà Nội
                 "MAY01",
                 &session_id,
                 11,
-                vec![tok_ans(&manager, "MAY01", "q1", &["A", "C"]), tok_ans(&manager, "MAY01", "q3", &["B"])],
+                vec![
+                    tok_ans(&manager, "MAY01", "q1", &["A", "C"]),
+                    tok_ans(&manager, "MAY01", "q3", &["B"]),
+                ],
                 false,
                 0,
             )
@@ -6447,7 +6458,10 @@ A. Huế  *B. Hà Nội
                 "MAY01",
                 &session_id,
                 12,
-                vec![tok_ans(&manager, "MAY01", "q1", &["A", "C"]), tok_ans(&manager, "MAY01", "q3", &["B"])],
+                vec![
+                    tok_ans(&manager, "MAY01", "q1", &["A", "C"]),
+                    tok_ans(&manager, "MAY01", "q3", &["B"]),
+                ],
                 true,
                 0,
             )
@@ -6472,7 +6486,10 @@ A. Huế  *B. Hà Nội
                 "MAY09",
                 &session_id,
                 20,
-                vec![tok_ans(&manager, "MAY09", "q1", &["A", "C"]), tok_ans(&manager, "MAY09", "q3", &["B"])],
+                vec![
+                    tok_ans(&manager, "MAY09", "q1", &["A", "C"]),
+                    tok_ans(&manager, "MAY09", "q3", &["B"]),
+                ],
                 true,
                 0,
             )
@@ -6523,7 +6540,14 @@ A. Huế  *B. Hà Nội
         assert!(json.contains("chrome.exe"), "{json}");
         // Bài vẫn nộp được bình thường (không tự hủy).
         manager
-            .record_answer("MAY01", &session_id, 5, vec![tok_ans(&manager, "MAY01", "q3", &["B"])], true, 1)
+            .record_answer(
+                "MAY01",
+                &session_id,
+                5,
+                vec![tok_ans(&manager, "MAY01", "q3", &["B"])],
+                true,
+                1,
+            )
             .unwrap();
         // Xử lí vi phạm.
         let id = {
@@ -6557,8 +6581,16 @@ A. Huế  *B. Hà Nội
             Answer {
                 qid: "q2".into(),
                 values: vec![
-                    format!("{}={}", qlpm_common::exam::option_token(seed, "q2", "1"), qlpm_common::exam::matching_token(seed, "q2", "a")),
-                    format!("{}={}", qlpm_common::exam::option_token(seed, "q2", "2"), qlpm_common::exam::matching_token(seed, "q2", "b")),
+                    format!(
+                        "{}={}",
+                        qlpm_common::exam::option_token(seed, "q2", "1"),
+                        qlpm_common::exam::matching_token(seed, "q2", "a")
+                    ),
+                    format!(
+                        "{}={}",
+                        qlpm_common::exam::option_token(seed, "q2", "2"),
+                        qlpm_common::exam::matching_token(seed, "q2", "b")
+                    ),
                 ],
                 text: String::new(),
             },
@@ -6572,7 +6604,10 @@ A. Huế  *B. Hà Nội
                 "MAY02",
                 &session_id,
                 10,
-                vec![tok_ans(&manager, "MAY02", "q1", &["B", "D"]), tok_ans(&manager, "MAY02", "q3", &["B"])],
+                vec![
+                    tok_ans(&manager, "MAY02", "q1", &["B", "D"]),
+                    tok_ans(&manager, "MAY02", "q3", &["B"]),
+                ],
                 true,
                 0,
             )
@@ -6694,10 +6729,7 @@ A. Huế  *B. Hà Nội
         // Gói dò nhận lúc 1_000_000, đồng hồ máy học sinh nhanh 5 giây;
         // thầy xem readiness 240 giây sau (gói còn hạn 300 giây): lệch
         // vẫn là 5 giây, không phải 235 giây fail oan.
-        assert_eq!(
-            clock_skew_secs(&probe(1_000_005, 1_000_000), 1_000_240),
-            5
-        );
+        assert_eq!(clock_skew_secs(&probe(1_000_005, 1_000_000), 1_000_240), 5);
         // Đồng hồ chậm thật 3600 giây vẫn đo đúng dù xem muộn.
         assert_eq!(
             clock_skew_secs(&probe(1_000_000 - 3600, 1_000_000), 1_000_240),
@@ -7162,7 +7194,14 @@ A. Huế  *B. Hà Nội
 
         // Tự sao lưu trọn manifest: bản sao lưu đầu tiên vào vị trí chính.
         let v0: &[u8] = "BÀI LÀM bản sao lưu".as_bytes();
-        let outcome = send("t-auto-ok", 1, true, &[("BaiLam.txt", v0)], &[("BaiLam.txt", v0)], "đã gửi");
+        let outcome = send(
+            "t-auto-ok",
+            1,
+            true,
+            &[("BaiLam.txt", v0)],
+            &[("BaiLam.txt", v0)],
+            "đã gửi",
+        );
         assert!(outcome.accepted, "{}", outcome.message);
         assert_eq!(std::fs::read(&saved_path).unwrap(), v0);
 
@@ -7325,32 +7364,53 @@ A. Huế  *B. Hà Nội
         // Máy giáo viên khác: sai mật khẩu, gói bị sửa đều bị từ chối.
         let (other, other_dir) = temp_manager("bank-share-other");
         assert!(other
-            .import_package_preview_json(&package, "sai-mat-khau")
+            .import_package_preview_json(&package, "sai-mat-khau", "Phòng Tin 1")
             .is_err());
         let mut tampered = package.clone();
         let last = tampered.len() - 5;
         tampered[last] = if tampered[last] == b'A' { b'B' } else { b'A' };
         assert!(other
-            .import_package_preview_json(&tampered, "mat-khau-dong-nghiep")
+            .import_package_preview_json(&tampered, "mat-khau-dong-nghiep", "Phòng Tin 1")
             .is_err());
         let preview = other
-            .import_package_preview_json(&package, "mat-khau-dong-nghiep")
+            .import_package_preview_json(&package, "mat-khau-dong-nghiep", "Phòng Tin 1")
             .unwrap();
         assert!(
             preview.contains("Đề chia sẻ") && preview.contains("\"has_answers\":true"),
             "{preview}"
         );
         let message = other
-            .import_package(&package, "mat-khau-dong-nghiep", "merge", false)
+            .import_package(
+                &package,
+                "mat-khau-dong-nghiep",
+                "merge",
+                false,
+                "Phòng Tin 1",
+                "",
+            )
             .unwrap();
         assert!(message.contains("Đã nhập 1 bộ đề"), "{message}");
         // Nhập lại cùng gói: trùng nên bỏ qua; chọn nhập bản sao thì thêm.
         let message = other
-            .import_package(&package, "mat-khau-dong-nghiep", "merge", false)
+            .import_package(
+                &package,
+                "mat-khau-dong-nghiep",
+                "merge",
+                false,
+                "Phòng Tin 1",
+                "",
+            )
             .unwrap();
         assert!(message.contains("bỏ qua 1"), "{message}");
         let message = other
-            .import_package(&package, "mat-khau-dong-nghiep", "merge", true)
+            .import_package(
+                &package,
+                "mat-khau-dong-nghiep",
+                "merge",
+                true,
+                "Phòng Tin 1",
+                "",
+            )
             .unwrap();
         assert!(message.contains("Đã nhập 1 bộ đề"), "{message}");
 
@@ -7359,7 +7419,7 @@ A. Huế  *B. Hà Nội
         assert!(!String::from_utf8_lossy(&draft_package).contains("ROM"));
         let (third, third_dir) = temp_manager("bank-share-draft");
         third
-            .import_package(&draft_package, "", "merge", false)
+            .import_package(&draft_package, "", "merge", false, "Phòng Tin 1", "")
             .unwrap();
         let list = third.list_exams_json();
         assert!(list.contains("chưa có đáp án"), "{list}");
@@ -7387,19 +7447,33 @@ A. Huế  *B. Hà Nội
     fn bank_backup_restore_replace_and_merge_session() {
         let (manager, dir, session_id) = started_manager("bank-backup");
         manager
-            .record_answer("MAY01", &session_id, 10, vec![tok_ans(&manager, "MAY01", "q3", &["B"])], true, 0)
+            .record_answer(
+                "MAY01",
+                &session_id,
+                10,
+                vec![tok_ans(&manager, "MAY01", "q3", &["B"])],
+                true,
+                0,
+            )
             .unwrap();
         let backup = manager.export_backup_package("mat-khau-sao-luu").unwrap();
         // Máy mới khôi phục thay thế: có đề, ca thi, bảng điểm.
         let (restored, restored_dir) = temp_manager("bank-restore");
         let preview = restored
-            .import_package_preview_json(&backup, "mat-khau-sao-luu")
+            .import_package_preview_json(&backup, "mat-khau-sao-luu", "Phòng Tin 1")
             .unwrap();
         assert!(preview.contains("\"kind\":\"backup\""), "{preview}");
         assert!(preview.contains("\"has_session\":true"), "{preview}");
         assert!(preview.contains("\"has_scoreboard\":true"), "{preview}");
         let message = restored
-            .import_package(&backup, "mat-khau-sao-luu", "replace", false)
+            .import_package(
+                &backup,
+                "mat-khau-sao-luu",
+                "replace",
+                false,
+                "Phòng Tin 1",
+                "",
+            )
             .unwrap();
         assert!(message.contains("Đã khôi phục toàn bộ"), "{message}");
         assert!(restored.list_exams_json().contains("Kiểm tra đợt 2"));
@@ -7410,14 +7484,237 @@ A. Huế  *B. Hà Nội
             .export_share_package(&[exam_id], true, "mat-khau-chia-se")
             .unwrap();
         assert!(restored
-            .import_package(&share, "mat-khau-chia-se", "replace", false)
+            .import_package(
+                &share,
+                "mat-khau-chia-se",
+                "replace",
+                false,
+                "Phòng Tin 1",
+                ""
+            )
             .is_err());
         // Đang có ca chưa kết thúc: khôi phục ca bị chặn, nhập đề vẫn được.
         assert!(restored
-            .import_package(&backup, "mat-khau-sao-luu", "merge", false)
+            .import_package(
+                &backup,
+                "mat-khau-sao-luu",
+                "merge",
+                false,
+                "Phòng Tin 1",
+                ""
+            )
             .is_err());
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&restored_dir);
+    }
+
+    #[test]
+    fn bank_import_session_room_missing_foreign_merge_and_replace() {
+        // Ca thiếu phòng (gói cũ): xem trước báo rõ, nhập gắn ngay
+        // phòng hiện tại ở cả hợp nhất lẫn thay thế.
+        let (legacy, legacy_dir, _sid) = started_manager("bank-room-legacy");
+        assert_eq!(legacy.session_room_name().as_deref(), Some(""));
+        let legacy_backup = legacy.export_backup_package("mat-khau-sao-luu").unwrap();
+        let (merged, merged_dir) = temp_manager("bank-room-legacy-merge");
+        let preview = merged
+            .import_package_preview_json(&legacy_backup, "mat-khau-sao-luu", "Phòng Tin 1")
+            .unwrap();
+        assert!(
+            preview.contains(r#""session_room_status":"missing""#),
+            "{preview}"
+        );
+        assert!(preview.contains("chưa có phòng"), "{preview}");
+        assert!(
+            preview.contains(r#""requires_session_room_choice":false"#),
+            "{preview}"
+        );
+        let message = merged
+            .import_package(
+                &legacy_backup,
+                "mat-khau-sao-luu",
+                "merge",
+                false,
+                "Phòng Tin 1",
+                "",
+            )
+            .unwrap();
+        assert!(message.contains("đã gắn vào phòng hiện tại"), "{message}");
+        assert_eq!(merged.session_room_name().as_deref(), Some("Phòng Tin 1"));
+        assert_eq!(
+            ExamManager::new(merged_dir.clone())
+                .session_room_name()
+                .as_deref(),
+            Some("Phòng Tin 1"),
+            "phòng đã gắn phải sống qua khởi động lại"
+        );
+        let (replaced, replaced_dir) = temp_manager("bank-room-legacy-replace");
+        replaced
+            .import_package(
+                &legacy_backup,
+                "mat-khau-sao-luu",
+                "replace",
+                false,
+                "Phòng Tin 1",
+                "",
+            )
+            .unwrap();
+        assert_eq!(replaced.session_room_name().as_deref(), Some("Phòng Tin 1"));
+
+        // Ca thuộc phòng khác: xem trước cảnh báo + bắt chọn; chưa
+        // chọn thì từ chối trước khi ghi bất cứ thứ gì.
+        let (source, source_dir) = temp_manager("bank-room-foreign-source");
+        let exam_id = source
+            .save_exam("Đề phòng khác", "Tin học", "7", EXAM2_TEXT, Vec::new())
+            .unwrap();
+        source
+            .create_session_with_practical_in_room(
+                "Phòng Tin 2",
+                &exam_id,
+                "7A9",
+                15,
+                true,
+                true,
+                vec![("HS01".into(), "Nguyễn Văn A".into(), "MAY01".into())],
+                PracticalConfig::default(),
+                Vec::new(),
+            )
+            .unwrap();
+        let foreign_backup = source.export_backup_package("mat-khau-sao-luu").unwrap();
+
+        let (keep, keep_dir) = temp_manager("bank-room-foreign-keep");
+        let preview = keep
+            .import_package_preview_json(&foreign_backup, "mat-khau-sao-luu", "Phòng Tin 1")
+            .unwrap();
+        assert!(
+            preview.contains(r#""session_room_status":"foreign""#),
+            "{preview}"
+        );
+        assert!(
+            preview.contains(r#""session_room_name":"Phòng Tin 2""#),
+            "{preview}"
+        );
+        assert!(
+            preview.contains(r#""current_room_name":"Phòng Tin 1""#),
+            "{preview}"
+        );
+        assert!(
+            preview.contains(r#""requires_session_room_choice":true"#),
+            "{preview}"
+        );
+        assert!(preview.contains("không tự đổi phòng"), "{preview}");
+        let err = keep
+            .import_package(
+                &foreign_backup,
+                "mat-khau-sao-luu",
+                "merge",
+                false,
+                "Phòng Tin 1",
+                "",
+            )
+            .unwrap_err();
+        assert!(
+            err.contains("chọn gắn ca vào phòng hiện tại hoặc giữ nguyên"),
+            "{err}"
+        );
+        assert_eq!(
+            keep.session_room_name(),
+            None,
+            "chưa chọn thì không được ghi ca"
+        );
+        assert!(
+            !keep.list_exams_json().contains("Đề phòng khác"),
+            "chưa chọn thì không được nhập đề"
+        );
+        let message = keep
+            .import_package(
+                &foreign_backup,
+                "mat-khau-sao-luu",
+                "merge",
+                false,
+                "Phòng Tin 1",
+                "keep",
+            )
+            .unwrap();
+        assert!(
+            message.contains("giữ nguyên ca thi thuộc phòng"),
+            "{message}"
+        );
+        assert_eq!(keep.session_room_name().as_deref(), Some("Phòng Tin 2"));
+
+        // Chọn gắn phòng hiện tại: hợp nhất và thay thế đều đổi đúng
+        // phòng của ca, giữ nguyên bài/danh sách lớp.
+        let (bind_merge, bind_merge_dir) = temp_manager("bank-room-foreign-bind-merge");
+        bind_merge
+            .import_package(
+                &foreign_backup,
+                "mat-khau-sao-luu",
+                "merge",
+                false,
+                "Phòng Tin 1",
+                "current",
+            )
+            .unwrap();
+        assert_eq!(
+            bind_merge.session_room_name().as_deref(),
+            Some("Phòng Tin 1")
+        );
+        assert!(bind_merge.export_csv().contains("Nguyễn Văn A"));
+        let (bind_replace, bind_replace_dir) = temp_manager("bank-room-foreign-bind-replace");
+        let err = bind_replace
+            .import_package(
+                &foreign_backup,
+                "mat-khau-sao-luu",
+                "replace",
+                false,
+                "Phòng Tin 1",
+                "",
+            )
+            .unwrap_err();
+        assert!(err.contains("không tự đổi phòng"), "{err}");
+        assert_eq!(bind_replace.session_room_name(), None);
+        let message = bind_replace
+            .import_package(
+                &foreign_backup,
+                "mat-khau-sao-luu",
+                "replace",
+                false,
+                "Phòng Tin 1",
+                "current",
+            )
+            .unwrap();
+        assert!(message.contains("Đã gắn ca thi từ phòng"), "{message}");
+        assert_eq!(
+            bind_replace.session_room_name().as_deref(),
+            Some("Phòng Tin 1")
+        );
+        let (keep_replace, keep_replace_dir) = temp_manager("bank-room-foreign-keep-replace");
+        keep_replace
+            .import_package(
+                &foreign_backup,
+                "mat-khau-sao-luu",
+                "replace",
+                false,
+                "Phòng Tin 1",
+                "keep",
+            )
+            .unwrap();
+        assert_eq!(
+            keep_replace.session_room_name().as_deref(),
+            Some("Phòng Tin 2")
+        );
+
+        for dir in [
+            legacy_dir,
+            merged_dir,
+            replaced_dir,
+            source_dir,
+            keep_dir,
+            bind_merge_dir,
+            bind_replace_dir,
+            keep_replace_dir,
+        ] {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     #[test]
@@ -7530,20 +7827,32 @@ A. Huế  *B. Hà Nội
         assert!(manager.session_matches_room("Phòng Tin 1"));
         assert!(!manager.session_matches_room("Phòng Tin 2"));
         // Máy MAY01 ở phòng 2 không nhận đề/lệnh điều khiển của ca phòng 1.
-        assert_eq!(manager.start_payloads_for_room(Some("Phòng Tin 1")).len(), 1);
-        assert!(manager.start_payloads_for_room(Some("Phòng Tin 2")).is_empty());
+        assert_eq!(
+            manager.start_payloads_for_room(Some("Phòng Tin 1")).len(),
+            1
+        );
+        assert!(manager
+            .start_payloads_for_room(Some("Phòng Tin 2"))
+            .is_empty());
         assert!(manager
             .start_payload_for_in_room(Some("Phòng Tin 2"), "MAY01")
             .is_none());
-        assert_eq!(manager.control_targets_for_room(Some("Phòng Tin 1")).len(), 1);
-        assert!(manager.control_targets_for_room(Some("Phòng Tin 2")).is_empty());
+        assert_eq!(
+            manager.control_targets_for_room(Some("Phòng Tin 1")).len(),
+            1
+        );
+        assert!(manager
+            .control_targets_for_room(Some("Phòng Tin 2"))
+            .is_empty());
         assert!(manager
             .practical_start_payloads_for_room(Some("Phòng Tin 2"), None)
             .is_empty());
         // Phòng của ca sống qua khôi phục từ đĩa.
         let restored = ExamManager::new(dir.clone());
         assert_eq!(restored.session_room_name().as_deref(), Some("Phòng Tin 1"));
-        assert!(restored.start_payloads_for_room(Some("Phòng Tin 2")).is_empty());
+        assert!(restored
+            .start_payloads_for_room(Some("Phòng Tin 2"))
+            .is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -7574,7 +7883,9 @@ A. Huế  *B. Hà Nội
         assert!(restored.bind_legacy_session_room("Phòng Tin 1"));
         assert!(!restored.bind_legacy_session_room("Phòng Tin 2"));
         assert_eq!(restored.session_room_name().as_deref(), Some("Phòng Tin 1"));
-        assert!(restored.start_payloads_for_room(Some("Phòng Tin 2")).is_empty());
+        assert!(restored
+            .start_payloads_for_room(Some("Phòng Tin 2"))
+            .is_empty());
         let reopened = ExamManager::new(dir.clone());
         assert_eq!(reopened.session_room_name().as_deref(), Some("Phòng Tin 1"));
         let _ = std::fs::remove_dir_all(&dir);

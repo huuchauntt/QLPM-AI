@@ -1232,6 +1232,13 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                     match guard.get_mut(&machine_id) {
                         Some(st) if st.conn_id == conn_id => {
                             st.last_ack = Some((request_id, ok, summary.clone()));
+                            // Agent hoãn điểm danh vì máy đang thi lý
+                            // thuyết (đua thời gian với chặn phía
+                            // server): gỡ cờ chờ điểm danh, không để
+                            // badge treo tới hết ca.
+                            if !ok && summary.contains("hoãn điểm danh") {
+                                st.checkin_pending = false;
+                            }
                             (st.collect_sessions.remove(&request_id), true)
                         }
                         _ => (None, false),

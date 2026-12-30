@@ -191,7 +191,8 @@
 
     // Pick the row the quick "Lưu tên" in the inspector must update:
     // same machine AND same (current) room, newest lesson first.
-    // /api/attendance returns every room sorted by room/class/period,
+    // /api/attendance?room=current returns only the current room
+    // (the server default), sorted by room/class/period,
     // so the old `.filter(machine).pop()` could land on another
     // room's row or an earlier period (e.g. class "7A10" sorts before
     // "7A9", Tiết 1 chiều before Tiết 5 sáng) and overwrite it.
@@ -241,7 +242,7 @@
           // startup normally loads it, this covers a very early click.
           if (!activeRoomId) await loadRooms();
           const data = await fetchJsonWithTimeout(
-            `${API_BASE}/api/attendance?date=${encodeURIComponent(todayLocalDate())}`, 8000);
+            `${API_BASE}/api/attendance?date=${encodeURIComponent(todayLocalDate())}&room=current`, 8000);
           // Switched rooms while fetching: the row set / station no
           // longer belongs to the room on screen, do not write.
           if (epoch !== roomSwitchEpoch) return;
@@ -267,6 +268,15 @@
       const input = document.getElementById("attendance-date");
       if (input && !input.value) input.value = todayLocalDate();
       return input ? input.value : todayLocalDate();
+    }
+
+    // Room scope of the attendance/activity panel: the current room
+    // by default, every room only when the teacher picks it. The same
+    // value goes to the list and CSV endpoints, so the exported file
+    // always matches what is on screen.
+    function attendanceRoomFilterValue() {
+      const select = document.getElementById("attendance-room-filter");
+      return select && select.value === "all" ? "all" : "current";
     }
 
     function openAttendancePanel() {
@@ -300,9 +310,10 @@
       if (!logBox) return;
       const logEntries = filteredActivityLog();
       logBox.innerHTML = logEntries.length ? `<table class="att-table"><thead><tr>
-          <th>Thời gian</th><th>Máy</th><th>Học sinh</th><th>Loại</th><th>Chi tiết</th>
+          <th>Thời gian</th><th>Phòng</th><th>Máy</th><th>Học sinh</th><th>Loại</th><th>Chi tiết</th>
           </tr></thead><tbody>${logEntries.map(e => `<tr>
             <td>${escapeHtml(formatAttTime(e.at))}</td>
+            <td>${escapeHtml(e.room || "")}</td>
             <td>${escapeHtml(e.machine_number || e.machine_id || "")}</td>
             <td>${escapeHtml(e.student_name || "")}</td>
             <td>${escapeHtml(logKindLabel(e.kind))}</td>
@@ -341,18 +352,20 @@
 
     async function loadAttendancePanel() {
       const date = attendanceDateValue();
+      const roomFilter = attendanceRoomFilterValue();
       const attBox = document.getElementById("attendance-table");
       const logBox = document.getElementById("activity-log-table");
       setPanelStatus("attendance-status", `Đang tải điểm danh và nhật ký ngày ${date}...`, "ok");
       try {
         const [att, log] = await Promise.all([
-          fetchJsonWithTimeout(`${API_BASE}/api/attendance?date=${encodeURIComponent(date)}`, 8000),
-          fetchJsonWithTimeout(`${API_BASE}/api/activity-log?date=${encodeURIComponent(date)}`, 8000)
+          fetchJsonWithTimeout(`${API_BASE}/api/attendance?date=${encodeURIComponent(date)}&room=${roomFilter}`, 8000),
+          fetchJsonWithTimeout(`${API_BASE}/api/activity-log?date=${encodeURIComponent(date)}&room=${roomFilter}`, 8000)
         ]);
         const entries = Array.isArray(att.entries) ? att.entries : [];
         attBox.innerHTML = entries.length ? `<table class="att-table"><thead><tr>
-          <th>Tiết</th><th>Máy</th><th>Họ tên học sinh</th><th>Lớp</th><th>User máy</th><th>Giờ điểm danh</th><th></th>
+          <th>Phòng</th><th>Tiết</th><th>Máy</th><th>Họ tên học sinh</th><th>Lớp</th><th>User máy</th><th>Giờ điểm danh</th><th></th>
           </tr></thead><tbody>${entries.map(e => `<tr>
+            <td>${escapeHtml(e.room || "")}</td>
             <td>${escapeHtml(e.period ?? "")}</td>
             <td>${escapeHtml(e.machine_number || e.machine_id || "")}</td>
             <td><input type="text" data-att-field="student_name" data-att-id="${escapeHtml(e.id)}" value="${escapeHtml(e.student_name || "")}" title="Sửa họ tên học sinh của bản ghi điểm danh này" /></td>
@@ -361,12 +374,14 @@
             <td>${escapeHtml(formatAttTime(e.checked_at))}</td>
             <td><button class="panel-btn panel-btn-primary" data-action="attendance-save" data-id="${escapeHtml(e.id)}" title="Lưu họ tên và lớp đã sửa cho bản ghi điểm danh này">Lưu</button></td>
           </tr>`).join("")}</tbody></table>`
-          : `<div class="panel-note">Chưa có bản ghi điểm danh nào ngày ${escapeHtml(date)}.</div>`;
+          : `<div class="panel-note">Chưa có bản ghi điểm danh nào ngày ${escapeHtml(date)}${roomFilter === "all" ? " ở mọi phòng" : " ở phòng hiện tại"}.</div>`;
         activityLogEntries = Array.isArray(log.entries) ? log.entries : [];
         renderActivityLog();
         const logEntries = activityLogEntries;
+        const roomScope = att.room_filter && att.room_filter !== "all"
+          ? `phòng ${att.room_filter}` : "tất cả các phòng";
         setPanelStatus("attendance-status",
-          `Ngày ${date}: ${entries.length} bản ghi điểm danh, ${logEntries.length} dòng nhật ký.`, "ok");
+          `Ngày ${date} · ${roomScope}: ${entries.length} bản ghi điểm danh, ${logEntries.length} dòng nhật ký.`, "ok");
       } catch (err) {
         attBox.innerHTML = `<div class="panel-note">Chưa tải được bảng điểm danh.</div>`;
         logBox.innerHTML = `<div class="panel-note">Chưa tải được nhật ký hoạt động.</div>`;
@@ -392,10 +407,11 @@
 
     async function exportAttendanceCsv(kind) {
       const date = attendanceDateValue();
+      const roomFilter = attendanceRoomFilterValue();
       const isAtt = kind === "attendance";
       try {
         const res = await fetch(
-          `${API_BASE}/api/${isAtt ? "attendance" : "activity-log"}/export?date=${encodeURIComponent(date)}${isAtt ? "" : `&machine=${encodeURIComponent(String((document.getElementById("log-filter-machine")||{}).value||""))}&kind=${encodeURIComponent(String((document.getElementById("log-filter-kind")||{}).value||""))}&q=${encodeURIComponent(String((document.getElementById("log-filter-q")||{}).value||""))}`}`,
+          `${API_BASE}/api/${isAtt ? "attendance" : "activity-log"}/export?date=${encodeURIComponent(date)}&room=${roomFilter}${isAtt ? "" : `&machine=${encodeURIComponent(String((document.getElementById("log-filter-machine")||{}).value||""))}&kind=${encodeURIComponent(String((document.getElementById("log-filter-kind")||{}).value||""))}&q=${encodeURIComponent(String((document.getElementById("log-filter-q")||{}).value||""))}`}`,
           { headers: authHeaders(), cache: "no-store" });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const blob = await res.blob();

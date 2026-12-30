@@ -65,6 +65,57 @@ fn broadcast_audio_field_defaults_off_and_rejects_garbage() {
 }
 
 #[test]
+fn checkin_response_reports_skipped_exam_machines() {
+    // Điểm danh cả lớp: response báo số máy đang thi bị bỏ qua kèm
+    // mã máy để giao diện không đánh dấu chờ điểm danh nhầm.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let client = thread::spawn(move || {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let mut resp = String::new();
+        stream.read_to_string(&mut resp).unwrap();
+        resp
+    });
+    let (mut server_stream, _) = listener.accept().unwrap();
+    respond_checkin_result(
+        &mut server_stream,
+        7,
+        Ok((2, vec!["MAY01".to_string(), "MAY03".to_string()])),
+    );
+    drop(server_stream);
+    let resp = client.join().unwrap();
+    assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+    assert!(resp.contains(r#""sent":2"#), "{resp}");
+    assert!(resp.contains(r#""skipped_exam":2"#), "{resp}");
+    assert!(
+        resp.contains(r#""skipped_machine_ids":["MAY01","MAY03"]"#),
+        "{resp}"
+    );
+
+    // Đích chỉ định bị chặn: lỗi rõ để giáo viên hoãn điểm danh.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let client = thread::spawn(move || {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let mut resp = String::new();
+        stream.read_to_string(&mut resp).unwrap();
+        resp
+    });
+    let (mut server_stream, _) = listener.accept().unwrap();
+    respond_checkin_result(
+        &mut server_stream,
+        8,
+        Err(ActionError::server_error(
+            "Chưa gửi điểm danh được: máy MAY01 đang làm bài kiểm tra lý thuyết chưa nộp",
+        )),
+    );
+    drop(server_stream);
+    let resp = client.join().unwrap();
+    assert!(resp.starts_with("HTTP/1.1 500"), "{resp}");
+    assert!(resp.contains("đang làm bài kiểm tra lý thuyết"), "{resp}");
+}
+
+#[test]
 fn wol_broadcast_and_lan_subnet_validation() {
     assert_eq!(validate_wol_broadcast(None).unwrap(), "255.255.255.255");
     assert_eq!(
@@ -1387,6 +1438,31 @@ fn attendance_and_activity_log_apis_contract_auth_and_csv_export() {
         })
         .unwrap();
 
+    // Same machine id in another room: the default view must not mix
+    // the two rooms, the all-rooms view must show both.
+    let entry_room2 = store
+        .record_checkin(
+            "Phòng Tin 2",
+            "MAY01",
+            "01",
+            "HS01",
+            "Tran Thi B",
+            "8A11",
+            &LocalDateTime::new("2026-12-27", "08:58:00").unwrap(),
+        )
+        .unwrap();
+    store
+        .append_activity(&ActivityEntry {
+            at: "2026-12-27T08:59:30".into(),
+            room: "Phòng Tin 2".into(),
+            machine_id: "MAY01".into(),
+            machine_number: "01".into(),
+            student_name: "Tran Thi B (8A11)".into(),
+            kind: "hand-raise".into(),
+            detail: "Giơ tay phòng 2".into(),
+        })
+        .unwrap();
+
     let server = TeacherServer::start_with_room_name(
         "127.0.0.1",
         0,
@@ -1453,6 +1529,38 @@ fn attendance_and_activity_log_apis_contract_auth_and_csv_export() {
         assert!(resp.contains(field), "missing {field} in {resp}");
     }
     assert!(resp.contains(&format!(r#""id":"{}""#, entry.id)), "{resp}");
+    // Default room scope = current room only.
+    assert!(resp.contains(r#""room_filter":"Phòng Tin 1""#), "{resp}");
+    assert!(
+        !resp.contains("Tran Thi B"),
+        "phòng khác lọt vào mặc định: {resp}"
+    );
+    let resp_all = authed_request(
+        http_port,
+        &token,
+        "GET",
+        "/api/attendance?date=2026-12-27&room=all",
+        b"",
+    );
+    assert!(resp_all.contains(r#""room_filter":"all""#), "{resp_all}");
+    assert!(
+        resp_all.contains("Nguyen Van A") && resp_all.contains("Tran Thi B"),
+        "{resp_all}"
+    );
+    assert!(resp_all.contains(r#""room":"Phòng Tin 2""#), "{resp_all}");
+    let encode_room = |raw: &str| -> String { raw.bytes().map(|b| format!("%{b:02X}")).collect() };
+    let resp_room2 = authed_request(
+        http_port,
+        &token,
+        "GET",
+        &format!(
+            "/api/attendance?date=2026-12-27&room={}",
+            encode_room("Phòng Tin 2")
+        ),
+        b"",
+    );
+    assert!(resp_room2.contains("Tran Thi B"), "{resp_room2}");
+    assert!(!resp_room2.contains("Nguyen Van A"), "{resp_room2}");
 
     // Teacher fixes the mistyped name/class by id (URL-encoded UTF-8).
     let encode = |raw: &str| -> String { raw.bytes().map(|b| format!("%{b:02X}")).collect() };
@@ -1466,6 +1574,15 @@ fn attendance_and_activity_log_apis_contract_auth_and_csv_export() {
     assert!(resp.contains(r#""ok":true"#), "{resp}");
     assert!(resp.contains(r#""student_name":"Nguyễn Văn An""#), "{resp}");
     assert!(resp.contains(r#""class_name":"7A10""#), "{resp}");
+    // Editing by id is not limited to the current-room view.
+    let path = format!(
+        "/api/attendance/update?id={}&student_name={}",
+        entry_room2.id,
+        encode("Trần Thị Bình")
+    );
+    let resp = authed_request(http_port, &token, "POST", &path, b"");
+    assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+    assert!(resp.contains(r#""room":"Phòng Tin 2""#), "{resp}");
     // Unknown id -> 404 with a clear error; empty name -> 400.
     let resp = authed_request(
         http_port,
@@ -1496,6 +1613,20 @@ fn attendance_and_activity_log_apis_contract_auth_and_csv_export() {
     ] {
         assert!(resp.contains(field), "missing {field} in {resp}");
     }
+    assert!(resp.contains(r#""room_filter":"Phòng Tin 1""#), "{resp}");
+    assert!(
+        !resp.contains("Giơ tay phòng 2"),
+        "nhật ký phòng khác lọt vào mặc định: {resp}"
+    );
+    let resp_all = authed_request(
+        http_port,
+        &token,
+        "GET",
+        "/api/activity-log?date=2026-12-27&room=all",
+        b"",
+    );
+    assert!(resp_all.contains("Giơ tay phòng 2"), "{resp_all}");
+    assert!(resp_all.contains(r#""room":"Phòng Tin 2""#), "{resp_all}");
     let resp = authed_request(
         http_port,
         &token,
@@ -1548,6 +1679,31 @@ fn attendance_and_activity_log_apis_contract_auth_and_csv_export() {
             !text.contains(TEST_SECRET),
             "room secret must never be exported"
         );
+        // Default CSV = current room only, Phòng column always present.
+        assert!(text.contains("Phòng"), "{text}");
+        assert!(
+            !text.contains("Phòng Tin 2"),
+            "CSV mặc định lẫn phòng khác: {text}"
+        );
+    }
+    // CSV with room=all exports exactly the all-rooms view.
+    for (path, needle) in [
+        (
+            "/api/attendance/export?date=2026-12-27&room=all",
+            "Trần Thị Bình",
+        ),
+        (
+            "/api/activity-log/export?date=2026-12-27&room=all",
+            "Giơ tay phòng 2",
+        ),
+    ] {
+        let resp = authed_request(http_port, &token, "GET", path, b"");
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+        assert!(
+            resp.contains(needle),
+            "thiếu {needle} trong CSV room=all: {resp}"
+        );
+        assert!(resp.contains("Phòng Tin 2"), "{resp}");
     }
 
     http_shutdown.store(true, Ordering::SeqCst);

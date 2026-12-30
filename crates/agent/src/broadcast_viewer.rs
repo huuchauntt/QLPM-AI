@@ -259,6 +259,8 @@ impl BroadcastViewer {
             #[cfg(windows)]
             win32::ensure_ui_and_sync(Arc::clone(&self.inner));
         }
+        // Chiếu khóa bắt đầu/đổi chế độ: bong bóng hạ topmost ngay.
+        crate::classroom_ui::notify_zorder_changed();
         Ok(())
     }
 
@@ -459,6 +461,8 @@ impl BroadcastViewer {
         if was_active {
             #[cfg(windows)]
             win32::sync_existing();
+            // Hết chiếu: bong bóng khôi phục topmost như thường.
+            crate::classroom_ui::notify_zorder_changed();
         }
     }
 
@@ -677,6 +681,20 @@ pub fn shared_broadcast_active() -> bool {
     SHARED_VIEWER
         .get()
         .map(|viewer| viewer.snapshot().active)
+        .unwrap_or(false)
+}
+
+/// Đang chiếu ở chế độ khóa (toàn màn hình, khóa phím/chuột) hay
+/// không: bong bóng giao tiếp phải hạ xuống dưới cửa sổ chiếu thay
+/// vì giữ topmost đè lên hình chiếu. Chiếu cửa sổ thu phóng thì
+/// bong bóng vẫn topmost như thường.
+pub fn shared_broadcast_locked() -> bool {
+    SHARED_VIEWER
+        .get()
+        .map(|viewer| {
+            let snap = viewer.snapshot();
+            snap.active && snap.mode == BROADCAST_MODE_LOCKED
+        })
         .unwrap_or(false)
 }
 

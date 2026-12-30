@@ -2170,6 +2170,15 @@
             `${data.has_session ? ` · ${escapeHtml(data.session_summary || "có ca thi")}` : ""}` +
             `${data.usage_sessions ? ` · lịch sử ${data.usage_sessions} ca` : ""}` +
             `${data.practical_files ? ` · ${data.practical_files} file thực hành đã thu` : ""}</div>` +
+            (data.session_room_warning
+              ? `<div style="border:1px solid #f59e0b;background:#fffbeb;border-radius:.7rem;padding:.5rem .65rem;margin-top:.3rem;color:#92400e"><strong>Lưu ý phòng của ca thi:</strong> ${escapeHtml(data.session_room_warning)}</div>` +
+                (data.requires_session_room_choice
+                  ? `<div style="border:1px solid #f59e0b;border-radius:.7rem;padding:.5rem .65rem;margin-top:.3rem">` +
+                    `<div style="font-weight:700;margin-bottom:.3rem">Thầy chọn cách xử lý ca thi thuộc phòng “${escapeHtml(data.session_room_name || "")}”:</div>` +
+                    `<label style="display:flex;gap:.45rem;align-items:flex-start;cursor:pointer"><input type="radio" name="exam-bank-session-room-choice" value="current" /> <span><strong>Gắn ca vào phòng hiện tại “${escapeHtml(data.current_room_name || "")}”</strong> — điều khiển ca ngay tại phòng đang giám sát.</span></label>` +
+                    `<label style="display:flex;gap:.45rem;align-items:flex-start;cursor:pointer;margin-top:.3rem"><input type="radio" name="exam-bank-session-room-choice" value="keep" /> <span><strong>Giữ nguyên phòng “${escapeHtml(data.session_room_name || "")}”</strong> — chỉ điều khiển được ca khi chuyển sang đúng phòng đó.</span></label></div>`
+                  : "")
+              : "") +
             (data.exams || []).map(e =>
               `<div style="border:1px solid #d9ebf0;border-radius:.7rem;padding:.4rem .6rem;margin-top:.3rem">` +
               `<strong>${escapeHtml(e.title)}</strong> — ${escapeHtml(e.subject || "")} ${escapeHtml(e.grade || "")}` +
@@ -2198,12 +2207,19 @@
         if (!ok) return;
       }
       const password = (document.getElementById("exam-bank-import-password") || {}).value || "";
+      const roomChoiceEl = document.querySelector('input[name="exam-bank-session-room-choice"]:checked');
+      const sessionRoomChoice = roomChoiceEl ? roomChoiceEl.value : "";
+      if (examState.bankPreview && examState.bankPreview.requires_session_room_choice && !sessionRoomChoice) {
+        examSetStatus("Ca thi trong gói thuộc phòng khác. Thầy chọn “Gắn ca vào phòng hiện tại” hoặc “Giữ nguyên phòng của ca” ở phần kiểm tra gói rồi mới nhập; chương trình không tự đổi phòng.", true);
+        return;
+      }
       try {
         const data = await examApi("/api/exam/bank-import", {
           package_b64: examState.bankPackageB64,
           password,
           mode,
           import_duplicates: !!(document.getElementById("exam-bank-import-duplicates") || {}).checked,
+          session_room_choice: sessionRoomChoice,
         });
         examState.bankFilterIds = null;
         examSetStatus(data.message || "Đã nhập gói vào ngân hàng đề.");

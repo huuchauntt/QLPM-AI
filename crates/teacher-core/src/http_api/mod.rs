@@ -12,11 +12,11 @@
 //! - `GET /api/stations` -> JSON array of live `ConnectedStationSnapshot` (incl. `thumb_format`, `thumb_seq`)
 //! - `GET /api/acks` -> JSON array of recent student `ActionAck` records (newest first)
 //! - `GET /api/violations` -> JSON array of recent SafeGuard / TamperAttempt violations (newest first)
-//! - `GET /api/attendance?date=YYYY-MM-DD` -> `{date, entries:[...]}` saved attendance (all rooms; date defaults to today)
-//! - `POST /api/attendance/update?id=..&student_name=..&class_name=..` -> fix a mistyped name/class (online station display updates too)
-//! - `GET /api/attendance/export?date=..` -> CSV download (UTF-8 BOM) of that day's attendance
-//! - `GET /api/activity-log?date=..` -> `{date, entries:[...]}` saved per-lesson activity log (no routine screenshot/stream noise)
-//! - `GET /api/activity-log/export?date=..` -> CSV download (UTF-8 BOM) of that day's activity log
+//! - `GET /api/attendance?date=YYYY-MM-DD[&room=current|all|<tên phòng>]` -> `{date, room_filter, entries:[...]}` saved attendance (room defaults to the current room; date defaults to today)
+//! - `POST /api/attendance/update?id=..&student_name=..&class_name=..` -> fix a mistyped name/class by row id, whichever room view it was opened from (online station display updates too)
+//! - `GET /api/attendance/export?date=..[&room=..]` -> CSV download (UTF-8 BOM) of exactly the attendance view the same `room` filter shows
+//! - `GET /api/activity-log?date=..[&room=..]` -> `{date, room_filter, entries:[...]}` saved per-lesson activity log (same room default; no routine screenshot/stream noise)
+//! - `GET /api/activity-log/export?date=..[&room=..]` -> CSV download (UTF-8 BOM) of exactly the activity view the same filters show
 //! - `GET /api/layout` -> saved layout of the active room (`server_data/layouts/<phòng>-<hash>.json`, or `{}`)
 //! - `POST /api/layout` -> persist room layout JSON atomically on server
 //! - `GET /api/thumb/<machine_id>` -> raw `image/jpeg` or `image/bmp` thumbnail bytes (or 404)
@@ -256,6 +256,24 @@ struct BridgeCtx {
 
 /// Start the lightweight HTTP/1.1 bridge on `bind_addr` (supports port `0` for ephemeral test binding).
 /// Returns `(bound_port, shutdown_flag)`.
+/// Room scope for the attendance/activity endpoints. Absent, empty or
+/// `room=current` means the room currently being served (the default
+/// view); `room=all` means every room (`None`); any other value is an
+/// exact room name. The value is only compared with stored room names,
+/// never used as a filesystem path.
+fn query_room_filter(query: Option<&str>, current_room: &str) -> Option<String> {
+    match query
+        .and_then(|q| query_param(q, "room"))
+        .map(|r| r.trim().to_string())
+        .filter(|r| !r.is_empty())
+        .as_deref()
+    {
+        None | Some("current") => Some(current_room.to_string()),
+        Some("all") => None,
+        Some(room) => Some(room.to_string()),
+    }
+}
+
 fn filter_activity(
     entries: Vec<crate::records::ActivityEntry>,
     query: Option<&str>,
@@ -839,9 +857,10 @@ fn handle_http_connection(
         }
         ("GET", "/api/attendance") => {
             let date = query_date(query);
-            match server.attendance_entries(&date) {
+            let room = query_room_filter(query, &server.room_name());
+            match server.attendance_entries(&date, room.as_deref()) {
                 Ok(entries) => {
-                    let json = serialize_attendance_json(&date, &entries);
+                    let json = serialize_attendance_json(&date, room.as_deref(), &entries);
                     let _ = write_http_response(
                         &mut stream,
                         "200 OK",
@@ -887,7 +906,8 @@ fn handle_http_connection(
         }
         ("GET", "/api/attendance/export") => {
             let date = query_date(query);
-            match server.attendance_csv(&date) {
+            let room = query_room_filter(query, &server.room_name());
+            match server.attendance_csv(&date, room.as_deref()) {
                 Ok(csv) => {
                     let filename = format!("DiemDanh_{date}.csv");
                     let disposition = format!("attachment; filename=\"{filename}\"");
@@ -904,12 +924,13 @@ fn handle_http_connection(
         }
         ("GET", "/api/activity-log") => {
             let date = query_date(query);
+            let room = query_room_filter(query, &server.room_name());
             match server
-                .activity_entries(&date)
+                .activity_entries(&date, room.as_deref())
                 .map(|e| filter_activity(e, query))
             {
                 Ok(entries) => {
-                    let json = serialize_activity_json(&date, &entries);
+                    let json = serialize_activity_json(&date, room.as_deref(), &entries);
                     let _ = write_http_response(
                         &mut stream,
                         "200 OK",
@@ -922,8 +943,9 @@ fn handle_http_connection(
         }
         ("GET", "/api/activity-log/export") => {
             let date = query_date(query);
+            let room = query_room_filter(query, &server.room_name());
             match server
-                .activity_entries(&date)
+                .activity_entries(&date, room.as_deref())
                 .map(|e| crate::records::activity_csv_bytes(&filter_activity(e, query)))
             {
                 Ok(csv) => {
@@ -1877,11 +1899,15 @@ fn handle_http_connection(
                 request_id: req_id,
                 prompt,
             };
-            respond_action_result(
-                &mut stream,
-                req_id,
-                dispatch_packet(&server, query, &packet),
-            );
+            // Đích chỉ định có máy đang thi lý thuyết: chặn hẳn, báo
+            // lỗi để hoãn điểm danh. Đích cả lớp: bỏ qua máy đang thi,
+            // trả kèm số máy bỏ qua cho giao diện báo rõ.
+            let res = parse_targets(query).and_then(|targets| {
+                server
+                    .send_checkin(targets.as_option(), &packet)
+                    .map_err(ActionError::server_error)
+            });
+            respond_checkin_result(&mut stream, req_id, res);
         }
         ("POST", "/api/action/checkin-cancel") => {
             let req_id = next_req_id.fetch_add(1, Ordering::SeqCst);
