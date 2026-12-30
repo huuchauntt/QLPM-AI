@@ -878,6 +878,10 @@ pub fn parse_exam_text_with_images(
     let mut groups: Vec<QuestionGroup> = Vec::new();
     // Nhóm đang mở: (mã nhóm, các dòng đoạn văn, đã có câu nào chưa).
     let mut current_group: Option<(String, Vec<String>, bool)> = None;
+    // Bảng đáp án ở cuối đề (thường là bảng Word "Câu | Đáp án"):
+    // `BẢNG ĐÁP ÁN` rồi các mục `1=C 2=A 3=AC` hoặc mỗi dòng `1\tC`.
+    let mut in_answer_key = false;
+    let mut answer_key: Vec<(usize, String)> = Vec::new();
 
     // Nếu toàn văn bản không có mốc Câu/thẻ nào, coi cả đoạn là một câu
     // (ví dụ giáo viên dán một câu điền khuyết). Nếu có mốc, phần chữ trước
@@ -895,8 +899,44 @@ pub fn parse_exam_text_with_images(
         if line.is_empty() {
             continue;
         }
-        // Mở/đóng nhóm câu dùng chung đoạn văn (đợt 2).
         let folded_line = fold_vi(line).to_ascii_uppercase();
+        if folded_line.starts_with("BANG DAP AN") || folded_line.starts_with("[DAP AN]") {
+            in_answer_key = true;
+            continue;
+        }
+        if in_answer_key {
+            // Dòng bảng Word: "1\tC" / "Câu 1\tC"; dòng gọn: "1=C 2=A".
+            let cells: Vec<&str> = line
+                .split('\t')
+                .map(str::trim)
+                .filter(|c| !c.is_empty())
+                .collect();
+            let mut parsed_any = false;
+            if cells.len() >= 2 {
+                let num: String = cells[0].chars().filter(|c| c.is_ascii_digit()).collect();
+                if let Ok(n) = num.parse::<usize>() {
+                    if n >= 1 && !cells[1].is_empty() {
+                        answer_key.push((n, cells[1].to_string()));
+                        parsed_any = true;
+                    }
+                }
+            }
+            if !parsed_any {
+                for token in line.split(|c: char| c.is_whitespace() || c == ',' || c == ';') {
+                    let token = token.trim();
+                    if let Some((left, right)) = token.split_once(['=', ':', '-']) {
+                        let num: String = left.chars().filter(|c| c.is_ascii_digit()).collect();
+                        if let Ok(n) = num.parse::<usize>() {
+                            if n >= 1 && !right.trim().is_empty() {
+                                answer_key.push((n, right.trim().to_string()));
+                            }
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        // Mở/đóng nhóm câu dùng chung đoạn văn (đợt 2).
         if folded_line.starts_with("[GROUP]") || folded_line.starts_with("[NHOM]") {
             if current_group.is_some() {
                 errors.push("Nhóm câu trước chưa đóng bằng [/GROUP] đã mở nhóm mới.".to_string());
@@ -1013,6 +1053,18 @@ pub fn parse_exam_text_with_images(
         return Err(errors);
     }
 
+    for (n, answer) in &answer_key {
+        if let Some(builder) = builders.get_mut(n - 1) {
+            if builder.answer_line.is_none() {
+                builder.answer_line = Some(answer.clone());
+            }
+        } else {
+            errors.push(format!(
+                "Bảng đáp án có câu {n} nhưng đề chỉ có {} câu.",
+                builders.len()
+            ));
+        }
+    }
     let explicit: Vec<bool> = builders.iter().map(|b| b.points_milli.is_some()).collect();
     let mut questions: Vec<Question> = builders
         .into_iter()
@@ -2983,6 +3035,52 @@ pub fn strip_exam_answers(exam: &Exam) -> Exam {
             Kind::TrueFalse | Kind::Matching => vec![String::new(); q.options.len()],
             Kind::Fill => vec![String::new(); q.correct.len().max(1)],
         };
+        // Gói không đáp án không được lộ đáp án qua thứ tự gốc: phương án
+        // trắc nghiệm và cột phải ghép nối bị xáo trộn xác định (không
+        // bao giờ giữ nguyên thứ tự khi có từ 2 mục) rồi đánh mã lại.
+        // Nếu giữ nguyên, cặp ghép 1-a/2-b và vị trí đáp án quen thuộc
+        // trong đề gốc vẫn suy ra được dù đã xóa correct.
+        fn shuffled_relabel(items: &mut Vec<(String, String)>, upper: bool) {
+            if items.len() < 2 {
+                return;
+            }
+            let seed = items.iter().fold(0x9e3779b97f4a7c15u64, |acc, (_, text)| {
+                text.bytes()
+                    .fold(acc, |a, b| (a ^ b as u64).wrapping_mul(0x100000001b3))
+            });
+            let mut rng = seed | 1;
+            let mut order: Vec<usize> = (0..items.len()).collect();
+            for i in (1..order.len()).rev() {
+                rng ^= rng << 13;
+                rng ^= rng >> 7;
+                rng ^= rng << 17;
+                order.swap(i, (rng % (i as u64 + 1)) as usize);
+            }
+            if order.iter().enumerate().all(|(i, &v)| i == v) {
+                order.rotate_left(1);
+            }
+            let old = items.clone();
+            *items = order
+                .into_iter()
+                .enumerate()
+                .map(|(pos, src)| {
+                    let letter = (b'a' + pos as u8) as char;
+                    (
+                        if upper {
+                            letter.to_ascii_uppercase().to_string()
+                        } else {
+                            letter.to_string()
+                        },
+                        old[src].1.clone(),
+                    )
+                })
+                .collect();
+        }
+        match q.kind {
+            Kind::Mcq | Kind::Multi => shuffled_relabel(&mut q.options, true),
+            Kind::Matching => shuffled_relabel(&mut q.right_options, false),
+            _ => {}
+        }
     }
     out
 }
@@ -4084,5 +4182,27 @@ Câu 3: Không thẻ, đánh dấu hai đáp án.
         assert_eq!(exam_fingerprint(&exam), exam_fingerprint(&renamed));
         renamed.questions[0].correct = vec!["A".into()];
         assert_ne!(exam_fingerprint(&exam), exam_fingerprint(&renamed));
+        // Cột phải ghép nối sau khi gỡ đáp án không còn đúng thứ tự cặp
+        // 1-a/2-b của đề gốc.
+        let right_texts: Vec<&str> = stripped.questions[2]
+            .right_options
+            .iter()
+            .map(|(_, t)| t.as_str())
+            .collect();
+        assert_ne!(right_texts, vec!["Bộ xử lý", "Bộ nhớ tạm"]);
+    }
+
+    #[test]
+    fn parse_answer_key_table_at_end() {
+        let exam = parse_exam_text(
+            "e1",
+            "Đề",
+            "Tin học",
+            "7",
+            "Câu 1: Thủ đô?\nA. Huế  B. Hà Nội\n[MULTI] Câu 2: Chọn.\nA. RAM  B. Ổ cứng  C. ROM\nBẢNG ĐÁP ÁN\nCâu\tĐáp án\n1\tB\n2\tAC\n",
+        )
+        .unwrap();
+        assert_eq!(exam.questions[0].correct, vec!["B"]);
+        assert_eq!(exam.questions[1].correct, vec!["A", "C"]);
     }
 }

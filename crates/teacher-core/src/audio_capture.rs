@@ -361,7 +361,7 @@ mod win_wasapi {
                     false
                 } else {
                     return Err(
-                        "Định dạng âm thanh mở rộng của thiết bị không được hỗ trợ.".to_string(),
+                        "Định dạng âm thanh mở rộng của thiết bị không được hỗ trợ.".to_string()
                     );
                 }
             }
@@ -377,9 +377,9 @@ mod win_wasapi {
             (false, 32) => SampleFormat::Int32,
             _ => {
                 return Err(format!(
-                    "Định dạng mẫu âm thanh {bits} bit{} không được hỗ trợ (cần float32/int16/int32).",
-                    if is_float { " float" } else { "" }
-                ))
+                "Định dạng mẫu âm thanh {bits} bit{} không được hỗ trợ (cần float32/int16/int32).",
+                if is_float { " float" } else { "" }
+            ))
             }
         };
         Ok((format, channels, sample_rate))
@@ -718,9 +718,8 @@ mod tests {
         let mut emitter = ChunkEmitter::new();
         let chunks = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let sink_chunks = std::rc::Rc::clone(&chunks);
-        let mut sink = move |ts: u64, bytes: Vec<u8>| {
-            sink_chunks.borrow_mut().push((ts, bytes.len()))
-        };
+        let mut sink =
+            move |ts: u64, bytes: Vec<u8>| sink_chunks.borrow_mut().push((ts, bytes.len()));
         emitter.push(&vec![100i16; CHUNK_SAMPLES - 1], &mut sink);
         assert!(chunks.borrow().is_empty());
         emitter.push(&vec![100i16; CHUNK_SAMPLES + 1], &mut sink);

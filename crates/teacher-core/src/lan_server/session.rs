@@ -78,10 +78,12 @@ fn send_exam_unlock_to_all_finished(shared: &ServerShared) {
     if shared.exam.session_state().as_deref() != Some("finished") {
         return;
     }
+    // Ca đã Finished (thu đủ hoặc giáo viên ép kết thúc chấp nhận giữ
+    // bản chưa thu trên máy học sinh): mở khóa MỌI máy, kể cả máy chưa
+    // thu đủ/ngoại tuyến khi kết nối lại. Trước đây chỉ mở máy thu đủ
+    // nên máy ép kết thúc bị khóa Internet/USB/ứng dụng vô hạn.
     for (machine_id, session_id, _) in shared.exam.control_targets() {
-        if shared.exam.machine_fully_collected(&machine_id) {
-            send_exam_unlock_to_machine(shared, &machine_id, &session_id);
-        }
+        send_exam_unlock_to_machine(shared, &machine_id, &session_id);
     }
 }
 

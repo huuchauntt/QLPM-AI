@@ -35,7 +35,9 @@ pub(super) fn device_token_hash(token: &str) -> String {
 }
 
 fn clean_field(s: &str) -> String {
-    s.chars().filter(|c| *c != '\t' && *c != '\n' && *c != '\r').collect()
+    s.chars()
+        .filter(|c| *c != '\t' && *c != '\n' && *c != '\r')
+        .collect()
 }
 
 impl DeviceRegistry {
@@ -177,9 +179,8 @@ impl JoinRateLimiter {
             entry.0 = 0;
         }
         if self.failures.len() > 512 {
-            self.failures.retain(|_, (_, until)| {
-                until.map(|u| u > Instant::now()).unwrap_or(false)
-            });
+            self.failures
+                .retain(|_, (_, until)| until.map(|u| u > Instant::now()).unwrap_or(false));
         }
     }
 

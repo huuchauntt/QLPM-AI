@@ -74,11 +74,18 @@ pub struct SafetyViolationEvent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToAgentCommand {
     /// Launch an application or file on the student workstation (supports fleet-wide broadcast).
-    LaunchApp { program: String, args: Vec<String>, maximize: bool },
+    LaunchApp {
+        program: String,
+        args: Vec<String>,
+        maximize: bool,
+    },
     /// Close or terminate a specific running application by process name.
     CloseApp { process_name: String, force: bool },
     /// Close ALL student-opened applications on the workstation while protecting Windows core & MayTram.
-    CloseAllStudentApps { preserve_processes: Vec<String>, force: bool },
+    CloseAllStudentApps {
+        preserve_processes: Vec<String>,
+        force: bool,
+    },
     /// Clean student files on Desktop safely.
     ClearDesktop(ClearDesktopOptions),
     /// Push a homework/exam file to student workstation.
@@ -92,15 +99,24 @@ pub enum ToAgentCommand {
     /// Shutdown / Restart / Cancel remote power command.
     Power(PowerAction),
     /// Toggle hard Internet lock (4-layer Coc Coc anti-bypass).
-    SetHardInternetLock { enabled: bool, teacher_lan_subnet: String },
+    SetHardInternetLock {
+        enabled: bool,
+        teacher_lan_subnet: String,
+    },
     /// Lock or unlock workstation screen & input.
-    SetScreenLock { locked: bool, banner_message: String },
+    SetScreenLock {
+        locked: bool,
+        banner_message: String,
+    },
 }
 
 /// Write a length-prefixed frame `[u32 big-endian length][payload]` with MAX_FRAME_BYTES protection.
 pub fn write_frame<W: Write>(writer: &mut W, payload: &[u8]) -> Result<(), String> {
     if payload.len() > MAX_FRAME_BYTES {
-        return Err(format!("Khung dữ liệu vượt quá giới hạn {} bytes", MAX_FRAME_BYTES));
+        return Err(format!(
+            "Khung dữ liệu vượt quá giới hạn {} bytes",
+            MAX_FRAME_BYTES
+        ));
     }
     let len = payload.len() as u32;
     writer
@@ -129,7 +145,6 @@ pub fn read_frame<R: Read>(reader: &mut R) -> Result<Vec<u8>, String> {
     Ok(buf)
 }
 
-
 /// A valid machine_id is 1-64 chars of `[A-Za-z0-9_-]` only. Anything else
 /// (quotes, angle brackets, commas, whitespace, path separators, control
 /// characters, ...) is rejected so the id is safe in HTML, URLs, CSV and
@@ -157,18 +172,36 @@ pub fn is_safe_path_component(name: &str) -> bool {
     if name.ends_with('.') || name.ends_with(' ') {
         return false;
     }
-    if name
-        .chars()
-        .any(|c| c.is_control() || matches!(c, '/' | '\\' | '<' | '>' | ':' | '"' | '|' | '?' | '*'))
-    {
+    if name.chars().any(|c| {
+        c.is_control() || matches!(c, '/' | '\\' | '<' | '>' | ':' | '"' | '|' | '?' | '*')
+    }) {
         return false;
     }
     let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
     !matches!(
         stem.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL"
-            | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9"
-            | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
     )
 }
 
@@ -229,12 +262,18 @@ mod tests {
 
     #[test]
     fn safe_path_component_rules() {
-        for ok in ["BaiTap", "Bài tập Tin 7", "De_Le.docx", "HinhAnh (1)", "a.b.c"] {
+        for ok in [
+            "BaiTap",
+            "Bài tập Tin 7",
+            "De_Le.docx",
+            "HinhAnh (1)",
+            "a.b.c",
+        ] {
             assert!(is_safe_path_component(ok), "{ok}");
         }
         for bad in [
-            "", ".", "..", "a/b", "a\\b", "CON", "con.txt", "LPT1", "ten.", "ten ", "a:b",
-            "a?b", "a*b", "a|b", "a<b", "a\"b",
+            "", ".", "..", "a/b", "a\\b", "CON", "con.txt", "LPT1", "ten.", "ten ", "a:b", "a?b",
+            "a*b", "a|b", "a<b", "a\"b",
         ] {
             assert!(!is_safe_path_component(bad), "{bad:?}");
         }

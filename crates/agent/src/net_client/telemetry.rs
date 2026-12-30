@@ -145,8 +145,7 @@ pub fn start_always_on_safeguard(
                         if proc_info.pid == own_pid
                             || own_exe_path.as_ref().is_some_and(|own| {
                                 !proc_info.exe_path.trim().is_empty()
-                                    && actions::normalize_windows_path(&proc_info.exe_path)
-                                        == *own
+                                    && actions::normalize_windows_path(&proc_info.exe_path) == *own
                             })
                             || (proc_info.exe_path.trim().is_empty()
                                 && own_exe_name.as_ref().is_some_and(|own| {
@@ -218,8 +217,7 @@ pub fn start_always_on_safeguard(
                         {
                             screen_lock.set_locked(true, &ev.detail).is_ok()
                         } else {
-                            finding.action == GuardAction::Block
-                                && screen_lock.desired_locked()
+                            finding.action == GuardAction::Block && screen_lock.desired_locked()
                         };
                         if should_alert {
                             state.queue_violation(QueuedViolation {
@@ -237,7 +235,9 @@ pub fn start_always_on_safeguard(
     match spawned {
         Ok(_) => true,
         Err(_) => {
-            shared_rules.safeguard_running.store(false, Ordering::SeqCst);
+            shared_rules
+                .safeguard_running
+                .store(false, Ordering::SeqCst);
             false
         }
     }
@@ -278,8 +278,15 @@ pub(super) fn send_heartbeat(
     running_apps: &[String],
     use_real_metrics: bool,
 ) -> Result<(), String> {
-    send_heartbeat_classified(writer, active_app, window_title, locked, running_apps, use_real_metrics)
-        .map_err(WriteQueueError::into_string)
+    send_heartbeat_classified(
+        writer,
+        active_app,
+        window_title,
+        locked,
+        running_apps,
+        use_real_metrics,
+    )
+    .map_err(WriteQueueError::into_string)
 }
 
 pub(super) fn send_heartbeat_classified(
@@ -301,16 +308,14 @@ pub(super) fn send_heartbeat_classified(
     } else {
         (28 + (running_apps.len() * 5)).min(95) as u8
     };
-    writer.write_packet_classified(
-        &AgentPacket::Heartbeat {
-            active_app: active_app.to_string(),
-            window_title: window_title.to_string(),
-            cpu_pct,
-            ram_pct,
-            locked,
-            running_apps: running_apps.to_vec(),
-        },
-    )
+    writer.write_packet_classified(&AgentPacket::Heartbeat {
+        active_app: active_app.to_string(),
+        window_title: window_title.to_string(),
+        cpu_pct,
+        ram_pct,
+        locked,
+        running_apps: running_apps.to_vec(),
+    })
 }
 
 pub(super) fn send_screen_jpeg(
@@ -349,18 +354,18 @@ pub(super) fn send_screen_jpeg_classified(
         )
     };
     let byte_len = image_bytes.len();
-    writer.write_packet_classified(
-        &AgentPacket::ScreenThumb {
-            width: stream_cfg.width,
-            height: stream_cfg.height,
-            format: "jpeg".to_string(),
-            image_bytes,
-        },
-    )?;
+    writer.write_packet_classified(&AgentPacket::ScreenThumb {
+        width: stream_cfg.width,
+        height: stream_cfg.height,
+        format: "jpeg".to_string(),
+        image_bytes,
+    })?;
     Ok(byte_len)
 }
 
-pub(super) fn extract_visible_app_names(procs: &[crate::safeguard::ProcessSnapshot]) -> Vec<String> {
+pub(super) fn extract_visible_app_names(
+    procs: &[crate::safeguard::ProcessSnapshot],
+) -> Vec<String> {
     let mut names = Vec::new();
     for p in procs {
         let low = p.exe_name.to_ascii_lowercase();
@@ -370,7 +375,10 @@ pub(super) fn extract_visible_app_names(procs: &[crate::safeguard::ProcessSnapsh
         {
             continue;
         }
-        if !names.iter().any(|n: &String| n.eq_ignore_ascii_case(&p.exe_name)) {
+        if !names
+            .iter()
+            .any(|n: &String| n.eq_ignore_ascii_case(&p.exe_name))
+        {
             names.push(p.exe_name.clone());
         }
         if names.len() >= 25 {

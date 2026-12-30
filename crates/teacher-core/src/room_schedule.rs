@@ -207,9 +207,8 @@ impl ScheduleEntry {
         if self.class_name.is_empty() {
             return Err("Thầy nhập lớp học cho buổi này giúp em, ví dụ: 7A9.".to_string());
         }
-        let start = parse_date_days(&self.semester_start).ok_or_else(|| {
-            "Ngày bắt đầu học kỳ không hợp lệ (cần dạng YYYY-MM-DD).".to_string()
-        })?;
+        let start = parse_date_days(&self.semester_start)
+            .ok_or_else(|| "Ngày bắt đầu học kỳ không hợp lệ (cần dạng YYYY-MM-DD).".to_string())?;
         let end = parse_date_days(&self.semester_end).ok_or_else(|| {
             "Ngày kết thúc học kỳ không hợp lệ (cần dạng YYYY-MM-DD).".to_string()
         })?;
@@ -234,9 +233,7 @@ impl ScheduleEntry {
                 return Err(format!("Ngày ngoại lệ '{ex}' không hợp lệ."));
             };
             if days < start || days > end || weekday_of_days(days) != self.weekday {
-                return Err(format!(
-                    "Ngày ngoại lệ '{ex}' không thuộc chuỗi lịch này."
-                ));
+                return Err(format!("Ngày ngoại lệ '{ex}' không thuộc chuỗi lịch này."));
             }
         }
         Ok(())
@@ -248,7 +245,9 @@ impl ScheduleEntry {
         let end = parse_date_days(&self.semester_end).unwrap_or(-1);
         let offset = (self.weekday as i64 - weekday_of_days(start) as i64).rem_euclid(7);
         let first = start + offset;
-        (0..).map(move |i| first + i * 7).take_while(move |d| *d <= end)
+        (0..)
+            .map(move |i| first + i * 7)
+            .take_while(move |d| *d <= end)
     }
 
     pub fn occurs_on(&self, date: &str) -> bool {
@@ -256,9 +255,7 @@ impl ScheduleEntry {
             return false;
         };
         weekday_of_days(days) == self.weekday
-            && self
-                .occurrence_days()
-                .any(|d| d == days)
+            && self.occurrence_days().any(|d| d == days)
             && !self.exceptions.iter().any(|e| e == date)
     }
 
@@ -386,9 +383,9 @@ impl RoomScheduleStore {
                     fields[12].split(',').map(|s| s.to_string()).collect()
                 },
             };
-            entry.validate().map_err(|e| {
-                format!("Tệp lịch phòng bị hỏng ở dòng {}: {e}", idx + 1)
-            })?;
+            entry
+                .validate()
+                .map_err(|e| format!("Tệp lịch phòng bị hỏng ở dòng {}: {e}", idx + 1))?;
             entries.push(entry);
         }
         Ok(entries)
@@ -428,20 +425,18 @@ impl RoomScheduleStore {
         }
         // Ghi nguyên tử: tệp tạm cùng thư mục rồi rename đè, mất điện
         // giữa chừng không làm hỏng lịch đã lưu.
-        let tmp = self.path.with_extension(format!(
-            "tsv.tmp.{}",
-            hex_encode(&random_bytes(4))
-        ));
+        let tmp = self
+            .path
+            .with_extension(format!("tsv.tmp.{}", hex_encode(&random_bytes(4))));
         let write_result = (|| -> Result<(), String> {
-            let mut file = fs::File::create(&tmp)
-                .map_err(|e| format!("Không ghi được lịch phòng: {e}"))?;
+            let mut file =
+                fs::File::create(&tmp).map_err(|e| format!("Không ghi được lịch phòng: {e}"))?;
             file.write_all(text.as_bytes())
                 .map_err(|e| format!("Không ghi được lịch phòng: {e}"))?;
             file.sync_all()
                 .map_err(|e| format!("Không ghi được lịch phòng: {e}"))?;
             drop(file);
-            fs::rename(&tmp, &self.path)
-                .map_err(|e| format!("Không lưu được lịch phòng: {e}"))
+            fs::rename(&tmp, &self.path).map_err(|e| format!("Không lưu được lịch phòng: {e}"))
         })();
         if write_result.is_err() {
             let _ = fs::remove_file(&tmp);
@@ -463,8 +458,12 @@ impl RoomScheduleStore {
             entries.retain(|e| e.room_name.eq_ignore_ascii_case(name.trim()));
         }
         entries.sort_by(|a, b| {
-            (a.weekday, &a.session, a.period, &a.semester_start)
-                .cmp(&(b.weekday, &b.session, b.period, &b.semester_start))
+            (a.weekday, &a.session, a.period, &a.semester_start).cmp(&(
+                b.weekday,
+                &b.session,
+                b.period,
+                &b.semester_start,
+            ))
         });
         Ok(entries)
     }
@@ -612,7 +611,10 @@ mod tests {
         assert_eq!(weekday_of_days(parse_date_days("2026-09-13").unwrap()), 8);
         assert_eq!(monday_of_week("2026-09-09").unwrap(), "2026-09-07");
         assert_eq!(monday_of_week("2026-09-13").unwrap(), "2026-09-14");
-        assert_eq!(format_days(parse_date_days("2027-02-28").unwrap() + 1), "2027-03-01");
+        assert_eq!(
+            format_days(parse_date_days("2027-02-28").unwrap() + 1),
+            "2027-03-01"
+        );
     }
 
     #[test]
@@ -669,23 +671,73 @@ mod tests {
     fn validation_and_delete_series() {
         let store = temp_store("validate");
         assert!(ScheduleEntry::new(
-            "r", "Phòng", 8, "morning", 1, "7A9", "", "", "", "2026-09-07", "2026-12-19"
+            "r",
+            "Phòng",
+            8,
+            "morning",
+            1,
+            "7A9",
+            "",
+            "",
+            "",
+            "2026-09-07",
+            "2026-12-19"
         )
         .is_err());
         assert!(ScheduleEntry::new(
-            "r", "Phòng", 2, "morning", 6, "7A9", "", "", "", "2026-09-07", "2026-12-19"
+            "r",
+            "Phòng",
+            2,
+            "morning",
+            6,
+            "7A9",
+            "",
+            "",
+            "",
+            "2026-09-07",
+            "2026-12-19"
         )
         .is_err());
         assert!(ScheduleEntry::new(
-            "r", "Phòng", 2, "evening", 1, "7A9", "", "", "", "2026-09-07", "2026-12-19"
+            "r",
+            "Phòng",
+            2,
+            "evening",
+            1,
+            "7A9",
+            "",
+            "",
+            "",
+            "2026-09-07",
+            "2026-12-19"
         )
         .is_err());
         assert!(ScheduleEntry::new(
-            "r", "Phòng", 2, "morning", 1, "", "", "", "", "2026-09-07", "2026-12-19"
+            "r",
+            "Phòng",
+            2,
+            "morning",
+            1,
+            "",
+            "",
+            "",
+            "",
+            "2026-09-07",
+            "2026-12-19"
         )
         .is_err());
         assert!(ScheduleEntry::new(
-            "r", "Phòng", 2, "morning", 1, "7A9", "", "", "", "2026-12-19", "2026-09-07"
+            "r",
+            "Phòng",
+            2,
+            "morning",
+            1,
+            "7A9",
+            "",
+            "",
+            "",
+            "2026-12-19",
+            "2026-09-07"
         )
         .is_err());
         let created = store.create(entry(4, "afternoon", 1, "6A1")).unwrap();

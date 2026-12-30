@@ -227,7 +227,8 @@ pub fn verify_manifest(
     verifying_key
         .verify(&manifest_msg(version, size, sha_hex), &signature)
         .map_err(|_| {
-            "Chữ ký gói cập nhật không khớp khóa công khai đã ghim của máy giáo viên; từ chối gói.".to_string()
+            "Chữ ký gói cập nhật không khớp khóa công khai đã ghim của máy giáo viên; từ chối gói."
+                .to_string()
         })
 }
 
@@ -274,11 +275,10 @@ pub fn validate_pe_executable(data: &[u8]) -> Result<(), String> {
     if section_count == 0 || section_count > 96 {
         return Err(invalid("số section không hợp lý"));
     }
-    let optional_size =
-        read_u16(coff_offset + 16).ok_or_else(|| invalid("thiếu kích thước optional header"))?
-            as usize;
-    let characteristics =
-        read_u16(coff_offset + 18).ok_or_else(|| invalid("thiếu cờ COFF"))?;
+    let optional_size = read_u16(coff_offset + 16)
+        .ok_or_else(|| invalid("thiếu kích thước optional header"))?
+        as usize;
+    let characteristics = read_u16(coff_offset + 18).ok_or_else(|| invalid("thiếu cờ COFF"))?;
     // IMAGE_FILE_EXECUTABLE_IMAGE phải bật, IMAGE_FILE_DLL phải tắt:
     // MayTram.exe là chương trình chạy được, không phải thư viện/object.
     if characteristics & 0x0002 == 0 || characteristics & 0x2000 != 0 {
@@ -315,8 +315,8 @@ pub fn validate_pe_executable(data: &[u8]) -> Result<(), String> {
     }
     for index in 0..section_count as usize {
         let section = optional_end + index * 40;
-        let raw_size = read_u32(section + 16).ok_or_else(|| invalid("section thiếu dung lượng"))?
-            as u64;
+        let raw_size =
+            read_u32(section + 16).ok_or_else(|| invalid("section thiếu dung lượng"))? as u64;
         let raw_offset =
             read_u32(section + 20).ok_or_else(|| invalid("section thiếu vị trí dữ liệu"))? as u64;
         if raw_size > 0 {
@@ -423,7 +423,9 @@ mod tests {
         assert!(verify_package(Some(&pinned), "1.3.1", &tampered, &sha, &sig).is_err());
         // Đổi phiên bản/dung lượng trong manifest: chữ ký không khớp.
         assert!(verify_package(Some(&pinned), "1.3.2", &data, &sha, &sig).is_err());
-        assert!(verify_manifest(Some(&pinned), "1.3.1", data.len() as u64 + 1, &sha, &sig).is_err());
+        assert!(
+            verify_manifest(Some(&pinned), "1.3.1", data.len() as u64 + 1, &sha, &sig).is_err()
+        );
 
         // Khóa khác ký (học sinh tự sinh cặp khóa): bị từ chối.
         let attacker = UpdateSigningKey::generate();

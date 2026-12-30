@@ -1173,7 +1173,8 @@ pub fn ack_activity(ok: bool, summary: &str) -> Option<(&'static str, String)> {
         "send-file"
     } else if lower.contains("điểm danh") {
         "checkin"
-    } else if lower.contains("internet") || lower.contains("cốc cốc") || lower.contains("quy tắc") {
+    } else if lower.contains("internet") || lower.contains("cốc cốc") || lower.contains("quy tắc")
+    {
         "rules"
     } else if lower.contains("ứng dụng") || lower.contains("desktop") {
         "teacher-command"

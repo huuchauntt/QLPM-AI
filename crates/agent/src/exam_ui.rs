@@ -357,6 +357,14 @@ pub fn start_exam(
             st.practical_enabled = practical_enabled;
             st.remaining_secs = remaining_secs;
             st.remaining_at = Some(Instant::now());
+            // Máy giáo viên chỉ phát lại ExamStart cùng ca khi bài chưa
+            // nộp phía giáo viên: nếu máy này đang giữ trạng thái đã
+            // nộp/tạm dừng cũ thì đó là mở lại bài/tiếp tục ca trong
+            // lúc ngoại tuyến. Xóa trạng thái cũ, nếu ca thật đang tạm
+            // dừng lệnh Pause gửi ngay sau sẽ khóa lại.
+            st.submitted = false;
+            st.submitted_confirmed = false;
+            st.paused = false;
             (st.generation, true, prev_generation)
         } else {
             st.generation = st.generation.wrapping_add(1);
@@ -383,7 +391,7 @@ pub fn start_exam(
     };
     if same_session {
         queue_ui(UiCmd::Eval(format!(
-            "window.__examControl&&window.__examControl({ACTION_SYNC_TIME},{remaining_secs},\"\")"
+            "window.__examControl&&window.__examControl({ACTION_REOPEN},{remaining_secs},\"\")"
         )));
         queue_ui(UiCmd::BringFront);
         return;
@@ -1064,7 +1072,6 @@ const EXAM_HTML: &str = r##"<!DOCTYPE html>
       <span class="dot" style="background:#f28c13;border-radius:50%"></span>Phân vân
     </div>
     <div id="summary"></div>
-    <button class="primary" id="submitSide" type="button">Nộp bài</button>
   </aside>
 </main>
 <div id="modal" hidden>
@@ -1227,27 +1234,7 @@ function restorePrior() {
         const byText = q.options.find(function (o) { return o.text === v && v !== ""; });
         const byLetter = /^[A-Ha-h]$/.test(v) ? q.options[v.toUpperCase().charCodeAt(0) - 65] : null;
         a.choice = byId ? byId.id : (byText ? byText.id : (byLetter ? byLetter.id : v));
-      } else if (q.kind === "match") {
-    q.options.forEach(function (o, i) {
-      const chosen = a.match[o.id] || "";
-      html += "<div class='matchrow" + (chosen ? " done" : "") + "'><div class='left'><b>"
-        + (i + 1) + ".</b> " + richImg(o.text) + "</div>"
-        + "<select data-match='" + esc(o.id) + "'" + dis + ">"
-        + "<option value=''>— chọn mục ghép đúng —</option>"
-        + q.rightOptions.map(function (r, ri) {
-            return "<option value='" + esc(r.id) + "'" + (chosen === r.id ? " selected" : "") + ">"
-              + String.fromCharCode(97 + ri) + ". " + esc(r.text.replace(/\[\[IMG:[^\]]+\]\]/g, "(hình)")) + "</option>";
-          }).join("")
-        + "</select></div>";
-    });
-    // Ảnh ở cột phải (nếu có) hiện dưới để học sinh đối chiếu.
-    q.rightOptions.forEach(function (r, ri) {
-      if (/\[\[IMG:/.test(r.text)) {
-        html += "<div class='matchrow'><div class='left'><b>" + String.fromCharCode(97 + ri)
-          + ".</b> " + richImg(r.text) + "</div></div>";
-      }
-    });
-  } else if (q.kind === "ds") {
+      } else if (q.kind === "ds") {
         prior.values.forEach(function (v, i) {
           const m = v.match(/^(.*)[:=]([DdSs]|true|false|dung|sai)$/i);
           if (m) {
@@ -1426,7 +1413,7 @@ window.__examControl = function (action, remainingSecs, message) {
     paused = false;
     if (remainingSecs > 0) deadline = Date.now() + remainingSecs * 1000;
     hideOverlay();
-    toast(message || "Thầy cô đã mở lại bài. Em sửa và nộp lại nhé!");
+    if (message) toast(message);
     renderAll();
   } else if (action === 4) {
     showOverlay("Kết thúc bài kiểm tra", message || "Thầy cô đã kết thúc phiên làm bài trên máy này.", false);
@@ -1524,6 +1511,25 @@ function renderQuestion() {
     if ((a.choice || a.choices.length) && !locked()) {
       html += "<button type='button' class='clearchoice' id='clearChoice'>Xóa lựa chọn</button>";
     }
+  } else if (q.kind === "match") {
+    q.options.forEach(function (o, i) {
+      const chosen = a.match[o.id] || "";
+      html += "<div class='matchrow" + (chosen ? " done" : "") + "'><div class='left'><b>"
+        + (i + 1) + ".</b> " + richImg(o.text) + "</div>"
+        + "<select data-match='" + esc(o.id) + "'" + dis + ">"
+        + "<option value=''>— chọn mục ghép đúng —</option>"
+        + q.rightOptions.map(function (r, ri) {
+            return "<option value='" + esc(r.id) + "'" + (chosen === r.id ? " selected" : "") + ">"
+              + String.fromCharCode(97 + ri) + ". " + esc(r.text.replace(/\[\[IMG:[^\]]+\]\]/g, "(hình)")) + "</option>";
+          }).join("")
+        + "</select></div>";
+    });
+    q.rightOptions.forEach(function (r, ri) {
+      if (/\[\[IMG:/.test(r.text)) {
+        html += "<div class='matchrow'><div class='left'><b>" + String.fromCharCode(97 + ri)
+          + ".</b> " + richImg(r.text) + "</div></div>";
+      }
+    });
   } else if (q.kind === "ds") {
     const opts = q.options.length ? q.options : [{ id: "1", text: "Ý trên đúng hay sai?" }];
     opts.forEach(function (o, i) {
@@ -1637,7 +1643,6 @@ function renderNav() {
   flagBtn.textContent = on ? "⚑ Đang phân vân (bấm để bỏ)" : "⚑ Đánh dấu phân vân";
   flagBtn.disabled = !q || locked();
   document.getElementById("submitTop").disabled = submitted || EXAM.questions.length === 0;
-  document.getElementById("submitSide").disabled = submitted || EXAM.questions.length === 0;
 }
 function renderAll() { renderQuestion(); renderGrid(); renderNav(); }
 
@@ -1818,7 +1823,6 @@ document.getElementById("flagBtn").addEventListener("click", function () {
   renderAll();
 });
 document.getElementById("submitTop").addEventListener("click", askSubmit);
-document.getElementById("submitSide").addEventListener("click", askSubmit);
 document.getElementById("modalCancel").addEventListener("click", function () {
   document.getElementById("modal").hidden = true;
 });
@@ -2489,6 +2493,14 @@ mod tests {
         // Chỉ còn thẻ đóng script thật của trang.
         assert_eq!(html.matches("</script>").count(), 1);
         // Hộp xác nhận Nộp nhắc lưu file và đóng ứng dụng văn phòng.
+        // Ghép nối phải có ô chọn cột phải; chỉ một nút Nộp bài.
+        assert!(
+            html.contains("data-match="),
+            "thiếu giao diện chọn ghép nối"
+        );
+        assert!(html.contains("chọn mục ghép đúng"));
+        assert_eq!(html.matches("id=\"submitTop\"").count(), 1);
+        assert!(!html.contains("submitSide"));
         assert!(
             html.contains("lưu file bài làm và đóng Word/Excel/PowerPoint/LibreOffice"),
             "thiếu nhắc lưu/đóng ứng dụng trong hộp xác nhận nộp"

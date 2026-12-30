@@ -1,4 +1,3 @@
-
 use super::*;
 use qlpm_common::protocol::{read_frame, write_frame};
 use qlpm_common::wire::{encode_hello_with_capabilities, AGENT_CAPABILITIES_CURRENT};
@@ -666,7 +665,9 @@ fn routine_ack_noise_filter_keeps_errors_and_important_events() {
     );
     assert!(ev.iter().any(|(k, _)| *k == "app-open"));
     assert!(ev.iter().any(|(k, _)| *k == "tab-open"));
-    assert!(app_activity_events(&[], "", "", &["WINWORD.EXE".into()], "x", "WINWORD.EXE").is_empty());
+    assert!(
+        app_activity_events(&[], "", "", &["WINWORD.EXE".into()], "x", "WINWORD.EXE").is_empty()
+    );
 }
 
 #[test]
@@ -2473,12 +2474,7 @@ fn pairing_claim(port: u16, secret: &str, code: &str) -> TeacherPacket {
 /// `real_proof=false` sends a garbage proof: used for claims the
 /// server must reject as "no active code" before any PBKDF2 work, so
 /// the debug test suite does not pay 600k iterations per rejection.
-fn pairing_claim_inner(
-    port: u16,
-    secret: &str,
-    code: &str,
-    real_proof: bool,
-) -> TeacherPacket {
+fn pairing_claim_inner(port: u16, secret: &str, code: &str, real_proof: bool) -> TeacherPacket {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(30)))
@@ -2526,13 +2522,17 @@ fn pairing_claim_inner(
             sealed_password_hash,
         )
         .expect("sealed payload must open with the pairing code");
-        assert!(qlpm_common::password::is_current_password_hash(&payload.password_hash));
+        assert!(qlpm_common::password::is_current_password_hash(
+            &payload.password_hash
+        ));
         // Khóa công khai ký cập nhật phải đi kèm để bộ cài ghim; khóa
         // riêng không bao giờ nằm trong dữ liệu niêm phong.
         let public_key = payload
             .update_public_key
             .expect("pairing payload must carry the update public key to pin");
-        assert!(qlpm_common::update::is_valid_update_public_key_hex(&public_key));
+        assert!(qlpm_common::update::is_valid_update_public_key_hex(
+            &public_key
+        ));
         // Hash nhận được phải đúng là hash đã lưu trên máy giáo viên
         // (kiểm tra ở thân test qua file teacher_password.conf).
     }
@@ -2542,21 +2542,19 @@ fn pairing_claim_inner(
 #[test]
 fn pairing_code_claims_password_hash_once_and_reset_cancels_code() {
     let dir = temp_data_dir("pairing");
-    let server = TeacherServer::start(
-        "127.0.0.1",
-        0,
-        0,
-        TEST_SECRET.into(),
-        dir.clone(),
-    )
-    .unwrap();
+    let server = TeacherServer::start("127.0.0.1", 0, 0, TEST_SECRET.into(), dir.clone()).unwrap();
     let port = server.bound_tcp_port();
 
     // No teacher password yet: no code can be generated, and a correct
     // room-code claim says exactly that (not a wrong-code rejection).
     assert!(server.generate_pairing_code().is_err());
     match pairing_claim(port, TEST_SECRET, TEST_SECRET) {
-        TeacherPacket::PairingResult { accepted, reason_code, message, .. } => {
+        TeacherPacket::PairingResult {
+            accepted,
+            reason_code,
+            message,
+            ..
+        } => {
             assert!(!accepted);
             assert_eq!(reason_code, qlpm_common::pairing::PAIRING_PASSWORD_NOT_SET);
             assert!(message.contains("chưa đặt mật khẩu"), "{message}");
@@ -2582,8 +2580,10 @@ fn pairing_code_claims_password_hash_once_and_reset_cancels_code() {
     let info = server.generate_pairing_code().unwrap();
     let code = info.code.clone();
     assert_eq!(code.len(), 6);
-    assert!(info.expires_in_secs > 0
-        && info.expires_in_secs <= qlpm_common::pairing::PAIRING_CODE_TTL_SECS);
+    assert!(
+        info.expires_in_secs > 0
+            && info.expires_in_secs <= qlpm_common::pairing::PAIRING_CODE_TTL_SECS
+    );
     let wrong = if code == "000000" { "000001" } else { "000000" };
     match pairing_claim(port, TEST_SECRET, wrong) {
         TeacherPacket::PairingResult {
@@ -2620,10 +2620,7 @@ fn pairing_code_claims_password_hash_once_and_reset_cancels_code() {
             ..
         } => {
             assert!(!accepted);
-            assert_eq!(
-                reason_code,
-                qlpm_common::pairing::PAIRING_NO_ACTIVE_CODE
-            );
+            assert_eq!(reason_code, qlpm_common::pairing::PAIRING_NO_ACTIVE_CODE);
         }
         other => panic!("expected no-active-code PairingResult, got {other:?}"),
     }
@@ -2642,10 +2639,7 @@ fn pairing_code_claims_password_hash_once_and_reset_cancels_code() {
             ..
         } => {
             assert!(!accepted);
-            assert_eq!(
-                reason_code,
-                qlpm_common::pairing::PAIRING_NO_ACTIVE_CODE
-            );
+            assert_eq!(reason_code, qlpm_common::pairing::PAIRING_NO_ACTIVE_CODE);
         }
         other => panic!("expected cancelled-code PairingResult, got {other:?}"),
     }
@@ -2654,10 +2648,11 @@ fn pairing_code_claims_password_hash_once_and_reset_cancels_code() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-
 #[test]
 fn h264_profile_falls_back_to_jpeg_for_unsupported_and_reports_codec() {
-    use qlpm_common::wire::{AGENT_CAP_BROADCAST_H264, AGENT_CAP_BROADCAST_VIEWER, BROADCAST_MODE_LOCKED};
+    use qlpm_common::wire::{
+        AGENT_CAP_BROADCAST_H264, AGENT_CAP_BROADCAST_VIEWER, BROADCAST_MODE_LOCKED,
+    };
 
     let dir = temp_data_dir("bc_h264");
     fs::create_dir_all(&dir).unwrap();
@@ -2667,10 +2662,17 @@ fn h264_profile_falls_back_to_jpeg_for_unsupported_and_reports_codec() {
     // Máy chỉ có viewer (agent cũ hơn/không có bộ giải mã): không bao
     // giờ nhận gói H.264, luôn nhận JPEG dự phòng.
     let (mut c_jpeg, mut s_jpeg) = connect_agent_with_capabilities(
-        port, TEST_SECRET, "MAY01", "Jpeg", AGENT_CAP_BROADCAST_VIEWER,
+        port,
+        TEST_SECRET,
+        "MAY01",
+        "Jpeg",
+        AGENT_CAP_BROADCAST_VIEWER,
     );
     let (mut c_h264, mut s_h264) = connect_agent_with_capabilities(
-        port, TEST_SECRET, "MAY02", "H264",
+        port,
+        TEST_SECRET,
+        "MAY02",
+        "H264",
         AGENT_CAP_BROADCAST_VIEWER | AGENT_CAP_BROADCAST_H264,
     );
     assert!(wait_until(2000, || server.connected_stations().len() == 2));
@@ -2691,13 +2693,22 @@ fn h264_profile_falls_back_to_jpeg_for_unsupported_and_reports_codec() {
     assert_eq!(status.profile, "h264");
     assert_eq!(status.fps, 24);
     let json = status.to_json();
-    for field in ["\"codec\"", "\"codec_error\"", "\"bitrate_kbps\"", "\"h264_count\"",
-                  "\"jpeg_fallback_count\"", "\"bytes_sent\"", "\"keyframes_sent\""] {
+    for field in [
+        "\"codec\"",
+        "\"codec_error\"",
+        "\"bitrate_kbps\"",
+        "\"h264_count\"",
+        "\"jpeg_fallback_count\"",
+        "\"bytes_sent\"",
+        "\"keyframes_sent\"",
+    ] {
         assert!(json.contains(field), "status JSON thiếu {field}: {json}");
     }
 
     // Máy JPEG-only: Start rồi khung JPEG, không gói H.264 nào.
-    c_jpeg.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    c_jpeg
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
     let mut saw_start = false;
     let mut saw_jpeg = false;
     for _ in 0..200 {
@@ -2719,7 +2730,9 @@ fn h264_profile_falls_back_to_jpeg_for_unsupported_and_reports_codec() {
     // Máy quảng bá H.264: trên Windows có Media Foundation nhận
     // H264Start+khung khóa; nơi không có bộ mã hóa (Linux CI) cả
     // phiên rơi về JPEG và trạng thái báo rõ jpeg-fallback.
-    c_h264.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    c_h264
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
     let mut saw_h264_frame = false;
     let mut saw_jpeg_fallback = false;
     for _ in 0..400 {
@@ -2727,7 +2740,10 @@ fn h264_profile_falls_back_to_jpeg_for_unsupported_and_reports_codec() {
             TeacherPacket::BroadcastStart { .. } | TeacherPacket::BroadcastH264Start { .. } => {}
             TeacherPacket::BroadcastH264Frame { keyframe, data, .. } => {
                 assert!(!data.is_empty());
-                if keyframe { saw_h264_frame = true; break; }
+                if keyframe {
+                    saw_h264_frame = true;
+                    break;
+                }
             }
             TeacherPacket::BroadcastFrame { jpeg_bytes, .. } => {
                 assert!(jpeg_bytes.starts_with(&[0xFF, 0xD8]));
@@ -2739,28 +2755,43 @@ fn h264_profile_falls_back_to_jpeg_for_unsupported_and_reports_codec() {
     }
     assert!(saw_h264_frame || saw_jpeg_fallback);
     if saw_jpeg_fallback && !qlpm_common::h264::h264_encoder_available() {
-        assert!(wait_until(3000, || {
-            let st = server.broadcast_status();
-            st.codec == "jpeg-fallback" && !st.codec_error.is_empty()
-                && st.h264_count == 0 && st.jpeg_fallback_count == 2
-        }), "trạng thái phải báo JPEG dự phòng rõ ràng: {:?}", server.broadcast_status());
+        assert!(
+            wait_until(3000, || {
+                let st = server.broadcast_status();
+                st.codec == "jpeg-fallback"
+                    && !st.codec_error.is_empty()
+                    && st.h264_count == 0
+                    && st.jpeg_fallback_count == 2
+            }),
+            "trạng thái phải báo JPEG dự phòng rõ ràng: {:?}",
+            server.broadcast_status()
+        );
     }
 
     // Ack lỗi H.264 (id riêng) không làm ngắt phiên.
-    send_agent(&mut c_h264, &mut s_h264, &AgentPacket::ActionAck {
-        request_id: 30 | (1u64 << 62),
-        ok: false,
-        summary: "Không tạo được bộ giải mã H.264; máy này nhận JPEG dự phòng.".to_string(),
-    });
+    send_agent(
+        &mut c_h264,
+        &mut s_h264,
+        &AgentPacket::ActionAck {
+            request_id: 30 | (1u64 << 62),
+            ok: false,
+            summary: "Không tạo được bộ giải mã H.264; máy này nhận JPEG dự phòng.".to_string(),
+        },
+    );
     assert!(wait_until(3000, || server.broadcast_status().active));
 
     let mut got_stop = false;
     std::thread::scope(|scope| {
         let stopper = scope.spawn(|| server.stop_broadcast(31));
         for _ in 0..600 {
-            let Ok(raw) = read_frame(&mut c_jpeg) else { break };
+            let Ok(raw) = read_frame(&mut c_jpeg) else {
+                break;
+            };
             let pt = s_jpeg.open(&raw).unwrap();
-            if matches!(TeacherPacket::decode(&pt), Ok(TeacherPacket::BroadcastStop { request_id: 31 })) {
+            if matches!(
+                TeacherPacket::decode(&pt),
+                Ok(TeacherPacket::BroadcastStop { request_id: 31 })
+            ) {
                 got_stop = true;
                 break;
             }
@@ -2788,7 +2819,9 @@ fn h264_profile_student_source_reports_jpeg_fallback_and_relays() {
     let status = server
         .start_broadcast(
             40,
-            BroadcastSource::Student { machine_id: "MAY01".to_string() },
+            BroadcastSource::Student {
+                machine_id: "MAY01".to_string(),
+            },
             BROADCAST_MODE_WINDOW,
             24,
             BroadcastProfile::H264,
@@ -2800,22 +2833,37 @@ fn h264_profile_student_source_reports_jpeg_fallback_and_relays() {
     assert!(status.active);
     assert_eq!(status.profile, "h264");
     assert_eq!(status.codec, "jpeg-fallback");
-    assert!(status.codec_error.contains("bài mẫu"), "{}", status.codec_error);
+    assert!(
+        status.codec_error.contains("bài mẫu"),
+        "{}",
+        status.codec_error
+    );
 
-    c_src.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    c_src
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
     match recv_teacher(&mut c_src, &mut s_src) {
         TeacherPacket::SetStreamMode { hd: true, .. } => {}
         other => panic!("expected SetStreamMode(hd=true) on source, got {other:?}"),
     }
-    c_dst.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    c_dst
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
     match recv_teacher(&mut c_dst, &mut s_dst) {
         TeacherPacket::BroadcastStart { .. } => {}
         other => panic!("expected BroadcastStart on peer, got {other:?}"),
     }
     let raw_jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0, 9, 8, 7, 0xFF, 0xD9];
-    send_agent(&mut c_src, &mut s_src, &AgentPacket::ScreenThumb {
-        width: 640, height: 360, format: "jpeg".to_string(), image_bytes: raw_jpeg.clone(),
-    });
+    send_agent(
+        &mut c_src,
+        &mut s_src,
+        &AgentPacket::ScreenThumb {
+            width: 640,
+            height: 360,
+            format: "jpeg".to_string(),
+            image_bytes: raw_jpeg.clone(),
+        },
+    );
     match recv_teacher(&mut c_dst, &mut s_dst) {
         TeacherPacket::BroadcastFrame { jpeg_bytes, .. } => assert_eq!(jpeg_bytes, raw_jpeg),
         other => panic!("expected relayed JPEG frame, got {other:?}"),
@@ -2833,17 +2881,30 @@ fn student_update_sends_package_and_skips_old_agent() {
     let package = qlpm_common::update::minimal_pe_fixture(b"fake student agent package");
     std::fs::write(&pkg, &package).unwrap();
     std::env::set_var("QLPM_STUDENT_EXE", &pkg);
-    let handle = TeacherServer::start("127.0.0.1", 0, 0, TEST_SECRET.to_string(), dir.clone()).unwrap();
+    let handle =
+        TeacherServer::start("127.0.0.1", 0, 0, TEST_SECRET.to_string(), dir.clone()).unwrap();
     let port = handle.bound_tcp_port();
     let (mut stream, mut session) = connect_agent(port, TEST_SECRET, "MAY01", "hs");
-    let (old_stream, _old_session) = connect_agent_with_capabilities(port, TEST_SECRET, "MAY02", "hs2", 0);
+    let (old_stream, _old_session) =
+        connect_agent_with_capabilities(port, TEST_SECRET, "MAY02", "hs2", 0);
     // MAY03: agent v1.3.0 cũ chỉ có SELF_UPDATE (HMAC khóa phòng), chưa
     // ghim khóa Ed25519: phải báo cài thủ công, không phát gói.
     let (hmac_stream, _hmac_session) = connect_agent_with_capabilities(
-        port, TEST_SECRET, "MAY03", "hs3", qlpm_common::wire::AGENT_CAP_SELF_UPDATE,
+        port,
+        TEST_SECRET,
+        "MAY03",
+        "hs3",
+        qlpm_common::wire::AGENT_CAP_SELF_UPDATE,
     );
     assert!(wait_until(2000, || handle.connected_stations().len() == 3));
-    let sent = handle.start_update(42, Some(&["MAY01".into(), "MAY02".into(), "MAY03".into()]), qlpm_common::update::UPDATE_MODE_NOW, 45).unwrap();
+    let sent = handle
+        .start_update(
+            42,
+            Some(&["MAY01".into(), "MAY02".into(), "MAY03".into()]),
+            qlpm_common::update::UPDATE_MODE_NOW,
+            45,
+        )
+        .unwrap();
     assert_eq!(sent, 1);
     // Khóa công khai trong file phía giáo viên kiểm chứng được chữ ký
     // phát xuống; seed riêng không nằm trong gói tin.
@@ -2855,12 +2916,25 @@ fn student_update_sends_package_and_skips_old_agent() {
         .trim()
         .to_string();
     match recv_teacher(&mut stream, &mut session) {
-        TeacherPacket::UpdateBegin { version, total_size, sha256_hex, signature, .. } => {
+        TeacherPacket::UpdateBegin {
+            version,
+            total_size,
+            sha256_hex,
+            signature,
+            ..
+        } => {
             assert_eq!(version, env!("CARGO_PKG_VERSION"));
             assert_eq!(total_size, package.len() as u64);
-            assert_eq!(signature.len(), qlpm_common::update::UPDATE_SIGNATURE_HEX_LEN);
+            assert_eq!(
+                signature.len(),
+                qlpm_common::update::UPDATE_SIGNATURE_HEX_LEN
+            );
             qlpm_common::update::verify_package(
-                Some(&pinned), &version, &package, &sha256_hex, &signature,
+                Some(&pinned),
+                &version,
+                &package,
+                &sha256_hex,
+                &signature,
             )
             .expect("teacher signature must verify with the pinned public key");
         }
@@ -2878,16 +2952,40 @@ fn student_update_sends_package_and_skips_old_agent() {
         other => panic!("Expected UpdateCommit, got {other:?}"),
     }
     let status = handle.update_status();
-    assert!(status.machines.iter().any(|(id, state, _, msg)| id == "MAY02" && state == "failed" && msg.contains("bản cũ")));
-    assert!(status.machines.iter().any(|(id, state, _, msg)| id == "MAY03" && state == "failed" && msg.contains("ghim khóa")), "{:?}", status.machines);
+    assert!(status
+        .machines
+        .iter()
+        .any(|(id, state, _, msg)| id == "MAY02" && state == "failed" && msg.contains("bản cũ")));
+    assert!(
+        status
+            .machines
+            .iter()
+            .any(|(id, state, _, msg)| id == "MAY03"
+                && state == "failed"
+                && msg.contains("ghim khóa")),
+        "{:?}",
+        status.machines
+    );
     // Agent báo đã tải xong -> trạng thái staged.
-    send_agent(&mut stream, &mut session, &AgentPacket::UpdateStatus {
-        request_id: 42, state: qlpm_common::update::UPDATE_STATE_STAGED, percent: 100,
-        version: env!("CARGO_PKG_VERSION").into(), message: "Đã tải".into(),
-    });
-    assert!(wait_until(2000, || handle.update_status().machines.iter()
+    send_agent(
+        &mut stream,
+        &mut session,
+        &AgentPacket::UpdateStatus {
+            request_id: 42,
+            state: qlpm_common::update::UPDATE_STATE_STAGED,
+            percent: 100,
+            version: env!("CARGO_PKG_VERSION").into(),
+            message: "Đã tải".into(),
+        },
+    );
+    assert!(wait_until(2000, || handle
+        .update_status()
+        .machines
+        .iter()
         .any(|(id, state, _, _)| id == "MAY01" && state == "staged")));
-    drop(old_stream); drop(hmac_stream); drop(stream);
+    drop(old_stream);
+    drop(hmac_stream);
+    drop(stream);
     handle.shutdown();
     std::env::remove_var("QLPM_STUDENT_EXE");
 }

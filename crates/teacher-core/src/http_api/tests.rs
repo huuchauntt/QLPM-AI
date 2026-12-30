@@ -1,4 +1,3 @@
-
 use super::*;
 use crate::lan_server::TeacherServer;
 use qlpm_common::crypto::{hex_encode, random_bytes};
@@ -498,8 +497,14 @@ fn rooms_api_token_auth_crud_switch_and_no_code_or_key_leak() {
             switched_cb.lock().unwrap().push(name.to_string())
         }),
     };
-    let (http_port, http_shutdown) =
-        start_http_bridge("127.0.0.1:0", server.clone(), Some(html_path), None, Some(hooks)).unwrap();
+    let (http_port, http_shutdown) = start_http_bridge(
+        "127.0.0.1:0",
+        server.clone(),
+        Some(html_path),
+        None,
+        Some(hooks),
+    )
+    .unwrap();
     let index = String::from_utf8_lossy(&http_request(
         http_port,
         format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{http_port}\r\nConnection: close\r\n\r\n")
@@ -1092,8 +1097,14 @@ fn paths_settings_send_files_usb_lock_and_exam_collect_api() {
         thread::sleep(Duration::from_millis(10));
     }
 
-    let (http_port, http_shutdown) =
-        start_http_bridge("127.0.0.1:0", server.clone(), Some(html_path.clone()), None, None).unwrap();
+    let (http_port, http_shutdown) = start_http_bridge(
+        "127.0.0.1:0",
+        server.clone(),
+        Some(html_path.clone()),
+        None,
+        None,
+    )
+    .unwrap();
     let index_resp = String::from_utf8_lossy(&http_request(
         http_port,
         format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{http_port}\r\nConnection: close\r\n\r\n")
@@ -1660,8 +1671,14 @@ fn send_open_modes_folder_and_class_log_survive_restart() {
         }
         thread::sleep(Duration::from_millis(10));
     }
-    let (http_port, http_shutdown) =
-        start_http_bridge("127.0.0.1:0", server.clone(), Some(html_path.clone()), None, None).unwrap();
+    let (http_port, http_shutdown) = start_http_bridge(
+        "127.0.0.1:0",
+        server.clone(),
+        Some(html_path.clone()),
+        None,
+        None,
+    )
+    .unwrap();
     let index_resp = String::from_utf8_lossy(&http_request(
         http_port,
         format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{http_port}\r\nConnection: close\r\n\r\n")
@@ -2029,9 +2046,15 @@ fn mobile_lan_default_off_qr_pin_lockout_token_isolation_and_disable() {
 
     let server =
         TeacherServer::start("127.0.0.1", 0, 0, TEST_SECRET.to_string(), dir.clone()).unwrap();
-    let (desktop_port, http_shutdown) =
-        start_http_bridge_with_mobile_port("127.0.0.1:0", server.clone(), Some(ui_path), None, None, 0)
-            .unwrap();
+    let (desktop_port, http_shutdown) = start_http_bridge_with_mobile_port(
+        "127.0.0.1:0",
+        server.clone(),
+        Some(ui_path),
+        None,
+        None,
+        0,
+    )
+    .unwrap();
 
     let desktop_html_resp = String::from_utf8_lossy(&http_request(
         desktop_port,
@@ -2311,7 +2334,10 @@ fn broadcast_and_monitors_http_endpoints() {
     assert!(started.contains(r#""audio_enabled":false"#), "{started}");
     assert!(started.contains(r#""audio_active":false"#), "{started}");
     assert!(started.contains(r#""audio_packets_sent":0"#), "{started}");
-    assert!(started.contains(r#""audio_packets_dropped":0"#), "{started}");
+    assert!(
+        started.contains(r#""audio_packets_dropped":0"#),
+        "{started}"
+    );
 
     let info_active = authed_request(port, &token, "GET", "/api/info", b"");
     assert!(
@@ -2323,7 +2349,13 @@ fn broadcast_and_monitors_http_endpoints() {
     assert!(status.starts_with("HTTP/1.1 200 OK"), "{status}");
     assert!(status.contains(r#""active":true"#), "{status}");
 
-    let bad_profile = authed_request(port, &token, "POST", "/api/broadcast/start", br#"{"kind":"teacher","profile":"4k"}"#);
+    let bad_profile = authed_request(
+        port,
+        &token,
+        "POST",
+        "/api/broadcast/start",
+        br#"{"kind":"teacher","profile":"4k"}"#,
+    );
     assert!(bad_profile.starts_with("HTTP/1.1 400"), "{bad_profile}");
     let video = authed_request(port, &token, "POST", "/api/broadcast/start", br#"{"kind":"teacher","monitor":"0","mode":"window","profile":"video","fps":"10","targets":"all"}"#);
     assert!(video.starts_with("HTTP/1.1 200 OK"), "{video}");
@@ -2337,7 +2369,10 @@ fn broadcast_and_monitors_http_endpoints() {
     let with_audio = authed_request(port, &token, "POST", "/api/broadcast/start", br#"{"kind":"teacher","monitor":"0","mode":"window","profile":"video","fps":"18","targets":"all","audio":true}"#);
     assert!(with_audio.starts_with("HTTP/1.1 200 OK"), "{with_audio}");
     assert!(with_audio.contains(r#""active":true"#), "{with_audio}");
-    assert!(with_audio.contains(r#""audio_enabled":true"#), "{with_audio}");
+    assert!(
+        with_audio.contains(r#""audio_enabled":true"#),
+        "{with_audio}"
+    );
     #[cfg(not(windows))]
     {
         let mut status_audio = String::new();
@@ -2348,11 +2383,23 @@ fn broadcast_and_monitors_http_endpoints() {
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        assert!(status_audio.contains(r#""audio_enabled":true"#), "{status_audio}");
-        assert!(status_audio.contains(r#""audio_active":false"#), "{status_audio}");
+        assert!(
+            status_audio.contains(r#""audio_enabled":true"#),
+            "{status_audio}"
+        );
+        assert!(
+            status_audio.contains(r#""audio_active":false"#),
+            "{status_audio}"
+        );
         assert!(status_audio.contains("Windows"), "{status_audio}");
     }
-    let bad_audio = authed_request(port, &token, "POST", "/api/broadcast/start", br#"{"kind":"teacher","audio":"maybe"}"#);
+    let bad_audio = authed_request(
+        port,
+        &token,
+        "POST",
+        "/api/broadcast/start",
+        br#"{"kind":"teacher","audio":"maybe"}"#,
+    );
     assert!(bad_audio.starts_with("HTTP/1.1 400"), "{bad_audio}");
 
     let stopped = authed_request(port, &token, "POST", "/api/broadcast/stop", b"");
@@ -2404,7 +2451,13 @@ fn room_schedule_api_create_conflict_delete_occurrence_and_series() {
 
     // Thứ 3 tiết 3 sáng, lặp học kỳ 07/09/2026-19/12/2026.
     let body = r#"{"weekday":3,"session":"morning","period":3,"class_name":"7A9","subject":"Tin học","teacher":"Trần Hữu Châu","semester_start":"2026-09-07","semester_end":"2026-12-19"}"#;
-    let created = authed_request(http_port, &token, "POST", "/api/room-schedule", body.as_bytes());
+    let created = authed_request(
+        http_port,
+        &token,
+        "POST",
+        "/api/room-schedule",
+        body.as_bytes(),
+    );
     assert!(created.starts_with("HTTP/1.1 200 OK"), "{created}");
     assert!(created.contains("7A9"), "{created}");
     let entry_id = created
@@ -2416,7 +2469,13 @@ fn room_schedule_api_create_conflict_delete_occurrence_and_series() {
     assert!(!entry_id.is_empty());
 
     // Trùng cùng phòng/thứ/buổi/tiết -> 409 kèm lớp đang giữ chỗ.
-    let conflict = authed_request(http_port, &token, "POST", "/api/room-schedule", body.as_bytes());
+    let conflict = authed_request(
+        http_port,
+        &token,
+        "POST",
+        "/api/room-schedule",
+        body.as_bytes(),
+    );
     assert!(conflict.starts_with("HTTP/1.1 409"), "{conflict}");
     assert!(conflict.contains("Trùng lịch"), "{conflict}");
 
@@ -2447,7 +2506,10 @@ fn room_schedule_api_create_conflict_delete_occurrence_and_series() {
         "/api/room-schedule?week_start=2026-09-07",
         b"",
     );
-    assert!(!week_after.contains("\"date\":\"2026-09-08\""), "{week_after}");
+    assert!(
+        !week_after.contains("\"date\":\"2026-09-08\""),
+        "{week_after}"
+    );
     let next_week = authed_request(
         http_port,
         &token,
@@ -2465,7 +2527,10 @@ fn room_schedule_api_create_conflict_delete_occurrence_and_series() {
         "/api/room-schedule?room_name=Ph%C3%B2ng%20kh%C3%A1c",
         b"",
     );
-    assert!(bad_room.starts_with("HTTP/1.1 400") || bad_room.contains("Phòng Tin học 1"), "{bad_room}");
+    assert!(
+        bad_room.starts_with("HTTP/1.1 400") || bad_room.contains("Phòng Tin học 1"),
+        "{bad_room}"
+    );
     let unconfirmed = authed_request(
         http_port,
         &token,
@@ -2487,7 +2552,10 @@ fn room_schedule_api_create_conflict_delete_occurrence_and_series() {
 
     // Sửa lịch là desktop-only (điện thoại chỉ xem).
     assert!(is_desktop_only_route("POST", "/api/room-schedule"));
-    assert!(is_desktop_only_route("POST", "/api/room-schedule/abc/delete"));
+    assert!(is_desktop_only_route(
+        "POST",
+        "/api/room-schedule/abc/delete"
+    ));
     assert!(!is_desktop_only_route("GET", "/api/room-schedule"));
 
     http_shutdown.store(true, Ordering::SeqCst);

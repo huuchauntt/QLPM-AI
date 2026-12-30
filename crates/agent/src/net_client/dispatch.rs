@@ -286,7 +286,9 @@ pub(super) fn run_command_loop(
                 {
                     if sealed_session == session_id && !answers.is_empty() {
                         let seq = seq_counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                        let _ = write_packet(
+                        // Bài niêm phong là gói quan trọng: hàng đợi đầy
+                        // thì chờ có hạn, không rớt bài lý thuyết.
+                        let _ = write_packet_blocking(
                             &writer,
                             &AgentPacket::ExamAnswer {
                                 session_id: session_id.clone(),
@@ -304,7 +306,7 @@ pub(super) fn run_command_loop(
                 let send: Arc<dyn Fn(String, bool, u32) + Send + Sync> =
                     Arc::new(move |answers: String, submitted: bool, focus: u32| {
                         let seq = send_seq.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                        let _ = write_packet(
+                        let _ = write_packet_blocking(
                             &send_writer,
                             &AgentPacket::ExamAnswer {
                                 session_id: send_session.clone(),

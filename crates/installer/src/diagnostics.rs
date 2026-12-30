@@ -95,7 +95,12 @@ pub struct ConnectionCheck {
 /// MayTram agent is running or visible on the teacher grid.
 pub fn check_connection_detailed(room_name: &str, code_input: &str) -> ConnectionCheck {
     let (ok, lines, teacher_ip, teacher_addr) = check_connection_inner(room_name, code_input);
-    ConnectionCheck { ok, lines, teacher_ip, teacher_addr }
+    ConnectionCheck {
+        ok,
+        lines,
+        teacher_ip,
+        teacher_addr,
+    }
 }
 
 pub fn check_connection(room_name: &str, code_input: &str) -> (bool, Vec<String>) {
@@ -103,7 +108,10 @@ pub fn check_connection(room_name: &str, code_input: &str) -> (bool, Vec<String>
     (check.ok, check.lines)
 }
 
-fn check_connection_inner(room_name: &str, code_input: &str) -> (bool, Vec<String>, Option<String>, Option<String>) {
+fn check_connection_inner(
+    room_name: &str,
+    code_input: &str,
+) -> (bool, Vec<String>, Option<String>, Option<String>) {
     let mut lines: Vec<String> = Vec::new();
     let room_name = if room_name.trim().is_empty() {
         "Phòng Tin học"
@@ -111,7 +119,9 @@ fn check_connection_inner(room_name: &str, code_input: &str) -> (bool, Vec<Strin
         room_name.trim()
     };
     let key = room_key_from_input(room_name, code_input);
-    lines.push(format!("Đang kiểm tra kết nối tới phòng \"{room_name}\"..."));
+    lines.push(format!(
+        "Đang kiểm tra kết nối tới phòng \"{room_name}\"..."
+    ));
 
     let mut seen: HashSet<String> = HashSet::new();
     let (ip, port, _label) = match discover_teacher(
@@ -149,7 +159,9 @@ fn check_connection_inner(room_name: &str, code_input: &str) -> (bool, Vec<Strin
 
     let addr = format!("{ip}:{port}");
     let mut stream = match TcpStream::connect_timeout(
-        &addr.parse().unwrap_or_else(|_| "127.0.0.1:45450".parse().unwrap()),
+        &addr
+            .parse()
+            .unwrap_or_else(|_| "127.0.0.1:45450".parse().unwrap()),
         Duration::from_secs(5),
     ) {
         Ok(s) => {
@@ -170,7 +182,10 @@ fn check_connection_inner(room_name: &str, code_input: &str) -> (bool, Vec<Strin
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
 
-    let challenge = match read_frame(&mut stream).ok().and_then(|f| TeacherPacket::decode(&f).ok()) {
+    let challenge = match read_frame(&mut stream)
+        .ok()
+        .and_then(|f| TeacherPacket::decode(&f).ok())
+    {
         Some(TeacherPacket::Challenge { server_nonce }) => server_nonce,
         _ => {
             lines.push("✗ Bước 3: Máy giáo viên không gửi thử thách xác thực.".to_string());
@@ -192,7 +207,10 @@ fn check_connection_inner(room_name: &str, code_input: &str) -> (bool, Vec<Strin
         lines.push("✗ Bước 3: Không gửi được xác thực mã phòng.".to_string());
         return (false, lines, Some(ip.clone()), Some(addr.clone()));
     }
-    match read_frame(&mut stream).ok().and_then(|f| TeacherPacket::decode(&f).ok()) {
+    match read_frame(&mut stream)
+        .ok()
+        .and_then(|f| TeacherPacket::decode(&f).ok())
+    {
         Some(TeacherPacket::Welcome {
             accepted,
             message,
@@ -409,9 +427,18 @@ mod tests {
         assert_eq!(derived.len(), 64);
         assert_ne!(derived, "phongtin1-2026");
         // Same name+code derives the same key on teacher and student.
-        assert_eq!(derived, derive_room_key("Phòng Tin học 1", "phongtin1-2026"));
+        assert_eq!(
+            derived,
+            derive_room_key("Phòng Tin học 1", "phongtin1-2026")
+        );
         // Different room name or code derives a different key.
-        assert_ne!(derived, derive_room_key("Phòng Tin học 2", "phongtin1-2026"));
-        assert_ne!(derived, derive_room_key("Phòng Tin học 1", "phongtin1-2027"));
+        assert_ne!(
+            derived,
+            derive_room_key("Phòng Tin học 2", "phongtin1-2026")
+        );
+        assert_ne!(
+            derived,
+            derive_room_key("Phòng Tin học 1", "phongtin1-2027")
+        );
     }
 }

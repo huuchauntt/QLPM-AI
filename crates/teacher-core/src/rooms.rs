@@ -595,10 +595,7 @@ mod tests {
         let created = store.create("Phòng Tin học 2", "P2B2").unwrap();
         assert!(!created.active, "creating must not switch the live room");
         let on_disk = std::fs::read_to_string(&rooms).unwrap();
-        assert!(
-            !on_disk.contains("P2B2"),
-            "code must never be stored"
-        );
+        assert!(!on_disk.contains("P2B2"), "code must never be stored");
         assert!(on_disk.contains(&derive_room_key("Phòng Tin học 2", "P2B2")));
         // Duplicate name (any case) and weak code are refused.
         assert!(store.create("phòng tin học 2", "P2B2").is_err());

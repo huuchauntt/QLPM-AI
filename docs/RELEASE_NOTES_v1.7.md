@@ -48,3 +48,29 @@
   tải file của WebView2, khôi phục thay thế trên dữ liệu thật. Chỉ thử
   theo Phần E của `docs/PHIEU_THU_KIEM_TRA_1_MAY.md` trước, sao lưu
   `server_data` trước khi khôi phục thay thế lần đầu.
+
+## Sửa lỗi ưu tiên sau rà soát đợt 1–4 (chưa gộp main, chưa gắn tag)
+
+- Câu ghép nối trên máy học sinh có ô chọn cột phải; chỉ còn một nút
+  Nộp bài. Nộp trùng khi mất biên nhận được xác nhận lại, không kẹt
+  niêm phong; gói bài lý thuyết chờ hàng đợi ghi thay vì bị rớt.
+- Gói không kèm đáp án gỡ mọi đáp án còn sót (kể cả đề đánh dấu một
+  phần), xáo trộn phương án/cột phải để không lộ thứ tự gốc; gói chia
+  sẻ chứa lịch sử/bảng điểm XLSX bị từ chối. Sao lưu lớn nhập lại
+  được (giới hạn giao diện/HTTP đồng bộ), file rỗng báo rõ; khôi phục
+  thay thế chuẩn bị ở thư mục tạm, bản an toàn bắt buộc ghi thành
+  công và lỗi giữa chừng hoàn nguyên dữ liệu cũ.
+- Không cập nhật máy học sinh trong ca thi; cập nhật cả lớp đưa máy
+  ngoại tuyến vào hàng chờ. Ép kết thúc mở khóa mọi máy khi kết nối
+  lại; mở lại/tiếp tục ca lúc ngoại tuyến áp dụng khi máy nối lại;
+  hủy chuyển máy không mở lại bài đã nộp từ trước.
+- Điểm chấm tay tự luận bị xóa khi học sinh sửa câu đó; chấp nhận
+  điểm tự động bị chặn khi có kiểm tra không kết luận được; thống kê
+  và phiếu phúc khảo tách bài tự luận chờ chấm khỏi điểm 0.
+- Nhập Word: số tự động, gạch chân đáp án, bảng đáp án cuối đề, ảnh
+  theo quan hệ chuẩn hóa và chống zip-bomb. Danh sách lớp: tiêu đề
+  không ở dòng đầu, cột mã/tên không lẫn, đúng trang tính đầu tiên.
+  CSV bảng điểm chống công thức độc; giao diện giữ lựa chọn chuyển
+  máy và nháp điểm/nhận xét qua các lần vẽ lại.
+- Chưa kiểm chứng trên Windows/máy thật toàn bộ các sửa trên; chỉ thử
+  một máy cô lập theo phiếu thử trước khi dùng cả phòng.

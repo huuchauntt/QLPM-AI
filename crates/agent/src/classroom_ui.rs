@@ -30,10 +30,9 @@
 //! gửi yêu cầu mới. Logic trạng thái/kiểm tra là thuần, test được mọi nền tảng.
 
 use qlpm_common::wire::{
-    MAX_MACHINE_NUMBER_CHARS, MAX_SHOW_MESSAGE_TEXT_CHARS,
-    MAX_SHOW_MESSAGE_TITLE_CHARS, MAX_STUDENT_EVENT_TEXT_CHARS, STUDENT_EVENT_CLEAR,
-    STUDENT_EVENT_DONE, STUDENT_EVENT_MESSAGE, STUDENT_EVENT_NEED_HELP,
-    STUDENT_EVENT_RAISE_HAND,
+    MAX_MACHINE_NUMBER_CHARS, MAX_SHOW_MESSAGE_TEXT_CHARS, MAX_SHOW_MESSAGE_TITLE_CHARS,
+    MAX_STUDENT_EVENT_TEXT_CHARS, STUDENT_EVENT_CLEAR, STUDENT_EVENT_DONE, STUDENT_EVENT_MESSAGE,
+    STUDENT_EVENT_NEED_HELP, STUDENT_EVENT_RAISE_HAND,
 };
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -70,9 +69,7 @@ pub fn validate_checkin_input(
     let word_count = name.split_whitespace().count();
     let alpha_count = name.chars().filter(|c| c.is_alphabetic()).count();
     if alpha_count < 2 || (word_count < 2 && alpha_count < 3) {
-        return Err(
-            "Em nhập đầy đủ Họ và tên nhé (ví dụ: Nguyễn Minh Anh).".to_string(),
-        );
+        return Err("Em nhập đầy đủ Họ và tên nhé (ví dụ: Nguyễn Minh Anh).".to_string());
     }
     if class.is_empty() {
         return Err("Em chưa nhập Lớp.".to_string());
@@ -320,9 +317,7 @@ impl ClassroomState {
     /// Thu gọn bong bóng thành tab nhỏ. Bị khóa (locked) thì từ chối.
     pub fn collapse_bubble(&mut self) -> Result<(), String> {
         if self.bubble_locked {
-            return Err(
-                "Bong bóng đang bị giáo viên khóa, em không thu gọn/tắt được.".to_string(),
-            );
+            return Err("Bong bóng đang bị giáo viên khóa, em không thu gọn/tắt được.".to_string());
         }
         self.bubble_collapsed = true;
         self.panel_open = false;
@@ -941,7 +936,12 @@ mod win32 {
         fn SetWindowTextW(hwnd: HWND, lp_string: *const u16) -> i32;
         fn GetDlgItem(hwnd_dlg: HWND, n_id_dlg_item: i32) -> HWND;
         fn EnableWindow(hwnd: HWND, b_enable: i32) -> i32;
-        fn SetTimer(hwnd: HWND, n_id_event: usize, u_elapse: u32, lp_timer_func: *mut c_void) -> usize;
+        fn SetTimer(
+            hwnd: HWND,
+            n_id_event: usize,
+            u_elapse: u32,
+            lp_timer_func: *mut c_void,
+        ) -> usize;
         fn SetCapture(hwnd: HWND) -> HWND;
         fn ReleaseCapture() -> i32;
         fn GetCursorPos(lp_point: *mut Point) -> i32;
@@ -1122,9 +1122,7 @@ mod win32 {
             match rx.recv_timeout(Duration::from_secs(3)) {
                 Ok(anchor) if anchor != 0 => {}
                 _ => {
-                    return Err(
-                        "Không tạo được cửa sổ giao diện lớp học trên Windows".to_string()
-                    );
+                    return Err("Không tạo được cửa sổ giao diện lớp học trên Windows".to_string());
                 }
             }
         }
@@ -1190,7 +1188,13 @@ mod win32 {
         register_class_styled(name, proc, bg, hinst, 0)
     }
 
-    unsafe fn register_class_styled(name: &str, proc: WndProc, bg: HBRUSH, hinst: HINSTANCE, style: u32) {
+    unsafe fn register_class_styled(
+        name: &str,
+        proc: WndProc,
+        bg: HBRUSH,
+        hinst: HINSTANCE,
+        style: u32,
+    ) {
         let cls = to_wide(name);
         let wc = WndClassExW {
             cb_size: std::mem::size_of::<WndClassExW>() as u32,
@@ -1220,7 +1224,13 @@ mod win32 {
             let bg = CreateSolidBrush(0x00F9_F7F3); // #F3F7F9 (BGR)
 
             register_class("QLPM_CheckInClass", checkin_wnd_proc, bg, hinst);
-            register_class_styled("QLPM_BubbleClass", bubble_wnd_proc, null_mut(), hinst, CS_DBLCLKS);
+            register_class_styled(
+                "QLPM_BubbleClass",
+                bubble_wnd_proc,
+                null_mut(),
+                hinst,
+                CS_DBLCLKS,
+            );
             register_class("QLPM_PanelClass", panel_wnd_proc, bg, hinst);
 
             let (sw, sh) = primary_screen();
@@ -1244,19 +1254,75 @@ mod win32 {
                 null_mut(),
             );
             if !checkin.is_null() {
-                create_control("STATIC", "ĐIỂM DANH ĐẦU TIẾT", 0, 24, 16, 412, 30, checkin, 0, hinst, title_font);
-                create_control("STATIC", "", 0, 24, 52, 412, 44, checkin, ID_CHECKIN_PROMPT, hinst, font);
-                create_control("STATIC", "Họ và tên:", 0, 24, 110, 110, 24, checkin, 0, hinst, font);
+                create_control(
+                    "STATIC",
+                    "ĐIỂM DANH ĐẦU TIẾT",
+                    0,
+                    24,
+                    16,
+                    412,
+                    30,
+                    checkin,
+                    0,
+                    hinst,
+                    title_font,
+                );
+                create_control(
+                    "STATIC",
+                    "",
+                    0,
+                    24,
+                    52,
+                    412,
+                    44,
+                    checkin,
+                    ID_CHECKIN_PROMPT,
+                    hinst,
+                    font,
+                );
+                create_control(
+                    "STATIC",
+                    "Họ và tên:",
+                    0,
+                    24,
+                    110,
+                    110,
+                    24,
+                    checkin,
+                    0,
+                    hinst,
+                    font,
+                );
                 let name_edit = create_control(
-                    "EDIT", "", WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL,
-                    140, 106, 296, 30, checkin, ID_CHECKIN_NAME, hinst, font,
+                    "EDIT",
+                    "",
+                    WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL,
+                    140,
+                    106,
+                    296,
+                    30,
+                    checkin,
+                    ID_CHECKIN_NAME,
+                    hinst,
+                    font,
                 );
                 let cue = to_wide("Ví dụ: Nguyễn Minh Anh");
                 SendMessageW(name_edit, EM_SETCUEBANNER, 1, cue.as_ptr() as isize);
-                create_control("STATIC", "Lớp:", 0, 24, 152, 110, 24, checkin, 0, hinst, font);
+                create_control(
+                    "STATIC", "Lớp:", 0, 24, 152, 110, 24, checkin, 0, hinst, font,
+                );
                 let class_edit = create_control(
-                    "EDIT", "", WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL,
-                    140, 148, 160, 30, checkin, ID_CHECKIN_CLASS, hinst, font,
+                    "EDIT",
+                    "",
+                    WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL,
+                    140,
+                    148,
+                    160,
+                    30,
+                    checkin,
+                    ID_CHECKIN_CLASS,
+                    hinst,
+                    font,
                 );
                 let cue = to_wide("Ví dụ: 7A9");
                 SendMessageW(class_edit, EM_SETCUEBANNER, 1, cue.as_ptr() as isize);
@@ -1266,8 +1332,17 @@ mod win32 {
                     0, 24, 192, 412, 40, checkin, ID_CHECKIN_ERROR, hinst, font,
                 );
                 create_control(
-                    "BUTTON", "Xác nhận điểm danh", WS_TABSTOP | BS_DEFPUSHBUTTON,
-                    140, 242, 296, 40, checkin, ID_CHECKIN_SUBMIT, hinst, font,
+                    "BUTTON",
+                    "Xác nhận điểm danh",
+                    WS_TABSTOP | BS_DEFPUSHBUTTON,
+                    140,
+                    242,
+                    296,
+                    40,
+                    checkin,
+                    ID_CHECKIN_SUBMIT,
+                    hinst,
+                    font,
                 );
                 SetTimer(checkin, 1, 1000, null_mut());
             }
@@ -1311,18 +1386,99 @@ mod win32 {
                 null_mut(),
             );
             if !panel.is_null() {
-                create_control("STATIC", "", 0, 16, 12, 328, 28, panel, ID_PANEL_TITLE, hinst, title_font);
-                create_control("STATIC", "", 0, 16, 44, 328, 52, panel, ID_PANEL_MESSAGE, hinst, font);
+                create_control(
+                    "STATIC",
+                    "",
+                    0,
+                    16,
+                    12,
+                    328,
+                    28,
+                    panel,
+                    ID_PANEL_TITLE,
+                    hinst,
+                    title_font,
+                );
+                create_control(
+                    "STATIC",
+                    "",
+                    0,
+                    16,
+                    44,
+                    328,
+                    52,
+                    panel,
+                    ID_PANEL_MESSAGE,
+                    hinst,
+                    font,
+                );
                 let edit = create_control(
-                    "EDIT", "", WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL,
-                    16, 104, 240, 32, panel, ID_PANEL_EDIT, hinst, font,
+                    "EDIT",
+                    "",
+                    WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL,
+                    16,
+                    104,
+                    240,
+                    32,
+                    panel,
+                    ID_PANEL_EDIT,
+                    hinst,
+                    font,
                 );
                 let cue = to_wide("Nhắn ngắn cho thầy/cô…");
                 SendMessageW(edit, EM_SETCUEBANNER, 1, cue.as_ptr() as isize);
-                create_control("BUTTON", "Gửi", WS_TABSTOP | BS_DEFPUSHBUTTON, 264, 104, 80, 32, panel, ID_BTN_SEND, hinst, font);
-                create_control("BUTTON", "Thu gọn bong bóng", WS_TABSTOP, 16, 150, 180, 34, panel, ID_BTN_COLLAPSE, hinst, font);
-                create_control("BUTTON", "Đóng", WS_TABSTOP, 264, 150, 80, 34, panel, ID_BTN_CLOSE_PANEL, hinst, font);
-                create_control("STATIC", "", 0, 16, 196, 328, 48, panel, ID_PANEL_FEEDBACK, hinst, font);
+                create_control(
+                    "BUTTON",
+                    "Gửi",
+                    WS_TABSTOP | BS_DEFPUSHBUTTON,
+                    264,
+                    104,
+                    80,
+                    32,
+                    panel,
+                    ID_BTN_SEND,
+                    hinst,
+                    font,
+                );
+                create_control(
+                    "BUTTON",
+                    "Thu gọn bong bóng",
+                    WS_TABSTOP,
+                    16,
+                    150,
+                    180,
+                    34,
+                    panel,
+                    ID_BTN_COLLAPSE,
+                    hinst,
+                    font,
+                );
+                create_control(
+                    "BUTTON",
+                    "Đóng",
+                    WS_TABSTOP,
+                    264,
+                    150,
+                    80,
+                    34,
+                    panel,
+                    ID_BTN_CLOSE_PANEL,
+                    hinst,
+                    font,
+                );
+                create_control(
+                    "STATIC",
+                    "",
+                    0,
+                    16,
+                    196,
+                    328,
+                    48,
+                    panel,
+                    ID_PANEL_FEEDBACK,
+                    hinst,
+                    font,
+                );
             }
 
             with_inner(|inner| {
@@ -1496,9 +1652,7 @@ mod win32 {
                 if plan.checkin_foreground {
                     SetForegroundWindow(checkin);
                 }
-                if !screen_locked
-                    && (!was_visible || state.checkin_fresh || plan.checkin_focus)
-                {
+                if !screen_locked && (!was_visible || state.checkin_fresh || plan.checkin_focus) {
                     SetFocus(GetDlgItem(checkin, ID_CHECKIN_NAME as i32));
                 }
             } else {
@@ -1521,10 +1675,23 @@ mod win32 {
                 let (mut x, mut y) = bubble_pos.unwrap_or(((sw - w) / 2, 0));
                 x = x.clamp(vx, (vx + vw - w).max(vx));
                 y = y.clamp(vy, (vy + vh - BUBBLE_H).max(vy));
-                SetWindowPos(bubble, insert_after, x, y, w, BUBBLE_H, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                SetWindowPos(
+                    bubble,
+                    insert_after,
+                    x,
+                    y,
+                    w,
+                    BUBBLE_H,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
                 ShowWindow(bubble, SW_SHOWNOACTIVATE);
                 InvalidateRect(bubble, null(), 1);
-                bubble_rect = Rect { left: x, top: y, right: x + w, bottom: y + BUBBLE_H };
+                bubble_rect = Rect {
+                    left: x,
+                    top: y,
+                    right: x + w,
+                    bottom: y + BUBBLE_H,
+                };
             } else {
                 ShowWindow(bubble, SW_HIDE);
             }
@@ -1565,7 +1732,11 @@ mod win32 {
                 EnableWindow(collapse_btn, if state.bubble_locked { 0 } else { 1 });
                 set_text(
                     collapse_btn,
-                    if state.bubble_locked { "Đã khóa thu gọn" } else { "Thu gọn" },
+                    if state.bubble_locked {
+                        "Đã khóa thu gọn"
+                    } else {
+                        "Thu gọn"
+                    },
                 );
                 let (px, py) = if state.bubble_enabled {
                     let center = (bubble_rect.left + bubble_rect.right) / 2;
@@ -1592,13 +1763,9 @@ mod win32 {
                         SW_SHOW
                     },
                 );
-                if !screen_locked
-                    && (state.panel_bring_front || plan.panel_foreground)
-                {
+                if !screen_locked && (state.panel_bring_front || plan.panel_foreground) {
                     SetForegroundWindow(panel);
-                    if state.chat_enabled
-                        && (state.panel_bring_front || plan.panel_focus)
-                    {
+                    if state.chat_enabled && (state.panel_bring_front || plan.panel_focus) {
                         SetFocus(GetDlgItem(panel, ID_PANEL_EDIT as i32));
                     }
                 }
@@ -1752,7 +1919,12 @@ mod win32 {
         chat_enabled: bool,
         hand_raised: bool,
     ) {
-        let full = Rect { left: 0, top: 0, right: width, bottom: height };
+        let full = Rect {
+            left: 0,
+            top: 0,
+            right: width,
+            bottom: height,
+        };
         let bg = CreateSolidBrush(BUBBLE_BG_MARKER);
         FillRect(hdc, &full, bg);
         DeleteObject(bg);
@@ -1766,7 +1938,16 @@ mod win32 {
         // content showing through the transparent background.
         let halo_text = |left: i32, cell_w: i32, text: &str| {
             let wide = to_wide(text);
-            for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, 1), (-1, 1), (1, -1)] {
+            for (dx, dy) in [
+                (-1, 0),
+                (1, 0),
+                (0, -1),
+                (0, 1),
+                (-1, -1),
+                (1, 1),
+                (-1, 1),
+                (1, -1),
+            ] {
                 SetTextColor(hdc, 0x0000_0000);
                 let mut rc = Rect {
                     left: left + dx,
@@ -1774,11 +1955,28 @@ mod win32 {
                     right: left + cell_w + dx,
                     bottom: height + dy,
                 };
-                DrawTextW(hdc, wide.as_ptr(), -1, &mut rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                DrawTextW(
+                    hdc,
+                    wide.as_ptr(),
+                    -1,
+                    &mut rc,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                );
             }
             SetTextColor(hdc, 0x00FF_FFFF);
-            let mut rc = Rect { left, top: 0, right: left + cell_w, bottom: height };
-            DrawTextW(hdc, wide.as_ptr(), -1, &mut rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            let mut rc = Rect {
+                left,
+                top: 0,
+                right: left + cell_w,
+                bottom: height,
+            };
+            DrawTextW(
+                hdc,
+                wide.as_ptr(),
+                -1,
+                &mut rc,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
         };
 
         if collapsed {
@@ -1791,7 +1989,11 @@ mod win32 {
             // stronger pill; idle = cream hand, amber outline.
             let hand_left = BUBBLE_MACHINE_W;
             let cx = hand_left + BUBBLE_HAND_W / 2;
-            let pill_color = if hand_raised { BUBBLE_PILL_RAISED } else { BUBBLE_PILL_IDLE };
+            let pill_color = if hand_raised {
+                BUBBLE_PILL_RAISED
+            } else {
+                BUBBLE_PILL_IDLE
+            };
             let pill_brush = CreateSolidBrush(pill_color);
             let pill_pen = CreatePen(0, 1, pill_color);
             let old_brush = SelectObject(hdc, pill_brush);
@@ -1859,13 +2061,23 @@ mod win32 {
                 inner.state.hand_raised,
             )
         });
-        let mut rc = Rect { left: 0, top: 0, right: 0, bottom: 0 };
+        let mut rc = Rect {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
         GetClientRect(hwnd, &mut rc);
         let (width, height) = (rc.right - rc.left, rc.bottom - rc.top);
         if width <= 0 || height <= 0 {
             return false;
         }
-        let mut win_rc = Rect { left: 0, top: 0, right: 0, bottom: 0 };
+        let mut win_rc = Rect {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
         GetWindowRect(hwnd, &mut win_rc);
 
         let screen_dc = GetDC(null_mut());
@@ -1901,7 +2113,15 @@ mod win32 {
             return false;
         }
         let old_bmp = SelectObject(mem_dc, dib);
-        draw_bubble_content(mem_dc, width, height, &machine_number, collapsed, chat_enabled, hand_raised);
+        draw_bubble_content(
+            mem_dc,
+            width,
+            height,
+            &machine_number,
+            collapsed,
+            chat_enabled,
+            hand_raised,
+        );
 
         // Per-pixel alpha from the marker colors. GDI drawing leaves
         // the alpha byte at 0, so set it explicitly for every pixel.
@@ -1917,8 +2137,14 @@ mod win32 {
             *pixel = (alpha << 24) | rgb;
         }
 
-        let pos = Point { x: win_rc.left, y: win_rc.top };
-        let size = Size { cx: width, cy: height };
+        let pos = Point {
+            x: win_rc.left,
+            y: win_rc.top,
+        };
+        let size = Size {
+            cx: width,
+            cy: height,
+        };
         let src = Point { x: 0, y: 0 };
         let blend = BlendFunction {
             blend_op: 0, // AC_SRC_OVER
@@ -1928,15 +2154,7 @@ mod win32 {
         };
         const ULW_ALPHA: u32 = 0x0000_0002;
         let ok = UpdateLayeredWindow(
-            hwnd,
-            screen_dc,
-            &pos,
-            &size,
-            mem_dc,
-            &src,
-            0,
-            &blend,
-            ULW_ALPHA,
+            hwnd, screen_dc, &pos, &size, mem_dc, &src, 0, &blend, ULW_ALPHA,
         ) != 0;
         SelectObject(mem_dc, old_bmp);
         DeleteObject(dib);
@@ -1967,7 +2185,12 @@ mod win32 {
         if hdc.is_null() {
             return;
         }
-        let mut rc = Rect { left: 0, top: 0, right: 0, bottom: 0 };
+        let mut rc = Rect {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
         GetClientRect(hwnd, &mut rc);
         draw_bubble_content(
             hdc,
@@ -2043,9 +2266,7 @@ mod win32 {
                     with_inner(|inner| {
                         inner.unlock_gate.observe(screen_locked);
                         let restore = !screen_locked
-                            && inner
-                                .unlock_gate
-                                .take_panel_restore(inner.state.panel_open);
+                            && inner.unlock_gate.take_panel_restore(inner.state.panel_open);
                         (
                             if restore {
                                 ScreenLockTransition::JustUnlocked
@@ -2119,7 +2340,12 @@ mod win32 {
                 }
                 let mut cursor = Point { x: 0, y: 0 };
                 GetCursorPos(&mut cursor);
-                let mut rect = Rect { left: 0, top: 0, right: 0, bottom: 0 };
+                let mut rect = Rect {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                };
                 GetWindowRect(hwnd, &mut rect);
                 with_inner(|inner| {
                     inner.drag = DragState {
@@ -2196,7 +2422,12 @@ mod win32 {
                     return 0;
                 }
                 if moved {
-                    let mut rect = Rect { left: 0, top: 0, right: 0, bottom: 0 };
+                    let mut rect = Rect {
+                        left: 0,
+                        top: 0,
+                        right: 0,
+                        bottom: 0,
+                    };
                     GetWindowRect(hwnd, &mut rect);
                     with_inner(|inner| {
                         inner.bubble_pos = Some((rect.left, rect.top));
@@ -2206,7 +2437,12 @@ mod win32 {
                     // Bấm (không kéo): theo vùng bấm trên bong bóng.
                     let mut cursor = Point { x: 0, y: 0 };
                     GetCursorPos(&mut cursor);
-                    let mut rect = Rect { left: 0, top: 0, right: 0, bottom: 0 };
+                    let mut rect = Rect {
+                        left: 0,
+                        top: 0,
+                        right: 0,
+                        bottom: 0,
+                    };
                     GetWindowRect(hwnd, &mut rect);
                     let hit = with_inner(|inner| {
                         bubble_hit(
@@ -2239,7 +2475,12 @@ mod win32 {
                 // Nhấp đúp số máy: thu gọn (nếu giáo viên không khóa).
                 let mut cursor = Point { x: 0, y: 0 };
                 GetCursorPos(&mut cursor);
-                let mut rect = Rect { left: 0, top: 0, right: 0, bottom: 0 };
+                let mut rect = Rect {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                };
                 GetWindowRect(hwnd, &mut rect);
                 let hit = with_inner(|inner| {
                     bubble_hit(
@@ -2303,7 +2544,10 @@ mod win32 {
                 }
             }
             Err(e) => {
-                set_text(feedback_hwnd, &format!("Chưa gửi được ({e}). Em thử lại nhé."));
+                set_text(
+                    feedback_hwnd,
+                    &format!("Chưa gửi được ({e}). Em thử lại nhé."),
+                );
             }
         }
     }
@@ -2327,9 +2571,7 @@ mod win32 {
                         let result = with_inner(|inner| inner.state.collapse_bubble());
                         match result {
                             Ok(()) => post_sync(),
-                            Err(e) => {
-                                set_text(GetDlgItem(hwnd, ID_PANEL_FEEDBACK as i32), &e)
-                            }
+                            Err(e) => set_text(GetDlgItem(hwnd, ID_PANEL_FEEDBACK as i32), &e),
                         }
                     }
                     ID_BTN_CLOSE_PANEL => {
@@ -2381,7 +2623,10 @@ mod tests {
             validate_student_event(4, " Thầy ơi ").unwrap(),
             (4, "Thầy ơi".to_string())
         );
-        assert_eq!(validate_student_event(5, "thừa").unwrap(), (5, String::new()));
+        assert_eq!(
+            validate_student_event(5, "thừa").unwrap(),
+            (5, String::new())
+        );
         assert!(validate_student_event(0, "").is_err());
         assert!(validate_student_event(6, "").is_err());
         assert!(validate_student_event(4, &"a".repeat(501)).is_err());
@@ -2392,7 +2637,10 @@ mod tests {
         let mut st = ClassroomState::default();
         assert!(!st.request_checkin("Nhập tên"), "first request opens fresh");
         assert!(st.checkin_open && st.checkin_fresh);
-        assert!(st.request_checkin("Nhập lại nhé"), "second request refreshes");
+        assert!(
+            st.request_checkin("Nhập lại nhé"),
+            "second request refreshes"
+        );
         assert!(st.checkin_open && !st.checkin_fresh);
         assert_eq!(st.checkin_prompt, "Nhập lại nhé");
         assert!(st.cancel_checkin());
@@ -2452,7 +2700,10 @@ mod tests {
         st.mark_hand_event_sent(STUDENT_EVENT_RAISE_HAND);
         assert!(st.hand_raised);
         // Exact hand-clear confirmation from the teacher side.
-        assert!(st.show_message("Giáo viên đã ghi nhận", "Thầy/cô đã ghi nhận yêu cầu của em."));
+        assert!(st.show_message(
+            "Giáo viên đã ghi nhận",
+            "Thầy/cô đã ghi nhận yêu cầu của em."
+        ));
         assert!(!st.hand_raised, "ack lowers the hand");
         assert!(!st.panel_open, "ack must not open the exchange panel");
         assert!(!st.panel_bring_front);
@@ -2461,7 +2712,10 @@ mod tests {
         assert!(!st.show_message("Thầy nhắc", "Em mở bài 3 nhé"));
         assert!(st.panel_open && st.message_from_teacher);
         // A message merely mentioning the words is not swallowed.
-        assert!(!is_hand_ack_message("Thông báo", "Thầy đã ghi nhận danh sách lớp"));
+        assert!(!is_hand_ack_message(
+            "Thông báo",
+            "Thầy đã ghi nhận danh sách lớp"
+        ));
     }
 
     #[test]
@@ -2470,7 +2724,10 @@ mod tests {
         let points = hand_polygon(cx);
         assert_eq!(points.len(), 22);
         for (x, y) in points {
-            assert!((BUBBLE_MACHINE_W..BUBBLE_MACHINE_W + BUBBLE_HAND_W).contains(&x), "x={x}");
+            assert!(
+                (BUBBLE_MACHINE_W..BUBBLE_MACHINE_W + BUBBLE_HAND_W).contains(&x),
+                "x={x}"
+            );
             assert!((0..40).contains(&y), "y={y}");
         }
         // Middle finger is the highest point; thumb sticks out left.
@@ -2483,7 +2740,10 @@ mod tests {
         let mut st = ClassroomState::default();
         st.set_bubble(true, true, "07", true);
         assert!(st.bubble_enabled && st.bubble_locked);
-        assert!(st.collapse_bubble().is_err(), "locked bubble cannot collapse");
+        assert!(
+            st.collapse_bubble().is_err(),
+            "locked bubble cannot collapse"
+        );
         assert!(!st.bubble_collapsed);
 
         st.set_bubble(true, false, "", true);
@@ -2561,14 +2821,8 @@ mod tests {
         assert!(plan.panel_topmost && plan.panel_foreground && plan.panel_focus);
         assert!(plan.bubble_topmost);
         // Định kỳ sau đó: giữ topmost nhưng không cướp focus lại.
-        let plan = classroom_zorder_plan(
-            ScreenLockTransition::None,
-            false,
-            false,
-            true,
-            true,
-            true,
-        );
+        let plan =
+            classroom_zorder_plan(ScreenLockTransition::None, false, false, true, true, true);
         assert!(plan.panel_topmost && !plan.panel_foreground && !plan.panel_focus);
         assert_eq!(tracker.observe(false), ScreenLockTransition::None);
     }
@@ -2603,5 +2857,4 @@ mod tests {
         assert_eq!(gate.observe(false), ScreenLockTransition::JustUnlocked);
         assert!(gate.take_panel_restore(true), "mở khóa mới cấp lại pending");
     }
-
 }

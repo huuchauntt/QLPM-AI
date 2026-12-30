@@ -199,7 +199,12 @@ impl PairingClaimVerifier {
         } else {
             password_hash.to_string()
         };
-        seal_with_master(&self.master, &self.client_nonce, &self.server_nonce, &payload)
+        seal_with_master(
+            &self.master,
+            &self.client_nonce,
+            &self.server_nonce,
+            &payload,
+        )
     }
 }
 
@@ -243,8 +248,7 @@ fn parse_pairing_payload(plain: &str) -> PairingPayload {
     let mut update_public_key = None;
     for line in lines {
         if let Some((key, value)) = line.split_once('=') {
-            if key.trim() == UPDATE_PUBLIC_KEY_FIELD
-                && is_valid_update_public_key_hex(value.trim())
+            if key.trim() == UPDATE_PUBLIC_KEY_FIELD && is_valid_update_public_key_hex(value.trim())
             {
                 update_public_key = Some(value.trim().to_ascii_lowercase());
             }
@@ -282,8 +286,10 @@ pub fn open_sealed_password_hash(
     server_nonce: &str,
     sealed: &[u8],
 ) -> Result<String, String> {
-    Ok(open_sealed_pairing_payload(room_key, pairing_code, client_nonce, server_nonce, sealed)?
-        .password_hash)
+    Ok(
+        open_sealed_pairing_payload(room_key, pairing_code, client_nonce, server_nonce, sealed)?
+            .password_hash,
+    )
 }
 
 fn open_with_master(
@@ -333,16 +339,30 @@ mod tests {
     fn claim_proof_and_sealed_hash_roundtrip() {
         // Low iteration count via the internal helpers: the production
         // wrappers only fix the count at 600k.
-        let master = derive_master_with_iterations(ROOM_KEY, "123456", "client-nonce", "server-nonce", 1_000);
+        let master = derive_master_with_iterations(
+            ROOM_KEY,
+            "123456",
+            "client-nonce",
+            "server-nonce",
+            1_000,
+        );
         let proof = claim_proof_from_master(&master, "PAIR-abc123");
-        let verifier_master =
-            derive_master_with_iterations(ROOM_KEY, "123456", "client-nonce", "server-nonce", 1_000);
-        assert_eq!(proof, claim_proof_from_master(&verifier_master, "PAIR-abc123"));
+        let verifier_master = derive_master_with_iterations(
+            ROOM_KEY,
+            "123456",
+            "client-nonce",
+            "server-nonce",
+            1_000,
+        );
+        assert_eq!(
+            proof,
+            claim_proof_from_master(&verifier_master, "PAIR-abc123")
+        );
 
         let sealed = seal_with_master(&master, "client-nonce", "server-nonce", HASH);
         assert!(!sealed.windows(HASH.len()).any(|w| w == HASH.as_bytes()));
-        let opened = open_with_master(&verifier_master, "client-nonce", "server-nonce", &sealed)
-            .unwrap();
+        let opened =
+            open_with_master(&verifier_master, "client-nonce", "server-nonce", &sealed).unwrap();
         assert_eq!(opened, HASH);
     }
 
@@ -354,10 +374,10 @@ mod tests {
 
         let other_room = "f".repeat(64);
         for (room, code, cn, sn) in [
-            (ROOM_KEY, "654321", "cn", "sn"), // wrong pairing code
+            (ROOM_KEY, "654321", "cn", "sn"),            // wrong pairing code
             (other_room.as_str(), "123456", "cn", "sn"), // wrong room key
-            (ROOM_KEY, "123456", "other", "sn"), // replayed client nonce
-            (ROOM_KEY, "123456", "cn", "other"), // replayed server nonce
+            (ROOM_KEY, "123456", "other", "sn"),         // replayed client nonce
+            (ROOM_KEY, "123456", "cn", "other"),         // replayed server nonce
         ] {
             let other = derive_master_with_iterations(room, code, cn, sn, 1_000);
             assert_ne!(proof, claim_proof_from_master(&other, "PAIR-x"));

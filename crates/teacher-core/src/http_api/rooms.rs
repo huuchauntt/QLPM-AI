@@ -70,7 +70,9 @@ pub(super) fn respond_rooms(
             let name = fields.get("name").cloned().unwrap_or_default();
             let code = fields.get("code").cloned().unwrap_or_default();
             if code.is_empty() {
-                return Err("Thầy nhập mã phòng 4 ký tự cho phòng mới giúp em (ví dụ: A1B2).".to_string());
+                return Err(
+                    "Thầy nhập mã phòng 4 ký tự cho phòng mới giúp em (ví dụ: A1B2).".to_string(),
+                );
             }
             let created = store.create(&name, &code)?;
             message = format!(

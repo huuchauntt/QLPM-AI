@@ -18,7 +18,10 @@ pub const UPDATE_TASK_NAME: &str = "QLPM_MayTram_Update";
 const HEALTH_TIMEOUT_SECS: u64 = 240;
 
 fn now_unix() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 fn read_kv(path: &Path) -> HashMap<String, String> {
@@ -41,15 +44,21 @@ fn write_state(dir: &Path, installed: &str, pending: &str, pending_since: u64) {
 fn write_result(dir: &Path, state: &str, version: &str, message: &str) {
     let update_dir = dir.join("logs").join("update");
     let _ = fs::create_dir_all(&update_dir);
-    let _ = fs::write(update_dir.join("last-result.txt"),
-        format!("state={state}\nversion={version}\nat_unix={}\nmessage={message}\n", now_unix()));
+    let _ = fs::write(
+        update_dir.join("last-result.txt"),
+        format!(
+            "state={state}\nversion={version}\nat_unix={}\nmessage={message}\n",
+            now_unix()
+        ),
+    );
 }
 
 fn restart_agent() {
     #[cfg(windows)]
     {
         let _ = std::process::Command::new(r"C:\Windows\System32\schtasks.exe")
-            .args(["/Run", "/TN", crate::provisioning::TASK_NAME]).output();
+            .args(["/Run", "/TN", crate::provisioning::TASK_NAME])
+            .output();
     }
 }
 
@@ -57,7 +66,8 @@ fn kill_agent() {
     #[cfg(windows)]
     {
         let _ = std::process::Command::new(r"C:\Windows\System32\taskkill.exe")
-            .args(["/F", "/T", "/IM", "MayTram.exe"]).output();
+            .args(["/F", "/T", "/IM", "MayTram.exe"])
+            .output();
         std::thread::sleep(std::time::Duration::from_millis(800));
     }
 }
@@ -65,15 +75,30 @@ fn kill_agent() {
 pub fn apply_student_update(dir: &Path) -> Result<String, String> {
     let update_dir = dir.join("logs").join("update");
     let state = read_kv(&dir.join("update_state.conf"));
-    let installed = state.get("installed_version").cloned().unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
+    let installed = state
+        .get("installed_version")
+        .cloned()
+        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
     let pending = state.get("pending_version").cloned().unwrap_or_default();
-    let pending_since: u64 = state.get("pending_since_unix").and_then(|v| v.parse().ok()).unwrap_or(0);
+    let pending_since: u64 = state
+        .get("pending_since_unix")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
 
     if !pending.is_empty() {
         let health = read_kv(&update_dir.join("health.txt"));
-        if health.get("version").map(|v| v == &pending).unwrap_or(false) {
+        if health
+            .get("version")
+            .map(|v| v == &pending)
+            .unwrap_or(false)
+        {
             write_state(dir, &pending, "", 0);
-            write_result(dir, "done", &pending, "Bản mới đã kết nối khỏe, chốt cập nhật");
+            write_result(
+                dir,
+                "done",
+                &pending,
+                "Bản mới đã kết nối khỏe, chốt cập nhật",
+            );
             return Ok(format!("Đã chốt cập nhật {pending}"));
         }
         if pending_since > 0 && now_unix().saturating_sub(pending_since) > HEALTH_TIMEOUT_SECS {
@@ -82,12 +107,22 @@ pub fn apply_student_update(dir: &Path) -> Result<String, String> {
                 kill_agent();
                 fs::copy(&prev, dir.join("MayTram.exe")).map_err(|e| e.to_string())?;
                 write_state(dir, &installed, "", 0);
-                write_result(dir, "rolled_back", &pending, "Bản mới không báo khỏe, đã quay về bản cũ");
+                write_result(
+                    dir,
+                    "rolled_back",
+                    &pending,
+                    "Bản mới không báo khỏe, đã quay về bản cũ",
+                );
                 restart_agent();
                 return Ok(format!("Đã quay lui khỏi {pending} về {installed}"));
             }
             write_state(dir, &installed, "", 0);
-            write_result(dir, "failed", &pending, "Bản mới không báo khỏe và thiếu bản dự phòng");
+            write_result(
+                dir,
+                "failed",
+                &pending,
+                "Bản mới không báo khỏe và thiếu bản dự phòng",
+            );
             return Err("Thiếu MayTram.prev.exe để quay lui".into());
         }
         return Ok(format!("Đang chờ bản {pending} báo khỏe"));
@@ -99,14 +134,24 @@ pub fn apply_student_update(dir: &Path) -> Result<String, String> {
     }
     let manifest = read_kv(&ready);
     let version = manifest.get("version").cloned().unwrap_or_default();
-    let apply_after: u64 = manifest.get("apply_after_unix").and_then(|v| v.parse().ok()).unwrap_or(0);
+    let apply_after: u64 = manifest
+        .get("apply_after_unix")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
     if apply_after > now_unix() {
         return Ok(format!("Gói {version} hẹn áp dụng sau"));
     }
     if !version_newer(&version, &installed) {
         let _ = fs::remove_file(&ready);
-        write_result(dir, "failed", &version, "Từ chối hạ cấp hoặc cài lại cùng phiên bản");
-        return Err(format!("Từ chối cập nhật {version}: không mới hơn {installed}"));
+        write_result(
+            dir,
+            "failed",
+            &version,
+            "Từ chối hạ cấp hoặc cài lại cùng phiên bản",
+        );
+        return Err(format!(
+            "Từ chối cập nhật {version}: không mới hơn {installed}"
+        ));
     }
     // Khóa ghim đọc từ thư mục cài đặt được bảo vệ (cạnh
     // agent_secret.conf), không bao giờ từ logs/update nơi học sinh ghi
@@ -121,7 +166,10 @@ pub fn apply_student_update(dir: &Path) -> Result<String, String> {
     let sig = manifest.get("signature").cloned().unwrap_or_default();
     // Dung lượng khai trong manifest phải khớp dữ liệu thật (chữ ký gắn
     // với dung lượng đã khai; lệch là gói bị sửa sau khi ký).
-    let declared_size: u64 = manifest.get("size").and_then(|v| v.parse().ok()).unwrap_or(0);
+    let declared_size: u64 = manifest
+        .get("size")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
     if declared_size != data.len() as u64 {
         let e = format!(
             "Từ chối gói cập nhật: dung lượng khai trong manifest ({declared_size}) không khớp gói thật ({} byte)",
@@ -154,7 +202,12 @@ pub fn apply_student_update(dir: &Path) -> Result<String, String> {
     // Xóa health cũ để không chốt nhầm bản mới.
     let _ = fs::remove_file(update_dir.join("health.txt"));
     write_state(dir, &installed, &version, now_unix());
-    write_result(dir, "applying", &version, "Đã thay chương trình, đang chờ bản mới kết nối");
+    write_result(
+        dir,
+        "applying",
+        &version,
+        "Đã thay chương trình, đang chờ bản mới kết nối",
+    );
     restart_agent();
     Ok(format!("Đã áp dụng bản {version}, chờ báo khỏe"))
 }
@@ -187,7 +240,11 @@ mod tests {
         let teacher = UpdateSigningKey::generate();
         // Khóa phòng vẫn nằm trên máy (học sinh đọc được) nhưng không
         // còn vai trò gì trong kiểm chứng gói cập nhật.
-        fs::write(dir.join("agent_secret.conf"), "room_key=room-key-12345678901234567890\n").unwrap();
+        fs::write(
+            dir.join("agent_secret.conf"),
+            "room_key=room-key-12345678901234567890\n",
+        )
+        .unwrap();
         fs::write(
             dir.join(UPDATE_PUBLIC_KEY_FILE_NAME),
             format!("{UPDATE_PUBLIC_KEY_FIELD}={}\n", teacher.public_key_hex()),

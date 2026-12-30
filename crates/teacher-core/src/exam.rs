@@ -481,7 +481,7 @@ struct Session {
     starter_data: Vec<PracticalFileData>,
     /// Chuyển máy hai pha đang chờ thu/kiểm chứng máy cũ:
     /// (máy cũ, máy đích, lý do, thời điểm yêu cầu).
-    pending_transfer: Option<(String, String, String, i64)>,
+    pending_transfer: Option<(String, String, String, i64, bool)>,
 }
 
 impl Session {
@@ -2193,11 +2193,19 @@ impl ExamManager {
                 "Máy {machine_id} không nằm trong danh sách lớp của ca này."
             ));
         };
+        // Nộp trùng (gửi lại gói niêm phong khi mất biên nhận) phải được
+        // xác nhận submitted=true, nếu không máy học sinh kẹt niêm phong
+        // và gửi lại vô hạn. Nội dung gói trùng bị bỏ qua, bài đã chốt
+        // giữ nguyên.
+        if student.submitted {
+            return Ok(if submitted {
+                (true, "submitted".to_string())
+            } else {
+                (false, "sealed".to_string())
+            });
+        }
         if seq <= student.seq {
             return Ok((false, "stale".to_string()));
-        }
-        if student.submitted {
-            return Ok((false, "sealed".to_string()));
         }
         if !matches!(session.state, SessionState::Running | SessionState::Paused) && !submitted {
             return Ok((false, session.state.as_str().to_string()));
@@ -2242,6 +2250,26 @@ impl ExamManager {
                     handled_unix: None,
                 });
             }
+        }
+        // Điểm chấm tay gắn với bản bài cũ: học sinh sửa câu tự luận
+        // nào thì xóa điểm/nhận xét của đúng câu đó để chấm lại.
+        {
+            let essay_qids: Vec<String> = session
+                .exam
+                .questions
+                .iter()
+                .filter(|q| q.kind == Kind::Essay)
+                .map(|q| q.id.clone())
+                .collect();
+            let old_answers = target.answers.clone();
+            target.essay_scores.retain(|(qid, _, _)| {
+                if !essay_qids.contains(qid) {
+                    return true;
+                }
+                let old = old_answers.iter().rev().find(|a| &a.qid == qid);
+                let new = answers.iter().rev().find(|a| &a.qid == qid);
+                old.map(|a| a.text.trim()) == new.map(|a| a.text.trim())
+            });
         }
         target.seq = seq;
         target.answers = answers;
@@ -2471,6 +2499,7 @@ impl ExamManager {
                 );
             }
             student_name = student.name.clone();
+            let was_submitted = student.submitted;
             if !student.submitted {
                 student.collect_requested = true;
             }
@@ -2494,6 +2523,7 @@ impl ExamManager {
                 to_machine.to_string(),
                 reason.trim().to_string(),
                 now_unix(),
+                was_submitted,
             ));
             Ok(())
         })?;
@@ -2507,7 +2537,7 @@ impl ExamManager {
                 session
                     .pending_transfer
                     .as_ref()
-                    .map(|(from, _, _, _)| from == from_machine)
+                    .map(|(from, _, _, _, _)| from == from_machine)
                     .unwrap_or(false)
                     && session
                         .student(from_machine)
@@ -2520,23 +2550,26 @@ impl ExamManager {
 
     pub fn cancel_transfer(&self, from_machine: &str) -> Result<(), String> {
         self.mutate_session(|session| {
-            if session
+            let was_submitted = session
                 .pending_transfer
                 .as_ref()
-                .map(|(from, _, _, _)| from == from_machine)
-                .unwrap_or(false)
-            {
+                .filter(|(from, _, _, _, _)| from == from_machine)
+                .map(|(_, _, _, _, was)| *was);
+            if let Some(was_submitted) = was_submitted {
                 session.pending_transfer = None;
                 let practical_enabled = session.practical.enabled;
                 if let Some(student) = session.student_mut(from_machine) {
-                    // Bài đã niêm phong để chuyển: mở lại ngay trên máy cũ
-                    // để học sinh làm tiếp, xóa điểm chấm tay nếu có.
-                    student.submitted = false;
-                    student.submitted_unix = None;
+                    // Chỉ mở lại bài niêm phong vì chuyển máy. Bài đã
+                    // nộp từ trước khi chuyển (chờ thu thực hành) phải
+                    // giữ nguyên đã nộp + điểm chấm tay khi hủy chuyển.
+                    if !was_submitted {
+                        student.submitted = false;
+                        student.submitted_unix = None;
+                        clear_manual_scores(student);
+                    }
                     student.collect_requested = false;
                     student.practical_collect_requested = false;
-                    clear_manual_scores(student);
-                    if practical_enabled {
+                    if practical_enabled && !was_submitted {
                         student.practical_status = "reopened".to_string();
                         student.practical_warning.clear();
                         student.practical_message =
@@ -3065,6 +3098,12 @@ impl ExamManager {
             .iter()
             .filter(|st| st.seq > 0 || st.submitted || st.last_seen_unix.is_some())
             .collect();
+        // Chấm mỗi học sinh một lần (trước đây chấm lại toàn bộ bài cho
+        // từng câu: O(câu x học sinh x câu)).
+        let grades: Vec<_> = counted
+            .iter()
+            .map(|student| grade(&session.exam, &student.answers))
+            .collect();
         let mut rows = Vec::new();
         for (qi, q) in session.exam.questions.iter().enumerate() {
             let mut full = 0usize;
@@ -3116,27 +3155,43 @@ impl ExamManager {
                 Kind::Fill | Kind::Essay => {}
             }
             let mut wrong_fill: HashMap<String, usize> = HashMap::new();
-            for student in &counted {
+            let mut pending = 0usize;
+            let mut scored_n = 0usize;
+            for (student, g) in counted.iter().zip(&grades) {
                 let answer = student.answers.iter().rev().find(|a| a.qid == q.id);
-                let g = grade(&session.exam, &student.answers);
-                let (_, earned, _, full_flag) = &g.per_question[qi];
-                earned_sum += earned;
+                let (_, auto_earned, _, full_flag) = &g.per_question[qi];
+                // Tự luận: điểm giáo viên chấm mới là điểm thật; bài chờ
+                // chấm không tính 0/một phần và không vào mẫu số trung
+                // bình (trước đây câu tự luận luôn "rất khó" 0%).
+                let essay_score = if q.kind == Kind::Essay {
+                    student.essay_score(&q.id).map(|(p, _)| p)
+                } else {
+                    None
+                };
+                let earned = essay_score.unwrap_or(*auto_earned);
                 let answered = answer
                     .map(|a| {
                         a.values.iter().any(|v| !v.trim().is_empty()) || !a.text.trim().is_empty()
                     })
                     .unwrap_or(false);
+                if q.kind == Kind::Essay && answered && essay_score.is_none() {
+                    pending += 1;
+                } else {
+                    scored_n += 1;
+                    earned_sum += earned;
+                }
                 if !answered {
                     blank += 1;
-                } else if *full_flag == Some(true) {
+                } else if q.kind == Kind::Essay && essay_score.is_none() {
+                    // chờ chấm: chỉ đếm pending ở trên
+                } else if earned >= q.points_milli && q.points_milli > 0 {
                     full += 1;
-                } else if *earned > 0 {
+                } else if earned > 0 {
                     partial += 1;
-                } else if full_flag.is_none() {
-                    partial += 1; // tự luận chờ chấm
                 } else {
                     wrong += 1;
                 }
+                let full_flag = full_flag;
                 if let Some(answer) = answer {
                     match q.kind {
                         Kind::Mcq | Kind::Multi => {
@@ -3188,13 +3243,18 @@ impl ExamManager {
                 }
             }
             let n = counted.len();
-            let avg_pct = if n > 0 && q.points_milli > 0 {
-                (earned_sum as f64 / (n as i64 * q.points_milli) as f64 * 1000.0).round() / 10.0
+            let avg_pct = if scored_n > 0 && q.points_milli > 0 {
+                (earned_sum as f64 / (scored_n as i64 * q.points_milli) as f64 * 1000.0).round()
+                    / 10.0
             } else {
                 0.0
             };
-            let difficulty = if n == 0 {
-                "Chưa có dữ liệu"
+            let difficulty = if scored_n == 0 {
+                if pending > 0 {
+                    "Chờ chấm tự luận"
+                } else {
+                    "Chưa có dữ liệu"
+                }
             } else if avg_pct >= 80.0 {
                 "Dễ"
             } else if avg_pct >= 50.0 {
@@ -3240,7 +3300,7 @@ impl ExamManager {
             wrong_fill_rows.truncate(5);
             rows.push(format!(
                 "{{\"qid\":{},\"index\":{},\"kind\":{},\"text\":{},\"points_milli\":{},\
-                 \"counted\":{},\"full\":{},\"partial\":{},\"wrong\":{},\"blank\":{},\
+                 \"counted\":{},\"full\":{},\"partial\":{},\"wrong\":{},\"blank\":{},\"pending\":{},\
                  \"avg_pct\":{},\"difficulty\":{},\"distribution\":[{}],\
                  \"distractors\":[{}],\"top_wrong_fill\":[{}]}}",
                 jstr(&q.id),
@@ -3253,6 +3313,7 @@ impl ExamManager {
                 partial,
                 wrong,
                 blank,
+                pending,
                 avg_pct,
                 jstr(difficulty),
                 dist_json.join(","),
@@ -3372,11 +3433,21 @@ impl ExamManager {
                 q.kind.label_vi(),
                 milli_json(shown_earned),
                 milli_json(*max),
-                match full {
-                    Some(true) => " · Đúng trọn vẹn",
-                    Some(false) if shown_earned > 0 => " · Đúng một phần",
-                    Some(false) => " · Chưa đúng",
-                    None => " · Chờ chấm tự luận",
+                if q.kind == Kind::Essay {
+                    if student.essay_score(&q.id).is_some() {
+                        " · Đã chấm tự luận"
+                    } else if answer.map(|a| !a.text.trim().is_empty()).unwrap_or(false) {
+                        " · Chờ chấm tự luận"
+                    } else {
+                        " · Chưa làm"
+                    }
+                } else {
+                    match full {
+                        Some(true) => " · Đúng trọn vẹn",
+                        Some(false) if shown_earned > 0 => " · Đúng một phần",
+                        Some(false) => " · Chưa đúng",
+                        None => " · Chờ chấm tự luận",
+                    }
                 },
                 render_text(&q.text),
                 html_escape(&describe_answer(q, answer)).replace('\n', "<br>"),
@@ -3984,7 +4055,7 @@ impl ExamManager {
             .expect("đã kiểm tra máy thuộc danh sách lớp");
         // Lượt chưa trọn: hợp nhất theo từng file, giữ bản cũ của file
         // không có trong lượt này; chỉ thay toàn bộ khi lượt trọn vẹn.
-        if complete || problems.is_empty() {
+        if complete {
             if !stored.is_empty() || manifest.is_empty() {
                 target.practical_files = stored;
                 target.practical_evaluation = Some(evaluation.clone());
@@ -4102,10 +4173,15 @@ impl ExamManager {
         let mut finished = false;
         let _ = self.mutate_session(|session| {
             if let Some(student) = session.student_mut(machine_id) {
+                // Ack xóa lỗi không được hạ trạng thái bài đã thu/kiểm
+                // chứng đủ xuống incomplete (sẽ khóa máy vô hạn và mất
+                // điều kiện kết thúc ca); chỉ ghi nhận bản học sinh
+                // chưa xóa được. Ack ok mà chưa kiểm chứng đủ cũng
+                // không được nâng thành collected.
                 student.practical_status = if ok && practical_verified(student) {
                     "deleted".to_string()
-                } else if ok {
-                    "collected".to_string()
+                } else if practical_verified(student) {
+                    student.practical_status.clone()
                 } else {
                     "incomplete".to_string()
                 };
@@ -4296,6 +4372,18 @@ impl ExamManager {
             let student = session.student(machine_id).ok_or_else(|| {
                 format!("Máy {machine_id} không nằm trong danh sách lớp của ca này.")
             })?;
+            if student
+                .practical_evaluation
+                .as_ref()
+                .map(|e| e.inconclusive_checks)
+                .unwrap_or(0)
+                > 0
+            {
+                return Err(
+                    "Chưa chấp nhận điểm tự động vì có kiểm tra không kết luận được (điểm tự động đang là 0 do chưa kiểm chứng, không phải học sinh chưa đạt). Thầy mở file chấm tay từng tiêu chí."
+                        .into(),
+                );
+            }
             if !practical_verified(student) {
                 let missing = student
                     .practical_evaluation
@@ -4649,6 +4737,16 @@ impl ExportRow {
 }
 
 fn csv_cell(s: &str) -> String {
+    // Chống công thức độc trong CSV: ô bắt đầu = + - @ (kể cả sau
+    // khoảng trắng/tab) bị Excel chạy như công thức.
+    let trimmed = s.trim_start_matches([' ', '\t']);
+    let s_owned;
+    let s = if trimmed.starts_with(['=', '+', '-', '@']) {
+        s_owned = format!("'{s}");
+        &s_owned
+    } else {
+        s
+    };
     if s.contains([',', '"', '\n', '\r']) {
         format!("\"{}\"", s.replace('"', "\"\""))
     } else {
@@ -4815,22 +4913,14 @@ fn persist_session(data_dir: &Path, session: Option<&Session>) -> Result<(), Str
             ));
         }
     }
-    if let Some((from, to, reason, unix)) = &session.pending_transfer {
+    if let Some((from, to, reason, unix, was_submitted)) = &session.pending_transfer {
         out.push_str(&format!(
-            "pending_transfer\t{}\t{}\t{}\t{}\n",
+            "pending_transfer\t{}\t{}\t{}\t{}\t{}\n",
             esc(from),
             esc(to),
             esc(reason),
-            unix
-        ));
-    }
-    if let Some((from, to, reason, unix)) = &session.pending_transfer {
-        out.push_str(&format!(
-            "pending_transfer\t{}\t{}\t{}\t{}\n",
-            esc(from),
-            esc(to),
-            esc(reason),
-            unix
+            unix,
+            *was_submitted as u8
         ));
     }
     for h in &session.key_history {
@@ -4878,7 +4968,7 @@ fn load_session(path: &Path, exams: &[Exam]) -> Option<Session> {
         Vec::new();
     let mut practical_file_rows: Vec<(String, PracticalStoredFile)> = Vec::new();
     let mut practical_score_rows: Vec<(String, String, i64, String)> = Vec::new();
-    let mut pending_transfer: Option<(String, String, String, i64)> = None;
+    let mut pending_transfer: Option<(String, String, String, i64, bool)> = None;
     for line in lines {
         if line.is_empty() {
             continue;
@@ -4998,6 +5088,7 @@ fn load_session(path: &Path, exams: &[Exam]) -> Option<Session> {
                     fields[2].clone(),
                     fields[3].clone(),
                     fields[4].parse().unwrap_or(0),
+                    fields.get(5).map(|v| v == "1").unwrap_or(false),
                 ));
             }
             Some("keychange") if fields.len() >= 7 => {
@@ -5436,6 +5527,90 @@ A. Huế  *B. Hà Nội
             values: values.iter().map(|v| v.to_string()).collect(),
             text: String::new(),
         }
+    }
+
+    #[test]
+    fn duplicate_submit_manual_score_and_essay_stats_regressions() {
+        let (manager, dir) = temp_manager("regressions");
+        let exam_id = manager
+            .save_exam(
+                "Đề hồi quy",
+                "Tin học",
+                "7",
+                "[MCQ|diem=5] Câu 1: Thủ đô?\nA. Huế  *B. Hà Nội\n[TL|diem=5] Câu 2: Trình bày.\n",
+                Vec::new(),
+            )
+            .unwrap();
+        let session_id = manager
+            .create_session(
+                &exam_id,
+                "7A9",
+                15,
+                true,
+                false,
+                vec![("HS01".into(), "Nguyễn Văn A".into(), "MAY01".into())],
+            )
+            .unwrap();
+        let essay = |text: &str| Answer {
+            qid: "q2".into(),
+            values: Vec::new(),
+            text: text.into(),
+        };
+        manager
+            .record_answer(
+                "MAY01",
+                &session_id,
+                1,
+                vec![ans("q1", &["B"]), essay("bản một")],
+                false,
+                0,
+            )
+            .unwrap();
+        manager.set_essay_score("MAY01", "q2", 4000, "tốt").unwrap();
+        // Học sinh sửa tự luận: điểm tay của bản cũ bị xóa.
+        manager
+            .record_answer(
+                "MAY01",
+                &session_id,
+                2,
+                vec![ans("q1", &["B"]), essay("bản hai khác hẳn")],
+                false,
+                0,
+            )
+            .unwrap();
+        assert!(manager.essay_queue_json().contains("\"points_milli\":null"));
+        // Thống kê: tự luận chờ chấm là pending, không phải partial/0%.
+        let stats = manager.stats_json();
+        assert!(stats.contains("\"pending\":1"), "{stats}");
+        assert!(stats.contains("Chờ chấm tự luận"), "{stats}");
+        // Nộp rồi nộp trùng cùng seq: vẫn xác nhận submitted.
+        let (ok, code) = manager
+            .record_answer(
+                "MAY01",
+                &session_id,
+                3,
+                vec![ans("q1", &["B"]), essay("bản hai khác hẳn")],
+                true,
+                0,
+            )
+            .unwrap();
+        assert!(ok && code == "submitted");
+        let (ok, code) = manager
+            .record_answer(
+                "MAY01",
+                &session_id,
+                3,
+                vec![ans("q1", &["A"]), essay("sửa lén")],
+                true,
+                0,
+            )
+            .unwrap();
+        assert!(ok && code == "submitted", "nộp trùng phải được xác nhận");
+        assert!(manager.export_csv().contains("Nguyễn Văn A"));
+        // CSV chống công thức độc.
+        assert_eq!(csv_cell("=2+5"), "'=2+5");
+        assert_eq!(csv_cell(" @SUM(A1)"), "' @SUM(A1)");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -47,74 +47,246 @@ const BROADCAST_FANOUT_WORKERS: usize = 16;
 /// Foundation, JPEG dự phòng cho máy không hỗ trợ). Cả Video và
 /// H.264 tự điều tiết khi quá tải.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BroadcastProfile { Slide, Video, H264 }
-impl BroadcastProfile {
-    pub fn as_str(self)->&'static str{match self{Self::Slide=>"slide",Self::Video=>"video",Self::H264=>"h264"}}
-    pub fn parse(raw:&str)->Option<Self>{match raw.trim().to_ascii_lowercase().as_str(){"slide"|"tiet-kiem"|"tiết kiệm"=>Some(Self::Slide),"video"|"muot"|"mượt"=>Some(Self::Video),"h264"|"h.264"=>Some(Self::H264),_=>None}}
-    pub fn clamp_fps(self,fps:u8)->u8{match self{Self::Slide=>fps.clamp(4,15),Self::Video=>fps.clamp(15,20),Self::H264=>fps.clamp(24,30)}}
-    pub fn default_fps(self)->u8{match self{Self::Slide=>10,Self::Video=>18,Self::H264=>24}}
+pub enum BroadcastProfile {
+    Slide,
+    Video,
+    H264,
 }
-#[derive(Debug,Clone,Copy,PartialEq,Eq)]
-pub struct BroadcastQuality{pub fps:u8,pub max_w:u16,pub max_h:u16,pub jpeg_quality:u8,pub bitrate_kbps:u32}
-/// Thang điều tiết Video: hạ dần nhịp -> chất lượng -> độ phân giải.
-fn video_quality_level(level:usize,requested_fps:u8)->BroadcastQuality{
-    match level{
-        0=>BroadcastQuality{fps:requested_fps.clamp(15,20),max_w:1280,max_h:720,jpeg_quality:62,bitrate_kbps:0},
-        1=>BroadcastQuality{fps:15,max_w:1280,max_h:720,jpeg_quality:56,bitrate_kbps:0},
-        2=>BroadcastQuality{fps:15,max_w:1024,max_h:576,jpeg_quality:52,bitrate_kbps:0},
-        3=>BroadcastQuality{fps:12,max_w:960,max_h:540,jpeg_quality:48,bitrate_kbps:0},
-        _=>BroadcastQuality{fps:10,max_w:854,max_h:480,jpeg_quality:44,bitrate_kbps:0},
+impl BroadcastProfile {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Slide => "slide",
+            Self::Video => "video",
+            Self::H264 => "h264",
+        }
+    }
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "slide" | "tiet-kiem" | "tiết kiệm" => Some(Self::Slide),
+            "video" | "muot" | "mượt" => Some(Self::Video),
+            "h264" | "h.264" => Some(Self::H264),
+            _ => None,
+        }
+    }
+    pub fn clamp_fps(self, fps: u8) -> u8 {
+        match self {
+            Self::Slide => fps.clamp(4, 15),
+            Self::Video => fps.clamp(15, 20),
+            Self::H264 => fps.clamp(24, 30),
+        }
+    }
+    pub fn default_fps(self) -> u8 {
+        match self {
+            Self::Slide => 10,
+            Self::Video => 18,
+            Self::H264 => 24,
+        }
     }
 }
-const VIDEO_MAX_LEVEL:usize=4;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BroadcastQuality {
+    pub fps: u8,
+    pub max_w: u16,
+    pub max_h: u16,
+    pub jpeg_quality: u8,
+    pub bitrate_kbps: u32,
+}
+/// Thang điều tiết Video: hạ dần nhịp -> chất lượng -> độ phân giải.
+fn video_quality_level(level: usize, requested_fps: u8) -> BroadcastQuality {
+    match level {
+        0 => BroadcastQuality {
+            fps: requested_fps.clamp(15, 20),
+            max_w: 1280,
+            max_h: 720,
+            jpeg_quality: 62,
+            bitrate_kbps: 0,
+        },
+        1 => BroadcastQuality {
+            fps: 15,
+            max_w: 1280,
+            max_h: 720,
+            jpeg_quality: 56,
+            bitrate_kbps: 0,
+        },
+        2 => BroadcastQuality {
+            fps: 15,
+            max_w: 1024,
+            max_h: 576,
+            jpeg_quality: 52,
+            bitrate_kbps: 0,
+        },
+        3 => BroadcastQuality {
+            fps: 12,
+            max_w: 960,
+            max_h: 540,
+            jpeg_quality: 48,
+            bitrate_kbps: 0,
+        },
+        _ => BroadcastQuality {
+            fps: 10,
+            max_w: 854,
+            max_h: 480,
+            jpeg_quality: 44,
+            bitrate_kbps: 0,
+        },
+    }
+}
+const VIDEO_MAX_LEVEL: usize = 4;
 /// Thang điều tiết H.264: hạ bitrate -> nhịp -> độ phân giải.
 /// Bậc 0 ở 24 fps là 2,4 Mbps/máy (30 máy ~72 Mbps, 40 máy ~96 Mbps
 /// cộng tiếng ~0,35 Mbps/máy), thấp hơn nhiều lần JPEG Video cùng
 /// độ mượt; bậc cuối 12 fps 854x480 0,6 Mbps cho mạng yếu/máy yếu.
 /// `jpeg_quality` là chất lượng JPEG dự phòng đi kèm cùng bậc.
-fn h264_quality_level(level:usize,requested_fps:u8)->BroadcastQuality{
-    match level{
-        0=>{let fps=requested_fps.clamp(24,30);BroadcastQuality{fps,max_w:1280,max_h:720,jpeg_quality:56,bitrate_kbps:if fps>=30{3000}else{2400}}}
-        1=>BroadcastQuality{fps:24,max_w:1280,max_h:720,jpeg_quality:52,bitrate_kbps:2000},
-        2=>BroadcastQuality{fps:20,max_w:1024,max_h:576,jpeg_quality:50,bitrate_kbps:1400},
-        3=>BroadcastQuality{fps:15,max_w:960,max_h:540,jpeg_quality:46,bitrate_kbps:900},
-        _=>BroadcastQuality{fps:12,max_w:854,max_h:480,jpeg_quality:42,bitrate_kbps:600},
+fn h264_quality_level(level: usize, requested_fps: u8) -> BroadcastQuality {
+    match level {
+        0 => {
+            let fps = requested_fps.clamp(24, 30);
+            BroadcastQuality {
+                fps,
+                max_w: 1280,
+                max_h: 720,
+                jpeg_quality: 56,
+                bitrate_kbps: if fps >= 30 { 3000 } else { 2400 },
+            }
+        }
+        1 => BroadcastQuality {
+            fps: 24,
+            max_w: 1280,
+            max_h: 720,
+            jpeg_quality: 52,
+            bitrate_kbps: 2000,
+        },
+        2 => BroadcastQuality {
+            fps: 20,
+            max_w: 1024,
+            max_h: 576,
+            jpeg_quality: 50,
+            bitrate_kbps: 1400,
+        },
+        3 => BroadcastQuality {
+            fps: 15,
+            max_w: 960,
+            max_h: 540,
+            jpeg_quality: 46,
+            bitrate_kbps: 900,
+        },
+        _ => BroadcastQuality {
+            fps: 12,
+            max_w: 854,
+            max_h: 480,
+            jpeg_quality: 42,
+            bitrate_kbps: 600,
+        },
     }
 }
-#[derive(Debug,Clone)]
-struct AdaptiveState{profile:BroadcastProfile,requested_fps:u8,level:usize,good_windows:u8,window_started:Instant,window_sent:u64,window_dropped:u64,window_slow:u64,window_targets:u64}
-impl AdaptiveState{
-    fn new(profile:BroadcastProfile,fps:u8)->Self{Self{profile,requested_fps:fps,level:0,good_windows:0,window_started:Instant::now(),window_sent:0,window_dropped:0,window_slow:0,window_targets:0}}
-    fn quality(&self)->BroadcastQuality{match self.profile{BroadcastProfile::Slide=>BroadcastQuality{fps:self.requested_fps,max_w:BROADCAST_MAX_W,max_h:BROADCAST_MAX_H,jpeg_quality:BROADCAST_JPEG_QUALITY,bitrate_kbps:0},BroadcastProfile::Video=>video_quality_level(self.level,self.requested_fps),BroadcastProfile::H264=>h264_quality_level(self.level,self.requested_fps)}}
+#[derive(Debug, Clone)]
+struct AdaptiveState {
+    profile: BroadcastProfile,
+    requested_fps: u8,
+    level: usize,
+    good_windows: u8,
+    window_started: Instant,
+    window_sent: u64,
+    window_dropped: u64,
+    window_slow: u64,
+    window_targets: u64,
+}
+impl AdaptiveState {
+    fn new(profile: BroadcastProfile, fps: u8) -> Self {
+        Self {
+            profile,
+            requested_fps: fps,
+            level: 0,
+            good_windows: 0,
+            window_started: Instant::now(),
+            window_sent: 0,
+            window_dropped: 0,
+            window_slow: 0,
+            window_targets: 0,
+        }
+    }
+    fn quality(&self) -> BroadcastQuality {
+        match self.profile {
+            BroadcastProfile::Slide => BroadcastQuality {
+                fps: self.requested_fps,
+                max_w: BROADCAST_MAX_W,
+                max_h: BROADCAST_MAX_H,
+                jpeg_quality: BROADCAST_JPEG_QUALITY,
+                bitrate_kbps: 0,
+            },
+            BroadcastProfile::Video => video_quality_level(self.level, self.requested_fps),
+            BroadcastProfile::H264 => h264_quality_level(self.level, self.requested_fps),
+        }
+    }
     /// Hạ ngay một bậc (bộ mã hóa H.264 quá tải CPU kéo dài), không
     /// chờ cửa sổ đánh giá mạng 2 giây.
-    fn downgrade_now(&mut self){
-        if self.profile!=BroadcastProfile::Slide&&self.level<VIDEO_MAX_LEVEL{self.level+=1;}
-        self.good_windows=0;
-        self.window_started=Instant::now();self.window_sent=0;self.window_dropped=0;self.window_slow=0;self.window_targets=0;
+    fn downgrade_now(&mut self) {
+        if self.profile != BroadcastProfile::Slide && self.level < VIDEO_MAX_LEVEL {
+            self.level += 1;
+        }
+        self.good_windows = 0;
+        self.window_started = Instant::now();
+        self.window_sent = 0;
+        self.window_dropped = 0;
+        self.window_slow = 0;
+        self.window_targets = 0;
     }
     /// Ghi kết quả một khung; mỗi ~2 giây đánh giá: rớt >15% hoặc nhiều
     /// máy ghi chậm -> hạ một bậc; 3 cửa sổ tốt liên tiếp -> tăng một bậc.
-    fn observe(&mut self,sent:u64,dropped:u64,slow:u64,targets:u64){
-        self.window_sent+=sent;self.window_dropped+=dropped;self.window_slow+=slow;self.window_targets=self.window_targets.max(targets);
-        if self.profile==BroadcastProfile::Slide||self.window_started.elapsed()<Duration::from_secs(2){return;}
-        let total=self.window_sent+self.window_dropped;
-        let drop_ratio=if total==0{0.0}else{self.window_dropped as f64/total as f64};
-        let slow_threshold=(self.window_targets/5).max(2);
-        if total>0&&(drop_ratio>0.15||self.window_slow>=slow_threshold){
-            if self.level<VIDEO_MAX_LEVEL{self.level+=1;}
-            self.good_windows=0;
-        }else if total>0&&drop_ratio<0.03&&self.window_slow==0{
-            self.good_windows=self.good_windows.saturating_add(1);
-            if self.good_windows>=3&&self.level>0{self.level-=1;self.good_windows=0;}
-        }else{self.good_windows=0;}
-        self.window_started=Instant::now();self.window_sent=0;self.window_dropped=0;self.window_slow=0;self.window_targets=0;
+    fn observe(&mut self, sent: u64, dropped: u64, slow: u64, targets: u64) {
+        self.window_sent += sent;
+        self.window_dropped += dropped;
+        self.window_slow += slow;
+        self.window_targets = self.window_targets.max(targets);
+        if self.profile == BroadcastProfile::Slide
+            || self.window_started.elapsed() < Duration::from_secs(2)
+        {
+            return;
+        }
+        let total = self.window_sent + self.window_dropped;
+        let drop_ratio = if total == 0 {
+            0.0
+        } else {
+            self.window_dropped as f64 / total as f64
+        };
+        let slow_threshold = (self.window_targets / 5).max(2);
+        if total > 0 && (drop_ratio > 0.15 || self.window_slow >= slow_threshold) {
+            if self.level < VIDEO_MAX_LEVEL {
+                self.level += 1;
+            }
+            self.good_windows = 0;
+        } else if total > 0 && drop_ratio < 0.03 && self.window_slow == 0 {
+            self.good_windows = self.good_windows.saturating_add(1);
+            if self.good_windows >= 3 && self.level > 0 {
+                self.level -= 1;
+                self.good_windows = 0;
+            }
+        } else {
+            self.good_windows = 0;
+        }
+        self.window_started = Instant::now();
+        self.window_sent = 0;
+        self.window_dropped = 0;
+        self.window_slow = 0;
+        self.window_targets = 0;
     }
 }
-#[derive(Debug,Clone,PartialEq,Eq)]
-pub struct BroadcastMachineStat{pub machine_id:String,pub sent:u64,pub dropped:u64,pub codec:String}
-impl Default for BroadcastMachineStat{
-    fn default()->Self{Self{machine_id:String::new(),sent:0,dropped:0,codec:"jpeg".to_string()}}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BroadcastMachineStat {
+    pub machine_id: String,
+    pub sent: u64,
+    pub dropped: u64,
+    pub codec: String,
+}
+impl Default for BroadcastMachineStat {
+    fn default() -> Self {
+        Self {
+            machine_id: String::new(),
+            sent: 0,
+            dropped: 0,
+            codec: "jpeg".to_string(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -217,20 +389,54 @@ impl BroadcastStatusSnapshot {
     }
 
     pub fn to_json(&self) -> String {
-        let machines = self.machines.iter().map(|m| format!(r#"{{"machine_id":"{}","sent":{},"dropped":{},"codec":"{}"}}"#, json_escape(&m.machine_id), m.sent, m.dropped, json_escape(&m.codec))).collect::<Vec<_>>().join(",");
+        let machines = self
+            .machines
+            .iter()
+            .map(|m| {
+                format!(
+                    r#"{{"machine_id":"{}","sent":{},"dropped":{},"codec":"{}"}}"#,
+                    json_escape(&m.machine_id),
+                    m.sent,
+                    m.dropped,
+                    json_escape(&m.codec)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
         format!(
             r#"{{"active":{},"kind":"{}","mode":{},"monitor_index":{},"source_machine_id":"{}","label":"{}","fps":{},"target_count":{},"compatible_count":{},"unsupported_count":{},"frames_sent":{},"frames_dropped":{},"profile":"{}","current_fps":{},"jpeg_quality":{},"max_width":{},"max_height":{},"adaptive_level":{},"machines":[{}],"audio_enabled":{},"audio_active":{},"audio_error":"{}","audio_packets_sent":{},"audio_packets_dropped":{},"codec":"{}","codec_error":"{}","bitrate_kbps":{},"h264_count":{},"jpeg_fallback_count":{},"bytes_sent":{},"h264_bytes_sent":{},"jpeg_bytes_sent":{},"keyframes_sent":{}}}"#,
-            self.active, json_escape(&self.kind), self.mode, self.monitor_index,
-            json_escape(&self.source_machine_id), json_escape(&self.label), self.fps,
-            self.target_count, self.compatible_count, self.unsupported_count,
-            self.frames_sent, self.frames_dropped, json_escape(&self.profile),
-            self.current_fps, self.jpeg_quality, self.max_width, self.max_height,
-            self.adaptive_level, machines,
-            self.audio_enabled, self.audio_active, json_escape(&self.audio_error),
-            self.audio_packets_sent, self.audio_packets_dropped,
-            json_escape(&self.codec), json_escape(&self.codec_error),
-            self.bitrate_kbps, self.h264_count, self.jpeg_fallback_count,
-            self.bytes_sent, self.h264_bytes_sent, self.jpeg_bytes_sent,
+            self.active,
+            json_escape(&self.kind),
+            self.mode,
+            self.monitor_index,
+            json_escape(&self.source_machine_id),
+            json_escape(&self.label),
+            self.fps,
+            self.target_count,
+            self.compatible_count,
+            self.unsupported_count,
+            self.frames_sent,
+            self.frames_dropped,
+            json_escape(&self.profile),
+            self.current_fps,
+            self.jpeg_quality,
+            self.max_width,
+            self.max_height,
+            self.adaptive_level,
+            machines,
+            self.audio_enabled,
+            self.audio_active,
+            json_escape(&self.audio_error),
+            self.audio_packets_sent,
+            self.audio_packets_dropped,
+            json_escape(&self.codec),
+            json_escape(&self.codec_error),
+            self.bitrate_kbps,
+            self.h264_count,
+            self.jpeg_fallback_count,
+            self.bytes_sent,
+            self.h264_bytes_sent,
+            self.jpeg_bytes_sent,
             self.keyframes_sent
         )
     }
@@ -505,7 +711,12 @@ impl BroadcastController {
             // Tránh gửi BroadcastStart trùng cho máy đã nhận lúc bắt đầu
             // chiếu nhưng chỉ vừa chuyển sang ready (gói trùng làm viewer
             // đặt lại seq và có thể đứng hình).
-            if !a.started_ids.lock().unwrap_or_else(|e| e.into_inner()).insert(machine_id.to_string()) {
+            if !a
+                .started_ids
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(machine_id.to_string())
+            {
                 return;
             }
             // Máy mới vào giữa lúc slide đứng yên: xóa dấu khung tĩnh để
@@ -586,7 +797,11 @@ fn collect_targets_with_capabilities(
             }
         }
         if (st.agent_capabilities & required_capabilities) == required_capabilities {
-            compatible.push((st.machine_id.clone(), Arc::clone(&st.writer), st.agent_capabilities));
+            compatible.push((
+                st.machine_id.clone(),
+                Arc::clone(&st.writer),
+                st.agent_capabilities,
+            ));
         } else {
             unsupported += 1;
         }
@@ -722,33 +937,34 @@ impl AudioFanout {
         let stop_flag = Arc::clone(&self.stop_flag);
         let started_ids = Arc::clone(&self.started_ids);
         // Some(true)=đã gửi, Some(false)=bỏ gói, None=dừng phiên giữa chừng.
-        let outcomes = parallel_map_bounded(targets, BROADCAST_FANOUT_WORKERS, |(id, writer, _caps)| {
-            let Ok(mut guard) = writer.try_lock() else {
-                return Some(false);
-            };
-            // Kiểm tra lại stop SAU khi lấy khóa ghi: AudioStop ghi qua
-            // cùng khóa này, gói tiếng lọt sau AudioStop sẽ làm máy
-            // phát tiếng của phiên đã dừng.
-            if stop_flag.load(Ordering::SeqCst) {
-                return None;
-            }
-            let writer_key = Arc::as_ptr(writer) as usize;
-            let already_started = started_ids
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get(id)
-                == Some(&writer_key);
-            if !already_started {
-                if !seal_and_write_locked(&mut guard, &start_plaintext) {
+        let outcomes =
+            parallel_map_bounded(targets, BROADCAST_FANOUT_WORKERS, |(id, writer, _caps)| {
+                let Ok(mut guard) = writer.try_lock() else {
                     return Some(false);
+                };
+                // Kiểm tra lại stop SAU khi lấy khóa ghi: AudioStop ghi qua
+                // cùng khóa này, gói tiếng lọt sau AudioStop sẽ làm máy
+                // phát tiếng của phiên đã dừng.
+                if stop_flag.load(Ordering::SeqCst) {
+                    return None;
                 }
-                started_ids
+                let writer_key = Arc::as_ptr(writer) as usize;
+                let already_started = started_ids
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .insert(id.clone(), writer_key);
-            }
-            Some(seal_and_write_locked(&mut guard, &audio_plaintext))
-        });
+                    .get(id)
+                    == Some(&writer_key);
+                if !already_started {
+                    if !seal_and_write_locked(&mut guard, &start_plaintext) {
+                        return Some(false);
+                    }
+                    started_ids
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(id.clone(), writer_key);
+                }
+                Some(seal_and_write_locked(&mut guard, &audio_plaintext))
+            });
         for outcome in outcomes {
             match outcome {
                 Some(true) => {
@@ -897,8 +1113,17 @@ pub(super) fn broadcast_status_snapshot(shared: &ServerShared) -> BroadcastStatu
     } else {
         0
     };
-    let mut machines: Vec<BroadcastMachineStat> = machine_stats.lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect();
-    machines.sort_by(|a,b| b.dropped.cmp(&a.dropped).then_with(|| a.machine_id.cmp(&b.machine_id)));
+    let mut machines: Vec<BroadcastMachineStat> = machine_stats
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .values()
+        .cloned()
+        .collect();
+    machines.sort_by(|a, b| {
+        b.dropped
+            .cmp(&a.dropped)
+            .then_with(|| a.machine_id.cmp(&b.machine_id))
+    });
     BroadcastStatusSnapshot {
         active: true,
         kind,
@@ -924,7 +1149,11 @@ pub(super) fn broadcast_status_snapshot(shared: &ServerShared) -> BroadcastStatu
         audio_error,
         audio_packets_sent,
         audio_packets_dropped,
-        bitrate_kbps: if codec == "h264" { quality.bitrate_kbps } else { 0 },
+        bitrate_kbps: if codec == "h264" {
+            quality.bitrate_kbps
+        } else {
+            0
+        },
         codec,
         codec_error,
         h264_count,
@@ -1038,16 +1267,22 @@ pub(super) fn start_broadcast_internal(
         source_machine_id.as_deref(),
     );
 
-    let started_ids: Arc<Mutex<HashSet<String>>> = Arc::new(Mutex::new(compatible.iter().map(|(id, _, _)| id.clone()).collect()));
+    let started_ids: Arc<Mutex<HashSet<String>>> = Arc::new(Mutex::new(
+        compatible.iter().map(|(id, _, _)| id.clone()).collect(),
+    ));
     let start_pkt = TeacherPacket::BroadcastStart {
         request_id: req_id,
         mode,
         label: label.clone(),
         fps,
     };
-    let _ = parallel_map_bounded(compatible, BROADCAST_FANOUT_WORKERS, |(_id, writer, _caps)| {
-        let _ = write_teacher_packet(writer, &start_pkt);
-    });
+    let _ = parallel_map_bounded(
+        compatible,
+        BROADCAST_FANOUT_WORKERS,
+        |(_id, writer, _caps)| {
+            let _ = write_teacher_packet(writer, &start_pkt);
+        },
+    );
 
     let stop_flag = Arc::new(AtomicBool::new(false));
     let frames_sent = Arc::new(AtomicU64::new(0));
@@ -1062,10 +1297,10 @@ pub(super) fn start_broadcast_internal(
         profile
     };
     let adaptive = Arc::new(Mutex::new(AdaptiveState::new(effective_profile, fps)));
-    let machine_stats: Arc<Mutex<std::collections::HashMap<String, BroadcastMachineStat>>> = Arc::new(Mutex::new(std::collections::HashMap::new()));
+    let machine_stats: Arc<Mutex<std::collections::HashMap<String, BroadcastMachineStat>>> =
+        Arc::new(Mutex::new(std::collections::HashMap::new()));
     let h264_ack_id = req_id | (1u64 << 62);
-    let h264_fallback_ids: Arc<Mutex<HashSet<String>>> =
-        Arc::new(Mutex::new(HashSet::new()));
+    let h264_fallback_ids: Arc<Mutex<HashSet<String>>> = Arc::new(Mutex::new(HashSet::new()));
     let force_keyframe = Arc::new(AtomicBool::new(true));
     let need_jpeg_fallback = Arc::new(AtomicBool::new(true));
     let codec = Arc::new(Mutex::new(
@@ -1335,8 +1570,7 @@ pub(super) fn start_broadcast_internal(
                     }
                     let started_ok = h264_started.get(&id) == Some(&(writer_key, h264_version));
                     let kind = if eligible_h264
-                        && (h264_keyframe
-                            || (started_ok && !h264_needs_keyframe.contains(&id)))
+                        && (h264_keyframe || (started_ok && !h264_needs_keyframe.contains(&id)))
                     {
                         SendKind::H264 {
                             send_start: !started_ok,
@@ -1404,14 +1638,26 @@ pub(super) fn start_broadcast_internal(
                                 if ok {
                                     ok = seal_and_write_locked(&mut guard, plaintext);
                                 }
-                                (id, ok, started.elapsed(), *kind, if ok { bytes } else { 0 }, *writer_key)
+                                (
+                                    id,
+                                    ok,
+                                    started.elapsed(),
+                                    *kind,
+                                    if ok { bytes } else { 0 },
+                                    *writer_key,
+                                )
                             }
                             Err(_) => (id, false, Duration::ZERO, *kind, 0, *writer_key),
                         }
                     },
                 );
-                let current_fps = fanout_adaptive.lock().unwrap_or_else(|e| e.into_inner()).quality().fps;
-                let frame_budget = Duration::from_millis((1000u64 / u64::from(current_fps.max(1))) * 2);
+                let current_fps = fanout_adaptive
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .quality()
+                    .fps;
+                let frame_budget =
+                    Duration::from_millis((1000u64 / u64::from(current_fps.max(1))) * 2);
                 let mut sent_any = false;
                 let mut sent_count = 0u64;
                 let mut slow_count = 0u64;
@@ -1420,10 +1666,12 @@ pub(super) fn start_broadcast_internal(
                 {
                     let mut stats = fanout_stats.lock().unwrap_or_else(|e| e.into_inner());
                     for (id, eligible_h264) in &skipped {
-                        let e = stats.entry(id.clone()).or_insert_with(|| BroadcastMachineStat {
-                            machine_id: id.clone(),
-                            ..Default::default()
-                        });
+                        let e = stats
+                            .entry(id.clone())
+                            .or_insert_with(|| BroadcastMachineStat {
+                                machine_id: id.clone(),
+                                ..Default::default()
+                            });
                         e.dropped += 1;
                         e.codec = if *eligible_h264 { "h264" } else { "jpeg" }.to_string();
                     }
@@ -1431,11 +1679,17 @@ pub(super) fn start_broadcast_internal(
                 for (id, ok, elapsed, kind, bytes, writer_key) in outcomes {
                     {
                         let mut stats = fanout_stats.lock().unwrap_or_else(|e| e.into_inner());
-                        let e = stats.entry(id.clone()).or_insert_with(|| BroadcastMachineStat {
-                            machine_id: id.clone(),
-                            ..Default::default()
-                        });
-                        if ok { e.sent += 1; } else { e.dropped += 1; }
+                        let e = stats
+                            .entry(id.clone())
+                            .or_insert_with(|| BroadcastMachineStat {
+                                machine_id: id.clone(),
+                                ..Default::default()
+                            });
+                        if ok {
+                            e.sent += 1;
+                        } else {
+                            e.dropped += 1;
+                        }
                         e.codec = match kind {
                             SendKind::H264 { .. } => "h264",
                             SendKind::Jpeg => "jpeg",
@@ -1486,7 +1740,10 @@ pub(super) fn start_broadcast_internal(
                 if dropped_this_frame > 0 {
                     fanout_dropped.fetch_add(dropped_this_frame, Ordering::Relaxed);
                 }
-                fanout_adaptive.lock().unwrap_or_else(|e| e.into_inner()).observe(sent_count, dropped_this_frame, slow_count, total_targets);
+                fanout_adaptive
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .observe(sent_count, dropped_this_frame, slow_count, total_targets);
             }
         })
         .map_err(|e| format!("Không khởi chạy được luồng phát chiếu: {e}"))?;
@@ -1800,11 +2057,8 @@ pub(super) fn start_broadcast_internal(
                 let mut sink = move |timestamp_ms: u64, pcm_bytes: Vec<u8>| {
                     chunk_fanout.on_chunk(timestamp_ms, pcm_bytes);
                 };
-                match crate::audio_capture::capture_loopback(
-                    &audio_stop,
-                    &mut on_ready,
-                    &mut sink,
-                ) {
+                match crate::audio_capture::capture_loopback(&audio_stop, &mut on_ready, &mut sink)
+                {
                     Ok(()) => fanout.active.store(false, Ordering::SeqCst),
                     Err(message) => fanout.on_error(message),
                 }
@@ -1873,9 +2127,7 @@ pub(super) fn stop_broadcast_internal(
                 .into_iter()
                 .filter(|(id, _, _)| started.contains(id))
                 .collect();
-                let audio_stop_pkt = TeacherPacket::BroadcastAudioStop {
-                    request_id: req_id,
-                };
+                let audio_stop_pkt = TeacherPacket::BroadcastAudioStop { request_id: req_id };
                 let _ = parallel_map_bounded(
                     audio_targets,
                     BROADCAST_FANOUT_WORKERS,
@@ -1941,7 +2193,10 @@ mod adaptive_tests {
         assert_eq!(BroadcastProfile::Slide.clamp_fps(99), 15);
         assert_eq!(BroadcastProfile::Video.clamp_fps(10), 15);
         assert_eq!(BroadcastProfile::Video.clamp_fps(99), 20);
-        assert_eq!(BroadcastProfile::parse("video"), Some(BroadcastProfile::Video));
+        assert_eq!(
+            BroadcastProfile::parse("video"),
+            Some(BroadcastProfile::Video)
+        );
         assert_eq!(BroadcastProfile::parse(""), None);
     }
     #[test]
@@ -1965,8 +2220,14 @@ mod adaptive_tests {
     }
     #[test]
     fn h264_profile_fps_and_ladder() {
-        assert_eq!(BroadcastProfile::parse("h264"), Some(BroadcastProfile::H264));
-        assert_eq!(BroadcastProfile::parse("H.264"), Some(BroadcastProfile::H264));
+        assert_eq!(
+            BroadcastProfile::parse("h264"),
+            Some(BroadcastProfile::H264)
+        );
+        assert_eq!(
+            BroadcastProfile::parse("H.264"),
+            Some(BroadcastProfile::H264)
+        );
         assert_eq!(BroadcastProfile::H264.clamp_fps(10), 24);
         assert_eq!(BroadcastProfile::H264.clamp_fps(99), 30);
         assert_eq!(BroadcastProfile::H264.default_fps(), 24);
@@ -1976,7 +2237,9 @@ mod adaptive_tests {
         let lo = h264_quality_level(4, 30);
         assert!(lo.fps < hi.fps && lo.max_w < hi.max_w && lo.bitrate_kbps < hi.bitrate_kbps);
         // Bậc nào cũng giảm dần bitrate để tự hạ tải mạng/CPU.
-        let bitrates: Vec<u32> = (0..=4).map(|l| h264_quality_level(l, 30).bitrate_kbps).collect();
+        let bitrates: Vec<u32> = (0..=4)
+            .map(|l| h264_quality_level(l, 30).bitrate_kbps)
+            .collect();
         assert!(bitrates.windows(2).all(|w| w[0] > w[1]), "{bitrates:?}");
     }
     #[test]

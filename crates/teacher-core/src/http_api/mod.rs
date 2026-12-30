@@ -100,7 +100,7 @@ const MAX_HTTP_HEADER_BYTES: usize = 64 * 1024;
 const MAX_HTTP_BODY_BYTES: usize = 16 * 1024 * 1024;
 /// Nhập gói ngân hàng đề/sao lưu (đợt 4, chỉ máy giáo viên): gói tối đa
 /// 36 MB, base64 trong JSON ~48 MB nên trần riêng cao hơn.
-const MAX_EXAM_PACKAGE_BODY_BYTES: usize = 52 * 1024 * 1024;
+const MAX_EXAM_PACKAGE_BODY_BYTES: usize = 72 * 1024 * 1024;
 const MAX_HTTP_CONNECTIONS: usize = 64;
 const MAX_MOBILE_HTTP_CONNECTIONS: usize = 32;
 const TOKEN_PLACEHOLDER: &str = "__QLPM_TOKEN__";

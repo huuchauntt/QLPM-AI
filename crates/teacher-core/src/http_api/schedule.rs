@@ -92,8 +92,7 @@ fn resolve_schedule_room(
                 return Ok((found.id.clone(), found.name.clone()));
             }
             return Err(
-                "Phòng đã chọn không còn trong hồ sơ phòng. Thầy tải lại lịch giúp em."
-                    .to_string(),
+                "Phòng đã chọn không còn trong hồ sơ phòng. Thầy tải lại lịch giúp em.".to_string(),
             );
         }
         if !room_name.trim().is_empty() {
@@ -111,7 +110,9 @@ fn resolve_schedule_room(
         if let Some(active) = summaries.iter().find(|r| r.active) {
             return Ok((active.id.clone(), active.name.clone()));
         }
-        return Err("Chưa có hồ sơ phòng nào. Thầy tạo phòng ở nút Hồ sơ phòng trước giúp em.".to_string());
+        return Err(
+            "Chưa có hồ sơ phòng nào. Thầy tạo phòng ở nút Hồ sơ phòng trước giúp em.".to_string(),
+        );
     }
     Ok((String::new(), server.room_name()))
 }
@@ -122,7 +123,9 @@ pub(super) fn respond_schedule_list(
     room_hooks: &Option<RoomHooks>,
     query: Option<&str>,
 ) {
-    let room_id = query.and_then(|q| query_param(q, "room_id")).unwrap_or_default();
+    let room_id = query
+        .and_then(|q| query_param(q, "room_id"))
+        .unwrap_or_default();
     let room_name = query
         .and_then(|q| query_param(q, "room_name"))
         .unwrap_or_default();
@@ -147,27 +150,27 @@ pub(super) fn respond_schedule_list(
         }
     };
     // Lọc theo phòng: "all" xem mọi phòng; trống = phòng đang dùng.
-    let (filter_id, filter_name, resolved_name) =
-        if room_id.trim().eq_ignore_ascii_case("all") || room_name.trim().eq_ignore_ascii_case("all")
-        {
-            (None, None, "Tất cả các phòng".to_string())
-        } else {
-            match resolve_schedule_room(server, room_hooks, &room_id, &room_name) {
-                Ok((id, name)) => {
-                    let filter_id = if id.is_empty() { None } else { Some(id) };
-                    let filter_name = if filter_id.is_none() {
-                        Some(name.clone())
-                    } else {
-                        None
-                    };
-                    (filter_id, filter_name, name)
-                }
-                Err(err) => {
-                    respond_schedule_error(stream, "400 Bad Request", &err);
-                    return;
-                }
+    let (filter_id, filter_name, resolved_name) = if room_id.trim().eq_ignore_ascii_case("all")
+        || room_name.trim().eq_ignore_ascii_case("all")
+    {
+        (None, None, "Tất cả các phòng".to_string())
+    } else {
+        match resolve_schedule_room(server, room_hooks, &room_id, &room_name) {
+            Ok((id, name)) => {
+                let filter_id = if id.is_empty() { None } else { Some(id) };
+                let filter_name = if filter_id.is_none() {
+                    Some(name.clone())
+                } else {
+                    None
+                };
+                (filter_id, filter_name, name)
             }
-        };
+            Err(err) => {
+                respond_schedule_error(stream, "400 Bad Request", &err);
+                return;
+            }
+        }
+    };
     let entries = match server.room_schedule_list(filter_id.as_deref(), filter_name.as_deref()) {
         Ok(entries) => entries,
         Err(err) => {

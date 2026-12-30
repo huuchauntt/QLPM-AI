@@ -940,7 +940,19 @@ mod win {
             }
             let make_font = |height: i32, weight: i32| {
                 CreateFontW(
-                    height, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 0, 0,
+                    height,
+                    0,
+                    0,
+                    0,
+                    weight,
+                    0,
+                    0,
+                    0,
+                    1,
+                    0,
+                    0,
+                    0,
+                    0,
                     wide("Segoe UI").as_ptr(),
                 )
             };
@@ -949,7 +961,18 @@ mod win {
             let font_title = make_font(-30, 700);
             // Dải tiêu đề xanh dầu + vạch vàng, đồng bộ bộ cài học sinh.
             control(hwnd, "STATIC", "", 0, 0, 0, w, 86, ID_SETUP_HEADER_BG, font);
-            control(hwnd, "STATIC", "QLPM-AI", 0, 28, 10, 300, 40, ID_SETUP_HEADER_TITLE, font_title);
+            control(
+                hwnd,
+                "STATIC",
+                "QLPM-AI",
+                0,
+                28,
+                10,
+                300,
+                40,
+                ID_SETUP_HEADER_TITLE,
+                font_title,
+            );
             control(
                 hwnd,
                 "STATIC",
@@ -962,7 +985,18 @@ mod win {
                 ID_SETUP_HEADER_SUB,
                 font,
             );
-            control(hwnd, "STATIC", "", 0, 0, 86, w, 5, ID_SETUP_HEADER_STRIPE, font);
+            control(
+                hwnd,
+                "STATIC",
+                "",
+                0,
+                0,
+                86,
+                w,
+                5,
+                ID_SETUP_HEADER_STRIPE,
+                font,
+            );
             let label = |text: &str, y: i32, height: i32| {
                 control(hwnd, "STATIC", text, 0, 28, y, 544, height, 0, font)
             };
@@ -987,7 +1021,11 @@ mod win {
                 ID_NAME,
                 font,
             );
-            step("2. Mã phòng do thầy tự chọn (đúng 4 ký tự chữ/số, ví dụ A1B2):", 202, 40);
+            step(
+                "2. Mã phòng do thầy tự chọn (đúng 4 ký tự chữ/số, ví dụ A1B2):",
+                202,
+                40,
+            );
             edit_control(
                 hwnd,
                 "",

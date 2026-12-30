@@ -798,7 +798,12 @@ mod win32 {
         fn UnhookWindowsHookEx(hhk: HHOOK) -> i32;
         fn CallNextHookEx(hhk: HHOOK, n_code: i32, w_param: usize, l_param: isize) -> isize;
         fn EnableWindow(hwnd: HWND, b_enable: i32) -> i32;
-        fn SetTimer(hwnd: HWND, n_id_event: usize, u_elapse: u32, lp_timer_func: *mut c_void) -> usize;
+        fn SetTimer(
+            hwnd: HWND,
+            n_id_event: usize,
+            u_elapse: u32,
+            lp_timer_func: *mut c_void,
+        ) -> usize;
         fn KillTimer(hwnd: HWND, n_id_event: usize) -> i32;
         fn SetWindowTextW(hwnd: HWND, lp_string: *const u16) -> i32;
         fn SendMessageW(hwnd: HWND, msg: u32, w_param: usize, l_param: isize) -> isize;
@@ -960,8 +965,38 @@ mod win32 {
             .unwrap_or_else(|| "Giáo viên đã khóa màn hình.".to_string());
 
         let font_name = to_wide("Segoe UI");
-        let title_font = CreateFontW(scale(38), 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 0, 0, font_name.as_ptr());
-        let body_font = CreateFontW(scale(24), 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 0, 0, font_name.as_ptr());
+        let title_font = CreateFontW(
+            scale(38),
+            0,
+            0,
+            0,
+            700,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            0,
+            font_name.as_ptr(),
+        );
+        let body_font = CreateFontW(
+            scale(24),
+            0,
+            0,
+            0,
+            600,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            0,
+            font_name.as_ptr(),
+        );
         SetBkMode(hdc, TRANSPARENT);
         SetTextColor(hdc, 0x003B_291E);
 
@@ -974,7 +1009,13 @@ mod win32 {
         };
         let title_str = format!("QLPM-AI v{} — MÀN HÌNH ĐÃ KHÓA", env!("CARGO_PKG_VERSION"));
         let title_w = to_wide(&title_str);
-        DrawTextW(hdc, title_w.as_ptr(), -1, &mut title_rc, DT_CENTER | DT_WORDBREAK);
+        DrawTextW(
+            hdc,
+            title_w.as_ptr(),
+            -1,
+            &mut title_rc,
+            DT_CENTER | DT_WORDBREAK,
+        );
 
         SelectObject(hdc, body_font);
         let mut body_rc = Rect {
@@ -984,7 +1025,13 @@ mod win32 {
             bottom: card.bottom - scale(52),
         };
         let msg_w = to_wide(&msg_text);
-        DrawTextW(hdc, msg_w.as_ptr(), -1, &mut body_rc, DT_CENTER | DT_WORDBREAK);
+        DrawTextW(
+            hdc,
+            msg_w.as_ptr(),
+            -1,
+            &mut body_rc,
+            DT_CENTER | DT_WORDBREAK,
+        );
 
         SetTextColor(hdc, 0x0000_4A9A);
         let mut hint_rc = Rect {
@@ -1295,7 +1342,8 @@ mod win32 {
                     let spawned = thread::Builder::new()
                         .name("qlpm-unlock-verify".to_string())
                         .spawn(move || {
-                            let (code, wait_secs) = match inner.attempt_emergency_unlock(&candidate) {
+                            let (code, wait_secs) = match inner.attempt_emergency_unlock(&candidate)
+                            {
                                 UnlockOutcome::Unlocked(cb) => {
                                     if let Some(cb) = cb {
                                         cb();
@@ -1400,10 +1448,7 @@ mod win32 {
                 KillTimer(hwnd, 1);
                 if !verify_in_flight() {
                     set_controls_enabled(hwnd, true);
-                    set_status(
-                        hwnd,
-                        "Nhập mật khẩu giáo viên để mở khóa tại chỗ:",
-                    );
+                    set_status(hwnd, "Nhập mật khẩu giáo viên để mở khóa tại chỗ:");
                     SetFocus(GetDlgItem(hwnd, ID_PWD_EDIT as i32));
                 }
                 return 0;
@@ -1838,7 +1883,6 @@ mod tests {
         throttle.finish_attempt();
     }
 
-
     #[test]
     fn prompt_verify_reset_independent_of_hwnd() {
         let mut tracker = PromptVerifyTracker::new();
@@ -1889,5 +1933,4 @@ mod tests {
         assert_eq!(prompt_font_height_for_dpi(144), -22);
         assert_eq!(prompt_font_height_for_dpi(192), -29);
     }
-
 }

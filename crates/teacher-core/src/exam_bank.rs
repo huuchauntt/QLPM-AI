@@ -360,25 +360,43 @@ fn usage_snapshot(session: &Session) -> UsageRecord {
                 .collect();
         }
         let (mut high_full, mut high_n, mut low_full, mut low_n) = (0usize, 0usize, 0usize, 0usize);
+        let mut scored_n = 0usize;
         for student in &counted {
             let answer = student.answers.iter().rev().find(|a| a.qid == q.id);
             let g = grade(&session.exam, &student.answers);
-            let (_, earned, _, full_flag) = &g.per_question[qi];
-            uq.earned_milli += earned;
+            let (_, auto_earned, _, full_flag) = &g.per_question[qi];
+            let essay_score = if q.kind == Kind::Essay {
+                student.essay_score(&q.id).map(|(p, _)| p)
+            } else {
+                None
+            };
+            let earned = essay_score.unwrap_or(*auto_earned);
             let answered = answer
                 .map(|a| {
                     a.values.iter().any(|v| !v.trim().is_empty()) || !a.text.trim().is_empty()
                 })
                 .unwrap_or(false);
+            // Tự luận chờ chấm không vào thống kê điểm (không phải 0).
+            if !(q.kind == Kind::Essay && answered && essay_score.is_none()) {
+                scored_n += 1;
+                uq.earned_milli += earned;
+            }
             if !answered {
                 uq.blank += 1;
-            } else if *full_flag == Some(true) {
+            } else if q.kind == Kind::Essay && essay_score.is_none() {
+                // chờ chấm
+            } else if earned >= q.points_milli && q.points_milli > 0 {
                 uq.full += 1;
-            } else if *earned > 0 || full_flag.is_none() {
+            } else if earned > 0 {
                 uq.partial += 1;
             } else {
                 uq.wrong += 1;
             }
+            let full_flag = &if q.kind == Kind::Essay {
+                essay_score.map(|p| p >= q.points_milli && q.points_milli > 0)
+            } else {
+                *full_flag
+            };
             if let Some(answer) = answer {
                 for v in &answer.values {
                     let id = v.trim().to_ascii_uppercase();
@@ -401,6 +419,7 @@ fn usage_snapshot(session: &Session) -> UsageRecord {
                 }
             }
         }
+        uq.counted = scored_n;
         if high_n >= 3 && low_n >= 3 {
             let high_pct = high_full as i64 * 100 / high_n as i64;
             let low_pct = low_full as i64 * 100 / low_n as i64;
@@ -769,6 +788,8 @@ fn parse_package_plaintext(text: &str) -> Result<PackageData, String> {
     if data.kind == "share"
         && (data.session_text.is_some()
             || data.scoreboard_csv.is_some()
+            || data.scoreboard_xlsx_b64.is_some()
+            || !data.usage.is_empty()
             || !data.practical_files.is_empty())
     {
         return Err(
@@ -829,9 +850,10 @@ fn parse_package_plaintext(text: &str) -> Result<PackageData, String> {
                 item.exam.title
             ));
         }
-        if !item.has_answers && exam_missing_answers(&item.exam) == 0 {
-            // Khai không kèm đáp án mà vẫn còn đáp án: gỡ thật trước khi
-            // lưu để nhãn "không kèm đáp án" không nói dối.
+        if !item.has_answers {
+            // Khai không kèm đáp án: gỡ thật mọi đáp án còn sót, kể cả
+            // đề mới đánh dấu một phần (trước đây chỉ gỡ khi đủ đáp án
+            // nên đáp án đã đánh dấu vẫn lộ trong gói nháp).
             item.exam = strip_exam_answers(&item.exam);
         }
     }
@@ -896,6 +918,12 @@ fn encode_package(data: &PackageData, password: &str) -> Result<Vec<u8>, String>
 }
 
 fn decode_package(bytes: &[u8], password: &str) -> Result<PackageData, String> {
+    if bytes.is_empty() {
+        return Err(
+            "File gói đang trống (0 byte). Thầy chọn đúng file .qlpmde/.qlpmbk đã xuất."
+                .to_string(),
+        );
+    }
     if bytes.len() > PACKAGE_MAX_PLAINTEXT * 2 {
         return Err("File gói quá lớn, không phải gói đề QLPM-AI hợp lệ.".to_string());
     }
@@ -1879,16 +1907,26 @@ impl ExamManager {
         } else {
             ""
         };
-        if let Ok(safety_bytes) = encode_package(&current, safety_password) {
-            let _ = atomic_write(&inner.data_dir.join(&safety_name), &safety_bytes);
-        }
+        // Bản an toàn là điều kiện tiên quyết: không ghi được thì dừng
+        // trước khi chạm vào dữ liệu hiện tại (trước đây lỗi bị nuốt).
+        let safety_bytes = encode_package(&current, safety_password).map_err(|e| {
+            format!("Chưa khôi phục vì không tạo được bản sao lưu an toàn trạng thái hiện tại: {e}")
+        })?;
+        atomic_write(&inner.data_dir.join(&safety_name), &safety_bytes).map_err(|e| {
+            format!("Chưa khôi phục vì không ghi được bản sao lưu an toàn {safety_name}: {e}")
+        })?;
 
-        // Ghi vào thư mục tạm rồi hoán đổi để lỗi giữa chừng không làm
-        // mất ngân hàng hiện tại.
+        // Chuẩn bị trọn vẹn trong thư mục tạm (đề + file thực hành)
+        // trước khi hoán đổi bất cứ thứ gì đang dùng.
+        let stamp = now_unix();
         let staging = inner
             .data_dir
-            .join(format!("exams_restore_staging_{}", now_unix()));
+            .join(format!("exams_restore_staging_{stamp}"));
+        let practical_staging = inner
+            .data_dir
+            .join(format!("exam_practical_restore_staging_{stamp}"));
         let _ = std::fs::remove_dir_all(&staging);
+        let _ = std::fs::remove_dir_all(&practical_staging);
         std::fs::create_dir_all(&staging)
             .map_err(|e| format!("Không tạo được thư mục khôi phục tạm: {e}"))?;
         let write_result = (|| -> Result<(), String> {
@@ -1902,45 +1940,92 @@ impl ExamManager {
                     serialize_meta(&item.meta).as_bytes(),
                 )?;
             }
+            for (relative, bytes) in &data.practical_files {
+                // relative = exam_practical/... -> ghi vào staging tương ứng
+                let suffix = relative
+                    .strip_prefix("exam_practical/")
+                    .ok_or_else(|| format!("Đường dẫn file thực hành không hợp lệ: {relative}"))?;
+                atomic_write(&practical_staging.join(suffix), bytes)?;
+            }
             Ok(())
         })();
         if let Err(e) = write_result {
             let _ = std::fs::remove_dir_all(&staging);
+            let _ = std::fs::remove_dir_all(&practical_staging);
             return Err(format!(
                 "Khôi phục bị dừng trước khi thay dữ liệu hiện tại: {e}"
             ));
         }
+        // Giữ bản cũ của lịch sử/ca trong bộ nhớ để hoàn nguyên nếu
+        // bước hoán đổi sau đó lỗi.
+        let old_usage_text = std::fs::read_to_string(inner.data_dir.join(USAGE_FILE)).ok();
+        let old_session_text =
+            std::fs::read_to_string(inner.data_dir.join(SESSION_FILE)).ok();
         let exams_dir = inner.data_dir.join(EXAMS_DIR);
         let old_dir = inner
             .data_dir
-            .join(format!("exams_before_restore_{}", now_unix()));
-        if exams_dir.exists() {
-            std::fs::rename(&exams_dir, &old_dir).map_err(|e| {
-                format!("Không đổi được thư mục ngân hàng đề hiện tại: {e}")
-            })?;
-        }
-        if let Err(e) = std::fs::rename(&staging, &exams_dir) {
-            // Hoàn nguyên thư mục cũ.
-            let _ = std::fs::rename(&old_dir, &exams_dir);
-            return Err(format!("Không đưa ngân hàng đề đã khôi phục vào vị trí: {e}"));
-        }
-        // Lịch sử, ca thi, file thực hành.
-        persist_usage(&inner.data_dir, &data.usage)?;
+            .join(format!("exams_before_restore_{stamp}"));
         let practical_root = inner.data_dir.join("exam_practical");
         let practical_old = inner
             .data_dir
-            .join(format!("exam_practical_before_restore_{}", now_unix()));
-        if practical_root.exists() {
-            let _ = std::fs::rename(&practical_root, &practical_old);
-        }
-        for (relative, bytes) in &data.practical_files {
-            atomic_write(&inner.data_dir.join(relative), bytes)?;
-        }
-        match &data.session_text {
-            Some(text) => atomic_write(&inner.data_dir.join(SESSION_FILE), text.as_bytes())?,
-            None => {
-                let _ = std::fs::remove_file(inner.data_dir.join(SESSION_FILE));
+            .join(format!("exam_practical_before_restore_{stamp}"));
+        let swap_result = (|| -> Result<(), String> {
+            if exams_dir.exists() {
+                std::fs::rename(&exams_dir, &old_dir)
+                    .map_err(|e| format!("Không đổi được thư mục ngân hàng đề hiện tại: {e}"))?;
             }
+            std::fs::rename(&staging, &exams_dir)
+                .map_err(|e| format!("Không đưa ngân hàng đề đã khôi phục vào vị trí: {e}"))?;
+            if practical_root.exists() {
+                std::fs::rename(&practical_root, &practical_old)
+                    .map_err(|e| format!("Không đổi được thư mục thực hành hiện tại: {e}"))?;
+            }
+            if practical_staging.exists() {
+                std::fs::rename(&practical_staging, &practical_root).map_err(|e| {
+                    format!("Không đưa file thực hành đã khôi phục vào vị trí: {e}")
+                })?;
+            }
+            persist_usage(&inner.data_dir, &data.usage)?;
+            match &data.session_text {
+                Some(text) => atomic_write(&inner.data_dir.join(SESSION_FILE), text.as_bytes()),
+                None => match std::fs::remove_file(inner.data_dir.join(SESSION_FILE)) {
+                    Ok(()) => Ok(()),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                    Err(e) => Err(format!("Không xóa được file ca thi cũ: {e}")),
+                },
+            }
+        })();
+        if let Err(e) = swap_result {
+            // Hoàn nguyên toàn bộ về trạng thái trước khôi phục.
+            let _ = std::fs::remove_dir_all(&exams_dir);
+            if old_dir.exists() {
+                let _ = std::fs::rename(&old_dir, &exams_dir);
+            }
+            let _ = std::fs::remove_dir_all(&practical_root);
+            if practical_old.exists() {
+                let _ = std::fs::rename(&practical_old, &practical_root);
+            }
+            match &old_usage_text {
+                Some(text) => {
+                    let _ = atomic_write(&inner.data_dir.join(USAGE_FILE), text.as_bytes());
+                }
+                None => {
+                    let _ = std::fs::remove_file(inner.data_dir.join(USAGE_FILE));
+                }
+            }
+            match &old_session_text {
+                Some(text) => {
+                    let _ = atomic_write(&inner.data_dir.join(SESSION_FILE), text.as_bytes());
+                }
+                None => {
+                    let _ = std::fs::remove_file(inner.data_dir.join(SESSION_FILE));
+                }
+            }
+            let _ = std::fs::remove_dir_all(&staging);
+            let _ = std::fs::remove_dir_all(&practical_staging);
+            return Err(format!(
+                "Khôi phục lỗi giữa chừng ({e}); đã hoàn nguyên dữ liệu trước khôi phục, bản an toàn giữ tại server_data\\{safety_name}."
+            ));
         }
         inner.exams = data.exams.iter().map(|item| item.exam.clone()).collect();
         inner.meta = data
