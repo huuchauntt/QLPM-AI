@@ -74,3 +74,12 @@
   máy và nháp điểm/nhận xét qua các lần vẽ lại.
 - Chưa kiểm chứng trên Windows/máy thật toàn bộ các sửa trên; chỉ thử
   một máy cô lập theo phiếu thử trước khi dùng cả phòng.
+
+
+## v1.7.1 — Sửa lỗi còn lại sau rà soát đợt 1–4
+
+- Khóa đặt tay trước ca thi không bị mở oan khi máy kết nối lại; trạng thái khóa được nhớ bền vững theo máy.
+- Tự lưu bài ghi tăng dần theo từng học sinh, khôi phục đúng sau khởi động lại; lượt thu thực hành chưa trọn không ghi đè file cũ.
+- Cập nhật máy học sinh bị dừng vì ca thi tự chạy lại khi ca kết thúc.
+- Mã phương án gửi xuống học sinh là token mờ theo từng học sinh; đáp án gốc không còn suy ra từ mã.
+- Đồng hồ đo lệch tại thời điểm nhận gói dò; nhập Word trích ảnh đầu trang/chân trang/hộp văn bản hoặc cảnh báo rõ.

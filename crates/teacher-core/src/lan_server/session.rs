@@ -74,7 +74,7 @@ fn exam_applied_locks_shared(shared: &ServerShared) -> (bool, bool, bool) {
     )
 }
 
-fn send_exam_unlock_to_all_finished(shared: &ServerShared) {
+fn send_exam_unlock_to_all_finished(shared: &Arc<ServerShared>) {
     if shared.exam.session_state().as_deref() != Some("finished") {
         return;
     }
@@ -85,6 +85,12 @@ fn send_exam_unlock_to_all_finished(shared: &ServerShared) {
     for (machine_id, session_id, _) in shared.exam.control_targets() {
         send_exam_unlock_to_machine(shared, &machine_id, &session_id);
     }
+    // Ca kết thúc (kể cả thu đủ tự chuyển Finished, không qua nút kết
+    // thúc của giáo viên): đợt cập nhật máy học sinh bị dừng vì ca tự
+    // chạy lại. Hàm này được gọi ở mọi đường ca vừa finished và cả
+    // khi máy kết nối lại sau ca; `resume_update_after_exam` tự bỏ qua
+    // khi không có hàng chờ hoặc thầy đã tạm dừng/hủy đợt.
+    super::update::resume_update_after_exam(shared);
 }
 
 pub(super) fn run_accept_loop(listener: TcpListener, shared: Arc<ServerShared>) {
@@ -498,6 +504,13 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
     // (xem dưới, cùng giá trị đẩy xuống bong bóng): giáo viên gán số
     // trong lúc máy đang bắt tay vẫn được áp, không kẹt số cũ.
     let machine_number = machine_number_for(&shared, &room.name, &machine_id);
+    // Gieo trạng thái khóa từ lần kết nối trước (nếu có): agent giữ
+    // khóa qua ngắt kết nối, nên station tạo lại với mặc định sẽ hiện
+    // sai trên giao diện và làm lease ca thi chụp sai trạng thái
+    // trước ca (mở oan khóa giáo viên khóa tay). Máy chưa từng được
+    // biết dùng mặc định của agent.
+    let remembered_locks = remembered_station_lock_state(&shared, &room.name, &machine_id)
+        .unwrap_or_default();
     // Reserve the machine_id atomically. A duplicate that is already online is
     // REJECTED (the existing station is never kicked off).
     let duplicate = {
@@ -541,14 +554,17 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                     bubble_enabled: false,
                     bubble_locked: false,
                     chat_enabled: false,
-                    // Defaults mirror the agent's always-on SafeGuard:
-                    // hard internet lock off until the teacher enables it,
-                    // app/keyword/CocCoc guards on.
-                    internet_lock: false,
-                    app_lock: true,
-                    sensitive_keywords: true,
-                    coccoc_lock: true,
-                    usb_locked: false,
+                    // Trạng thái khóa đã nhớ từ lần kết nối trước
+                    // (máy mới: mặc định SafeGuard của agent — khóa
+                    // cứng Internet/USB tắt, ứng dụng/từ khóa/Cốc Cốc
+                    // bật). Agent báo lại USB thật ngay sau bắt tay và
+                    // gói dò sẵn sàng đồng bộ Internet/USB, nên giá trị
+                    // gieo chỉ là điểm bắt đầu đúng nhất đã biết.
+                    internet_lock: remembered_locks.internet,
+                    app_lock: remembered_locks.app,
+                    sensitive_keywords: remembered_locks.sensitive_keywords,
+                    coccoc_lock: remembered_locks.coccoc,
+                    usb_locked: remembered_locks.usb,
                     usb_lock_error: String::new(),
                     agent_version: agent_version.clone(),
                     last_seen_unix: Some(
@@ -1496,13 +1512,16 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                 // Đồng bộ trạng thái khóa trên giao diện giáo viên
                 // theo trạng thái thật agent báo về, tránh lệch khi
                 // agent khởi động lại/khôi phục khóa ngoài lệnh vừa gửi.
-                let mut guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(st) = guard.get_mut(&machine_id) {
-                    if st.conn_id == conn_id {
-                        st.internet_lock = internet_locked;
-                        st.usb_locked = usb_locked;
+                {
+                    let mut guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(st) = guard.get_mut(&machine_id) {
+                        if st.conn_id == conn_id {
+                            st.internet_lock = internet_locked;
+                            st.usb_locked = usb_locked;
+                        }
                     }
                 }
+                snapshot_station_lock_state(&shared, &room.name, &machine_id);
             }
             AgentPacket::ExamViolation {
                 session_id,
@@ -1566,6 +1585,10 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                         _ => false,
                     }
                 };
+                // Trạng thái USB thật agent kiểm chứng: nhớ dài hạn để
+                // kết nối lại/lease trước ca không coi USB đang khóa
+                // tay là đang mở.
+                snapshot_station_lock_state(&shared, &room.name, &machine_id);
                 if changed && (!error.is_empty() || locked) {
                     let detail = if error.is_empty() {
                         "USB lưu trữ đang khóa trên máy học sinh (agent đã kiểm chứng policy)"
@@ -1928,6 +1951,10 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
         }
     }
 
+    // Chụp trạng thái khóa lần cuối trước khi station bị xóa: agent
+    // vẫn giữ khóa khi ngắt kết nối, lần vào lại phải gieo đúng trạng
+    // thái này (kể cả khi đường đổi khóa nào đó chưa chụp).
+    snapshot_station_lock_state(&shared, &room.name, &machine_id);
     // Remove station only if this connection is still the active one.
     // Disconnect also ends any pending check-in for this station.
     let online_identity = {

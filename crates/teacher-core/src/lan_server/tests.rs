@@ -2989,3 +2989,142 @@ fn student_update_sends_package_and_skips_old_agent() {
     handle.shutdown();
     std::env::remove_var("QLPM_STUDENT_EXE");
 }
+
+#[test]
+fn manual_locks_survive_reconnect_and_exam_lease_restore() {
+    // Khóa giáo viên đặt tay trước ca không bị mở oan khi máy ngắt
+    // kết nối, ca bắt đầu lúc máy ngoại tuyến, máy kết nối lại giữa
+    // ca rồi ca kết thúc: lease phải chụp trạng thái khóa tay (từ bộ
+    // nhớ trạng thái khóa), không chụp mặc định của station tạo lại.
+    let dir = temp_data_dir("manual_locks_lease");
+    fs::create_dir_all(&dir).unwrap();
+    let server = TeacherServer::start("127.0.0.1", 0, 0, TEST_SECRET.into(), dir.clone()).unwrap();
+    let port = server.bound_tcp_port();
+    let next_req_id = AtomicU64::new(100);
+
+    let (mut stream, mut session) = connect_agent(port, TEST_SECRET, "MAY01", "hs");
+    assert!(wait_until(2000, || server.connected_stations().len() == 1));
+    // Giáo viên khóa tay Internet, mở khóa ứng dụng/từ khóa/Cốc Cốc,
+    // khóa USB (agent báo trạng thái thật về).
+    server
+        .send_to_station(
+            "MAY01",
+            &TeacherPacket::SetRules {
+                request_id: 1,
+                internet_lock: true,
+                app_lock: false,
+                sensitive_keywords: false,
+                coccoc_lock: false,
+            },
+        )
+        .unwrap();
+    match recv_teacher(&mut stream, &mut session) {
+        TeacherPacket::SetRules {
+            internet_lock: true,
+            app_lock: false,
+            ..
+        } => {}
+        other => panic!("expected manual SetRules, got {other:?}"),
+    }
+    send_agent(
+        &mut stream,
+        &mut session,
+        &AgentPacket::UsbLockStatus {
+            locked: true,
+            error: String::new(),
+        },
+    );
+    assert!(wait_until(2000, || {
+        server
+            .station_snapshot("MAY01")
+            .map(|st| st.internet_lock && st.usb_locked && !st.app_lock)
+            .unwrap_or(false)
+    }));
+
+    // Máy ngắt kết nối; ca thi bắt đầu lúc máy ngoại tuyến (chụp lease
+    // từ trạng thái khóa đã nhớ), rồi máy kết nối lại giữa ca.
+    drop(stream);
+    assert!(wait_until(2000, || server.connected_stations().is_empty()));
+    server.capture_exam_lock_leases(&["MAY01".to_string()], "s1", (true, true, true));
+    let (mut stream, mut session) = connect_agent(port, TEST_SECRET, "MAY01", "hs");
+    assert!(wait_until(2000, || server.connected_stations().len() == 1));
+    // Station tạo lại được gieo đúng khóa tay, không phải mặc định.
+    let seeded = server.station_snapshot("MAY01").unwrap();
+    assert!(seeded.internet_lock, "khóa Internet tay phải còn sau kết nối lại");
+    assert!(seeded.usb_locked, "khóa USB tay phải còn sau kết nối lại");
+    assert!(!seeded.app_lock, "mở khóa ứng dụng tay phải còn sau kết nối lại");
+
+    // Đồng bộ khóa ca thi khi kết nối lại: chụp lại cùng ca không ghi
+    // đè trạng thái trước ca, rồi áp khóa cả ba phần.
+    server.capture_exam_lock_leases(&["MAY01".to_string()], "s1", (true, true, true));
+    server.apply_exam_locks(&["MAY01".to_string()], (true, true, true), &next_req_id);
+    match recv_teacher(&mut stream, &mut session) {
+        TeacherPacket::SetRules {
+            internet_lock: true,
+            app_lock: true,
+            ..
+        } => {}
+        other => panic!("expected exam SetRules, got {other:?}"),
+    }
+    match recv_teacher(&mut stream, &mut session) {
+        TeacherPacket::SetUsbLock { locked: true, .. } => {}
+        other => panic!("expected exam SetUsbLock, got {other:?}"),
+    }
+
+    // Kết thúc ca: hoàn nguyên về đúng trạng thái trước ca — Internet
+    // và USB vẫn khóa (khóa tay), ứng dụng mở lại như trước ca.
+    server.restore_exam_lock_leases(&["MAY01".to_string()], &next_req_id);
+    match recv_teacher(&mut stream, &mut session) {
+        TeacherPacket::SetRules {
+            internet_lock,
+            app_lock,
+            sensitive_keywords,
+            coccoc_lock,
+            ..
+        } => {
+            assert!(internet_lock, "không được mở oan khóa Internet đặt tay");
+            assert!(!app_lock, "ứng dụng phải về trạng thái mở tay trước ca");
+            assert!(!sensitive_keywords && !coccoc_lock);
+        }
+        other => panic!("expected restore SetRules, got {other:?}"),
+    }
+    match recv_teacher(&mut stream, &mut session) {
+        TeacherPacket::SetUsbLock { locked, .. } => {
+            assert!(locked, "không được mở oan khóa USB đặt tay");
+        }
+        other => panic!("expected restore SetUsbLock, got {other:?}"),
+    }
+    drop(stream);
+
+    // Ca kề bên: máy chưa khóa tay gì thì kết thúc ca vẫn mở khóa ca
+    // thi như thường (Internet mở lại, ứng dụng giữ mặc định khóa).
+    let (mut stream2, mut session2) = connect_agent(port, TEST_SECRET, "MAY02", "hs2");
+    assert!(wait_until(2000, || {
+        server.station_snapshot("MAY02").is_some()
+    }));
+    server.capture_exam_lock_leases(&["MAY02".to_string()], "s1", (true, false, true));
+    server.apply_exam_locks(&["MAY02".to_string()], (true, false, true), &next_req_id);
+    match recv_teacher(&mut stream2, &mut session2) {
+        TeacherPacket::SetRules {
+            internet_lock: true,
+            app_lock: true,
+            ..
+        } => {}
+        other => panic!("expected exam SetRules for MAY02, got {other:?}"),
+    }
+    server.restore_exam_lock_leases(&["MAY02".to_string()], &next_req_id);
+    match recv_teacher(&mut stream2, &mut session2) {
+        TeacherPacket::SetRules {
+            internet_lock,
+            app_lock,
+            ..
+        } => {
+            assert!(!internet_lock, "khóa Internet của ca phải mở khi kết thúc ca");
+            assert!(app_lock, "khóa ứng dụng mặc định phải giữ nguyên");
+        }
+        other => panic!("expected restore SetRules for MAY02, got {other:?}"),
+    }
+    drop(stream2);
+    server.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+}

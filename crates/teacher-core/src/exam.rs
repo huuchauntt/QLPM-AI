@@ -22,7 +22,7 @@ use qlpm_common::exam::{
     base64_decode, base64_encode, decode_answers, describe_answer, describe_correct,
     deserialize_exam, encode_answers, exam_fingerprint, exam_missing_answers, exam_to_text,
     fold_vi, grade, matching_given, parse_exam_text_with_images, serialize_exam,
-    strip_exam_answers, student_payload_json, translate_matching_answers, validate_exam, Answer,
+    strip_exam_answers, student_payload_json, translate_student_answers, validate_exam, Answer,
     Exam, ExamImage, Kind,
 };
 use qlpm_common::password::pbkdf2_hmac_sha256;
@@ -39,6 +39,18 @@ use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const SESSION_FILE: &str = "exam_session.txt";
+/// Nhật ký tăng dần của các gói tự lưu/nộp lý thuyết: mỗi gói chỉ ghi
+/// phần thay đổi của đúng một học sinh (kèm mã kiểm tra + fsync trước
+/// khi xác nhận), thay vì ghi lại toàn bộ ca thi (bản chụp đề, file
+/// dữ liệu ban đầu, cả danh sách lớp) sau mỗi lần học sinh sửa bài.
+/// Mọi lần ghi đầy đủ [`persist_session`] là một lần "nén" nhật ký:
+/// bản chụp mang mốc `journal_watermark` đã bao gồm các bản ghi tới
+/// mốc đó rồi nhật ký bị xóa, nên mất điện giữa hai bước vẫn phát lại
+/// đúng (bản ghi cũ hơn mốc bị bỏ qua).
+const SESSION_JOURNAL_FILE: &str = "exam_session_journal.txt";
+/// Nhật ký vượt ngưỡng này thì gói tự lưu kế tiếp ghi đầy đủ một lần
+/// để nén, tránh file nhật ký phình vô hạn trong ca dài.
+const SESSION_JOURNAL_COMPACT_BYTES: u64 = 4 * 1024 * 1024;
 const EXAMS_DIR: &str = "exams";
 const MAX_DURATION_MINS: u32 = 600;
 /// Mở lại bài đã nộp khi ca đã kết thúc/hết giờ: cho thêm tối thiểu chừng
@@ -166,6 +178,251 @@ fn atomic_write(path: &Path, content: &[u8]) -> Result<(), String> {
         let _ = std::fs::remove_file(&tmp);
         format!("Không lưu được {}: {e}", path.display())
     })
+}
+
+/// Phần thay đổi của một gói tự lưu/nộp lý thuyết, ghi tăng dần vào
+/// nhật ký thay vì ghi lại toàn bộ ca. Mọi trường là giá trị tuyệt
+/// đối sau khi áp gói, nên phát lại nhiều lần vẫn cho cùng kết quả.
+struct AnswerJournalRecord {
+    journal_seq: u64,
+    session_id: String,
+    machine_id: String,
+    student_seq: u64,
+    submitted: bool,
+    submitted_unix: Option<i64>,
+    focus: u32,
+    last_seen_unix: Option<i64>,
+    collect_requested: bool,
+    answers: Vec<Answer>,
+    /// Điểm tự luận còn giữ sau khi xóa điểm của câu vừa sửa.
+    essay_scores: Vec<(String, i64, String)>,
+    /// Vi phạm tổng hợp từ số lần chuyển cửa sổ (máy bản cũ), nếu có.
+    added_violation: Option<Violation>,
+    state: SessionState,
+}
+
+fn session_journal_path(data_dir: &Path) -> PathBuf {
+    data_dir.join(SESSION_JOURNAL_FILE)
+}
+
+/// Xóa nhật ký sau khi bản chụp đầy đủ (đã mang mốc bao gồm mọi bản
+/// ghi trong nhật ký) nằm an toàn trên đĩa. Xóa không được thì cắt
+/// rỗng; cả hai đều không được mới báo lỗi.
+fn clear_session_journal(data_dir: &Path) -> Result<(), String> {
+    let path = session_journal_path(data_dir);
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(remove_err) => {
+            let truncated = std::fs::OpenOptions::new()
+                .write(true)
+                .truncate(true)
+                .open(&path)
+                .and_then(|file| file.sync_all());
+            truncated.map_err(|_| {
+                format!(
+                    "Không xóa/cắt rỗng được nhật ký tự lưu {}: {remove_err}",
+                    path.display()
+                )
+            })
+        }
+    }
+}
+
+fn serialize_answer_journal_record(record: &AnswerJournalRecord) -> String {
+    let mut fields: Vec<String> = vec![
+        "answer".to_string(),
+        record.journal_seq.to_string(),
+        esc(&record.session_id),
+        esc(&record.machine_id),
+        record.student_seq.to_string(),
+        (record.submitted as u8).to_string(),
+        record
+            .submitted_unix
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "-".to_string()),
+        record.focus.to_string(),
+        record
+            .last_seen_unix
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "-".to_string()),
+        (record.collect_requested as u8).to_string(),
+        esc(&encode_answers(&record.answers)),
+        record.state.as_str().to_string(),
+        record.essay_scores.len().to_string(),
+    ];
+    for (qid, points, comment) in &record.essay_scores {
+        fields.push(esc(qid));
+        fields.push(points.to_string());
+        fields.push(esc(comment));
+    }
+    fields.push(record.added_violation.is_some().to_string());
+    if let Some(v) = &record.added_violation {
+        fields.push(esc(&v.id));
+        fields.push(v.unix.to_string());
+        fields.push(v.kind_code.to_string());
+        fields.push(v.severity.to_string());
+        fields.push(esc(&v.detail));
+        fields.push(esc(&v.active_app));
+        fields.push(esc(&v.window_title));
+        fields.push(esc(&v.status));
+        fields.push(esc(&v.teacher_note));
+        fields.push(
+            v.handled_unix
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "-".to_string()),
+        );
+    }
+    let prefix = fields.join("\t");
+    let checksum = hex_encode(&sha256(prefix.as_bytes()));
+    format!("{prefix}\t{checksum}\n")
+}
+
+fn parse_answer_journal_record(line: &str) -> Option<AnswerJournalRecord> {
+    let (prefix, checksum) = line.rsplit_once('\t')?;
+    if hex_encode(&sha256(prefix.as_bytes())) != checksum {
+        return None;
+    }
+    let fields: Vec<String> = prefix.split('\t').map(unesc).collect();
+    if fields.len() < 14 || fields[0] != "answer" {
+        return None;
+    }
+    let essay_count: usize = fields[12].parse().ok()?;
+    let violation_at = 13usize.checked_add(essay_count.checked_mul(3)?)?;
+    if fields.len() <= violation_at {
+        return None;
+    }
+    let mut essay_scores = Vec::with_capacity(essay_count);
+    for i in 0..essay_count {
+        let at = 13 + i * 3;
+        essay_scores.push((
+            fields[at].clone(),
+            fields[at + 1].parse().ok()?,
+            fields[at + 2].clone(),
+        ));
+    }
+    let added_violation = match fields[violation_at].as_str() {
+        "false" if fields.len() == violation_at + 1 => None,
+        "true" if fields.len() == violation_at + 11 => {
+            let at = violation_at + 1;
+            Some(Violation {
+                id: fields[at].clone(),
+                unix: fields[at + 1].parse().ok()?,
+                kind_code: fields[at + 2].parse().ok()?,
+                severity: fields[at + 3].parse().ok()?,
+                detail: fields[at + 4].clone(),
+                active_app: fields[at + 5].clone(),
+                window_title: fields[at + 6].clone(),
+                status: fields[at + 7].clone(),
+                teacher_note: fields[at + 8].clone(),
+                handled_unix: fields[at + 9].parse().ok(),
+            })
+        }
+        _ => return None,
+    };
+    Some(AnswerJournalRecord {
+        journal_seq: fields[1].parse().ok()?,
+        session_id: fields[2].clone(),
+        machine_id: fields[3].clone(),
+        student_seq: fields[4].parse().ok()?,
+        submitted: fields[5] == "1",
+        submitted_unix: fields[6].parse().ok(),
+        focus: fields[7].parse().ok()?,
+        last_seen_unix: fields[8].parse().ok(),
+        collect_requested: fields[9] == "1",
+        answers: decode_answers(&fields[10]).ok()?,
+        state: SessionState::parse(&fields[11]),
+        essay_scores,
+        added_violation,
+    })
+}
+
+/// Ghi nối một bản ghi và fsync trước khi xác nhận cho máy học sinh:
+/// mất điện sau xác nhận thì bản ghi vẫn còn. Ghi lỗi giữa chừng thì
+/// cắt file về đúng độ dài cũ để lần ghi sau không nối vào đuôi hỏng.
+fn append_answer_journal(data_dir: &Path, record: &AnswerJournalRecord) -> Result<(), String> {
+    use std::io::Write;
+    std::fs::create_dir_all(data_dir)
+        .map_err(|e| format!("Không tạo được thư mục {}: {e}", data_dir.display()))?;
+    let path = session_journal_path(data_dir);
+    let len_before = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    let line = serialize_answer_journal_record(record);
+    let result = (|| -> Result<(), String> {
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .map_err(|e| format!("Không mở được nhật ký tự lưu {}: {e}", path.display()))?;
+        file.write_all(line.as_bytes())
+            .map_err(|e| format!("Không ghi được nhật ký tự lưu {}: {e}", path.display()))?;
+        file.sync_all()
+            .map_err(|e| format!("Không đồng bộ được nhật ký tự lưu {}: {e}", path.display()))
+    })();
+    if result.is_err() {
+        if let Ok(file) = std::fs::OpenOptions::new().write(true).open(&path) {
+            let _ = file.set_len(len_before);
+            let _ = file.sync_all();
+        }
+    }
+    result
+}
+
+fn apply_answer_journal_record(session: &mut Session, record: &AnswerJournalRecord) {
+    if record.session_id != session.id || record.journal_seq <= session.journal_watermark {
+        return;
+    }
+    let Some(student) = session.student_mut(&record.machine_id) else {
+        return;
+    };
+    student.seq = record.student_seq;
+    student.answers = record.answers.clone();
+    student.submitted = record.submitted;
+    student.submitted_unix = record.submitted_unix;
+    student.focus = record.focus;
+    student.last_seen_unix = record.last_seen_unix;
+    student.collect_requested = record.collect_requested;
+    student.essay_scores = record.essay_scores.clone();
+    if let Some(violation) = &record.added_violation {
+        if !student.violations.iter().any(|v| v.id == violation.id) {
+            student.violations.push(violation.clone());
+        }
+    }
+    session.state = record.state;
+    session.journal_watermark = record.journal_seq;
+}
+
+/// Phát lại nhật ký lên bản chụp vừa nạp. Dòng hỏng/sai mã kiểm tra
+/// (ghi dở khi mất điện) bị bỏ qua; đuôi file không có ký tự xuống
+/// dòng là bản ghi chưa ghi trọn (chưa từng được xác nhận) nên cắt
+/// bỏ để lần ghi nối sau không dính vào đuôi hỏng.
+fn replay_answer_journal(data_dir: &Path, session: &mut Session) {
+    let path = session_journal_path(data_dir);
+    let Ok(bytes) = std::fs::read(&path) else {
+        return;
+    };
+    let mut offset = 0usize;
+    while offset < bytes.len() {
+        let Some(newline) = bytes[offset..].iter().position(|b| *b == b'\n') else {
+            // Đuôi ghi dở: cắt về cuối dòng trọn gần nhất.
+            if let Ok(file) = std::fs::OpenOptions::new().write(true).open(&path) {
+                let _ = file.set_len(offset as u64);
+                let _ = file.sync_all();
+            }
+            break;
+        };
+        let line_bytes = &bytes[offset..offset + newline];
+        offset += newline + 1;
+        let Ok(line) = std::str::from_utf8(line_bytes) else {
+            eprintln!("[exam] Nhật ký tự lưu có dòng hỏng, bỏ qua dòng đó.");
+            continue;
+        };
+        match parse_answer_journal_record(line.trim_end_matches('\r')) {
+            Some(record) => apply_answer_journal_record(session, &record),
+            None => {
+                eprintln!("[exam] Nhật ký tự lưu có dòng sai mã kiểm tra, bỏ qua dòng đó.")
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -482,6 +739,10 @@ struct Session {
     /// Chuyển máy hai pha đang chờ thu/kiểm chứng máy cũ:
     /// (máy cũ, máy đích, lý do, thời điểm yêu cầu).
     pending_transfer: Option<(String, String, String, i64, bool)>,
+    /// Mốc bản ghi nhật ký tự lưu mới nhất đã áp dụng vào trạng thái
+    /// này. Bản chụp đầy đủ ghi mốc này; khi khôi phục chỉ phát lại
+    /// bản ghi có số thứ tự lớn hơn mốc của bản chụp.
+    journal_watermark: u64,
 }
 
 impl Session {
@@ -883,6 +1144,19 @@ pub struct ExamManager {
 /// Một mục kiểm tra sẵn sàng: (mã, nhãn, trạng thái ok|warn|fail, chi tiết).
 type ReadinessCheck = (&'static str, &'static str, &'static str, String);
 
+/// Độ lệch đồng hồ máy học sinh so với máy giáo viên (giây, luôn
+/// dương): đồng hồ máy học sinh lúc trả gói dò trừ thời điểm máy giáo
+/// viên nhận gói đó. `received_unix` chưa được đóng dấu (0, chỉ xảy
+/// ra khi dựng báo cáo trong kiểm thử) thì tạm lấy `now`.
+fn clock_skew_secs(probe: &ProbeReport, now: i64) -> i64 {
+    let received = if probe.received_unix > 0 {
+        probe.received_unix
+    } else {
+        now
+    };
+    (probe.clock_unix - received).abs()
+}
+
 /// Kiểm tra sẵn sàng chi tiết một máy (đợt 2): kết nối, phiên bản/khả
 /// năng, nhận đề/ảnh, khóa, danh tính, đồng hồ. `session`/`student` có
 /// khi ca đang chạy; trước khi phát đề truyền `exam` sắp phát.
@@ -1221,10 +1495,13 @@ fn readiness_checks(
             ));
         }
     }
-    // 6. Đồng hồ.
+    // 6. Đồng hồ. Lệch đo tại thời điểm máy giáo viên NHẬN gói dò
+    // (`received_unix`), không phải lúc xem readiness (`now`): gói dò
+    // còn hạn dùng tới 300 giây, lấy `now` sẽ cộng tuổi gói vào độ
+    // lệch và báo fail oan máy đồng hồ đúng chỉ vì thầy xem muộn.
     match probe {
         Some(pr) => {
-            let skew = (pr.clock_unix - now).abs();
+            let skew = clock_skew_secs(pr, now);
             if skew > 120 {
                 checks.push((
                     "clock",
@@ -1694,6 +1971,7 @@ impl ExamManager {
             practical_folder,
             starter_data,
             pending_transfer: None,
+            journal_watermark: 0,
         };
         persist_session(&inner.data_dir, Some(&session))?;
         let id = session.id.clone();
@@ -2166,7 +2444,9 @@ impl ExamManager {
     /// đã nhận mới được áp dụng; đã nộp thì chốt (gói sau bị từ chối, trừ
     /// khi giáo viên mở lại); hết giờ/kết thúc ca vẫn nhận gói niêm phong
     /// `submitted=true` để không mất bài, nhưng không nhận sửa bài nữa.
-    /// Mỗi lần nhận đều lưu xuống đĩa trước khi xác nhận.
+    /// Mỗi lần nhận đều lưu xuống đĩa trước khi xác nhận, nhưng chỉ
+    /// ghi tăng dần phần thay đổi của học sinh này vào nhật ký tự lưu
+    /// (kèm fsync), không ghi lại toàn bộ ca thi sau mỗi lần sửa bài.
     ///
     /// Trả `(accepted, message)`: `accepted=false` kèm lý do
     /// (`stale`/`sealed`/`expired`/`finished`) khi gói bị bỏ qua; `Err` khi
@@ -2210,36 +2490,26 @@ impl ExamManager {
         if !matches!(session.state, SessionState::Running | SessionState::Paused) && !submitted {
             return Ok((false, session.state.as_str().to_string()));
         }
-        // Câu ghép nối: dịch token cột phải trong payload về mã gốc
-        // theo seed riêng của học sinh trước khi lưu/chấm.
-        let answers = translate_matching_answers(&session.exam, student.seed, &answers);
-        // Sửa trên bản sao, lưu đĩa xong mới thay vào bộ nhớ: lưu lỗi thì
-        // gói này coi như chưa nhận, máy học sinh gửi lại với cùng seq.
-        let mut next = session.clone();
+        // Dịch token phương án/ý/ghép nối trong payload về mã gốc theo
+        // seed riêng của học sinh trước khi lưu/chấm; giá trị không phải
+        // token đã phát bị vô hiệu hóa trong hàm dịch.
+        let answers = translate_student_answers(&session.exam, student.seed, &answers);
         let now = now_unix();
-        let target = next
-            .student_mut(machine_id)
-            .expect("đã kiểm tra máy thuộc danh sách lớp");
         // Máy bản cũ chỉ báo số lần chuyển cửa sổ: tổng hợp thành sự
         // kiện vi phạm nếu chưa có sự kiện chi tiết tương ứng (máy đợt 2
         // gửi ExamViolation riêng nên không bị ghi trùng).
-        if focus > target.focus {
-            let explicit_focus = target
+        let added_violation = if focus > student.focus {
+            let explicit_focus = student
                 .violations
                 .iter()
                 .filter(|v| v.kind_code == 1)
                 .count() as u32;
             if focus > explicit_focus {
-                let repeat = target
-                    .violations
-                    .iter()
-                    .filter(|v| v.kind_code == 1)
-                    .count();
-                target.violations.push(Violation {
+                Some(Violation {
                     id: new_id("vio"),
                     unix: now,
                     kind_code: 1,
-                    severity: violation_severity(1, repeat),
+                    severity: violation_severity(1, explicit_focus as usize),
                     detail: format!(
                         "Chuyển khỏi cửa sổ làm bài (lần {focus}, máy bản cũ chỉ báo số lần)"
                     ),
@@ -2248,41 +2518,92 @@ impl ExamManager {
                     status: "new".to_string(),
                     teacher_note: String::new(),
                     handled_unix: None,
-                });
+                })
+            } else {
+                None
             }
-        }
+        } else {
+            None
+        };
         // Điểm chấm tay gắn với bản bài cũ: học sinh sửa câu tự luận
         // nào thì xóa điểm/nhận xét của đúng câu đó để chấm lại.
-        {
-            let essay_qids: Vec<String> = session
-                .exam
-                .questions
-                .iter()
-                .filter(|q| q.kind == Kind::Essay)
-                .map(|q| q.id.clone())
-                .collect();
-            let old_answers = target.answers.clone();
-            target.essay_scores.retain(|(qid, _, _)| {
-                if !essay_qids.contains(qid) {
+        let essay_scores: Vec<(String, i64, String)> = student
+            .essay_scores
+            .iter()
+            .filter(|(qid, _, _)| {
+                let is_essay = session
+                    .exam
+                    .questions
+                    .iter()
+                    .any(|q| &q.id == qid && q.kind == Kind::Essay);
+                if !is_essay {
                     return true;
                 }
-                let old = old_answers.iter().rev().find(|a| &a.qid == qid);
+                let old = student.answers.iter().rev().find(|a| &a.qid == qid);
                 let new = answers.iter().rev().find(|a| &a.qid == qid);
                 old.map(|a| a.text.trim()) == new.map(|a| a.text.trim())
-            });
+            })
+            .cloned()
+            .collect();
+        // Trạng thái ca sau gói này (đóng ca xong khi máy cuối nộp đủ),
+        // tính trước để bản ghi nhật ký phát lại cho đúng kết quả.
+        let state_after = if session.state == SessionState::Closing
+            && session.roster.iter().all(|other| {
+                if other.machine_id == machine_id {
+                    submitted && (!session.practical.enabled || practical_verified(other))
+                } else {
+                    student_fully_collected(session, other)
+                }
+            }) {
+            SessionState::Finished
+        } else {
+            session.state
+        };
+        let record = AnswerJournalRecord {
+            journal_seq: session.journal_watermark + 1,
+            session_id: session.id.clone(),
+            machine_id: machine_id.to_string(),
+            student_seq: seq,
+            submitted,
+            submitted_unix: if submitted {
+                Some(now)
+            } else {
+                student.submitted_unix
+            },
+            focus: student.focus.max(focus),
+            last_seen_unix: Some(now),
+            collect_requested: if submitted {
+                false
+            } else {
+                student.collect_requested
+            },
+            answers,
+            essay_scores,
+            added_violation,
+            state: state_after,
+        };
+        let data_dir = inner.data_dir.clone();
+        let journal_len = std::fs::metadata(session_journal_path(&data_dir))
+            .map(|m| m.len())
+            .unwrap_or(0);
+        if journal_len >= SESSION_JOURNAL_COMPACT_BYTES {
+            // Nhật ký đã dài: ghi đầy đủ một lần để nén (bản chụp bao
+            // gồm cả gói này, mốc giữ nguyên vì gói này không vào
+            // nhật ký). Lưu lỗi thì gói coi như chưa nhận, máy học
+            // sinh gửi lại với cùng seq.
+            let mut next = session.clone();
+            apply_answer_journal_record(&mut next, &record);
+            next.journal_watermark = session.journal_watermark;
+            persist_session(&data_dir, Some(&next))?;
+            inner.session = Some(next);
+        } else {
+            // Ghi tăng dần + fsync xong mới áp vào bộ nhớ và xác nhận:
+            // ghi lỗi thì trạng thái cũ giữ nguyên, máy học sinh gửi
+            // lại với cùng seq.
+            append_answer_journal(&data_dir, &record)?;
+            let session = inner.session.as_mut().expect("đã kiểm tra có ca đang mở");
+            apply_answer_journal_record(session, &record);
         }
-        target.seq = seq;
-        target.answers = answers;
-        target.focus = target.focus.max(focus);
-        target.last_seen_unix = Some(now);
-        if submitted {
-            target.submitted = true;
-            target.submitted_unix = Some(now);
-            target.collect_requested = false;
-        }
-        maybe_finish_closing(&mut next);
-        persist_session(&inner.data_dir, Some(&next))?;
-        inner.session = Some(next);
         Ok((
             true,
             if submitted { "submitted" } else { "accepted" }.to_string(),
@@ -3938,66 +4259,17 @@ impl ExamManager {
         // giáo viên cả khi lượt thu trọn, không vào `problems` nên
         // không làm `complete=false` hay `accepted=false`.
         let (agent_detail, warning) = split_agent_warning(agent_message);
+        // Mọi file trong manifest đã nhận đủ đoạn và khớp SHA-256
+        // trên đĩa tạm hay chưa (trước khi cộng lỗi phía máy học sinh
+        // như thiếu file bắt buộc/file đang bị khóa).
+        let manifest_verified = received.len() == manifest.len();
         if !agent_complete && !agent_detail.is_empty() {
             problems.push(agent_detail);
         }
 
-        let student_dir = Path::new("exam_practical")
-            .join(safe_path_component(&session.id))
-            .join(safe_path_component(&student.student_id));
-        let mut stored: Vec<PracticalStoredFile> = Vec::new();
-        for (relative_path, size, sha, source_path) in &received {
-            let saved_relative = student_dir.join(relative_path);
-            let saved_path = data_dir.join(&saved_relative);
-            let copy_result = (|| -> Result<(), String> {
-                if let Some(parent) = saved_path.parent() {
-                    std::fs::create_dir_all(parent)
-                        .map_err(|e| format!("không tạo được thư mục lưu bài: {e}"))?;
-                }
-                let tmp = saved_path.with_extension(format!("tmp{}", std::process::id()));
-                let mut src = std::fs::File::open(source_path)
-                    .map_err(|e| format!("không mở được file thu tạm: {e}"))?;
-                let mut dst = std::fs::File::create(&tmp)
-                    .map_err(|e| format!("không tạo được file lưu tạm: {e}"))?;
-                std::io::copy(&mut src, &mut dst)
-                    .map_err(|e| format!("không sao chép được file thực hành: {e}"))?;
-                dst.sync_all()
-                    .map_err(|e| format!("không đồng bộ được file thực hành: {e}"))?;
-                drop(dst);
-                std::fs::rename(&tmp, &saved_path).map_err(|e| {
-                    let _ = std::fs::remove_file(&tmp);
-                    format!("không hoàn tất lưu file thực hành: {e}")
-                })
-            })();
-            if let Err(e) = copy_result {
-                problems.push(format!("không lưu được {relative_path}: {e}"));
-                continue;
-            }
-            match hash_file(&saved_path) {
-                Ok((len, digest)) if len == *size && &digest == sha => {
-                    stored.push(PracticalStoredFile {
-                        relative_path: relative_path.clone(),
-                        size: *size,
-                        sha256_hex: sha.clone(),
-                        saved_relative: saved_relative.to_string_lossy().replace('\\', "/"),
-                    });
-                }
-                Ok(_) => problems.push(format!(
-                    "file {relative_path} đã lưu nhưng đọc lại không khớp SHA-256"
-                )),
-                Err(e) => problems.push(format!(
-                    "không đọc lại kiểm chứng được {relative_path}: {e}"
-                )),
-            }
-        }
-        // Dọn file tạm của lượt này sau khi đã sao lưu/kiểm chứng.
-        for assembly in assemblies.values() {
-            let _ = std::fs::remove_file(&assembly.path);
-            if let Some(parent) = assembly.path.parent() {
-                let _ = std::fs::remove_dir(parent);
-            }
-        }
-
+        // Đánh giá từ chính các file tạm đã kiểm chứng, TRƯỚC khi đưa
+        // bất cứ file nào vào vị trí chính: lượt thu chưa trọn không
+        // được ghi đè bản cũ đã lưu trên máy giáo viên.
         let check_paths: std::collections::HashSet<String> = session
             .practical
             .checks
@@ -4006,17 +4278,17 @@ impl ExamManager {
             .collect();
         let mut evaluation_files: Vec<PracticalFileData> = Vec::new();
         let mut too_large_for_auto: Vec<String> = Vec::new();
-        for file in &stored {
-            if !check_paths.contains(&file.relative_path.to_ascii_lowercase()) {
+        for (relative_path, size, _sha, source_path) in &received {
+            if !check_paths.contains(&relative_path.to_ascii_lowercase()) {
                 continue;
             }
-            if file.size > 32 * 1024 * 1024 {
-                too_large_for_auto.push(file.relative_path.clone());
+            if *size > 32 * 1024 * 1024 {
+                too_large_for_auto.push(relative_path.clone());
                 continue;
             }
-            if let Ok(data) = std::fs::read(data_dir.join(&file.saved_relative)) {
+            if let Ok(data) = std::fs::read(source_path) {
                 evaluation_files.push(PracticalFileData {
-                    relative_path: file.relative_path.clone(),
+                    relative_path: relative_path.clone(),
                     data,
                 });
             }
@@ -4027,10 +4299,9 @@ impl ExamManager {
         evaluation.present_files.clear();
         evaluation.missing_files.clear();
         for required in &session.practical.required_files {
-            if stored.iter().any(|file| {
-                file.relative_path
-                    .eq_ignore_ascii_case(&required.relative_path)
-                    && file.size >= required.min_bytes.max(1)
+            if received.iter().any(|(relative_path, size, _sha, _path)| {
+                relative_path.eq_ignore_ascii_case(&required.relative_path)
+                    && *size >= required.min_bytes.max(1)
             }) {
                 evaluation
                     .present_files
@@ -4048,13 +4319,101 @@ impl ExamManager {
             &too_large_for_auto,
         );
         let received_count = received.len();
-        let complete = agent_complete && problems.is_empty() && evaluation.complete;
+        let mut complete = agent_complete && problems.is_empty() && evaluation.complete;
+        // Chỉ đưa file vào vị trí chính khi lượt này đủ điều kiện:
+        // - nộp/thu (kind 2/3): chỉ khi trọn vẹn (đủ file bắt buộc,
+        //   máy học sinh báo trọn, mọi file khớp SHA-256). Chưa trọn
+        //   thì giữ nguyên bản cũ trên đĩa, file tạm bị dọn ở dưới.
+        // - tự sao lưu (kind 1): khi mọi file trong manifest đã nhận
+        //   và kiểm chứng đủ, dù còn thiếu file bắt buộc (đó là bản
+        //   sao lưu bài đang làm dở); manifest hỏng/thiếu đoạn thì
+        //   không ghi đè bất cứ file cũ nào bằng phần nhận dở.
+        let commit = if kind == 1 {
+            manifest_verified
+        } else {
+            complete
+        };
+        let student_dir = Path::new("exam_practical")
+            .join(safe_path_component(&session.id))
+            .join(safe_path_component(&student.student_id));
+        let mut stored: Vec<PracticalStoredFile> = Vec::new();
+        if commit {
+            // Chuẩn bị trọn vẹn trước khi đổi tên bất cứ file nào:
+            // tạo thư mục đích và fsync từng file tạm đã kiểm chứng.
+            // Lỗi ở bước này hủy cả lượt ghi, bản cũ còn nguyên.
+            let mut staged: Vec<(PracticalStoredFile, PathBuf, PathBuf)> = Vec::new();
+            let mut prepare_problems: Vec<String> = Vec::new();
+            for (relative_path, size, sha, source_path) in &received {
+                let saved_relative = student_dir.join(relative_path);
+                let saved_path = data_dir.join(&saved_relative);
+                let prepared = (|| -> Result<(), String> {
+                    if let Some(parent) = saved_path.parent() {
+                        std::fs::create_dir_all(parent)
+                            .map_err(|e| format!("không tạo được thư mục lưu bài: {e}"))?;
+                    }
+                    let staged_file = std::fs::OpenOptions::new()
+                        .write(true)
+                        .open(source_path)
+                        .map_err(|e| format!("không mở được file thu tạm: {e}"))?;
+                    staged_file
+                        .sync_all()
+                        .map_err(|e| format!("không đồng bộ được file thực hành: {e}"))
+                })();
+                match prepared {
+                    Ok(()) => staged.push((
+                        PracticalStoredFile {
+                            relative_path: relative_path.clone(),
+                            size: *size,
+                            sha256_hex: sha.clone(),
+                            saved_relative: saved_relative.to_string_lossy().replace('\\', "/"),
+                        },
+                        source_path.clone(),
+                        saved_path,
+                    )),
+                    Err(e) => prepare_problems.push(format!("không lưu được {relative_path}: {e}")),
+                }
+            }
+            if prepare_problems.is_empty() {
+                // Đổi tên nguyên tử từng file tạm (cùng ổ đĩa trong
+                // server_data) vào vị trí chính. Đổi tên lỗi giữa
+                // chừng: lượt thành chưa trọn, không xóa bản học sinh;
+                // `stored` chỉ gồm file đã thật sự vào vị trí để hợp
+                // nhất siêu dữ liệu khớp với đĩa.
+                for (file, source_path, saved_path) in staged {
+                    match std::fs::rename(&source_path, &saved_path) {
+                        Ok(()) => stored.push(file),
+                        Err(e) => {
+                            complete = false;
+                            problems.push(format!(
+                                "không hoàn tất lưu file thực hành {}: {e}",
+                                file.relative_path
+                            ));
+                        }
+                    }
+                }
+            } else {
+                complete = false;
+                problems.extend(prepare_problems);
+            }
+        }
+        // Dọn file tạm còn lại của lượt này (lượt chưa trọn: toàn bộ
+        // file tạm bị dọn, bản cũ trên đĩa không bị chạm tới).
+        for assembly in assemblies.values() {
+            let _ = std::fs::remove_file(&assembly.path);
+            if let Some(parent) = assembly.path.parent() {
+                let _ = std::fs::remove_dir(parent);
+            }
+        }
         let mut next = session.clone();
         let target = next
             .student_mut(machine_id)
             .expect("đã kiểm tra máy thuộc danh sách lớp");
-        // Lượt chưa trọn: hợp nhất theo từng file, giữ bản cũ của file
-        // không có trong lượt này; chỉ thay toàn bộ khi lượt trọn vẹn.
+        // Chỉ thay toàn bộ danh sách file khi lượt trọn vẹn. Lượt
+        // chưa trọn mà `stored` rỗng (thu/nộp chưa trọn, hoặc manifest
+        // tự sao lưu hỏng) giữ nguyên cả file cũ trên đĩa lẫn siêu dữ
+        // liệu; `stored` chỉ có nội dung khi tự sao lưu đã kiểm chứng
+        // đủ manifest hoặc đổi tên lỗi giữa chừng, khi đó hợp nhất
+        // theo từng file cho khớp đĩa.
         if complete {
             if !stored.is_empty() || manifest.is_empty() {
                 target.practical_files = stored;
@@ -4785,18 +5144,25 @@ fn expire_locked(inner: &mut Inner) -> bool {
 /// Định dạng file ca thi: dòng đầu là dấu hiệu phiên bản, mỗi dòng sau là
 /// các trường tách bằng tab đã escape (xem [`esc`]). Bản chụp đề và bài làm
 /// dùng chính serialize/encode của common rồi escape thành một trường.
+///
+/// Đây là lần ghi đầy đủ ("nén" nhật ký tự lưu): chỉ dùng khi trạng
+/// thái ca thay đổi ngoài gói tự lưu (phát ca, tạm dừng, chấm, thu
+/// thực hành...) hoặc nhật ký đã quá dài. Bản chụp ghi kèm mốc nhật
+/// ký đã bao gồm; ghi xong mới xóa nhật ký, mất điện giữa hai bước
+/// thì bản ghi cũ hơn mốc tự bị bỏ qua khi phát lại.
 fn persist_session(data_dir: &Path, session: Option<&Session>) -> Result<(), String> {
     let path = data_dir.join(SESSION_FILE);
     let Some(session) = session else {
-        return match std::fs::remove_file(&path) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(format!("Không xóa được file ca thi: {e}")),
-        };
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("Không xóa được file ca thi: {e}")),
+        }
+        return clear_session_journal(data_dir);
     };
     let mut out = String::from("QLPM_EXAM_SESSION_V1\n");
     out.push_str(&format!(
-        "session\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+        "session\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
         esc(&session.id),
         esc(&session.exam.id),
         esc(&session.class_name),
@@ -4806,7 +5172,8 @@ fn persist_session(data_dir: &Path, session: Option<&Session>) -> Result<(), Str
         session.show_score as u8,
         session.lock_internet as u8,
         session.state.as_str(),
-        session.paused_remaining_secs
+        session.paused_remaining_secs,
+        session.journal_watermark
     ));
     out.push_str(&format!(
         "exam_snapshot\t{}\n",
@@ -4941,7 +5308,15 @@ fn persist_session(data_dir: &Path, session: Option<&Session>) -> Result<(), Str
         out.push_str(&fields.join("\t"));
         out.push('\n');
     }
-    atomic_write(&path, out.as_bytes())
+    atomic_write(&path, out.as_bytes())?;
+    // Bản chụp đã bền vững và mang mốc bao gồm mọi bản ghi hiện có:
+    // xóa nhật ký để nén. Xóa lỗi không làm hỏng dữ liệu (bản ghi cũ
+    // hơn mốc bị bỏ qua khi phát lại) nên chỉ ghi log, không báo lỗi
+    // cho thao tác đã lưu xong trên đĩa.
+    if let Err(e) = clear_session_journal(data_dir) {
+        eprintln!("[exam] {e} (bản chụp đầy đủ đã lưu, nhật ký cũ sẽ bị bỏ qua theo mốc).");
+    }
+    Ok(())
 }
 
 fn load_session(path: &Path, exams: &[Exam]) -> Option<Session> {
@@ -5250,7 +5625,14 @@ fn load_session(path: &Path, exams: &[Exam]) -> Option<Session> {
         practical_folder,
         starter_data,
         pending_transfer,
+        // File ca cũ chưa có cột mốc nhật ký: mặc định 0.
+        journal_watermark: header.get(11).and_then(|v| v.parse().ok()).unwrap_or(0),
     };
+    // Phát lại các gói tự lưu đã ghi tăng dần sau bản chụp đầy đủ
+    // gần nhất (mất điện/tắt chương trình giữa ca).
+    if let Some(data_dir) = path.parent() {
+        replay_answer_journal(data_dir, &mut session);
+    }
     if session.state == SessionState::Running && now_unix() >= session.ends_unix {
         session.state = SessionState::Expired;
     }
@@ -5521,10 +5903,27 @@ A. Huế  *B. Hà Nội
         (manager, dir, session_id)
     }
 
-    fn ans(qid: &str, values: &[&str]) -> Answer {
+    /// Bài làm như máy học sinh gửi thật: mã phương án gốc đổi thành token
+    /// mờ theo seed của đúng máy đó (máy giáo viên dịch ngược khi nhận).
+    fn tok_ans(manager: &ExamManager, machine_id: &str, qid: &str, orig_ids: &[&str]) -> Answer {
+        let seed = {
+            let inner = manager.lock();
+            inner
+                .session
+                .as_ref()
+                .unwrap()
+                .roster
+                .iter()
+                .find(|r| r.machine_id == machine_id)
+                .unwrap()
+                .seed
+        };
         Answer {
             qid: qid.into(),
-            values: values.iter().map(|v| v.to_string()).collect(),
+            values: orig_ids
+                .iter()
+                .map(|id| qlpm_common::exam::option_token(seed, qid, id))
+                .collect(),
             text: String::new(),
         }
     }
@@ -5561,7 +5960,7 @@ A. Huế  *B. Hà Nội
                 "MAY01",
                 &session_id,
                 1,
-                vec![ans("q1", &["B"]), essay("bản một")],
+                vec![tok_ans(&manager, "MAY01", "q1", &["B"]), essay("bản một")],
                 false,
                 0,
             )
@@ -5573,7 +5972,7 @@ A. Huế  *B. Hà Nội
                 "MAY01",
                 &session_id,
                 2,
-                vec![ans("q1", &["B"]), essay("bản hai khác hẳn")],
+                vec![tok_ans(&manager, "MAY01", "q1", &["B"]), essay("bản hai khác hẳn")],
                 false,
                 0,
             )
@@ -5589,7 +5988,7 @@ A. Huế  *B. Hà Nội
                 "MAY01",
                 &session_id,
                 3,
-                vec![ans("q1", &["B"]), essay("bản hai khác hẳn")],
+                vec![tok_ans(&manager, "MAY01", "q1", &["B"]), essay("bản hai khác hẳn")],
                 true,
                 0,
             )
@@ -5600,7 +5999,7 @@ A. Huế  *B. Hà Nội
                 "MAY01",
                 &session_id,
                 3,
-                vec![ans("q1", &["A"]), essay("sửa lén")],
+                vec![tok_ans(&manager, "MAY01", "q1", &["A"]), essay("sửa lén")],
                 true,
                 0,
             )
@@ -5621,7 +6020,7 @@ A. Huế  *B. Hà Nội
                 "MAY01",
                 &session_id,
                 10,
-                vec![ans("q1", &["A", "C"]), ans("q3", &["B"])],
+                vec![tok_ans(&manager, "MAY01", "q1", &["A", "C"]), tok_ans(&manager, "MAY01", "q3", &["B"])],
                 false,
                 0,
             )
@@ -5643,7 +6042,7 @@ A. Huế  *B. Hà Nội
                 "MAY01",
                 &session_id,
                 11,
-                vec![ans("q1", &["A", "C"]), ans("q3", &["B"])],
+                vec![tok_ans(&manager, "MAY01", "q1", &["A", "C"]), tok_ans(&manager, "MAY01", "q3", &["B"])],
                 false,
                 0,
             )
@@ -5663,7 +6062,7 @@ A. Huế  *B. Hà Nội
                 "MAY01",
                 &session_id,
                 12,
-                vec![ans("q1", &["A", "C"]), ans("q3", &["B"])],
+                vec![tok_ans(&manager, "MAY01", "q1", &["A", "C"]), tok_ans(&manager, "MAY01", "q3", &["B"])],
                 true,
                 0,
             )
@@ -5688,7 +6087,7 @@ A. Huế  *B. Hà Nội
                 "MAY09",
                 &session_id,
                 20,
-                vec![ans("q1", &["A", "C"]), ans("q3", &["B"])],
+                vec![tok_ans(&manager, "MAY09", "q1", &["A", "C"]), tok_ans(&manager, "MAY09", "q3", &["B"])],
                 true,
                 0,
             )
@@ -5739,7 +6138,7 @@ A. Huế  *B. Hà Nội
         assert!(json.contains("chrome.exe"), "{json}");
         // Bài vẫn nộp được bình thường (không tự hủy).
         manager
-            .record_answer("MAY01", &session_id, 5, vec![ans("q3", &["B"])], true, 1)
+            .record_answer("MAY01", &session_id, 5, vec![tok_ans(&manager, "MAY01", "q3", &["B"])], true, 1)
             .unwrap();
         // Xử lí vi phạm.
         let id = {
@@ -5769,16 +6168,16 @@ A. Huế  *B. Hà Nội
             inner.session.as_ref().unwrap().roster[0].seed
         };
         let matching_token_answers = vec![
-            ans("q1", &["A", "C"]),
+            tok_ans(&manager, "MAY01", "q1", &["A", "C"]),
             Answer {
                 qid: "q2".into(),
                 values: vec![
-                    format!("1={}", qlpm_common::exam::matching_token(seed, "q2", "a")),
-                    format!("2={}", qlpm_common::exam::matching_token(seed, "q2", "b")),
+                    format!("{}={}", qlpm_common::exam::option_token(seed, "q2", "1"), qlpm_common::exam::matching_token(seed, "q2", "a")),
+                    format!("{}={}", qlpm_common::exam::option_token(seed, "q2", "2"), qlpm_common::exam::matching_token(seed, "q2", "b")),
                 ],
                 text: String::new(),
             },
-            ans("q3", &["A"]), // đáp án gốc B, sẽ sửa thành A
+            tok_ans(&manager, "MAY01", "q3", &["A"]), // đáp án gốc B, sẽ sửa thành A
         ];
         manager
             .record_answer("MAY01", &session_id, 10, matching_token_answers, true, 0)
@@ -5788,7 +6187,7 @@ A. Huế  *B. Hà Nội
                 "MAY02",
                 &session_id,
                 10,
-                vec![ans("q1", &["B", "D"]), ans("q3", &["B"])],
+                vec![tok_ans(&manager, "MAY02", "q1", &["B", "D"]), tok_ans(&manager, "MAY02", "q3", &["B"])],
                 true,
                 0,
             )
@@ -5887,6 +6286,40 @@ A. Huế  *B. Hà Nội
         assert!(json.contains("lệch 3600 giây"), "{json}");
         assert!(json.contains("màn hình"), "{json}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clock_skew_measured_at_probe_receipt_not_readiness_view() {
+        let probe = |clock_unix: i64, received_unix: i64| ProbeReport {
+            probe_id: "probe-1".into(),
+            agent_version: "1.7.0".into(),
+            exam_active: false,
+            session_id: String::new(),
+            payload_images: 0,
+            payload_image_bytes: 0,
+            webview_ok: true,
+            clock_unix,
+            user_name: "hs".into(),
+            hostname: "MAY01".into(),
+            internet_locked: false,
+            usb_locked: false,
+            screen_locked: false,
+            received_unix,
+        };
+        // Gói dò nhận lúc 1_000_000, đồng hồ máy học sinh nhanh 5 giây;
+        // thầy xem readiness 240 giây sau (gói còn hạn 300 giây): lệch
+        // vẫn là 5 giây, không phải 235 giây fail oan.
+        assert_eq!(
+            clock_skew_secs(&probe(1_000_005, 1_000_000), 1_000_240),
+            5
+        );
+        // Đồng hồ chậm thật 3600 giây vẫn đo đúng dù xem muộn.
+        assert_eq!(
+            clock_skew_secs(&probe(1_000_000 - 3600, 1_000_000), 1_000_240),
+            3600
+        );
+        // Chưa đóng dấu nhận (0): tạm so với thời điểm hiện tại.
+        assert_eq!(clock_skew_secs(&probe(1_000_010, 0), 1_000_000), 10);
     }
 
     #[test]
@@ -6137,6 +6570,283 @@ A. Huế  *B. Hà Nội
         assert!(manager.accept_practical_auto("MAY01").is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn answer_autosave_journals_incrementally_and_replays_after_torn_tail() {
+        let (manager, dir, session_id) = started_manager("journal");
+        let snapshot_before = std::fs::read(dir.join(SESSION_FILE)).unwrap();
+        manager
+            .record_answer(
+                "MAY01",
+                &session_id,
+                1,
+                vec![tok_ans(&manager, "MAY01", "q3", &["B"])],
+                false,
+                1,
+            )
+            .unwrap();
+        manager
+            .record_answer(
+                "MAY02",
+                &session_id,
+                1,
+                vec![tok_ans(&manager, "MAY02", "q3", &["A"])],
+                false,
+                0,
+            )
+            .unwrap();
+        // Tự lưu chỉ ghi tăng dần vào nhật ký, không ghi lại toàn bộ ca.
+        assert_eq!(
+            std::fs::read(dir.join(SESSION_FILE)).unwrap(),
+            snapshot_before,
+            "tự lưu không được ghi lại file ca thi đầy đủ"
+        );
+        let journal = std::fs::read_to_string(dir.join(SESSION_JOURNAL_FILE)).unwrap();
+        assert_eq!(journal.lines().count(), 2, "{journal}");
+        assert!(!journal.contains("exam_snapshot"), "{journal}");
+
+        // Khởi động lại: phát lại nhật ký giữ bài + vi phạm chuyển cửa sổ.
+        let restored = ExamManager::new(dir.clone());
+        let status = restored.session_json(&[]);
+        assert!(status.contains("\"answered\":1"), "{status}");
+        assert!(status.contains("\"focus\":1"), "{status}");
+        assert!(status.contains("\"violations_total\":1"), "{status}");
+
+        // Mất điện ghi dở: dòng sai mã kiểm tra + đuôi không xuống dòng
+        // bị bỏ qua/cắt bỏ, bài đã xác nhận trước đó vẫn còn và ghi
+        // tiếp sau đó vẫn phát lại đúng.
+        {
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(dir.join(SESSION_JOURNAL_FILE))
+                .unwrap();
+            file.write_all(b"answer\t999\tgarbage\nanswer\t1000\tpartial")
+                .unwrap();
+            file.sync_all().unwrap();
+        }
+        let restored = ExamManager::new(dir.clone());
+        let status = restored.session_json(&[]);
+        assert!(status.contains("\"answered\":1"), "{status}");
+        let journal = std::fs::read_to_string(dir.join(SESSION_JOURNAL_FILE)).unwrap();
+        assert!(!journal.contains("partial"), "{journal}");
+        restored
+            .record_answer(
+                "MAY01",
+                &session_id,
+                2,
+                vec![tok_ans(&restored, "MAY01", "q3", &["B"])],
+                true,
+                1,
+            )
+            .unwrap();
+        let restored = ExamManager::new(dir.clone());
+        let status = restored.session_json(&[]);
+        assert!(status.contains("\"submitted\":true"), "{status}");
+
+        // Giáo viên mở lại bài (ghi đầy đủ, nén nhật ký): khôi phục
+        // không bị bản ghi nhật ký cũ chốt nộp lại.
+        restored.reopen("MAY01").unwrap();
+        assert!(
+            !dir.join(SESSION_JOURNAL_FILE).exists()
+                || std::fs::metadata(dir.join(SESSION_JOURNAL_FILE))
+                    .map(|m| m.len() == 0)
+                    .unwrap_or(true),
+            "ghi đầy đủ phải nén/xóa nhật ký"
+        );
+        let restored = ExamManager::new(dir.clone());
+        let status = restored.session_json(&[]);
+        assert!(!status.contains("\"submitted\":true"), "{status}");
+        assert!(status.contains("\"answered\":1"), "{status}");
+
+        // Sao lưu toàn bộ nén nhật ký vào bản chụp trước khi đóng gói
+        // để gói không thiếu bài chỉ nằm trong nhật ký.
+        restored
+            .record_answer(
+                "MAY02",
+                &session_id,
+                2,
+                vec![tok_ans(&restored, "MAY02", "q3", &["B"])],
+                false,
+                0,
+            )
+            .unwrap();
+        assert!(dir.join(SESSION_JOURNAL_FILE).exists());
+        restored.export_backup_package("").unwrap();
+        assert!(
+            !dir.join(SESSION_JOURNAL_FILE).exists()
+                || std::fs::metadata(dir.join(SESSION_JOURNAL_FILE))
+                    .map(|m| m.len() == 0)
+                    .unwrap_or(true),
+            "sao lưu phải nén nhật ký trước khi đọc file ca"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn practical_incomplete_round_does_not_overwrite_saved_files() {
+        let (manager, dir) = temp_manager("practical-incomplete");
+        let exam_id = manager
+            .save_exam("Kiểm tra hỗn hợp", "Tin học", "7", EXAM2_TEXT, Vec::new())
+            .unwrap();
+        let config = PracticalConfig {
+            enabled: true,
+            instructions: "Làm BaiLam.txt".into(),
+            theory_points_milli: 5000,
+            practical_points_milli: 5000,
+            allowed_apps: vec!["word".into()],
+            lock_internet: true,
+            lock_usb: true,
+            block_other_apps: true,
+            autosave_secs: 60,
+            required_files: vec![qlpm_common::practical::RequiredFile {
+                relative_path: "BaiLam.txt".into(),
+                min_bytes: 1,
+            }],
+            starter_files: Vec::new(),
+            criteria: vec![qlpm_common::practical::PracticalCriterion {
+                id: "c1".into(),
+                label: "Hoàn thành file".into(),
+                max_milli: 5000,
+            }],
+            checks: Vec::new(),
+        };
+        let session_id = manager
+            .create_session_with_practical(
+                &exam_id,
+                "7A9",
+                15,
+                false,
+                true,
+                vec![("HS01".into(), "Nguyễn Văn A".into(), "MAY01".into())],
+                config,
+                Vec::new(),
+            )
+            .unwrap();
+        let saved_path = dir
+            .join("exam_practical")
+            .join(&session_id)
+            .join("HS01")
+            .join("BaiLam.txt");
+        // Gửi các đoạn trong `chunks`, manifest khai `manifest_files`
+        // (khai thừa một file không gửi đoạn để mô phỏng lượt hỏng).
+        let send = |transfer: &str,
+                    kind: u8,
+                    agent_complete: bool,
+                    chunks: &[(&str, &[u8])],
+                    manifest_files: &[(&str, &[u8])],
+                    message: &str| {
+            for (path, data) in chunks {
+                let sha = hex_encode(&qlpm_common::crypto::sha256(data));
+                manager
+                    .record_practical_chunk(
+                        "MAY01",
+                        &session_id,
+                        transfer,
+                        path,
+                        0,
+                        data.len() as u64,
+                        &sha,
+                        data,
+                    )
+                    .unwrap();
+            }
+            let manifest = manifest_files
+                .iter()
+                .map(|(path, data)| {
+                    format!(
+                        "{path}\t{}\t{}",
+                        data.len(),
+                        hex_encode(&qlpm_common::crypto::sha256(data))
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            manager
+                .record_practical_manifest(
+                    "MAY01",
+                    &session_id,
+                    transfer,
+                    kind,
+                    agent_complete,
+                    &manifest,
+                    message,
+                )
+                .unwrap()
+        };
+
+        // Tự sao lưu trọn manifest: bản sao lưu đầu tiên vào vị trí chính.
+        let v0: &[u8] = "BÀI LÀM bản sao lưu".as_bytes();
+        let outcome = send("t-auto-ok", 1, true, &[("BaiLam.txt", v0)], &[("BaiLam.txt", v0)], "đã gửi");
+        assert!(outcome.accepted, "{}", outcome.message);
+        assert_eq!(std::fs::read(&saved_path).unwrap(), v0);
+
+        // Tự sao lưu hỏng manifest (thiếu đoạn một file): phần nhận
+        // dở không ghi đè bản cũ.
+        let v_bad: &[u8] = "BÀI LÀM bản hỏng".as_bytes();
+        let other: &[u8] = b"file khac";
+        let outcome = send(
+            "t-auto-bad",
+            1,
+            false,
+            &[("BaiLam.txt", v_bad)],
+            &[("BaiLam.txt", v_bad), ("Khac.txt", other)],
+            "chưa gửi đủ",
+        );
+        assert!(!outcome.complete, "{}", outcome.message);
+        assert_eq!(
+            std::fs::read(&saved_path).unwrap(),
+            v0,
+            "lượt tự sao lưu hỏng không được ghi đè bản cũ"
+        );
+
+        // Thu bài chưa trọn (máy học sinh báo chưa trọn): file mới
+        // chỉ nằm ở đĩa tạm rồi bị dọn, bản cũ trên đĩa giữ nguyên,
+        // không trả manifest xóa bản học sinh.
+        let v2: &[u8] = "BÀI LÀM bản thu dở".as_bytes();
+        let outcome = send(
+            "t-collect-incomplete",
+            3,
+            false,
+            &[("BaiLam.txt", v2)],
+            &[("BaiLam.txt", v2)],
+            "file đang bị ứng dụng khóa, chưa thu trọn",
+        );
+        assert!(!outcome.complete, "{}", outcome.message);
+        assert!(outcome.delete_manifest.is_none());
+        assert_eq!(
+            std::fs::read(&saved_path).unwrap(),
+            v0,
+            "lượt thu chưa trọn không được ghi đè bản cũ"
+        );
+
+        // Thu trọn: file tạm mới được đổi tên nguyên tử vào vị trí
+        // chính và chỉ khi đó mới trả manifest xóa.
+        let v1: &[u8] = "BÀI LÀM bản thu đủ".as_bytes();
+        let outcome = send(
+            "t-collect-full",
+            3,
+            true,
+            &[("BaiLam.txt", v1)],
+            &[("BaiLam.txt", v1)],
+            "đã gửi đủ",
+        );
+        assert!(outcome.complete, "{}", outcome.message);
+        assert!(outcome.delete_manifest.is_some());
+        assert_eq!(std::fs::read(&saved_path).unwrap(), v1);
+
+        // Khôi phục từ đĩa: siêu dữ liệu trỏ đúng bản thu đủ.
+        let restored = ExamManager::new(dir.clone());
+        let payloads = restored.practical_start_payloads(None);
+        let restored_file = payloads[0]
+            .5
+            .iter()
+            .find(|f| f.relative_path == "BaiLam.txt")
+            .expect("bản thực hành đã thu phải khôi phục được");
+        assert_eq!(restored_file.data, v1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn bank_meta_clone_search_and_old_exam_compat() {
         let (_manager, dir) = temp_manager("bank-meta");
@@ -6292,7 +7002,7 @@ A. Huế  *B. Hà Nội
     fn bank_backup_restore_replace_and_merge_session() {
         let (manager, dir, session_id) = started_manager("bank-backup");
         manager
-            .record_answer("MAY01", &session_id, 10, vec![ans("q3", &["B"])], true, 0)
+            .record_answer("MAY01", &session_id, 10, vec![tok_ans(&manager, "MAY01", "q3", &["B"])], true, 0)
             .unwrap();
         let backup = manager.export_backup_package("mat-khau-sao-luu").unwrap();
         // Máy mới khôi phục thay thế: có đề, ca thi, bảng điểm.
@@ -6388,7 +7098,7 @@ A. Huế  *B. Hà Nội
                     &format!("MAY{i:02}"),
                     &session_id,
                     10,
-                    vec![ans("q1", &["B"])],
+                    vec![tok_ans(&manager, &format!("MAY{i:02}"), "q1", &["B"])],
                     true,
                     0,
                 )

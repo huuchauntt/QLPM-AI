@@ -18,22 +18,23 @@
 //!   `right_options` là cột phải (mã `"a"`, `"b"`, …), `correct[i]` là mã
 //!   cột phải đúng cho cột trái thứ `i`.
 //!
-//! Quy ước `Answer::values`:
+//! Quy ước `Answer::values` (bản đã lưu/chấm phía giáo viên, mã gốc):
 //! - `Mcq`: `["C"]` (mã phương án đã chọn).
 //! - `TrueFalse`: song song với `options` **theo thứ tự gốc** (a, b, c, …),
-//!   mỗi phần tử `"1"`/`"0"`. Payload học sinh đảo phương án nhưng vẫn giữ
-//!   `id` gốc của từng phương án, nên phía học sinh phải sắp lại `values`
-//!   theo `id` trước khi gửi; `prior` trong payload đã được sắp theo thứ tự
-//!   hiển thị để giao diện khôi phục đúng trạng thái đã chọn.
+//!   mỗi phần tử `"1"`/`"0"`.
 //! - `Fill`: mỗi phần tử là nội dung điền vào một chỗ trống, theo thứ tự
 //!   chỗ trống xuất hiện trong đề.
 //! - `Essay`: `values` rỗng, bài làm nằm ở `Answer::text`.
 //! - `Multi`: các mã phương án đã chọn, ví dụ `["A", "C"]`.
-//! - `Matching`: `["1=a", "2=c"]` (mã trái = mã phải đã ghép). Trong
-//!   payload học sinh mã phải được thay bằng token mờ theo seed (xem
-//!   [`matching_token`]) để học sinh không suy ra đáp án từ thứ tự mã;
-//!   máy giáo viên dịch token về mã gốc bằng [`translate_matching_answers`]
-//!   trước khi lưu/chấm.
+//! - `Matching`: `["1=a", "2=c"]` (mã trái = mã phải đã ghép).
+//!
+//! Trong payload gửi học sinh, mọi mã phương án/ý/cột trái/cột phải đều
+//! được thay bằng token mờ theo seed riêng của học sinh (xem
+//! [`option_token`], [`matching_token`]) để học sinh xem payload thô cũng
+//! không suy ra mã gốc, thứ tự gốc hay đáp án; giao diện chỉ đánh chữ
+//! A/B/C… theo vị trí hiển thị. Máy giáo viên dịch token về mã gốc bằng
+//! [`translate_student_answers`] trước khi lưu/chấm — giá trị không phải
+//! token đã phát (kể cả mã gốc gửi thẳng) bị vô hiệu hóa, không chấm đúng.
 
 /// Loại câu hỏi.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -2092,8 +2093,9 @@ pub fn encode_answers(answers: &[Answer]) -> String {
 /// Đọc lại bài làm từ `encode_answers`. Cũng chấp nhận định dạng gọn phía
 /// giao diện học sinh gửi trực tiếp (không dòng tiêu đề): mỗi câu một dòng
 /// `qid<TAB>values nối bằng dấu phẩy<TAB>text đã escape`, trong đó câu
-/// Đúng/Sai dùng values dạng `a:D`/`b:S` và câu điền nhiều chỗ trống dùng
-/// `1=<giá trị>` — `grade` hiểu cả hai dạng values này.
+/// Đúng/Sai dùng values dạng `<token ý>:D`/`<token ý>:S` và câu điền nhiều
+/// chỗ trống dùng `1=<giá trị>`; token được dịch về mã gốc bằng
+/// [`translate_student_answers`] trước khi chấm.
 pub fn decode_answers(s: &str) -> Result<Vec<Answer>, String> {
     if s.trim().is_empty() {
         return Ok(Vec::new());
@@ -2231,15 +2233,19 @@ fn shuffled_indices(len: usize, rng: &mut XorShift64) -> Vec<usize> {
 /// ```json
 /// {"exam_id":"…","title":"…","subject":"…","grade":"…","questions":[
 ///   {"id":"q1","kind":"mcq","text":"…","points_milli":500,
-///    "options":[{"id":"C","text":"…"}],
-///    "answer":{"values":["C"],"text":""}}]}
+///    "options":[{"id":"o0123456789abcdef","text":"…"}],
+///    "answer":{"values":["o0123456789abcdef"],"text":""}}]}
 /// ```
-/// Token mờ thay mã cột phải trong payload học sinh của câu ghép nối.
-/// Nếu gửi mã gốc `a/b/c` mà giáo viên viết cặp theo thứ tự, học sinh xem
-/// payload thô sẽ suy ra `1-a, 2-b…`; token phụ thuộc seed riêng từng học
-/// sinh nên không suy ra được, máy giáo viên dịch ngược khi nhận bài.
-pub fn matching_token(seed: u64, qid: &str, right_id: &str) -> String {
-    // FNV-1a 64 — chỉ để làm mờ mã, không phải bảo mật.
+/// Token mờ thay mã gốc trong payload học sinh. Nếu gửi mã gốc `A/B/C/D`
+/// (hay `a/b/c` của cột phải ghép nối) kèm thứ tự đã đảo, học sinh xem
+/// payload thô sẽ biết phương án đang hiện ở vị trí nào vốn là mã gì —
+/// đối chiếu được với đáp án dạng chữ cái và suy ra thứ tự gốc. Token phụ
+/// thuộc seed riêng từng học sinh (không có trong payload) và mã câu, nên
+/// cùng một mã gốc ở câu khác/học sinh khác cho token khác nhau; máy giáo
+/// viên dịch ngược khi nhận bài bằng [`translate_student_answers`].
+fn opaque_token(seed: u64, domain: &[u8], qid: &str, orig_id: &str, prefix: char) -> String {
+    // FNV-1a 64 — chỉ để làm mờ mã, không phải bảo mật. Seed 64-bit ngẫu
+    // nhiên riêng từng học sinh và không gửi xuống máy học sinh.
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     let mut mix = |bytes: &[u8]| {
         for &b in bytes {
@@ -2248,41 +2254,104 @@ pub fn matching_token(seed: u64, qid: &str, right_id: &str) -> String {
         }
     };
     mix(&seed.to_le_bytes());
+    if !domain.is_empty() {
+        mix(domain);
+        mix(&[0]);
+    }
     mix(qid.as_bytes());
     mix(&[0]);
-    mix(right_id.as_bytes());
-    format!("r{hash:016x}")
+    mix(orig_id.as_bytes());
+    format!("{prefix}{hash:016x}")
 }
 
-/// Dịch bài làm ghép nối từ token payload về mã cột phải gốc để lưu/chấm.
-/// Giá trị không phải token hợp lệ giữ nguyên (chấm sẽ tính sai).
-pub fn translate_matching_answers(exam: &Exam, seed: u64, answers: &[Answer]) -> Vec<Answer> {
+/// Token mờ thay mã phương án/ý/cột trái (`A`, `a`, `1`, …) trong payload.
+pub fn option_token(seed: u64, qid: &str, option_id: &str) -> String {
+    opaque_token(seed, b"option", qid, option_id, 'o')
+}
+
+/// Token mờ thay mã cột phải của câu ghép nối trong payload. Giữ nguyên
+/// cách băm cũ (không miền tách) để token cột phải không đổi so với bản
+/// trước; miền của [`option_token`] khác nên không trùng token cột trái.
+pub fn matching_token(seed: u64, qid: &str, right_id: &str) -> String {
+    opaque_token(seed, b"", qid, right_id, 'r')
+}
+
+/// Tìm mã gốc ứng với token đã phát; `None` nếu không phải token của câu.
+fn resolve_token(
+    options: &[(String, String)],
+    token: &str,
+    token_of: impl Fn(&str) -> String,
+) -> Option<String> {
+    options
+        .iter()
+        .find(|(id, _)| token_of(id) == token.trim())
+        .map(|(id, _)| id.clone())
+}
+
+/// Vô hiệu hóa giá trị không phải token đã phát: tiền tố `?` bảo đảm không
+/// bao giờ khớp mã gốc khi chấm, kể cả khi học sinh gửi thẳng mã gốc
+/// (`"C"`, `"a:D"`, `"1=a"`) hay token của seed/câu khác.
+fn invalid_value(raw: &str) -> String {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        String::new()
+    } else {
+        format!("?{raw}")
+    }
+}
+
+/// Dịch bài làm từ token payload về mã gốc để lưu/chấm: trắc nghiệm một/
+/// nhiều đáp án, Đúng/Sai từng ý (`<token>:D|S`) và ghép nối
+/// (`<token trái>=<token phải>`). Loại câu khác giữ nguyên. Giá trị không
+/// phải token đã phát cho đúng câu/seed bị vô hiệu hóa (chấm sai), không
+/// cho qua mã gốc.
+pub fn translate_student_answers(exam: &Exam, seed: u64, answers: &[Answer]) -> Vec<Answer> {
     answers
         .iter()
         .map(|a| {
-            let Some(q) = exam
-                .questions
-                .iter()
-                .find(|q| q.id == a.qid && q.kind == Kind::Matching)
-            else {
+            let Some(q) = exam.questions.iter().find(|q| q.id == a.qid) else {
                 return a.clone();
             };
-            let values = a
-                .values
-                .iter()
-                .map(|v| match v.split_once('=') {
-                    Some((left, token)) => {
-                        let orig = q
-                            .right_options
-                            .iter()
-                            .find(|(rid, _)| matching_token(seed, &q.id, rid) == token.trim())
-                            .map(|(rid, _)| rid.clone())
-                            .unwrap_or_else(|| token.trim().to_string());
-                        format!("{}={}", left.trim(), orig)
-                    }
-                    None => v.clone(),
-                })
-                .collect();
+            let option_of =
+                |token: &str| resolve_token(&q.options, token, |id| option_token(seed, &q.id, id));
+            let values: Vec<String> = match q.kind {
+                Kind::Mcq | Kind::Multi => a
+                    .values
+                    .iter()
+                    .map(|v| option_of(v).unwrap_or_else(|| invalid_value(v)))
+                    .collect(),
+                Kind::TrueFalse => a
+                    .values
+                    .iter()
+                    .map(|v| match v.split_once([':', '=']) {
+                        Some((token, verdict)) => match option_of(token) {
+                            Some(orig) => format!("{orig}:{}", verdict.trim()),
+                            None => invalid_value(v),
+                        },
+                        // Dạng song song "1"/"0" theo thứ tự gốc chỉ dùng
+                        // nội bộ phía giáo viên; học sinh phải gửi token.
+                        None => invalid_value(v),
+                    })
+                    .collect(),
+                Kind::Matching => a
+                    .values
+                    .iter()
+                    .map(|v| match v.split_once('=') {
+                        Some((left, right)) => {
+                            let left_orig = option_of(left);
+                            let right_orig = resolve_token(&q.right_options, right, |id| {
+                                matching_token(seed, &q.id, id)
+                            });
+                            match (left_orig, right_orig) {
+                                (Some(l), Some(r)) => format!("{l}={r}"),
+                                _ => invalid_value(v),
+                            }
+                        }
+                        None => invalid_value(v),
+                    })
+                    .collect(),
+                Kind::Fill | Kind::Essay => a.values.clone(),
+            };
             Answer {
                 qid: a.qid.clone(),
                 values,
@@ -2290,6 +2359,12 @@ pub fn translate_matching_answers(exam: &Exam, seed: u64, answers: &[Answer]) ->
             }
         })
         .collect()
+}
+
+/// Tên cũ của [`translate_student_answers`] (trước chỉ dịch ghép nối).
+/// Giữ để code gọi cũ không vỡ; code mới dùng tên mới.
+pub fn translate_matching_answers(exam: &Exam, seed: u64, answers: &[Answer]) -> Vec<Answer> {
+    translate_student_answers(exam, seed, answers)
 }
 
 /// Thứ tự câu hiển thị cho một seed: câu thuộc cùng nhóm đi liền nhau
@@ -2317,6 +2392,25 @@ pub fn question_display_order(exam: &Exam, seed: u64) -> Vec<usize> {
         .into_iter()
         .flat_map(|u| units[u].iter().copied())
         .collect()
+}
+
+/// Token của mã phương án gốc trong bài làm đã lưu; giá trị lạ (đã bị vô
+/// hiệu hóa khi nhận bài) giữ nguyên để giao diện tự bỏ qua.
+fn stored_option_token(seed: u64, q: &Question, stored: &str) -> String {
+    q.options
+        .iter()
+        .find(|(id, _)| id.eq_ignore_ascii_case(stored.trim()))
+        .map(|(id, _)| option_token(seed, &q.id, id))
+        .unwrap_or_else(|| stored.to_string())
+}
+
+/// Như [`stored_option_token`] nhưng cho mã cột phải ghép nối.
+fn stored_matching_token(seed: u64, q: &Question, stored: &str) -> String {
+    q.right_options
+        .iter()
+        .find(|(id, _)| id.eq_ignore_ascii_case(stored.trim()))
+        .map(|(id, _)| matching_token(seed, &q.id, id))
+        .unwrap_or_else(|| stored.to_string())
 }
 
 pub fn student_payload_json(exam: &Exam, seed: u64, prior: &[Answer]) -> String {
@@ -2383,31 +2477,44 @@ pub fn student_payload_json(exam: &Exam, seed: u64, prior: &[Answer]) -> String 
         } else {
             (0..display_options.len()).collect()
         };
-        // Bài làm trước đó: bản ghi cuối cùng cho câu này thắng.
+        // Bài làm trước đó: bản ghi cuối cùng cho câu này thắng. Mã gốc
+        // trong bài đã lưu phải đổi lại thành token mờ trước khi gửi xuống,
+        // không để lộ mã gốc qua phần khôi phục.
         let prior_answer = prior.iter().rev().find(|a| a.qid == q.id);
         let (prior_values, prior_text): (Vec<String>, String) = match prior_answer {
             Some(a) => {
-                let values = if q.kind == Kind::Matching {
-                    a.values
+                let values = match q.kind {
+                    Kind::Matching => a
+                        .values
                         .iter()
                         .map(|v| match v.split_once('=') {
                             Some((left, right)) => format!(
                                 "{}={}",
-                                left.trim(),
-                                matching_token(seed, &q.id, right.trim())
+                                stored_option_token(seed, q, left),
+                                stored_matching_token(seed, q, right)
                             ),
                             None => v.clone(),
                         })
-                        .collect()
-                } else if q.kind == Kind::TrueFalse {
-                    // values gốc song song thứ tự ý gốc → sắp lại theo thứ
-                    // tự hiển thị; ý chưa trả lời để chuỗi rỗng.
-                    option_order
+                        .collect(),
+                    Kind::Mcq | Kind::Multi => a
+                        .values
                         .iter()
-                        .map(|&oi| a.values.get(oi).cloned().unwrap_or_default())
-                        .collect()
-                } else {
-                    a.values.clone()
+                        .map(|v| stored_option_token(seed, q, v))
+                        .collect(),
+                    Kind::TrueFalse => {
+                        // Chuẩn hóa về dãy song song thứ tự gốc rồi sắp lại
+                        // theo thứ tự hiển thị; ý chưa trả lời để rỗng.
+                        let given = true_false_given(q, Some(a));
+                        option_order
+                            .iter()
+                            .map(|&oi| match given.get(oi) {
+                                Some(Some(true)) => "1".to_string(),
+                                Some(Some(false)) => "0".to_string(),
+                                _ => String::new(),
+                            })
+                            .collect()
+                    }
+                    Kind::Fill | Kind::Essay => a.values.clone(),
                 };
                 (values, a.text.clone())
             }
@@ -2427,8 +2534,16 @@ pub fn student_payload_json(exam: &Exam, seed: u64, prior: &[Answer]) -> String 
                 out.push(',');
             }
             let (opt_id, opt_text) = &display_options[oi];
+            // Mã phương án/ý/cột trái gửi xuống là token mờ; chỉ chỗ trống
+            // điền khuyết (không phải phương án) giữ số thứ tự chỗ trống.
+            let wire_id = match q.kind {
+                Kind::Mcq | Kind::Multi | Kind::TrueFalse | Kind::Matching => {
+                    option_token(seed, &q.id, opt_id)
+                }
+                Kind::Fill | Kind::Essay => opt_id.clone(),
+            };
             out.push_str("{\"id\":");
-            out.push_str(&json_escape(opt_id));
+            out.push_str(&json_escape(&wire_id));
             out.push_str(",\"text\":");
             out.push_str(&json_escape(&blank_out(opt_text)));
             out.push('}');
@@ -2463,8 +2578,8 @@ pub fn student_payload_json(exam: &Exam, seed: u64, prior: &[Answer]) -> String 
         out.push_str("}}");
     }
     // Bài làm trước ở cấp trên cùng, dạng giao diện học sinh khôi phục trực
-    // tiếp: Đúng/Sai gắn mã ý ("a:D"), điền nhiều chỗ trống gắn số chỗ
-    // ("1=<giá trị mã hóa phần trăm>"), điền một chỗ nằm trong text.
+    // tiếp: Đúng/Sai gắn token ý ("<token>:D"), điền nhiều chỗ trống gắn số
+    // chỗ ("1=<giá trị mã hóa phần trăm>"), điền một chỗ nằm trong text.
     out.push_str("],\"prior\":[");
     let mut first_prior = true;
     for q in &exam.questions {
@@ -2482,11 +2597,18 @@ pub fn student_payload_json(exam: &Exam, seed: u64, prior: &[Answer]) -> String 
                     .map(|v| match v.split_once('=') {
                         Some((left, right)) => format!(
                             "{}={}",
-                            left.trim(),
-                            matching_token(seed, &q.id, right.trim())
+                            stored_option_token(seed, q, left),
+                            stored_matching_token(seed, q, right)
                         ),
                         None => v.clone(),
                     })
+                    .collect(),
+                String::new(),
+            ),
+            Kind::Mcq | Kind::Multi => (
+                a.values
+                    .iter()
+                    .map(|v| stored_option_token(seed, q, v))
                     .collect(),
                 String::new(),
             ),
@@ -2497,7 +2619,13 @@ pub fn student_payload_json(exam: &Exam, seed: u64, prior: &[Answer]) -> String 
                     .iter()
                     .zip(&given)
                     .filter_map(|((opt_id, _), g)| {
-                        g.map(|g| format!("{opt_id}:{}", if g { "D" } else { "S" }))
+                        g.map(|g| {
+                            format!(
+                                "{}:{}",
+                                option_token(seed, &q.id, opt_id),
+                                if g { "D" } else { "S" }
+                            )
+                        })
                     })
                     .collect();
                 (values, String::new())
@@ -3762,8 +3890,18 @@ A. giống nhau  *B. giống nhau
         assert!(!payload.contains("[["), "{payload}");
         // Cùng seed → cùng payload (khôi phục phiên).
         assert_eq!(payload, student_payload_json(&exam, 42, &prior));
-        // Bài làm trước được kèm theo.
-        assert!(payload.contains("\"values\":[\"C\"]"), "{payload}");
+        // Bài làm trước được kèm theo dưới dạng token mờ, không lộ mã gốc.
+        let token_c = option_token(42, "q1", "C");
+        assert!(
+            payload.contains(&format!("\"values\":[\"{token_c}\"]")),
+            "{payload}"
+        );
+        for orig in ["A", "B", "C", "D", "a", "b", "c", "d"] {
+            assert!(
+                !payload.contains(&format!("\"id\":\"{orig}\"")),
+                "payload lộ mã phương án gốc {orig}: {payload}"
+            );
+        }
         // Đủ 4 câu, thứ tự bị đảo so với đề gốc ở seed này hoặc phương án
         // bị đảo — ít nhất payload khác thứ tự gốc ở một trong hai mức.
         for qid in ["q1", "q2", "q3", "q4"] {
@@ -3873,7 +4011,11 @@ A. giống nhau  *B. giống nhau
         // câu điền 2 chỗ trống mang 2 options chỗ trống.
         let payload = student_payload_json(&exam, 42, &answers);
         assert!(payload.contains("\"prior\":["), "{payload}");
-        assert!(payload.contains("\"a:D\""), "{payload}");
+        assert!(
+            payload.contains(&format!("\"{}:D\"", option_token(42, "q2", "a"))),
+            "{payload}"
+        );
+        assert!(!payload.contains("\"a:D\""), "{payload}");
         assert!(payload.contains("\"1=ROM\""), "{payload}");
         assert!(payload.contains("Chỗ trống 2"), "{payload}");
         assert!(!payload.contains("Read Only Memory"), "{payload}");
@@ -4040,9 +4182,21 @@ Câu 3: Không thẻ, đánh dấu hai đáp án.
         let student_answers = vec![Answer {
             qid: "q2".into(),
             values: vec![
-                format!("1={}", matching_token(7, "q2", "a")),
-                format!("2={}", matching_token(7, "q2", "b")),
-                format!("3={}", matching_token(7, "q2", "c")),
+                format!(
+                    "{}={}",
+                    option_token(7, "q2", "1"),
+                    matching_token(7, "q2", "a")
+                ),
+                format!(
+                    "{}={}",
+                    option_token(7, "q2", "2"),
+                    matching_token(7, "q2", "b")
+                ),
+                format!(
+                    "{}={}",
+                    option_token(7, "q2", "3"),
+                    matching_token(7, "q2", "c")
+                ),
             ],
             text: String::new(),
         }];
@@ -4052,6 +4206,102 @@ Câu 3: Không thẻ, đánh dấu hai đáp án.
         // Token của seed khác không dịch được thành đáp án đúng.
         let wrong = translate_matching_answers(&exam, 8, &student_answers);
         assert_ne!(grade(&exam, &wrong).per_question[1].3, Some(true));
+    }
+
+    #[test]
+    fn student_payload_option_tokens_hide_original_and_grade() {
+        // MCQ (q1, đáp án C) + Đúng/Sai (q2) của SAMPLE; Multi (q1, A+C)
+        // của sample2. Token phải khác nhau theo câu/seed và không chứa
+        // mã gốc; bài làm bằng token dịch về mã gốc rồi chấm đúng, còn mã
+        // gốc gửi thẳng hay token seed khác thì không chấm đúng.
+        let exam = parse_exam_text("de1", "Kiểm tra", "Tin học", "7", SAMPLE).unwrap();
+        let seed = 12345;
+        let payload = student_payload_json(&exam, seed, &[]);
+        for orig in ["A", "B", "C", "D", "a", "b", "c", "d"] {
+            assert!(
+                !payload.contains(&format!("\"id\":\"{orig}\"")),
+                "payload lộ mã gốc {orig}: {payload}"
+            );
+        }
+        assert!(
+            payload.contains(&option_token(seed, "q1", "C")),
+            "{payload}"
+        );
+        assert_ne!(option_token(seed, "q1", "C"), option_token(seed, "q2", "c"));
+        assert_ne!(
+            option_token(seed, "q1", "C"),
+            option_token(seed + 1, "q1", "C")
+        );
+
+        let token_answers = vec![
+            Answer {
+                qid: "q1".into(),
+                values: vec![option_token(seed, "q1", "C")],
+                text: String::new(),
+            },
+            Answer {
+                qid: "q2".into(),
+                values: vec![
+                    format!("{}:D", option_token(seed, "q2", "a")),
+                    format!("{}:S", option_token(seed, "q2", "b")),
+                    format!("{}:D", option_token(seed, "q2", "c")),
+                    format!("{}:S", option_token(seed, "q2", "d")),
+                ],
+                text: String::new(),
+            },
+        ];
+        let translated = translate_student_answers(&exam, seed, &token_answers);
+        assert_eq!(translated[0].values, vec!["C"]);
+        assert_eq!(translated[1].values, vec!["a:D", "b:S", "c:D", "d:S"]);
+        let g = grade(&exam, &translated);
+        assert_eq!(g.per_question[0].3, Some(true));
+        assert_eq!(g.per_question[1].3, Some(true));
+
+        // Mã gốc gửi thẳng không được cho qua.
+        let raw_answers = vec![
+            Answer {
+                qid: "q1".into(),
+                values: vec!["C".into()],
+                text: String::new(),
+            },
+            Answer {
+                qid: "q2".into(),
+                values: vec!["a:D".into(), "b:S".into(), "c:D".into(), "d:S".into()],
+                text: String::new(),
+            },
+        ];
+        let g_raw = grade(&exam, &translate_student_answers(&exam, seed, &raw_answers));
+        assert_ne!(g_raw.per_question[0].3, Some(true));
+        assert_ne!(g_raw.per_question[1].3, Some(true));
+        // Token của seed khác cũng không chấm đúng.
+        let g_wrong = grade(
+            &exam,
+            &translate_student_answers(&exam, seed + 1, &token_answers),
+        );
+        assert_ne!(g_wrong.per_question[0].3, Some(true));
+        assert_ne!(g_wrong.per_question[1].3, Some(true));
+
+        // Nhiều đáp án đúng: token của A và C.
+        let exam2 = sample2();
+        let multi = vec![Answer {
+            qid: "q1".into(),
+            values: vec![option_token(seed, "q1", "A"), option_token(seed, "q1", "C")],
+            text: String::new(),
+        }];
+        let translated2 = translate_student_answers(&exam2, seed, &multi);
+        assert_eq!(translated2[0].values, vec!["A", "C"]);
+        assert_eq!(grade(&exam2, &translated2).per_question[0].3, Some(true));
+        // Bài đã lưu (mã gốc) gửi lại để khôi phục cũng phải thành token.
+        let stored = vec![Answer {
+            qid: "q1".into(),
+            values: vec!["A".into(), "C".into()],
+            text: String::new(),
+        }];
+        let payload2 = student_payload_json(&exam2, seed, &stored);
+        assert!(
+            !payload2.contains(&format!("\"values\":[\"A\",\"C\"]")),
+            "prior lộ mã gốc: {payload2}"
+        );
     }
 
     #[test]

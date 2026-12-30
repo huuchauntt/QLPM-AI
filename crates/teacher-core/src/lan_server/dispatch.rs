@@ -154,11 +154,19 @@ pub(super) fn apply_sent_packet_side_effects(
             }
         }
         TeacherPacket::SetHardInternetLock { enabled, .. } => {
-            let mut guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
-            for id in machine_ids {
-                if let Some(st) = guard.get_mut(id) {
-                    st.internet_lock = *enabled;
+            {
+                let mut guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+                for id in machine_ids {
+                    if let Some(st) = guard.get_mut(id) {
+                        st.internet_lock = *enabled;
+                    }
                 }
+            }
+            // Nhớ trạng thái khóa dài hạn: máy ngắt kết nối rồi vào
+            // lại (kể cả giữa ca thi) không bị gieo mặc định mở khóa.
+            let room_name = active_room_snapshot(shared).name;
+            for id in machine_ids {
+                snapshot_station_lock_state(shared, &room_name, id);
             }
         }
         TeacherPacket::SetRules {
@@ -168,14 +176,20 @@ pub(super) fn apply_sent_packet_side_effects(
             coccoc_lock,
             ..
         } => {
-            let mut guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
-            for id in machine_ids {
-                if let Some(st) = guard.get_mut(id) {
-                    st.internet_lock = *internet_lock;
-                    st.app_lock = *app_lock;
-                    st.sensitive_keywords = *sensitive_keywords;
-                    st.coccoc_lock = *coccoc_lock;
+            {
+                let mut guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+                for id in machine_ids {
+                    if let Some(st) = guard.get_mut(id) {
+                        st.internet_lock = *internet_lock;
+                        st.app_lock = *app_lock;
+                        st.sensitive_keywords = *sensitive_keywords;
+                        st.coccoc_lock = *coccoc_lock;
+                    }
                 }
+            }
+            let room_name = active_room_snapshot(shared).name;
+            for id in machine_ids {
+                snapshot_station_lock_state(shared, &room_name, id);
             }
         }
         _ => {}
@@ -348,6 +362,163 @@ fn dispatch_ready_targets(
     }
 }
 
+/// Nạp trạng thái khóa cuối cùng đã lưu đúng một lần; các lần sau map
+/// trong bộ nhớ là nguồn sự thật (cùng cách nạp lười của lease).
+fn ensure_station_lock_states_loaded(shared: &ServerShared) {
+    if shared
+        .station_lock_states_loaded
+        .swap(true, Ordering::SeqCst)
+    {
+        return;
+    }
+    let path = shared.data_dir.join("station_lock_states.tsv");
+    let Ok(text) = fs::read_to_string(&path) else {
+        return;
+    };
+    let mut guard = shared
+        .station_lock_states
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    for line in text.lines() {
+        let f: Vec<&str> = line.split('\t').collect();
+        if f.len() != 7 || f[0].is_empty() || f[1].is_empty() {
+            continue;
+        }
+        let bit = |s: &str| s == "1";
+        guard
+            .entry((f[0].to_string(), f[1].to_string()))
+            .or_insert(StationLockState {
+                internet: bit(f[2]),
+                usb: bit(f[3]),
+                app: bit(f[4]),
+                sensitive_keywords: bit(f[5]),
+                coccoc: bit(f[6]),
+            });
+    }
+}
+
+fn persist_station_lock_states(shared: &ServerShared) {
+    ensure_station_lock_states_loaded(shared);
+    // Giữ khóa map suốt lúc ghi file tạm + đổi tên, như lease: hai
+    // máy đổi khóa đồng thời không ghi đè file tạm của nhau.
+    let guard = shared
+        .station_lock_states
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let clean = |s: &str| s.replace(['\t', '\n', '\r'], " ");
+    let text = guard
+        .iter()
+        .map(|((room, machine), state)| {
+            format!(
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                clean(room),
+                clean(machine),
+                u8::from(state.internet),
+                u8::from(state.usb),
+                u8::from(state.app),
+                u8::from(state.sensitive_keywords),
+                u8::from(state.coccoc),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let path = shared.data_dir.join("station_lock_states.tsv");
+    let tmp = shared.data_dir.join("station_lock_states.tmp");
+    if fs::write(&tmp, text).is_ok() {
+        let _ = fs::rename(&tmp, &path).or_else(|_| {
+            let _ = fs::remove_file(&path);
+            fs::rename(&tmp, &path)
+        });
+    }
+}
+
+/// Trạng thái khóa cuối cùng đã nhớ của một máy, `None` khi máy giáo
+/// viên chưa từng biết máy này (không tự bịa mặc định thành trạng
+/// thái trước ca).
+pub(super) fn remembered_station_lock_state(
+    shared: &ServerShared,
+    room_name: &str,
+    machine_id: &str,
+) -> Option<StationLockState> {
+    ensure_station_lock_states_loaded(shared);
+    shared
+        .station_lock_states
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&(room_name.to_string(), machine_id.to_string()))
+        .copied()
+}
+
+/// Ghi nhớ trạng thái khóa của một máy (chỉ ghi đĩa khi thật sự đổi,
+/// để gói dò sẵn sàng lặp lại không ghi file liên tục).
+pub(super) fn remember_station_lock_state(
+    shared: &ServerShared,
+    room_name: &str,
+    machine_id: &str,
+    state: StationLockState,
+) {
+    ensure_station_lock_states_loaded(shared);
+    let changed = {
+        let mut guard = shared
+            .station_lock_states
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let key = (room_name.to_string(), machine_id.to_string());
+        if guard.get(&key) == Some(&state) {
+            false
+        } else {
+            guard.insert(key, state);
+            true
+        }
+    };
+    if changed {
+        persist_station_lock_states(shared);
+    }
+}
+
+/// Chụp trạng thái khóa hiện tại của station đang kết nối vào bộ nhớ
+/// dài hạn. Gọi sau mọi đường đổi khóa (lệnh giáo viên đã gửi, agent
+/// báo USB/dò sẵn sàng, ngắt kết nối) để lần kết nối lại gieo đúng
+/// trạng thái agent đang giữ thay vì mặc định.
+pub(super) fn snapshot_station_lock_state(
+    shared: &ServerShared,
+    room_name: &str,
+    machine_id: &str,
+) {
+    let state = {
+        let guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+        guard.get(machine_id).map(|st| StationLockState {
+            internet: st.internet_lock,
+            usb: st.usb_locked,
+            app: st.app_lock,
+            sensitive_keywords: st.sensitive_keywords,
+            coccoc: st.coccoc_lock,
+        })
+    };
+    if let Some(state) = state {
+        remember_station_lock_state(shared, room_name, machine_id, state);
+    }
+}
+
+/// Xóa máy khỏi phòng (thu hồi): quên trạng thái khóa đã nhớ, máy cài
+/// lại là agent mới với mặc định, không gieo khóa của bản cài cũ.
+pub(super) fn forget_station_lock_state(
+    shared: &ServerShared,
+    room_name: &str,
+    machine_id: &str,
+) {
+    ensure_station_lock_states_loaded(shared);
+    let removed = shared
+        .station_lock_states
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&(room_name.to_string(), machine_id.to_string()))
+        .is_some();
+    if removed {
+        persist_station_lock_states(shared);
+    }
+}
+
 /// Nạp lease khóa kiểm tra đã lưu (máy giáo viên khởi động lại giữa
 /// ca) đúng một lần; các lần sau map trong bộ nhớ là nguồn sự thật.
 fn ensure_exam_lock_leases_loaded(shared: &ServerShared) {
@@ -420,10 +591,16 @@ fn persist_exam_lock_leases(shared: &ServerShared) {
 }
 
 /// Chụp (hoặc mở rộng) lease khóa của một máy TRƯỚC khi gửi bất kỳ
-/// lệnh khóa nào của ca thi tới máy đó. Máy chưa kết nối và chưa có
-/// lease thì chưa chụp (chưa biết trạng thái trước ca; chụp lúc máy
-/// kết nối lại, trước khi đồng bộ khóa ca thi xuống). Trả `true` khi
-/// đã có lease cho máy.
+/// lệnh khóa nào của ca thi tới máy đó. Máy đang ngoại tuyến lúc bắt
+/// đầu ca thì chụp từ trạng thái khóa cuối cùng đã nhớ (khóa giáo
+/// viên đặt tay trước ca, agent vẫn đang giữ qua ngắt kết nối) — chụp
+/// lúc máy kết nối lại bằng station vừa tạo với mặc định sẽ mở oan
+/// khóa tay khi kết thúc ca. Máy chưa từng được biết và chưa có lease
+/// thì chưa chụp (chưa biết trạng thái trước ca; chụp lúc máy kết nối
+/// lại, trước khi đồng bộ khóa ca thi xuống, từ station đã gieo trạng
+/// thái đã nhớ). Lease đã có thì `capture_or_extend` giữ nguyên trạng
+/// thái trước ca sớm nhất, kết nối lại không ghi đè. Trả `true` khi đã
+/// có lease cho máy.
 pub(super) fn capture_exam_lock_lease(
     shared: &ServerShared,
     machine_id: &str,
@@ -436,7 +613,15 @@ pub(super) fn capture_exam_lock_lease(
         guard
             .get(machine_id)
             .map(|st| (st.internet_lock, st.usb_locked, st.app_lock))
-    };
+    }
+    .or_else(|| {
+        remembered_station_lock_state(
+            shared,
+            &active_room_snapshot(shared).name,
+            machine_id,
+        )
+        .map(|state| (state.internet, state.usb, state.app))
+    });
     let mut guard = shared
         .exam_lock_leases
         .lock()

@@ -183,6 +183,8 @@ impl TeacherServer {
             exam: Arc::new(crate::exam::ExamManager::new(data_dir.clone())),
             exam_lock_leases: Mutex::new(BTreeMap::new()),
             exam_lock_leases_loaded: AtomicBool::new(false),
+            station_lock_states: Mutex::new(BTreeMap::new()),
+            station_lock_states_loaded: AtomicBool::new(false),
         });
 
         update::load_persisted_queue(&shared);
@@ -382,6 +384,9 @@ impl TeacherServerHandle {
                 let _ = guard.stream.shutdown(Shutdown::Both);
             }
         }
+        // Máy cài lại là agent mới với khóa mặc định: quên trạng thái
+        // khóa của bản cài cũ, không gieo lại khi máy vào phòng.
+        forget_station_lock_state(&self.shared, &room.name, machine_id);
         record_connection_event_kind(&self.shared, "", machine_id, "revoked",
             "Giáo viên đã xóa máy khỏi phòng và thu hồi khóa thiết bị; máy muốn vào lại phải cài lại bằng mã phòng.");
         Ok(revoked)

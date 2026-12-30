@@ -1035,6 +1035,10 @@ pub(super) fn handle_exam_api(
                                 .map(|target| target.0)
                                 .collect();
                             restore_exam_locks(server, next_req_id, &ids);
+                            // Đợt cập nhật máy học sinh bị dừng vì ca
+                            // tự chạy lại ngay khi ca kết thúc, thầy
+                            // không phải bấm tiếp tục.
+                            server.resume_update_after_exam();
                             respond_json(
                                 stream,
                                 "200 OK",

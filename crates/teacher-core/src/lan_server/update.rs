@@ -287,6 +287,51 @@ fn exam_active(shared: &ServerShared) -> bool {
     )
 }
 
+/// Đợt cập nhật có nên tự chạy lại không: chỉ khi không còn ca kiểm
+/// tra chưa kết thúc, đợt chưa bị thầy tạm dừng/hủy, worker chưa chạy
+/// và còn máy đang chờ phát gói. Máy lỗi/xong không tự chạy lại ở đây
+/// (thầy bấm thử lại), máy ngoại tuyến trong hàng chờ vẫn tính là chờ
+/// (worker bỏ qua máy chưa kết nối, máy vào lại tự kích hoạt tiếp).
+fn should_resume_update(job: Option<&UpdateJob>, exam_is_active: bool) -> bool {
+    !exam_is_active
+        && job
+            .map(|job| {
+                !job.running
+                    && !job.paused
+                    && !job.cancelled
+                    && job.targets.values().any(|t| t.state == "queued")
+            })
+            .unwrap_or(false)
+}
+
+/// Ca kiểm tra vừa kết thúc: đợt cập nhật bị dừng vì ca (hàng chờ tạo
+/// trước ca, worker dừng ở đầu đợt phát hoặc giữa lúc phát gói) tự
+/// chạy lại, thầy không phải bấm tiếp tục/thử lại. Gọi ở mọi đường ca
+/// chuyển sang kết thúc; ca chưa kết thúc thì không làm gì (worker
+/// cũng tự kiểm tra lại trước khi phát từng đợt).
+pub(super) fn resume_update_after_exam(shared: &Arc<ServerShared>) {
+    let should_run = {
+        let mut job = shared.update_job.lock().unwrap_or_else(|e| e.into_inner());
+        if should_resume_update(job.as_ref(), exam_active(shared)) {
+            if let Some(job) = job.as_mut() {
+                for target in job.targets.values_mut() {
+                    if target.state == "queued" {
+                        target.message =
+                            "Ca kiểm tra đã kết thúc, tự tiếp tục cập nhật".into();
+                    }
+                }
+            }
+            true
+        } else {
+            false
+        }
+    };
+    if should_run {
+        persist_queue(shared);
+        spawn_update_worker(Arc::clone(shared));
+    }
+}
+
 fn blockers(shared: &ServerShared, targets: &[String]) -> Result<(), String> {
     if exam_active(shared) {
         return Err(
@@ -491,6 +536,13 @@ impl TeacherServerHandle {
         Ok(count)
     }
 
+    /// Ca kiểm tra vừa kết thúc qua giao diện giáo viên: tự chạy lại
+    /// đợt cập nhật bị dừng vì ca (nếu có). Xem
+    /// `resume_update_after_exam`.
+    pub fn resume_update_after_exam(&self) {
+        resume_update_after_exam(&self.shared);
+    }
+
     pub fn pause_update(&self, paused: bool) -> Result<(), String> {
         {
             let mut job = self
@@ -606,8 +658,9 @@ fn spawn_update_worker(shared: Arc<ServerShared>) {
                 let Some(job) = job.as_mut() else { return };
                 if exam_active(&shared) {
                     // Hàng chờ tạo trước ca thi cũng không được phát
-                    // gói giữa ca; giữ queued, worker khởi động lại
-                    // khi máy kết nối lại / thầy bấm tiếp tục sau ca.
+                    // gói giữa ca; giữ queued, tự chạy lại khi ca kết
+                    // thúc (`resume_update_after_exam` ở mọi đường ca
+                    // chuyển sang finished).
                     job.running = false;
                     return;
                 }
@@ -702,6 +755,19 @@ fn spawn_update_worker(shared: Arc<ServerShared>) {
                 let sha = sha.clone();
                 let signature = signature.clone();
                 threads.push(thread::spawn(move || {
+                    // Ca kiểm tra bắt đầu sau khi đợt phát đã chọn máy:
+                    // không phát gói vào giữa ca, đưa máy về hàng chờ
+                    // để tự cập nhật lại khi ca kết thúc.
+                    if exam_active(&shared2) {
+                        note_update_status(
+                            &shared2,
+                            &id,
+                            UPDATE_STATE_QUEUED,
+                            0,
+                            "Đang có ca kiểm tra, sẽ tự cập nhật khi ca kết thúc",
+                        );
+                        return;
+                    }
                     let send = |packet: &TeacherPacket| handle.send_to_station(&id, packet);
                     let begin = TeacherPacket::UpdateBegin {
                         request_id,
@@ -734,6 +800,20 @@ fn spawn_update_worker(shared: Arc<ServerShared>) {
                                 );
                                 return;
                             }
+                        }
+                        // Ca kiểm tra bắt đầu giữa lúc phát gói: dừng
+                        // ngay, phần đã tải dở bị bỏ và tải lại từ đầu
+                        // khi ca kết thúc (như tạm dừng), không để máy
+                        // khởi động lại giữa bài.
+                        if exam_active(&shared2) {
+                            note_update_status(
+                                &shared2,
+                                &id,
+                                UPDATE_STATE_QUEUED,
+                                ((offset * 100) / data.len()) as u8,
+                                "Đang có ca kiểm tra, sẽ tự cập nhật khi ca kết thúc",
+                            );
+                            return;
                         }
                         let end = (offset + UPDATE_CHUNK_BYTES).min(data.len());
                         let chunk = TeacherPacket::UpdateChunk {
@@ -784,6 +864,60 @@ pub(super) fn update_running(shared: &ServerShared) -> bool {
 #[cfg(test)]
 mod signing_key_tests {
     use super::*;
+
+    fn job_with(states: &[&str]) -> UpdateJob {
+        UpdateJob {
+            request_id: 1,
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            mode: UPDATE_MODE_NOW,
+            apply_after_unix: 0,
+            paused: false,
+            cancelled: false,
+            running: false,
+            targets: states
+                .iter()
+                .enumerate()
+                .map(|(i, state)| {
+                    (
+                        format!("MAY{:02}", i + 1),
+                        UpdateTarget {
+                            state: state.to_string(),
+                            percent: 0,
+                            message: String::new(),
+                        },
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn update_resumes_after_exam_only_when_queued_and_not_stopped_by_teacher() {
+        // Hàng chờ bị dừng vì ca: ca kết thúc là tự chạy lại, kể cả
+        // khi một số máy đã xong/lỗi.
+        let job = job_with(&["queued", "done", "failed"]);
+        assert!(should_resume_update(Some(&job), false));
+        // Ca chưa kết thúc: không chạy.
+        assert!(!should_resume_update(Some(&job), true));
+        // Thầy đã tạm dừng/hủy: không tự chạy lại sau ca.
+        let mut paused = job_with(&["queued"]);
+        paused.paused = true;
+        assert!(!should_resume_update(Some(&paused), false));
+        let mut cancelled = job_with(&["queued"]);
+        cancelled.cancelled = true;
+        assert!(!should_resume_update(Some(&cancelled), false));
+        // Worker đang chạy: không spawn trùng.
+        let mut running = job_with(&["queued"]);
+        running.running = true;
+        assert!(!should_resume_update(Some(&running), false));
+        // Không còn máy chờ (xong/lỗi/tạm dừng từng máy): không chạy,
+        // máy lỗi chờ thầy bấm thử lại.
+        assert!(!should_resume_update(
+            Some(&job_with(&["done", "failed", "paused"])),
+            false
+        ));
+        assert!(!should_resume_update(None, false));
+    }
 
     #[test]
     fn signing_key_generated_once_and_reloaded() {

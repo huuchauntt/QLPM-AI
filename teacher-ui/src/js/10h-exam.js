@@ -323,27 +323,57 @@
       return new TextDecoder("utf-8").decode(data);
     }
 
-    function examParagraphInfo(p) {
+    // Node có nằm trong một thẻ tổ tiên (kể cả chính nó) với localName
+    // cho trước không. Hộp văn bản Word thường có hai bản: mc:Choice
+    // (w:drawing/w:txbxContent) và mc:Fallback (w:pict/v:textbox) chứa
+    // cùng chữ/ảnh — chỉ đọc bản Choice, bỏ Fallback để không trùng đôi.
+    function examNodeIn(node, localName) {
+      for (let n = node; n; n = n.parentNode) {
+        if (n.localName === localName) return true;
+      }
+      return false;
+    }
+    // Như examNodeIn nhưng chỉ tính tổ tiên nằm giữa node và boundary
+    // (không tính chính boundary hay tổ tiên phía trên boundary).
+    function examNodeInWithin(node, localName, boundary) {
+      for (let n = node.parentNode; n && n !== boundary; n = n.parentNode) {
+        if (n.localName === localName) return true;
+      }
+      return false;
+    }
+    function examAttrByLocalName(node, localName) {
+      for (const attr of node.attributes || []) {
+        if (attr.localName === localName || attr.name.endsWith(":" + localName)) return attr.value;
+      }
+      return "";
+    }
+    function examParagraphInfo(p, embedMap) {
       // Đọc theo từng run để nhận biết gạch chân (đáp án đúng trong
-      // nhiều đề Word) thay vì mất dấu khi chỉ lấy text thuần.
+      // nhiều đề Word) thay vì mất dấu khi chỉ lấy text thuần. Run trong
+      // hộp văn bản (txbxContent) vẫn được đọc; bản Fallback bị bỏ.
+      const map = embedMap || examState.docxEmbedMap || {};
       let text = "";
       let underlined = false;
       const runs = [];
       for (const node of p.getElementsByTagName("*")) {
-        if (node.localName === "r") runs.push(node);
+        // Chỉ run cấp đoạn văn này: run trong hộp văn bản lồng bên trong
+        // đã được đọc qua run ngoài chứa hộp, đọc riêng sẽ trùng đôi.
+        if (node.localName === "r" && !examNodeIn(node, "Fallback")
+          && !examNodeInWithin(node, "txbxContent", p)) runs.push(node);
       }
       const readNode = (node) => {
         let out = "";
         for (const n of node.getElementsByTagName("*")) {
+          if (examNodeIn(n, "Fallback")) continue;
           if (n.localName === "t") out += n.textContent;
           else if (n.localName === "tab") out += "\t";
           else if (n.localName === "br" || n.localName === "cr") out += "\n";
-          else if (n.localName === "blip") {
-            let embed = "";
-            for (const attr of n.attributes || []) {
-              if (attr.localName === "embed" || attr.name.endsWith(":embed")) embed = attr.value;
-            }
-            const imageId = embed && examState.docxEmbedMap ? examState.docxEmbedMap[embed] : "";
+          else if (n.localName === "blip" || n.localName === "imagedata") {
+            // a:blip r:embed (DrawingML) hoặc v:imagedata r:id (VML,
+            // hộp văn bản/hình cũ) — cả hai trỏ quan hệ ảnh của phần
+            // đang đọc (document/header/footer có quan hệ riêng).
+            const embed = examAttrByLocalName(n, "embed") || examAttrByLocalName(n, "id");
+            const imageId = embed ? map[embed] : "";
             if (imageId) out += ` [[IMG:${imageId}]] `;
           }
         }
@@ -355,7 +385,7 @@
           if (!runText.trim()) { text += runText; continue; }
           let runUnderlined = false;
           for (const n of run.getElementsByTagName("*")) {
-            if (n.localName === "u") {
+            if (n.localName === "u" && !examNodeIn(n, "Fallback")) {
               const val = n.getAttribute("w:val") || n.getAttribute("val") || "";
               if (val !== "none") runUnderlined = true;
             }
@@ -368,7 +398,7 @@
       }
       return { text: text.trim(), underlined };
     }
-    function examParagraphText(p) { return examParagraphInfo(p).text; }
+    function examParagraphText(p, embedMap) { return examParagraphInfo(p, embedMap).text; }
 
     // Số tự động của Word (numbering.xml): đoạn văn đánh số "Câu 1"
     // hoặc phương án a/b/c không chứa chữ số trong text; phải tự sinh
@@ -468,63 +498,124 @@
       return "";
     }
 
-    // Trích ảnh word/media/* của .docx theo quan hệ r:embed trong
-    // document.xml.rels. Giới hạn an toàn khớp máy chủ: 20 ảnh,
-    // 512 KB/ảnh, tổng 1 MB; ảnh vượt giới hạn/sai định dạng bị bỏ và
-    // báo rõ tên file để thầy giảm kích thước rồi nhập lại.
+    // Trích ảnh word/media/* của .docx theo quan hệ r:embed/r:id của
+    // TỪNG phần: nội dung chính (document.xml) và đầu trang/chân trang
+    // (header*.xml/footer*.xml). Mỗi phần có file quan hệ riêng
+    // (word/_rels/<phần>.rels) và cùng một mã rId ở hai phần có thể trỏ
+    // hai ảnh khác nhau, nên bản đồ embed phải tách theo phần. Ảnh trong
+    // hộp văn bản nằm ngay trong phần chứa nó (blip/imagedata) nên được
+    // trích như ảnh thường; bản Fallback trùng bị bỏ qua khi quét.
+    // Giới hạn an toàn khớp máy chủ: 20 ảnh, 512 KB/ảnh, tổng 1 MB; ảnh
+    // vượt giới hạn/sai định dạng/thiếu file/liên kết ngoài bị bỏ và báo
+    // rõ vị trí + tên file, không bỏ lặng.
+    function examDocxPartLabel(part) {
+      if (/^word\/header\d*\.xml$/.test(part)) return "đầu trang";
+      if (/^word\/footer\d*\.xml$/.test(part)) return "chân trang";
+      return "nội dung chính";
+    }
     function examDocxExtractImages(entries) {
-      const relsXml = examXmlText(entries, "word/_rels/document.xml.rels");
-      const embedToTarget = {};
-      if (relsXml) {
-        const relsDoc = new DOMParser().parseFromString(relsXml, "application/xml");
-        for (const rel of relsDoc.getElementsByTagName("*")) {
-          if (rel.localName !== "Relationship") continue;
-          const id = rel.getAttribute("Id");
-          const target = rel.getAttribute("Target") || "";
-          if (id && target) {
-            // Chuẩn hóa ../media, /word/media, media/ về word/media/.
-            const parts = (target.startsWith("/") ? target.slice(1) : "word/" + target).split("/");
-            const norm = [];
-            for (const part of parts) {
-              if (part === "..") norm.pop();
-              else if (part && part !== ".") norm.push(part);
-            }
-            embedToTarget[id] = norm.join("/");
-          }
+      const parts = ["word/document.xml"];
+      // Đầu trang trước chân trang cho thứ tự mốc/cảnh báo dễ đoán.
+      for (const kind of ["header", "footer"]) {
+        for (const name of [...entries.keys()].sort()) {
+          if (new RegExp(`^word/${kind}\\d*\\.xml$`).test(name)) parts.push(name);
         }
       }
       const images = [];
-      const embedMap = {};
+      const embedMaps = {};
       const skipped = [];
+      const warnings = [];
+      // Ảnh đầu/chân trang không có vị trí trong dòng đề: mốc của chúng
+      // được đặt ở đầu/cuối văn bản để thầy chuyển vào đúng câu hoặc xóa
+      // (logo), kèm cảnh báo rõ — không tự gắn vào câu nào.
+      const extraMarkers = [];
       let total = 0;
       const targetToImageId = {};
-      for (const [embedId, target] of Object.entries(embedToTarget)) {
-        const data = entries.get(target);
-        if (!data || !target.includes("/media/")) continue;
-        if (targetToImageId[target]) {
-          embedMap[embedId] = targetToImageId[target];
-          continue;
+      for (const part of parts) {
+        const partXml = examXmlText(entries, part);
+        embedMaps[part] = {};
+        if (!partXml) continue;
+        const label = examDocxPartLabel(part);
+        // Quan hệ của riêng phần này.
+        const embedToTarget = {};
+        const relsXml = examXmlText(entries, `word/_rels/${part.split("/").pop()}.rels`);
+        if (relsXml) {
+          const relsDoc = new DOMParser().parseFromString(relsXml, "application/xml");
+          for (const rel of relsDoc.getElementsByTagName("*")) {
+            if (rel.localName !== "Relationship") continue;
+            const id = rel.getAttribute("Id");
+            const target = rel.getAttribute("Target") || "";
+            if (id && target) {
+              // Chuẩn hóa ../media, /word/media, media/ về word/media/.
+              const segs = (target.startsWith("/") ? target.slice(1) : "word/" + target).split("/");
+              const norm = [];
+              for (const seg of segs) {
+                if (seg === "..") norm.pop();
+                else if (seg && seg !== ".") norm.push(seg);
+              }
+              embedToTarget[id] = norm.join("/");
+            }
+          }
         }
-        const mime = examImageMime(data);
-        if (!mime) {
-          skipped.push(`${target} (không phải PNG/JPEG/GIF/WebP)`);
-          continue;
+        // Chỉ trích ảnh thật sự được dùng trong phần (theo thứ tự xuất
+        // hiện), không trích media thừa không ai tham chiếu.
+        const partDoc = new DOMParser().parseFromString(partXml, "application/xml");
+        const embedIds = [];
+        for (const n of partDoc.getElementsByTagName("*")) {
+          if (examNodeIn(n, "Fallback")) continue;
+          if (n.localName !== "blip" && n.localName !== "imagedata") continue;
+          const embed = examAttrByLocalName(n, "embed") || examAttrByLocalName(n, "id");
+          if (embed) {
+            if (!embedIds.includes(embed)) embedIds.push(embed);
+          } else if (examAttrByLocalName(n, "link")) {
+            warnings.push(`ảnh liên kết ngoài trong ${label} (${part}) không nhúng trong file nên không trích được — thầy chèn ảnh trực tiếp vào Word rồi nhập lại`);
+          }
         }
-        if (data.length > 512 * 1024) {
-          skipped.push(`${target} (${Math.round(data.length / 1024)} KB, vượt 512 KB/ảnh)`);
-          continue;
+        for (const embedId of embedIds) {
+          const target = embedToTarget[embedId];
+          const data = target ? entries.get(target) : null;
+          if (!target || !data || !target.includes("/media/")) {
+            skipped.push(`ảnh trong ${label} (${part}, quan hệ ${embedId}) không có file ảnh nhúng tương ứng`);
+            continue;
+          }
+          if (!targetToImageId[target]) {
+            const mime = examImageMime(data);
+            if (!mime) {
+              skipped.push(`${target} trong ${label} (không phải PNG/JPEG/GIF/WebP)`);
+              continue;
+            }
+            if (data.length > 512 * 1024) {
+              skipped.push(`${target} trong ${label} (${Math.round(data.length / 1024)} KB, vượt 512 KB/ảnh)`);
+              continue;
+            }
+            if (images.length >= 20 || total + data.length > 1024 * 1024) {
+              skipped.push(`${target} trong ${label} (vượt giới hạn 20 ảnh / tổng 1 MB)`);
+              continue;
+            }
+            const imageId = `img${images.length + 1}`;
+            images.push({ id: imageId, mime, data_b64: examBytesToBase64(data) });
+            targetToImageId[target] = imageId;
+            total += data.length;
+          }
+          const imageId = targetToImageId[target];
+          embedMaps[part][embedId] = imageId;
+          if (part !== "word/document.xml"
+            && !extraMarkers.some(m => m.imageId === imageId && m.label === label)) {
+            extraMarkers.push({ imageId, label, part });
+          }
         }
-        if (images.length >= 20 || total + data.length > 1024 * 1024) {
-          skipped.push(`${target} (vượt giới hạn 20 ảnh / tổng 1 MB)`);
-          continue;
-        }
-        const imageId = `img${images.length + 1}`;
-        images.push({ id: imageId, mime, data_b64: examBytesToBase64(data) });
-        targetToImageId[target] = imageId;
-        embedMap[embedId] = imageId;
-        total += data.length;
       }
-      return { images, embedMap, skipped };
+      for (const marker of extraMarkers) {
+        warnings.push(`ảnh trong ${marker.label} (${marker.part}) đã trích thành mốc [[IMG:${marker.imageId}]] đặt ở ${marker.label === "đầu trang" ? "đầu" : "cuối"} văn bản đề — thầy chuyển mốc vào đúng câu cần hình, hoặc xóa mốc nếu đó là logo/trang trí`);
+      }
+      return {
+        images,
+        embedMaps,
+        embedMap: embedMaps["word/document.xml"] || {},
+        skipped,
+        warnings,
+        extraMarkers,
+      };
     }
 
     async function examDocxToText(file) {
@@ -533,6 +624,7 @@
       examState.images = extracted.images;
       examState.docxEmbedMap = extracted.embedMap;
       examState.docxSkippedImages = extracted.skipped;
+      examState.docxWarnings = extracted.warnings;
       const xml = examXmlText(entries, "word/document.xml");
       if (!xml) throw new Error("File .docx thiếu word/document.xml, có thể file hỏng hoặc không phải Word.");
       const doc = new DOMParser().parseFromString(xml, "application/xml");
@@ -544,7 +636,7 @@
       const lines = [];
       for (const child of bodyEl.children) {
         if (child.localName === "p") {
-          const info = examParagraphInfo(child);
+          const info = examParagraphInfo(child, extracted.embedMap);
           let text = info.text;
           if (!text) continue;
           const prefix = numbering.prefix(child);
@@ -566,8 +658,10 @@
               if (tc.localName !== "tc") continue;
               const parts = [];
               for (const p of tc.getElementsByTagName("*")) {
-                if (p.localName === "p") {
-                  const text = examParagraphText(p);
+                // Đoạn trong hộp văn bản đã nằm trong đoạn ngoài chứa nó;
+                // đọc riêng nữa sẽ trùng chữ/ảnh. Bản Fallback cũng bỏ.
+                if (p.localName === "p" && !examNodeIn(p, "txbxContent") && !examNodeIn(p, "Fallback")) {
+                  const text = examParagraphText(p, extracted.embedMap);
                   if (text) parts.push(text);
                 }
               }
@@ -578,7 +672,14 @@
           }
         }
       }
-      return lines.join("\n");
+      // Mốc ảnh đầu trang đặt ở đầu, chân trang ở cuối văn bản (kèm
+      // cảnh báo ở examState.docxWarnings) để thầy chuyển/xóa, thay vì
+      // bỏ ảnh lặng lẽ hay tự gắn vào một câu bất kỳ.
+      const headMarkers = extracted.extraMarkers
+        .filter(m => m.label === "đầu trang").map(m => `[[IMG:${m.imageId}]]`);
+      const footMarkers = extracted.extraMarkers
+        .filter(m => m.label === "chân trang").map(m => `[[IMG:${m.imageId}]]`);
+      return [...headMarkers, ...lines, ...footMarkers].join("\n");
     }
 
     async function examImportFile(input) {
@@ -592,6 +693,7 @@
         else if (lower.endsWith(".txt")) {
           examState.images = [];
           examState.docxSkippedImages = [];
+          examState.docxWarnings = [];
           text = await file.text();
         }
         else throw new Error("Chỉ nhập được file đề .docx hoặc .txt.");
@@ -604,8 +706,12 @@
         const skippedNote = examState.docxSkippedImages && examState.docxSkippedImages.length
           ? ` Ảnh bị bỏ: ${examState.docxSkippedImages.join("; ")}. Thầy giảm kích thước ảnh trong Word rồi nhập lại.`
           : "";
-        examSetStatus(`Đã đọc file “${file.name}” vào ô nội dung đề.${imageNote}${skippedNote} Thầy kiểm tra/sửa rồi bấm Xem trước.`,
-          !!(examState.docxSkippedImages && examState.docxSkippedImages.length));
+        const warningNote = examState.docxWarnings && examState.docxWarnings.length
+          ? ` Lưu ý: ${examState.docxWarnings.join("; ")}.`
+          : "";
+        examSetStatus(`Đã đọc file “${file.name}” vào ô nội dung đề.${imageNote}${skippedNote}${warningNote} Thầy kiểm tra/sửa rồi bấm Xem trước.`,
+          !!((examState.docxSkippedImages && examState.docxSkippedImages.length)
+            || (examState.docxWarnings && examState.docxWarnings.length)));
       } catch (err) {
         examSetStatus(`Không đọc được file đề: ${err.message}`, true);
       }

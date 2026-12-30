@@ -1649,6 +1649,12 @@ impl ExamManager {
         let scoreboard_xlsx_b64 = base64_encode(&self.export_xlsx());
         let mut inner = self.lock();
         upsert_usage_locked(&mut inner);
+        // Bài tự lưu mới nhất có thể chỉ nằm trong nhật ký tăng dần:
+        // nén vào bản chụp đầy đủ trước khi đọc file ca đóng gói,
+        // nếu không gói sao lưu sẽ thiếu bài vừa tự lưu.
+        if let Some(session) = &inner.session {
+            persist_session(&inner.data_dir, Some(session))?;
+        }
         let session_text = std::fs::read_to_string(inner.data_dir.join(SESSION_FILE)).ok();
         let practical_files = collect_practical_files(&inner.data_dir)?;
         let data = PackageData {
@@ -1842,6 +1848,27 @@ impl ExamManager {
                 let path = inner.data_dir.join(relative);
                 atomic_write(&path, bytes)?;
             }
+            // Nhật ký tự lưu thuộc ca trước khi khôi phục: chuyển
+            // sang tên phụ TRƯỚC khi ghi file ca mới, để mất điện
+            // giữa chừng cũng không phát lại bài của ca cũ lên ca vừa
+            // khôi phục (kể cả khi trùng mã ca nhưng mốc thấp hơn).
+            // Khôi phục xong mới xóa bản phụ; xóa lỗi chỉ còn file
+            // phụ vô hại trong server_data.
+            let journal_path = session_journal_path(&inner.data_dir);
+            let journal_aside = inner.data_dir.join(format!(
+                "exam_session_journal_before_restore_{}.txt",
+                now_unix()
+            ));
+            let journal_moved = if journal_path.exists() {
+                std::fs::rename(&journal_path, &journal_aside).map_err(|e| {
+                    format!(
+                        "Chưa khôi phục ca thi vì không chuyển được nhật ký tự lưu cũ sang tên phụ: {e}"
+                    )
+                })?;
+                true
+            } else {
+                false
+            };
             atomic_write(
                 &inner.data_dir.join(SESSION_FILE),
                 session_text.as_bytes(),
@@ -1853,6 +1880,9 @@ impl ExamManager {
                     "Đã nhập bộ đề nhưng ca thi trong gói không khôi phục được (dữ liệu ca hỏng). Bộ đề đã nhập vẫn giữ nguyên."
                         .to_string(),
                 );
+            }
+            if journal_moved {
+                let _ = std::fs::remove_file(&journal_aside);
             }
         }
         Ok(format!(
@@ -1876,6 +1906,23 @@ impl ExamManager {
         data: &PackageData,
         password: &str,
     ) -> Result<String, String> {
+        // Nén nhật ký tự lưu vào bản chụp trước: bản an toàn và bản
+        // hoàn nguyên khi lỗi đều đọc file ca, không được thiếu bài
+        // chỉ nằm trong nhật ký; đồng thời nhật ký rỗng trong suốt
+        // quá trình hoán đổi nên không phát lại lên ca đã khôi phục.
+        if let Some(session) = &inner.session {
+            persist_session(&inner.data_dir, Some(session)).map_err(|e| {
+                format!("Chưa khôi phục vì không nén được nhật ký tự lưu vào file ca hiện tại: {e}")
+            })?;
+            // persist_session coi xóa nhật ký lỗi là không nghiêm
+            // trọng (mốc trong bản chụp bảo vệ); riêng khôi phục thay
+            // thế phải chắc chắn nhật ký đã rỗng trước khi hoán đổi
+            // file ca, nếu không mất điện giữa hoán đổi có thể phát
+            // lại nhật ký ca cũ lên ca đã khôi phục.
+            clear_session_journal(&inner.data_dir).map_err(|e| {
+                format!("Chưa khôi phục vì không xóa được nhật ký tự lưu đã nén: {e}")
+            })?;
+        }
         // Tự sao lưu trạng thái hiện tại trước khi thay (cùng mật khẩu
         // với gói khôi phục nếu có; nếu không, file nằm trong server_data
         // cùng mức bảo vệ như dữ liệu hiện tại).
@@ -2027,6 +2074,13 @@ impl ExamManager {
                 "Khôi phục lỗi giữa chừng ({e}); đã hoàn nguyên dữ liệu trước khôi phục, bản an toàn giữ tại server_data\\{safety_name}."
             ));
         }
+        // Hoán đổi xong: nhật ký của ca cũ (nếu còn sót) không được
+        // phát lại lên ca vừa khôi phục khi nạp/khởi động lại.
+        clear_session_journal(&inner.data_dir).map_err(|e| {
+            format!(
+                "Đã khôi phục dữ liệu nhưng không xóa được nhật ký tự lưu cũ ({e}); thầy khởi động lại chương trình và kiểm tra ca thi trước khi dùng tiếp."
+            )
+        })?;
         inner.exams = data.exams.iter().map(|item| item.exam.clone()).collect();
         inner.meta = data
             .exams

@@ -329,6 +329,41 @@ impl ExamLockLease {
     }
 }
 
+/// Trạng thái khóa cuối cùng máy giáo viên biết của một máy học sinh
+/// (Internet/USB/ứng dụng + hai quy tắc đi kèm trong `SetRules`), giữ
+/// ngoài `StationState` theo (tên phòng, machine_id) và lưu bền vững
+/// xuống `data_dir/station_lock_states.tsv`.
+///
+/// Vì sao cần: agent giữ trạng thái khóa qua ngắt kết nối (quy tắc
+/// trong bộ nhớ tiến trình, khóa USB đã lưu), nhưng `StationState`
+/// phía giáo viên bị xóa khi máy ngắt và tạo lại với mặc định
+/// (Internet/USB mở, ứng dụng khóa) khi kết nối lại. Không nhớ trạng
+/// thái cũ thì lease ca thi chụp lúc máy kết nối lại giữa ca sẽ ghi
+/// mặc định đó thành "trước ca" và kết thúc ca mở oan khóa giáo viên
+/// đã khóa tay trước ca (hoặc khóa lại ứng dụng giáo viên đã mở tay).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct StationLockState {
+    pub(super) internet: bool,
+    pub(super) usb: bool,
+    pub(super) app: bool,
+    pub(super) sensitive_keywords: bool,
+    pub(super) coccoc: bool,
+}
+
+impl Default for StationLockState {
+    /// Mặc định của agent khi chưa có lệnh giáo viên nào: khóa cứng
+    /// Internet/USB tắt, khóa ứng dụng/từ khóa/Cốc Cốc bật.
+    fn default() -> Self {
+        StationLockState {
+            internet: false,
+            usb: false,
+            app: true,
+            sensitive_keywords: true,
+            coccoc: true,
+        }
+    }
+}
+
 pub(super) struct ServerShared {
     pub(super) bound_tcp_port: u16,
     pub(super) active_room: RwLock<ActiveRoom>,
@@ -407,6 +442,13 @@ pub(super) struct ServerShared {
     /// đầu dùng sau khi máy giáo viên khởi động (`exam_lock_leases_loaded`).
     pub(super) exam_lock_leases: Mutex<BTreeMap<String, ExamLockLease>>,
     pub(super) exam_lock_leases_loaded: AtomicBool,
+    /// Trạng thái khóa cuối cùng theo (tên phòng, machine_id), sống
+    /// qua ngắt kết nối của máy học sinh và khởi động lại máy giáo
+    /// viên; nạp lười từ `data_dir/station_lock_states.tsv`. Dùng để
+    /// gieo `StationState` khi máy kết nối lại và chụp lease trước ca
+    /// cho máy đang ngoại tuyến lúc bắt đầu ca.
+    pub(super) station_lock_states: Mutex<BTreeMap<(String, String), StationLockState>>,
+    pub(super) station_lock_states_loaded: AtomicBool,
 }
 
 #[derive(Debug, Clone)]
