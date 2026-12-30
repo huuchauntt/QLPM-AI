@@ -73,6 +73,8 @@ impl DeviceRegistry {
             ));
         }
         fs::write(&tmp, body).map_err(|e| format!("Không ghi được sổ thiết bị: {e}"))?;
+        // Windows rename không đè file đích đã có.
+        let _ = fs::remove_file(&path);
         fs::rename(&tmp, &path).map_err(|e| format!("Không lưu được sổ thiết bị: {e}"))
     }
 
