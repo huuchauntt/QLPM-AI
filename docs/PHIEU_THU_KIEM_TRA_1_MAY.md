@@ -1,8 +1,8 @@
-# Phiếu thử kiểm tra lý thuyết + thực hành hỗn hợp + ngân hàng đề trên 1 máy cô lập (v1.7.1, đợt 4)
+# Phiếu thử kiểm tra lý thuyết + thực hành hỗn hợp + ngân hàng đề trên 1 máy cô lập (v1.7.2, đợt 4)
 
 Chuẩn bị: cập nhật máy giáo viên và 1 máy học sinh cô lập lên cùng
-bản v1.7.1 (giải nén thư mục mới, Chrome chặn thì Edge > Keep). Phần E chỉ cần cập nhật máy giáo viên.
-Tiêu đề cửa sổ máy giáo viên hiện **QLPM-AI v1.7.1**. Che mã
+bản v1.7.2 (giải nén thư mục mới, Chrome chặn thì Edge > Keep). Phần E chỉ cần cập nhật máy giáo viên.
+Tiêu đề cửa sổ máy giáo viên hiện **QLPM-AI v1.7.2**. Che mã
 phòng/mật khẩu khi chụp ảnh gửi lại.
 
 Đề mẫu đợt 2 nên có đủ: 1 câu `[MULTI]`, 1 câu `[MATCH]`, 1 nhóm
@@ -92,7 +92,7 @@ máy; thử tiếp 5-10 máy rồi mới dùng cả lớp.
 | D6 | Thu bài thường: đặt file chính vào `Desktop\NopBai`, mở bằng Word/LibreOffice chưa đóng, giáo viên thu bài rồi (nếu chế độ kiểm tra) xóa bài đã thu | Không thu file khóa `~$...`/`.~lock...#`; ack hiện cảnh báo; file chính và file khóa vẫn còn trên máy học sinh tới khi đóng ứng dụng | ☐ |
 | D7 | Đóng ứng dụng ở D6, thu/xóa lại | Thu được file chính; xóa đúng file đã kiểm chứng, không còn cảnh báo file khóa | ☐ |
 
-## Phần E — Ngân hàng đề đợt 4 v1.7.1 (chỉ máy giáo viên)
+## Phần E — Ngân hàng đề đợt 4 v1.7.2 (chỉ máy giáo viên)
 
 Chuẩn bị: sao lưu thư mục `server_data` của máy giáo viên trước khi
 thử khôi phục thay thế. Máy học sinh không cần cập nhật cho phần này.
@@ -100,7 +100,7 @@ Dùng đề mẫu không chứa đáp án thật của kì thi sắp tới khi t
 
 | Bước | Thao tác | Dấu hiệu đạt | Kết quả |
 |---|---|---|---|
-| E1 | Cập nhật máy giáo viên lên v1.7.1, mở panel Kiểm tra | Tiêu đề hiện **QLPM-AI v1.7.1**; bộ đề cũ vẫn hiện đủ ở mục 2; có mục 2A Ngân hàng đề và mục 8 Lịch sử | ☐ |
+| E1 | Cập nhật máy giáo viên lên v1.7.2, mở panel Kiểm tra | Tiêu đề hiện **QLPM-AI v1.7.2**; bộ đề cũ vẫn hiện đủ ở mục 2; có mục 2A Ngân hàng đề và mục 8 Lịch sử | ☐ |
 | E2 | Lưu 1 đề mới có mức độ Thông hiểu + nhãn `giữa kì, bộ nhớ` | Danh sách mục 2 hiện mức độ và nhãn; đóng/mở lại chương trình vẫn còn | ☐ |
 | E3 | Mục 2A: tìm `bo nho` (không dấu), lọc mức độ/nhãn/loại câu, rồi Bỏ lọc | Chỉ đề khớp còn trong danh sách, câu khớp được liệt kê; Bỏ lọc hiện lại tất cả | ☐ |
 | E4 | Chọn 1 đề, đổi tên/môn/khối/mức độ ở mục 2A, bấm Nhân bản | Có bộ đề mới đúng thông tin đã đổi, đề gốc giữ nguyên | ☐ |

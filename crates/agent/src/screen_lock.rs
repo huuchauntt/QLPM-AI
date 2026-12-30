@@ -272,6 +272,17 @@ pub enum UnlockOutcome {
     NoPasswordConfigured,
 }
 
+/// Kết quả kiểm chứng mật khẩu cho mở khóa khẩn cấp cục bộ ở bề mặt
+/// không phải khóa màn hình (chiếu màn hình/kiosk thi): không tự đổi
+/// trạng thái khóa, bề mặt gọi tự thoát an toàn khi `Matched`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EmergencyVerify {
+    Matched,
+    Wrong { wait: Duration },
+    Throttled { wait: Duration },
+    NoPasswordConfigured,
+}
+
 impl LockInner {
     fn password_hash(&self) -> String {
         self.password_hash
@@ -426,13 +437,42 @@ impl ScreenLockController {
     /// Verify teacher emergency password reusing the shared rate-limit throttle
     /// and unlock audit log (used by both screen lock and locked broadcast viewer).
     pub fn verify_emergency_password(&self, password: &str) -> Result<bool, Duration> {
+        match self.verify_emergency_password_for(password, "chiếu màn hình") {
+            EmergencyVerify::Matched => Ok(true),
+            EmergencyVerify::Wrong { .. } | EmergencyVerify::NoPasswordConfigured => Ok(false),
+            EmergencyVerify::Throttled { wait } => Err(wait),
+        }
+    }
+
+    /// Kiểm chứng mật khẩu giáo viên cho một bề mặt mở khóa khẩn cấp
+    /// cục bộ khác (chiếu màn hình, kiosk thi lý thuyết) mà KHÔNG đổi
+    /// trạng thái khóa màn hình: dùng chung bản băm đã lưu trên máy
+    /// học sinh, chung throttle tăng dần/khóa tạm và chung nhật ký
+    /// `qlpm_unlock_attempts.log` (chỉ ghi sự kiện, không ghi mật
+    /// khẩu). `context` là cụm danh từ ngắn cho nhật ký, ví dụ
+    /// "chiếu màn hình" hay "kiosk thi". Trả cả thời gian chờ sau lần
+    /// sai để giao diện báo đúng, thay vì chỉ đúng/sai.
+    pub fn verify_emergency_password_for(&self, password: &str, context: &str) -> EmergencyVerify {
+        let hash = self.inner.password_hash();
+        if hash.trim().is_empty() {
+            log_unlock_event(&format!(
+                "Mở khóa khẩn cấp {context} bị từ chối: chưa cấu hình mật khẩu giáo viên."
+            ));
+            return EmergencyVerify::NoPasswordConfigured;
+        }
         {
             let mut throttle = self
                 .inner
                 .throttle
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            throttle.check_and_reserve(Instant::now())?;
+            if let Err(wait) = throttle.check_and_reserve(Instant::now()) {
+                log_unlock_event(&format!(
+                    "Mở khóa khẩn cấp {context} bị chặn tạm thời, còn phải chờ {} giây.",
+                    wait_secs_ceil(wait).max(1)
+                ));
+                return EmergencyVerify::Throttled { wait };
+            }
         }
         struct ReserveGuard<'a>(&'a Mutex<UnlockThrottle>);
         impl Drop for ReserveGuard<'_> {
@@ -443,7 +483,6 @@ impl ScreenLockController {
             }
         }
         let _guard = ReserveGuard(&self.inner.throttle);
-        let hash = self.inner.password_hash();
         let matched = verify_password(password, &hash);
         let mut throttle = self
             .inner
@@ -453,16 +492,17 @@ impl ScreenLockController {
         if matched {
             throttle.record_success();
             drop(throttle);
-            log_unlock_event("Mở khóa khẩn cấp chiếu màn hình thành công.");
+            log_unlock_event(&format!("Mở khóa khẩn cấp {context} thành công."));
+            EmergencyVerify::Matched
         } else {
             let wait = throttle.record_failure(Instant::now());
             drop(throttle);
             log_unlock_event(&format!(
-                "Thử mật khẩu mở khóa khẩn cấp chiếu màn hình sai (chờ {}s).",
+                "Thử mật khẩu mở khóa khẩn cấp {context} sai (chờ {}s).",
                 wait_secs_ceil(wait)
             ));
+            EmergencyVerify::Wrong { wait }
         }
-        Ok(matched)
     }
 
     /// Lock or unlock. Locking is refused (C12) when no emergency password hash is
@@ -567,7 +607,9 @@ pub fn shared_desired_locked() -> bool {
         .unwrap_or(false)
 }
 
-#[cfg(windows)]
+/// Controller dùng chung nếu đã tạo (không tạo mới, không đổi cấu
+/// hình): kiosk thi/chiếu màn hình mượn bản băm + throttle mở khóa
+/// khẩn cấp. Ngoài Windows vẫn trả được để kiểm thử logic.
 pub fn existing_shared_controller() -> Option<Arc<ScreenLockController>> {
     SHARED_CONTROLLER.get().map(Arc::clone)
 }
@@ -1914,6 +1956,44 @@ mod tests {
         assert_eq!(wait_secs_ceil(Duration::from_millis(1_200)), 2);
         assert_eq!(wait_secs_ceil(Duration::from_millis(59_999)), 60);
         assert_eq!(wait_secs_ceil(UNLOCK_LOCKOUT), 300);
+    }
+
+    #[test]
+    fn verify_emergency_password_for_reports_wait_and_throttle() {
+        let hash = hash_password("GV_Unlock#1").unwrap();
+        let ctrl = ScreenLockController::new(hash, false);
+        // Sai: báo thời gian chờ tăng dần, không mở gì.
+        match ctrl.verify_emergency_password_for("sai", "kiosk thi") {
+            EmergencyVerify::Wrong { wait } => assert!(wait >= Duration::from_secs(1)),
+            other => panic!("sai mật khẩu phải là Wrong, nhận {other:?}"),
+        }
+        // Thử lại ngay (kể cả đúng) bị throttle chặn.
+        match ctrl.verify_emergency_password_for("GV_Unlock#1", "kiosk thi") {
+            EmergencyVerify::Throttled { wait } => assert!(wait > Duration::ZERO),
+            other => panic!("thử trong lúc chờ phải là Throttled, nhận {other:?}"),
+        }
+        // Controller mới (chưa sai lần nào): đúng thì Matched và
+        // không tự đổi trạng thái khóa màn hình.
+        let hash = hash_password("GV_Unlock#1").unwrap();
+        let ctrl = ScreenLockController::new(hash, false);
+        ctrl.set_locked(true, "Khóa").unwrap();
+        assert_eq!(
+            ctrl.verify_emergency_password_for("GV_Unlock#1", "kiosk thi"),
+            EmergencyVerify::Matched
+        );
+        assert!(
+            ctrl.is_locked(),
+            "kiểm chứng cho bề mặt khác không mở khóa màn hình"
+        );
+    }
+
+    #[test]
+    fn verify_emergency_password_for_without_hash_is_refused() {
+        let ctrl = ScreenLockController::new(String::new(), false);
+        assert_eq!(
+            ctrl.verify_emergency_password_for("bat-ky", "kiosk thi"),
+            EmergencyVerify::NoPasswordConfigured
+        );
     }
 
     #[test]

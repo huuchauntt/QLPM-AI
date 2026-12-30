@@ -17,10 +17,39 @@ pub(super) fn handshake_failure_reason(err: &str) -> String {
     }
 }
 
-fn send_exam_unlock_to_machine(shared: &ServerShared, machine_id: &str, session_id: &str) {
+/// Gói tin kiểm tra từ một kết nối có được xử lí không: chưa có ca
+/// thì để các hàm ghi nhận tự báo lỗi như cũ; đã có ca thì máy phải ở
+/// đúng phòng của ca, máy phòng khác trùng mã không nộp bài/gửi file
+/// thực hành/báo vi phạm thay học sinh của ca này được.
+fn exam_packet_in_room(shared: &ServerShared, room_name: &str) -> bool {
+    shared.exam.session_room_name().is_none() || shared.exam.session_matches_room(room_name)
+}
+
+/// Mở khóa một máy của ca thuộc phòng `room_name` (rỗng = ca cũ,
+/// coi như phòng hiện tại). Đang phục vụ phòng khác thì không gửi gì
+/// và giữ nguyên lease: máy trùng mã ở phòng đang phục vụ không bị
+/// mở khóa/hoàn nguyên lease của ca phòng này.
+fn send_exam_unlock_to_machine(
+    shared: &ServerShared,
+    room_name: &str,
+    machine_id: &str,
+    session_id: &str,
+) {
+    let active = active_room_snapshot(shared);
+    if !room_name.is_empty() && active.name != room_name {
+        return;
+    }
+    let lease_room = if room_name.is_empty() {
+        active.name.as_str()
+    } else {
+        room_name
+    };
     let writer = {
         let guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
-        guard.get(machine_id).map(|st| Arc::clone(&st.writer))
+        guard
+            .get(machine_id)
+            .filter(|st| st.room_generation == active.generation)
+            .map(|st| Arc::clone(&st.writer))
     };
     if let Some(writer) = writer {
         let _ = write_teacher_packet(
@@ -48,7 +77,7 @@ fn send_exam_unlock_to_machine(shared: &ServerShared, machine_id: &str, session_
     // Giáo viên hoàn nguyên lease khóa về trạng thái trước ca (agent
     // không tự mở khóa). Máy ngoại tuyến lúc kết thúc ca được hoàn
     // nguyên tại đây khi kết nối lại; khóa có từ trước ca giữ nguyên.
-    restore_exam_lock_lease(shared, machine_id, 0);
+    restore_exam_lock_lease(shared, lease_room, machine_id, 0);
 }
 
 /// Phần khóa ca thi đang áp dụng `(Internet, USB, ứng dụng)` cho đồng
@@ -78,12 +107,24 @@ fn send_exam_unlock_to_all_finished(shared: &Arc<ServerShared>) {
     if shared.exam.session_state().as_deref() != Some("finished") {
         return;
     }
+    // Ca đã kết thúc ở phòng khác: không mở khóa/hoàn nguyên lease
+    // lên máy trùng mã ở phòng đang phục vụ. Lease giữ nguyên theo
+    // (phòng, máy) và được hoàn nguyên khi quay lại đúng phòng.
+    let active = active_room_snapshot(shared);
+    if !shared.exam.session_matches_room(&active.name) {
+        return;
+    }
+    let session_room = shared
+        .exam
+        .session_room_name()
+        .filter(|room| !room.is_empty())
+        .unwrap_or_else(|| active.name.clone());
     // Ca đã Finished (thu đủ hoặc giáo viên ép kết thúc chấp nhận giữ
     // bản chưa thu trên máy học sinh): mở khóa MỌI máy, kể cả máy chưa
     // thu đủ/ngoại tuyến khi kết nối lại. Trước đây chỉ mở máy thu đủ
     // nên máy ép kết thúc bị khóa Internet/USB/ứng dụng vô hạn.
-    for (machine_id, session_id, _) in shared.exam.control_targets() {
-        send_exam_unlock_to_machine(shared, &machine_id, &session_id);
+    for (machine_id, session_id, _) in shared.exam.control_targets_for_room(Some(&active.name)) {
+        send_exam_unlock_to_machine(shared, &session_room, &machine_id, &session_id);
     }
     // Ca kết thúc (kể cả thu đủ tự chuyển Finished, không qua nút kết
     // thúc của giáo viên): đợt cập nhật máy học sinh bị dừng vì ca tự
@@ -509,8 +550,8 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
     // sai trên giao diện và làm lease ca thi chụp sai trạng thái
     // trước ca (mở oan khóa giáo viên khóa tay). Máy chưa từng được
     // biết dùng mặc định của agent.
-    let remembered_locks = remembered_station_lock_state(&shared, &room.name, &machine_id)
-        .unwrap_or_default();
+    let remembered_locks =
+        remembered_station_lock_state(&shared, &room.name, &machine_id).unwrap_or_default();
     // Reserve the machine_id atomically. A duplicate that is already online is
     // REJECTED (the existing station is never kicked off).
     let duplicate = {
@@ -717,31 +758,39 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
     // nguyên trạng thái trước ca) rồi gửi lệnh khóa + cập nhật giao
     // diện giáo viên theo cùng lệnh. Ca đã kết thúc thì không khóa
     // lại, phần hoàn nguyên lease ở dưới xử lí.
-    if !matches!(
-        shared.exam.session_state().as_deref(),
-        Some("finished") | None
-    ) {
+    // Mọi đồng bộ ca thi khi kết nối lại chỉ áp cho máy ở đúng phòng
+    // của ca: máy phòng khác trùng mã không nhận đề/khóa/lệnh thu.
+    let exam_in_this_room = shared.exam.session_matches_room(&room.name);
+    if exam_in_this_room
+        && !matches!(
+            shared.exam.session_state().as_deref(),
+            Some("finished") | None
+        )
+    {
         if let Some((_, session_id, _)) = shared
             .exam
-            .control_targets()
+            .control_targets_for_room(Some(&room.name))
             .into_iter()
             .find(|target| target.0 == machine_id)
         {
             let applied = exam_applied_locks_shared(&shared);
-            capture_exam_lock_lease(&shared, &machine_id, &session_id, applied);
-            apply_exam_locks_to_machine(&shared, &machine_id, applied, 0);
+            capture_exam_lock_lease(&shared, &room.name, &machine_id, &session_id, applied);
+            apply_exam_locks_to_machine(&shared, &room.name, &machine_id, applied, 0);
         }
     }
     // Ca kiểm tra đang chạy: máy kết nối lại nhận đúng đề đã đảo + bài
     // đã lưu + thời gian còn lại theo đồng hồ máy giáo viên.
-    if agent_capabilities & qlpm_common::wire::AGENT_CAP_EXAM != 0
+    if exam_in_this_room
+        && agent_capabilities & qlpm_common::wire::AGENT_CAP_EXAM != 0
         && (!shared.exam.session_needs_v2()
             || agent_capabilities & qlpm_common::wire::AGENT_CAP_EXAM_V2 != 0)
         && (!shared.exam.session_needs_v3()
             || agent_capabilities & qlpm_common::wire::AGENT_CAP_EXAM_V3 != 0)
     {
         if let Some((_, session_id, student_name, class_name, remaining, show_score, payload)) =
-            shared.exam.start_payload_for(&machine_id)
+            shared
+                .exam
+                .start_payload_for_in_room(Some(&room.name), &machine_id)
         {
             let packet = TeacherPacket::ExamStart {
                 request_id: 0,
@@ -755,7 +804,9 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
             let _ = write_teacher_packet(&writer, &packet);
             if agent_capabilities & qlpm_common::wire::AGENT_CAP_EXAM_V3 != 0 {
                 for (_, practical_session, config_text, folder_name, practical_remaining, files) in
-                    shared.exam.practical_start_payloads(Some(&machine_id))
+                    shared
+                        .exam
+                        .practical_start_payloads_for_room(Some(&room.name), Some(&machine_id))
                 {
                     let transfer_id = format!("restore-{}", practical_session);
                     let _ = write_teacher_packet(
@@ -823,11 +874,15 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
         }
     }
 
-    if agent_capabilities & qlpm_common::wire::AGENT_CAP_EXAM_V3 != 0
-        && shared.exam.practical_needs_collect(&machine_id)
+    if exam_in_this_room
+        && agent_capabilities & qlpm_common::wire::AGENT_CAP_EXAM_V3 != 0
+        && shared
+            .exam
+            .practical_needs_collect_in_room(Some(&room.name), &machine_id)
     {
-        for (_, practical_session, config_text, folder_name, practical_remaining, _files) in
-            shared.exam.practical_start_payloads(Some(&machine_id))
+        for (_, practical_session, config_text, folder_name, practical_remaining, _files) in shared
+            .exam
+            .practical_start_payloads_for_room(Some(&room.name), Some(&machine_id))
         {
             let _ = write_teacher_packet(
                 &writer,
@@ -853,22 +908,27 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
         }
     }
 
-    if matches!(
-        shared.exam.session_state().as_deref(),
-        Some("closing" | "expired")
-    ) {
-        if shared.exam.machine_fully_collected(&machine_id) {
+    if exam_in_this_room
+        && matches!(
+            shared.exam.session_state().as_deref(),
+            Some("closing" | "expired")
+        )
+    {
+        if shared
+            .exam
+            .machine_fully_collected_in_room(Some(&room.name), &machine_id)
+        {
             if let Some((_, session_id, _)) = shared
                 .exam
-                .control_targets()
+                .control_targets_for_room(Some(&room.name))
                 .into_iter()
                 .find(|target| target.0 == machine_id)
             {
-                send_exam_unlock_to_machine(&shared, &machine_id, &session_id);
+                send_exam_unlock_to_machine(&shared, &room.name, &machine_id, &session_id);
             }
         } else if let Some((_, session_id, _)) = shared
             .exam
-            .control_targets()
+            .control_targets_for_room(Some(&room.name))
             .into_iter()
             .find(|target| target.0 == machine_id)
         {
@@ -885,6 +945,10 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
         }
     }
     send_exam_unlock_to_all_finished(&shared);
+    // Lease còn sót của ca đã kết thúc ở đúng phòng này (kể cả khi ca
+    // hiện tại đã là ca khác/phòng khác) được hoàn nguyên cho máy
+    // vừa kết nối lại; ca chưa kết thúc của phòng này thì giữ khóa.
+    restore_stale_exam_lock_lease(&shared, &room.name, &machine_id);
 
     // Keepalive: agent coi 30s không nhận khung nào là mất phiên (C12),
     // nên server gửi RequestThumb định kỳ 10s cho từng máy đang online.
@@ -1125,22 +1189,32 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                 shared
                     .broadcast
                     .note_h264_ack(&machine_id, request_id, ok, &summary);
-                if summary.starts_with("Đã xóa ") && summary.contains("file thực hành") {
+                if summary.starts_with("Đã xóa ")
+                    && summary.contains("file thực hành")
+                    && exam_packet_in_room(&shared, &room.name)
+                {
                     let finished = shared
                         .exam
                         .mark_practical_deleted(&machine_id, ok, &summary);
                     if finished {
                         send_exam_unlock_to_all_finished(&shared);
                     } else if shared.exam.session_state().as_deref() == Some("closing")
-                        && shared.exam.machine_fully_collected(&machine_id)
+                        && shared
+                            .exam
+                            .machine_fully_collected_in_room(Some(&room.name), &machine_id)
                     {
                         if let Some((_, session_id, _)) = shared
                             .exam
-                            .control_targets()
+                            .control_targets_for_room(Some(&room.name))
                             .into_iter()
                             .find(|target| target.0 == machine_id)
                         {
-                            send_exam_unlock_to_machine(&shared, &machine_id, &session_id);
+                            send_exam_unlock_to_machine(
+                                &shared,
+                                &room.name,
+                                &machine_id,
+                                &session_id,
+                            );
                         }
                     }
                 }
@@ -1420,16 +1494,20 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                 submitted,
                 focus_warnings,
             } => {
-                let outcome = qlpm_common::exam::decode_answers(&answers).and_then(|decoded| {
-                    shared.exam.record_answer(
-                        &machine_id,
-                        &session_id,
-                        seq,
-                        decoded,
-                        submitted,
-                        focus_warnings,
-                    )
-                });
+                let outcome = if !exam_packet_in_room(&shared, &room.name) {
+                    Err("Gói bài làm từ máy ở phòng khác với ca kiểm tra, đã bỏ qua.".to_string())
+                } else {
+                    qlpm_common::exam::decode_answers(&answers).and_then(|decoded| {
+                        shared.exam.record_answer(
+                            &machine_id,
+                            &session_id,
+                            seq,
+                            decoded,
+                            submitted,
+                            focus_warnings,
+                        )
+                    })
+                };
                 let (accepted, message) = match outcome {
                     Ok((ok, code)) => (ok, code),
                     Err(e) => (false, e),
@@ -1460,9 +1538,11 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                     if shared.exam.session_state().as_deref() == Some("finished") {
                         send_exam_unlock_to_all_finished(&shared);
                     } else if shared.exam.session_state().as_deref() == Some("closing")
-                        && shared.exam.machine_fully_collected(&machine_id)
+                        && shared
+                            .exam
+                            .machine_fully_collected_in_room(Some(&room.name), &machine_id)
                     {
-                        send_exam_unlock_to_machine(&shared, &machine_id, &session_id);
+                        send_exam_unlock_to_machine(&shared, &room.name, &machine_id, &session_id);
                     }
                     push_classroom_log(
                         &shared,
@@ -1490,25 +1570,29 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                 usb_locked,
                 screen_locked,
             } => {
-                shared.exam.record_probe(
-                    &machine_id,
-                    crate::exam::ProbeReport {
-                        probe_id,
-                        agent_version,
-                        exam_active,
-                        session_id,
-                        payload_images,
-                        payload_image_bytes,
-                        webview_ok,
-                        clock_unix,
-                        user_name,
-                        hostname,
-                        internet_locked,
-                        usb_locked,
-                        screen_locked,
-                        received_unix: 0,
-                    },
-                );
+                // Báo cáo dò của máy phòng khác trùng mã không được
+                // thành báo cáo sẵn sàng của học sinh trong ca này.
+                if exam_packet_in_room(&shared, &room.name) {
+                    shared.exam.record_probe(
+                        &machine_id,
+                        crate::exam::ProbeReport {
+                            probe_id,
+                            agent_version,
+                            exam_active,
+                            session_id,
+                            payload_images,
+                            payload_image_bytes,
+                            webview_ok,
+                            clock_unix,
+                            user_name,
+                            hostname,
+                            internet_locked,
+                            usb_locked,
+                            screen_locked,
+                            received_unix: 0,
+                        },
+                    );
+                }
                 // Đồng bộ trạng thái khóa trên giao diện giáo viên
                 // theo trạng thái thật agent báo về, tránh lệch khi
                 // agent khởi động lại/khôi phục khóa ngoài lệnh vừa gửi.
@@ -1533,14 +1617,22 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                 let detail = clean_display_text(&detail, 400);
                 let active_app = clean_display_text(&active_app, 200);
                 let window_title = clean_display_text(&window_title, 300);
-                match shared.exam.record_violation(
-                    &machine_id,
-                    &session_id,
-                    kind_code,
-                    &detail,
-                    &active_app,
-                    &window_title,
-                ) {
+                let violation_result = if exam_packet_in_room(&shared, &room.name) {
+                    shared.exam.record_violation(
+                        &machine_id,
+                        &session_id,
+                        kind_code,
+                        &detail,
+                        &active_app,
+                        &window_title,
+                    )
+                } else {
+                    Err(
+                        "Sự kiện vi phạm từ máy ở phòng khác với ca kiểm tra, đã bỏ qua."
+                            .to_string(),
+                    )
+                };
+                match violation_result {
                     Ok(()) => {
                         push_classroom_log(
                             &shared,
@@ -1735,16 +1827,24 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                 sha256_hex,
                 data,
             } => {
-                if let Err(err) = shared.exam.record_practical_chunk(
-                    &machine_id,
-                    &session_id,
-                    &transfer_id,
-                    &relative_path,
-                    offset,
-                    total_size,
-                    &sha256_hex,
-                    &data,
-                ) {
+                let chunk_result = if exam_packet_in_room(&shared, &room.name) {
+                    shared.exam.record_practical_chunk(
+                        &machine_id,
+                        &session_id,
+                        &transfer_id,
+                        &relative_path,
+                        offset,
+                        total_size,
+                        &sha256_hex,
+                        &data,
+                    )
+                } else {
+                    Err(
+                        "File thực hành từ máy ở phòng khác với ca kiểm tra, đã bỏ qua."
+                            .to_string(),
+                    )
+                };
+                if let Err(err) = chunk_result {
                     push_classroom_log(
                         &shared,
                         room.generation,
@@ -1763,15 +1863,20 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                 files_text,
                 message,
             } => {
-                match shared.exam.record_practical_manifest(
-                    &machine_id,
-                    &session_id,
-                    &transfer_id,
-                    kind,
-                    complete,
-                    &files_text,
-                    &message,
-                ) {
+                let manifest_result = if exam_packet_in_room(&shared, &room.name) {
+                    shared.exam.record_practical_manifest(
+                        &machine_id,
+                        &session_id,
+                        &transfer_id,
+                        kind,
+                        complete,
+                        &files_text,
+                        &message,
+                    )
+                } else {
+                    Err("Bài thực hành từ máy ở phòng khác với ca kiểm tra, đã bỏ qua; không xóa bản học sinh.".to_string())
+                };
+                match manifest_result {
                     Ok(outcome) => {
                         push_classroom_log(
                             &shared,
@@ -1815,7 +1920,12 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                         if outcome.session_finished {
                             send_exam_unlock_to_all_finished(&shared);
                         } else if outcome.unlock_machine {
-                            send_exam_unlock_to_machine(&shared, &machine_id, &session_id);
+                            send_exam_unlock_to_machine(
+                                &shared,
+                                &room.name,
+                                &machine_id,
+                                &session_id,
+                            );
                         }
                     }
                     Err(err) => {

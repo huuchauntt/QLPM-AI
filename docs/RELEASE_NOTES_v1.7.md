@@ -83,3 +83,20 @@
 - Cập nhật máy học sinh bị dừng vì ca thi tự chạy lại khi ca kết thúc.
 - Mã phương án gửi xuống học sinh là token mờ theo từng học sinh; đáp án gốc không còn suy ra từ mã.
 - Đồng hồ đo lệch tại thời điểm nhận gói dò; nhập Word trích ảnh đầu trang/chân trang/hộp văn bản hoặc cảnh báo rõ.
+
+## v1.7.2 — Sửa 4 mục trước khi gộp PR #3
+
+- Cách ly đa phòng: ca thi gắn tên phòng, lease hoàn nguyên khóa
+  theo (phòng, máy); chuyển phòng khi còn ca chưa kết thúc bị chặn.
+  Máy phòng khác trùng mã không nhận nhầm đề/khóa/lease.
+- Hết giờ không mất lệnh thu bài: luồng nền máy giáo viên tự phát
+  lệnh thu kể cả khi đóng panel Kiểm tra hoặc một máy nộp đúng giây
+  hết giờ, kèm cờ bền vững dự phòng.
+- Chiếu màn hình/khóa màn hình tới máy đang thi lý thuyết bị chặn
+  để không ghi vi phạm chuyển cửa sổ oan; kiosk thi có mở khóa khẩn
+  cấp cục bộ Ctrl+Alt+Shift+U bằng mật khẩu giáo viên (bản băm đã
+  lưu, giới hạn lần thử, ghi nhật ký, bài được niêm phong trước khi
+  thoát).
+- Dọn cảnh báo biên dịch MSVC và chú thích tài liệu lệch phiên bản.
+- Chưa kiểm chứng trên Windows/máy thật; thử một máy cô lập trước
+  khi gộp và dùng cả phòng.

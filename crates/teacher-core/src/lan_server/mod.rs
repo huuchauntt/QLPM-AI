@@ -183,10 +183,20 @@ impl TeacherServer {
             exam: Arc::new(crate::exam::ExamManager::new(data_dir.clone())),
             exam_lock_leases: Mutex::new(BTreeMap::new()),
             exam_lock_leases_loaded: AtomicBool::new(false),
+            room_change_mutex: Mutex::new(()),
             station_lock_states: Mutex::new(BTreeMap::new()),
             station_lock_states_loaded: AtomicBool::new(false),
         });
 
+        // Ca thi khôi phục từ file cũ chưa có phòng: gán phòng hiện
+        // tại ngay lúc khởi động (rỗng = phòng hiện tại khi khôi phục)
+        // để ca gắn cố định với phòng này, không trôi theo lần chuyển
+        // phòng sau. Lease cũ thiếu phòng cũng nạp ngay tại đây để
+        // được gán phòng hiện tại, trước mọi lần chuyển phòng.
+        shared
+            .exam
+            .bind_legacy_session_room(&active_room_snapshot(&shared).name);
+        ensure_exam_lock_leases_loaded(&shared);
         update::load_persisted_queue(&shared);
         // Optional UDP discovery: periodic signed beacon broadcast plus a
         // probe responder that answers student discovery probes unicast.
@@ -210,6 +220,16 @@ impl TeacherServer {
             .spawn(move || run_accept_loop(listener, accept_shared))
             .map_err(|e| format!("Không khởi chạy được luồng chấp nhận TCP: {e}"))?;
 
+        // Luồng nền thu bài hết giờ: độc lập panel Kiểm tra, đóng
+        // panel/tắt poll trạng thái vẫn phát lệnh thu đúng giờ.
+        {
+            let watchdog_shared = Arc::clone(&shared);
+            thread::Builder::new()
+                .name("qlpm-exam-expire".to_string())
+                .spawn(move || run_exam_expire_watchdog(watchdog_shared))
+                .map_err(|e| format!("Không khởi chạy được luồng thu bài hết giờ: {e}"))?;
+        }
+
         Ok(TeacherServerHandle { shared })
     }
 }
@@ -232,13 +252,62 @@ impl TeacherServerHandle {
         self.shared.bound_tcp_port
     }
 
+    /// Phòng của ca kiểm tra chưa kết thúc, nếu có (chuỗi rỗng là ca
+    /// cũ chưa gán phòng, coi như phòng hiện tại).
+    pub fn unfinished_exam_room(&self) -> Option<String> {
+        if self.shared.exam.has_unfinished_session() {
+            self.shared.exam.session_room_name()
+        } else {
+            None
+        }
+    }
+
+    /// Chặn đổi phòng đang phục vụ khi còn ca kiểm tra chưa kết thúc.
+    /// `target_room_name` là phòng sắp chuyển tới: chuyển *về* đúng
+    /// phòng của ca (khi máy giáo viên đang ở phòng khác, ví dụ khôi
+    /// phục ca sau khởi động lại) vẫn được phép để thầy thu/kết thúc
+    /// ca; chuyển đi nơi khác bị chặn để máy trùng mã ở phòng mới
+    /// không nhận nhầm đề/khóa/lease của ca đang chạy. Đường HTTP
+    /// quản lí phòng gọi hàm này trước khi sửa hồ sơ phòng để hồ sơ
+    /// không lệch với phòng máy chủ đang phục vụ khi bị chặn.
+    pub fn ensure_room_switch_allowed(&self, target_room_name: &str) -> Result<(), String> {
+        let Some(session_room) = self.unfinished_exam_room() else {
+            return Ok(());
+        };
+        let current = self.room_name();
+        if !session_room.is_empty()
+            && target_room_name.trim() == session_room
+            && current != session_room
+        {
+            return Ok(());
+        }
+        let where_room = if session_room.is_empty() {
+            format!("phòng '{current}'")
+        } else {
+            format!("phòng '{session_room}'")
+        };
+        Err(format!(
+            "Chưa chuyển phòng được: đang có ca kiểm tra chưa kết thúc ở {where_room}. Thầy kết thúc ca kiểm tra (thu bài xong) rồi mới chuyển phòng, để máy trùng mã ở phòng khác không nhận nhầm đề/khóa của ca này."
+        ))
+    }
+
     /// Switch the served room without restarting: beacon/announcement/
     /// auth immediately use the new room, and every station of the old
     /// room is disconnected safely (sockets shut down, grid cleared) so
     /// only matching name+code students of the new room can connect and
     /// show. Returns how many old-room stations were disconnected.
     /// The derived key is never returned anywhere.
+    /// Khóa tuần tự hóa chuyển phòng/phát đề (xem `room_change_mutex`).
+    /// Đường phát đề giữ khóa này quanh bước tạo ca gắn phòng hiện tại.
+    pub fn lock_room_change(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.shared
+            .room_change_mutex
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
     pub fn switch_room(&self, room_name: &str, derived_key: &str) -> Result<usize, String> {
+        let _room_change = self.lock_room_change();
         let name = room_name.trim();
         if name.is_empty() {
             return Err("Tên phòng không được để trống.".to_string());
@@ -248,6 +317,15 @@ impl TeacherServerHandle {
                 "Khóa phòng không hợp lệ: cần ít nhất 24 ký tự và không dùng giá trị mặc định cũ."
                     .to_string(),
             );
+        }
+        // Đang có ca kiểm tra chưa kết thúc thì không chuyển phòng
+        // (trừ chuyển về đúng phòng của ca để thu/kết thúc ca). Chọn
+        // lại đúng phòng + khóa hiện tại là không đổi gì nên vẫn qua.
+        {
+            let room = active_room_snapshot(&self.shared);
+            if !(room.name == name && room.derived_key == derived_key) {
+                self.ensure_room_switch_allowed(name)?;
+            }
         }
         let (old_name, generation) = {
             let mut room = self
@@ -326,6 +404,7 @@ impl TeacherServerHandle {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
+        self.shared.exam.clear_probes();
         record_connection_event_kind(
             &self.shared,
             "",

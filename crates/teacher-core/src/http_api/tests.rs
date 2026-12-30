@@ -2562,3 +2562,120 @@ fn room_schedule_api_create_conflict_delete_occurrence_and_series() {
     server.shutdown();
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn rooms_api_switch_edit_delete_blocked_during_unfinished_exam() {
+    const KEY2: &str = "derived-key-phong-2-0123456789abcdef";
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("qlpm_http_rooms_exam_{nanos}"));
+    fs::create_dir_all(&dir).unwrap();
+    let mut store = RoomStore::load_or_migrate(
+        dir.join(crate::rooms::ROOMS_FILE_NAME),
+        Some(dir.join("teacher_config.conf")),
+        Some(("Phòng Tin học 1".into(), TEST_SECRET.into())),
+    )
+    .unwrap();
+    let room2 = store
+        .create_with_key("Phòng Tin học 2".into(), KEY2.into())
+        .unwrap();
+    let room1_id = store.active_id().to_string();
+    let server = TeacherServer::start_with_room_name(
+        "127.0.0.1",
+        0,
+        0,
+        TEST_SECRET.into(),
+        "Phòng Tin học 1".into(),
+        dir.clone(),
+    )
+    .unwrap();
+    // Ca kiểm tra chưa kết thúc ở phòng 1.
+    let manager = server.exam_manager();
+    let exam_id = manager
+        .save_exam(
+            "Đề chặn chuyển phòng",
+            "Tin học",
+            "7",
+            "[MCQ|diem=1] Câu 1: Thủ đô?\nA. Huế  *B. Hà Nội\n",
+            Vec::new(),
+        )
+        .unwrap();
+    manager
+        .create_session_with_practical_in_room(
+            "Phòng Tin học 1",
+            &exam_id,
+            "7A9",
+            15,
+            true,
+            true,
+            vec![("HS01".into(), "Nguyễn Văn A".into(), "MAY01".into())],
+            qlpm_common::practical::PracticalConfig::default(),
+            Vec::new(),
+        )
+        .unwrap();
+    let switched = Arc::new(Mutex::new(Vec::<String>::new()));
+    let switched_cb = Arc::clone(&switched);
+    let hooks = Some(RoomHooks {
+        store: Arc::new(Mutex::new(store)),
+        on_room_switched: Arc::new(move |name: &str| {
+            switched_cb.lock().unwrap().push(name.to_string())
+        }),
+    });
+    let call_rooms = |action: RoomsAction<'_>| -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut client = TcpStream::connect(addr).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let (mut stream, _) = listener.accept().unwrap();
+        respond_rooms(&mut stream, &server, &hooks, action);
+        drop(stream);
+        let mut resp = String::new();
+        client.read_to_string(&mut resp).unwrap();
+        resp
+    };
+
+    // Chọn phòng 2 giữa ca: 400, hồ sơ + máy chủ vẫn ở phòng 1.
+    let resp = call_rooms(RoomsAction::Select(&room2.id));
+    assert!(resp.starts_with("HTTP/1.1 400"), "{resp}");
+    assert!(resp.contains("ca kiểm tra chưa kết thúc"), "{resp}");
+    assert_eq!(server.room_name(), "Phòng Tin học 1");
+    assert!(switched.lock().unwrap().is_empty());
+    {
+        let store = hooks.as_ref().unwrap().store.lock().unwrap();
+        assert_eq!(
+            store.active_id(),
+            room1_id,
+            "hồ sơ phòng không được đổi khi bị chặn"
+        );
+    }
+    // Đổi tên phòng đang dùng giữa ca cũng bị chặn trước khi sửa hồ sơ.
+    let resp = call_rooms(RoomsAction::Edit(
+        &room1_id,
+        r#"{"name":"Phòng Tin học 1B","code":"P1B1"}"#.as_bytes(),
+    ));
+    assert!(resp.starts_with("HTTP/1.1 400"), "{resp}");
+    assert!(resp.contains("ca kiểm tra chưa kết thúc"), "{resp}");
+    // Xóa phòng đang dùng giữa ca cũng bị chặn, hồ sơ còn nguyên.
+    let resp = call_rooms(RoomsAction::Delete(&room1_id, br#"{"confirm":true}"#));
+    assert!(resp.starts_with("HTTP/1.1 400"), "{resp}");
+    assert!(resp.contains("ca kiểm tra chưa kết thúc"), "{resp}");
+    {
+        let store = hooks.as_ref().unwrap().store.lock().unwrap();
+        assert_eq!(store.summaries().len(), 2);
+        assert_eq!(store.active().unwrap().name, "Phòng Tin học 1");
+    }
+
+    // Kết thúc ca xong chọn phòng 2 qua HTTP chạy bình thường.
+    manager.finish(true).unwrap();
+    let resp = call_rooms(RoomsAction::Select(&room2.id));
+    assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+    assert_eq!(server.room_name(), "Phòng Tin học 2");
+    assert_eq!(switched.lock().unwrap().as_slice(), ["Phòng Tin học 2"]);
+
+    server.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+}

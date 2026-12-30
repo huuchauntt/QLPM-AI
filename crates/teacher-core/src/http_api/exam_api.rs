@@ -220,6 +220,16 @@ fn respond_ok(stream: &mut TcpStream) {
     respond_json(stream, "200 OK", r#"{"ok":true}"#);
 }
 
+/// Thông tin máy cho trạng thái ca: ca thuộc phòng khác thì không
+/// mượn trạng thái kết nối của máy trùng mã ở phòng đang phục vụ.
+fn session_stations_info(server: &TeacherServerHandle) -> Vec<crate::exam::StationInfo> {
+    let manager = server.exam_manager();
+    if manager.session_room_name().is_some() && !manager.session_matches_room(&server.room_name()) {
+        return Vec::new();
+    }
+    stations_info(server)
+}
+
 fn stations_info(server: &TeacherServerHandle) -> Vec<crate::exam::StationInfo> {
     server
         .connected_stations()
@@ -289,8 +299,11 @@ fn send_start_payloads_to(
     let stations = server.connected_stations();
     let mut sent = 0usize;
     let mut not_ready = Vec::new();
+    // Chỉ phát đề khi ca thuộc đúng phòng đang phục vụ: máy phòng
+    // khác trùng mã không nhận đề của ca này.
+    let room = server.room_name();
     for (machine_id, session_id, student_name, class_name, remaining, show_score, payload) in
-        manager.start_payloads()
+        manager.start_payloads_for_room(Some(&room))
     {
         if only_machine.map(|only| only != machine_id).unwrap_or(false) {
             continue;
@@ -338,7 +351,9 @@ fn send_control(
     let manager = server.exam_manager();
     let stations = server.connected_stations();
     let mut sent = 0usize;
-    for (machine_id, session_id, remaining) in manager.control_targets() {
+    for (machine_id, session_id, remaining) in
+        manager.control_targets_for_room(Some(&server.room_name()))
+    {
         if let Some(only) = only_machine {
             if only != machine_id {
                 continue;
@@ -377,6 +392,12 @@ fn probe_machines(
     machines: &[String],
 ) -> usize {
     let manager = server.exam_manager();
+    // Ca chưa kết thúc ở phòng khác: không dò máy trùng mã ở phòng
+    // này thành máy của ca đó. Trước khi phát ca mới (chưa có ca/ca
+    // cũ đã kết thúc) vẫn dò bình thường cho ca sắp phát ở phòng này.
+    if manager.has_unfinished_session() && !manager.session_matches_room(&server.room_name()) {
+        return 0;
+    }
     let (probe_id, targets, expected_images, expected_bytes) =
         manager.begin_probe(exam_id, machines);
     let stations = server.connected_stations();
@@ -655,7 +676,7 @@ fn send_practical_start(
     let stations = server.connected_stations();
     let mut sent = 0usize;
     for (machine_id, session_id, config_text, folder_name, remaining, files) in
-        manager.practical_start_payloads(only_machine)
+        manager.practical_start_payloads_for_room(Some(&server.room_name()), only_machine)
     {
         let supported = stations
             .iter()
@@ -728,7 +749,9 @@ fn send_practical_control(
     let mut sent = 0usize;
     // Danh sách đích độc lập với gói đề để lệnh thu/mở khóa vẫn tới máy
     // khi ca đang đóng hoặc đã kết thúc.
-    for (machine_id, session_id, remaining) in manager.control_targets() {
+    for (machine_id, session_id, remaining) in
+        manager.control_targets_for_room(Some(&server.room_name()))
+    {
         if only_machine.map(|m| m != machine_id).unwrap_or(false) {
             continue;
         }
@@ -787,6 +810,15 @@ fn exam_applied_locks(
 /// xuống các máy. Thứ tự này là bắt buộc: chụp sau khi khóa sẽ ghi
 /// trạng thái đang khóa thành "trước ca" và kết thúc ca không mở được,
 /// hoặc ngược lại mở khóa giáo viên đã khóa tay từ trước.
+/// Phòng của ca hiện tại (ca cũ rỗng phòng = phòng đang phục vụ).
+fn exam_session_room(server: &TeacherServerHandle) -> String {
+    server
+        .exam_manager()
+        .session_room_name()
+        .filter(|room| !room.is_empty())
+        .unwrap_or_else(|| server.room_name())
+}
+
 fn capture_and_apply_exam_locks(
     server: &TeacherServerHandle,
     next_req_id: &AtomicU64,
@@ -794,15 +826,25 @@ fn capture_and_apply_exam_locks(
     session_id: &str,
     applied: (bool, bool, bool),
 ) {
-    server.capture_exam_lock_leases(targets, session_id, applied);
-    server.apply_exam_locks(targets, applied, next_req_id);
+    // Chụp/áp khóa theo đúng phòng của ca; đang phục vụ phòng khác
+    // thì không chạm máy trùng mã ở phòng đó (lease cũng không chụp
+    // từ trạng thái của máy phòng khác).
+    let room = exam_session_room(server);
+    if room != server.room_name() {
+        return;
+    }
+    server.capture_exam_lock_leases_in_room(&room, targets, session_id, applied);
+    server.apply_exam_locks_in_room(&room, targets, applied, next_req_id);
 }
 
 /// Hoàn nguyên lease khóa cho các máy khi ca kết thúc/chuyển máy:
 /// giáo viên gửi lệnh, chỉ phần ca thi đã áp dụng mới về trạng thái
 /// trước ca; máy ngoại tuyến giữ lease tới khi kết nối lại.
 fn restore_exam_locks(server: &TeacherServerHandle, next_req_id: &AtomicU64, targets: &[String]) {
-    server.restore_exam_lock_leases(targets, next_req_id);
+    // Hoàn nguyên lease của đúng phòng của ca; đang phục vụ phòng
+    // khác thì lease giữ nguyên, không hoàn nguyên lên máy trùng mã.
+    let room = exam_session_room(server);
+    server.restore_exam_lock_leases_in_room(&room, targets, next_req_id);
 }
 
 pub(super) fn handle_exam_api(
@@ -874,27 +916,15 @@ pub(super) fn handle_exam_api(
             }
         }
         ("GET", "/api/exam/status") => {
-            let expired = manager.expire_if_needed();
-            if expired {
-                send_practical_control(
-                    server,
-                    next_req_id,
-                    1,
-                    None,
-                    "Hết giờ, thu cả phần thực hành. Em lưu file và đóng Word/Excel/PowerPoint/LibreOffice ngay nhé.",
-                );
-                send_control(
-                    server,
-                    next_req_id,
-                    2,
-                    None,
-                    "Hết giờ, bài đã được thu tự động.",
-                );
-            }
+            // Lệnh thu bài hết giờ do luồng nền phía máy giáo viên
+            // phát theo cờ chờ phát, độc lập panel này: đóng panel
+            // (tắt poll) vẫn thu đúng giờ, và poll ở đây không phát
+            // trùng với luồng nền. `session_json` tự chuyển hết giờ
+            // và đặt cờ chờ phát nếu đây là nơi đầu tiên chạm mốc.
             respond_json(
                 stream,
                 "200 OK",
-                &manager.session_json(&stations_info(server)),
+                &manager.session_json(&session_stations_info(server)),
             );
         }
         ("POST", "/api/exam/start") => {
@@ -908,16 +938,25 @@ pub(super) fn handle_exam_api(
                         return true;
                     }
                 };
-                match manager.create_session_with_practical(
-                    &v.s("exam_id"),
-                    &v.s("class_name"),
-                    v.n("duration_mins") as u32,
-                    v.b("show_score", false),
-                    lock_internet || (practical.0.enabled && practical.0.lock_internet),
-                    roster.clone(),
-                    practical.0,
-                    practical.1,
-                ) {
+                // Tạo ca gắn phòng đang phục vụ, tuần tự hóa với
+                // chuyển phòng để ca không gắn phòng cũ trong lúc máy
+                // chủ đang chuyển phòng. Thả khóa ngay sau khi tạo:
+                // từ đó ca chưa kết thúc tự chặn chuyển phòng.
+                let created = {
+                    let _room_change = server.lock_room_change();
+                    manager.create_session_with_practical_in_room(
+                        &server.room_name(),
+                        &v.s("exam_id"),
+                        &v.s("class_name"),
+                        v.n("duration_mins") as u32,
+                        v.b("show_score", false),
+                        lock_internet || (practical.0.enabled && practical.0.lock_internet),
+                        roster.clone(),
+                        practical.0,
+                        practical.1,
+                    )
+                };
+                match created {
                     Ok(session_id) => {
                         // Chụp lease khóa trước ca TRƯỚC mọi lệnh khóa,
                         // rồi khóa đúng phần ca áp dụng (kể cả ca lý
@@ -1030,7 +1069,7 @@ pub(super) fn handle_exam_api(
                             // trước ca, kể cả ca lý thuyết không thực
                             // hành; khóa có từ trước ca được giữ nguyên.
                             let ids: Vec<String> = manager
-                                .control_targets()
+                                .control_targets_for_room(Some(&exam_session_room(server)))
                                 .into_iter()
                                 .map(|target| target.0)
                                 .collect();
@@ -1084,7 +1123,7 @@ pub(super) fn handle_exam_api(
                         // rồi khóa lại đúng phần ca áp dụng, trước khi
                         // phát lại đề.
                         if let Some((_, session_id, _)) = manager
-                            .control_targets()
+                            .control_targets_for_room(Some(&server.room_name()))
                             .into_iter()
                             .find(|target| target.0 == machine)
                         {
@@ -1293,7 +1332,7 @@ pub(super) fn handle_exam_api(
                                         // Máy đích: chụp lease trước ca của
                                         // chính máy đích rồi mới khóa.
                                         if let Some((_, session_id, _)) = manager
-                                            .control_targets()
+                                            .control_targets_for_room(Some(&server.room_name()))
                                             .into_iter()
                                             .find(|target| target.0 == to)
                                         {
@@ -1328,7 +1367,7 @@ pub(super) fn handle_exam_api(
                                         }
                                         // Pha 2 xong mới đóng/mở khóa máy cũ.
                                         if let Some((_, session_id, remaining)) = manager
-                                            .control_targets()
+                                            .control_targets_for_room(Some(&server.room_name()))
                                             .into_iter()
                                             .find(|target| target.0 == to)
                                         {
@@ -1453,7 +1492,7 @@ pub(super) fn handle_exam_api(
             respond_json(
                 stream,
                 "200 OK",
-                &manager.session_json(&stations_info(server)),
+                &manager.session_json(&session_stations_info(server)),
             );
         }
         ("GET", "/api/exam/essay-queue") => {

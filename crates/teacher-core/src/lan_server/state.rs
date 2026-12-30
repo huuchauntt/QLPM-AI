@@ -437,11 +437,20 @@ pub(super) struct ServerShared {
     /// `UpdateBegin`. Không bao giờ ghi khóa riêng vào nhật ký/gói tin.
     pub(super) update_signing_key: qlpm_common::update::UpdateSigningKey,
     pub(super) exam: std::sync::Arc<crate::exam::ExamManager>,
-    /// Lease khóa kiểm tra theo machine_id, sống qua ngắt kết nối của
-    /// máy học sinh; nạp lười từ `data_dir/exam_lock_leases.tsv` lần
-    /// đầu dùng sau khi máy giáo viên khởi động (`exam_lock_leases_loaded`).
-    pub(super) exam_lock_leases: Mutex<BTreeMap<String, ExamLockLease>>,
+    /// Lease khóa kiểm tra theo (tên phòng, machine_id) — cùng cách
+    /// khóa với `station_lock_states` — sống qua ngắt kết nối của máy
+    /// học sinh; nạp lười từ `data_dir/exam_lock_leases.tsv` lần đầu
+    /// dùng sau khi máy giáo viên khởi động (`exam_lock_leases_loaded`).
+    /// Khóa theo phòng để máy phòng khác trùng mã (MAY01) không nhận
+    /// nhầm lease/khóa của ca ở phòng cũ, kể cả khi ca đã kết thúc mà
+    /// lease chưa hoàn nguyên.
+    pub(super) exam_lock_leases: Mutex<BTreeMap<(String, String), ExamLockLease>>,
     pub(super) exam_lock_leases_loaded: AtomicBool,
+    /// Tuần tự hóa chuyển phòng với phát đề: ca thi không thể được tạo
+    /// gắn phòng cũ trong lúc máy chủ đang chuyển sang phòng mới (và
+    /// ngược lại, chuyển phòng không lọt qua khe giữa lúc kiểm tra ca
+    /// chưa kết thúc và lúc đổi phòng đang phục vụ).
+    pub(super) room_change_mutex: Mutex<()>,
     /// Trạng thái khóa cuối cùng theo (tên phòng, machine_id), sống
     /// qua ngắt kết nối của máy học sinh và khởi động lại máy giáo
     /// viên; nạp lười từ `data_dir/station_lock_states.tsv`. Dùng để

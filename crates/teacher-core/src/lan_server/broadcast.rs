@@ -1182,6 +1182,22 @@ pub(super) fn start_broadcast_internal(
                 .to_string(),
         );
     }
+    // Chiếu giữa giờ kiểm tra lý thuyết chiếm màn hình làm bài và
+    // ghi vi phạm chuyển cửa sổ oan: chặn tới máy đang trong ca
+    // (kể cả máy nguồn khi chiếu bài bạn), máy ngoài ca vẫn chiếu được.
+    {
+        let mut effective: Option<Vec<String>> = targets.map(|list| list.to_vec());
+        if let (Some(list), BroadcastSource::Student { machine_id }) = (&mut effective, &source) {
+            if !list.contains(machine_id) {
+                list.push(machine_id.clone());
+            }
+        }
+        super::dispatch::ensure_no_theory_exam_conflict(
+            shared,
+            effective.as_deref(),
+            "chiếu màn hình",
+        )?;
+    }
     if super::update::update_running(shared) {
         return Err("Đang cập nhật máy học sinh, chưa chiếu được. Thầy chờ cập nhật xong hoặc hủy đợt cập nhật.".into());
     }

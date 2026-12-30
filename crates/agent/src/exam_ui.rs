@@ -91,12 +91,30 @@
 //! (`blur`/`visibilitychange`) và gửi số lần về máy giáo viên trong
 //! mỗi lần tự lưu. Không cài hook bàn phím toàn cục ở đợt này để
 //! không xung đột hook khóa màn hình (`screen_lock`).
+//!
+//! Mất tiêu điểm được chờ ngắn (1,5 giây) trước khi đếm: nếu cửa sổ
+//! chiếu/khóa màn hình của chính QLPM-AI chiếm tiêu điểm (nhận diện
+//! theo lớp cửa sổ của cùng tiến trình, hoặc trạng thái chiếu/khóa
+//! đang bật) thì không ghi vi phạm oan và cửa sổ làm bài nhường
+//! topmost cho lớp phủ đó; hết chiếu/khóa, cửa sổ làm bài tự lên
+//! trước lại. Giáo viên vẫn nên tránh bật chiếu/khóa giữa giờ lý
+//! thuyết (phía máy giáo viên cần chặn/phối hợp riêng).
+//!
+//! # Mở khóa khẩn cấp cục bộ
+//!
+//! `Ctrl+Alt+Shift+U` trong cửa sổ làm bài mở hộp nhập mật khẩu
+//! giáo viên (kể cả khi máy giáo viên/LAN đã sập): kiểm chứng bằng
+//! bản băm đã lưu trên máy học sinh qua `screen_lock` (chung
+//! throttle tăng dần/khóa tạm và nhật ký sự kiện, không lưu/ghi mật
+//! khẩu gốc). Đúng mật khẩu thì bài đang làm được niêm phong trước,
+//! gửi bản mới nhất nếu còn kết nối, rồi mới thoát kiosk; sai thì
+//! không thoát. Bài niêm phong giữ nguyên để gửi lại khi nối lại.
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Đồng bộ lại đồng hồ: `remaining_secs` là thời gian còn lại đúng
 /// tại thời điểm máy giáo viên gửi lệnh.
@@ -141,6 +159,10 @@ struct ExamState {
     answers_encoded: String,
     submitted: bool,
     submitted_confirmed: bool,
+    /// Đã thoát kiosk bằng mở khóa khẩn cấp cục bộ (mật khẩu giáo
+    /// viên đúng): cho phép đóng cửa sổ dù bài chưa được xác nhận
+    /// nộp; niêm phong vẫn giữ để gửi lại.
+    emergency_unlocked: bool,
     focus_warnings: u32,
     paused: bool,
     /// Thời gian còn lại tại `remaining_at` (để phía không giao diện
@@ -185,6 +207,13 @@ fn queue_ui(cmd: UiCmd) {
         .lock()
         .map(|st| st.generation)
         .unwrap_or_else(|e| e.into_inner().generation);
+    queue_ui_for(generation, cmd);
+}
+
+/// Xếp lệnh cho đúng thế hệ phiên chỉ định (đóng cửa sổ sau mở
+/// khóa khẩn cấp: phiên mới mở trong lúc chờ báo kết quả không bị
+/// lệnh đóng của phiên cũ đóng oan).
+fn queue_ui_for(generation: u64, cmd: UiCmd) {
     if let Ok(mut queue) = ui_queue().lock() {
         if queue.len() >= 64 {
             queue.pop_front();
@@ -364,6 +393,7 @@ pub fn start_exam(
             // dừng lệnh Pause gửi ngay sau sẽ khóa lại.
             st.submitted = false;
             st.submitted_confirmed = false;
+            st.emergency_unlocked = false;
             st.paused = false;
             (st.generation, true, prev_generation)
         } else {
@@ -382,6 +412,7 @@ pub fn start_exam(
             st.answers_encoded = String::new();
             st.submitted = false;
             st.submitted_confirmed = false;
+            st.emergency_unlocked = false;
             st.focus_warnings = 0;
             st.paused = false;
             st.remaining_secs = remaining_secs;
@@ -570,6 +601,135 @@ fn current_remaining(st: &ExamState) -> u32 {
     }
 }
 
+/// Lớp cửa sổ của chính QLPM-AI có thể chiếm tiêu điểm giữa giờ
+/// lý thuyết (chiếu màn hình, khóa màn hình, hộp mật khẩu của hai
+/// bề mặt đó, điểm danh do giáo viên đẩy). Nhận diện kèm kiểm tra
+/// cùng tiến trình ở phía Windows để ứng dụng khác đặt trùng tên
+/// lớp không tự miễn vi phạm được.
+const QLPM_OVERLAY_WINDOW_CLASSES: &[&str] = &[
+    "QLPM_BroadcastViewerClass",
+    "QLPM_BroadcastUnlockClass",
+    "QLPM_LockOverlayClass",
+    "QLPM_UnlockPromptClass",
+    "QLPM_CheckInClass",
+];
+
+fn is_qlpm_overlay_window_class(class_name: &str) -> bool {
+    QLPM_OVERLAY_WINDOW_CLASSES.contains(&class_name.trim())
+}
+
+/// Cửa sổ chiếu/khóa của QLPM-AI đang bật trên máy này (trạng thái
+/// mong muốn phía agent, không phụ thuộc cửa sổ đã hiện hay chưa).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn qlpm_overlay_active() -> bool {
+    crate::screen_lock::shared_desired_locked()
+        || crate::broadcast_viewer::shared_broadcast_active()
+}
+
+/// Mất tiêu điểm có phải do chính QLPM-AI gây ra không: cửa sổ
+/// tiền cảnh thuộc lớp phủ QLPM, hoặc đang chiếu/khóa và cửa sổ
+/// tiền cảnh thuộc cùng tiến trình agent (hộp thoại con, ô nhập…).
+/// Tiền cảnh là ứng dụng khác thì vẫn tính vi phạm dù đang chiếu ở
+/// chế độ cửa sổ, để học sinh không mượn cớ chiếu mà chuyển ứng
+/// dụng. Giới hạn: chỉ phân loại được tại thời điểm kiểm tra; nếu
+/// học sinh đã rời cửa sổ làm bài từ trước khi chiếu/khóa bật thì
+/// lần rời đó đã được đếm (hoặc đang chờ) theo quy tắc thường.
+fn focus_loss_suppressed(
+    foreground_class: Option<&str>,
+    foreground_own_process: bool,
+    overlay_active: bool,
+) -> bool {
+    foreground_class.is_some_and(is_qlpm_overlay_window_class)
+        || (overlay_active && foreground_own_process)
+}
+
+/// Kết quả một lần thử mở khóa khẩn cấp kiosk thi.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExamEmergencyOutcome {
+    Unlocked { generation: u64 },
+    Wrong { wait: Duration },
+    Throttled { wait: Duration },
+    NoPasswordConfigured,
+    NotActive,
+}
+
+/// Thử mở khóa khẩn cấp với hàm kiểm chứng tiêm vào (để kiểm thử
+/// logic không cần controller toàn cục). Chỉ khi mật khẩu đúng mới
+/// niêm phong bài, gửi bản mới nhất (nếu còn callback) và xếp hàng
+/// đóng cửa sổ; sai/bị chặn thì phiên thi giữ nguyên. Phiên bị thay
+/// giữa lúc kiểm chứng (giáo viên mở ca mới) thì không đóng ca mới.
+fn attempt_exam_emergency_unlock_with(
+    candidate: &str,
+    verify: impl FnOnce(&str) -> crate::screen_lock::EmergencyVerify,
+) -> ExamEmergencyOutcome {
+    use crate::screen_lock::EmergencyVerify;
+    let generation = {
+        let st = state().lock().unwrap_or_else(|e| e.into_inner());
+        if !st.active {
+            return ExamEmergencyOutcome::NotActive;
+        }
+        st.generation
+    };
+    match verify(candidate) {
+        EmergencyVerify::Matched => {
+            // Niêm phong TRƯỚC khi thoát, đúng phiên đã kiểm chứng:
+            // mất LAN/máy giáo viên sập vẫn còn bài để gửi lại.
+            if !seal_current_if_generation(generation) {
+                return ExamEmergencyOutcome::NotActive;
+            }
+            let (answers, submitted, focus, send) = {
+                let mut st = state().lock().unwrap_or_else(|e| e.into_inner());
+                if !st.active || st.generation != generation {
+                    return ExamEmergencyOutcome::NotActive;
+                }
+                st.active = false;
+                st.paused = false;
+                st.emergency_unlocked = true;
+                (
+                    st.answers_encoded.clone(),
+                    st.submitted,
+                    st.focus_warnings,
+                    st.send.clone(),
+                )
+            };
+            if let Some(send) = send {
+                enqueue_send(send, answers, submitted, focus);
+            }
+            crate::screen_lock::log_unlock_event(
+                "Kiosk thi đã thoát bằng mở khóa khẩn cấp cục bộ; bài làm đã niêm phong trên máy học sinh.",
+            );
+            // Người gọi xếp hàng đóng cửa sổ sau khi đã báo kết quả
+            // vào giao diện (xem nhánh IPC), để giáo viên thấy xác
+            // nhận bài đã niêm phong trước khi cửa sổ biến mất.
+            ExamEmergencyOutcome::Unlocked { generation }
+        }
+        EmergencyVerify::Wrong { wait } => ExamEmergencyOutcome::Wrong { wait },
+        EmergencyVerify::Throttled { wait } => ExamEmergencyOutcome::Throttled { wait },
+        EmergencyVerify::NoPasswordConfigured => ExamEmergencyOutcome::NoPasswordConfigured,
+    }
+}
+
+/// Mở khóa khẩn cấp kiosk thi bằng bản băm mật khẩu giáo viên đã
+/// lưu trên máy học sinh (controller dùng chung của `screen_lock`:
+/// chung throttle tăng dần/khóa tạm và nhật ký, không lưu mật khẩu
+/// gốc). Chưa có controller/bản băm thì từ chối, không thoát.
+fn attempt_exam_emergency_unlock(candidate: &str) -> ExamEmergencyOutcome {
+    if !is_exam_active() {
+        return ExamEmergencyOutcome::NotActive;
+    }
+    match crate::screen_lock::existing_shared_controller() {
+        Some(ctrl) => attempt_exam_emergency_unlock_with(candidate, |pwd| {
+            ctrl.verify_emergency_password_for(pwd, "kiosk thi")
+        }),
+        None => {
+            crate::screen_lock::log_unlock_event(
+                "Mở khóa khẩn cấp kiosk thi bị từ chối: chưa cấu hình mật khẩu giáo viên.",
+            );
+            ExamEmergencyOutcome::NoPasswordConfigured
+        }
+    }
+}
+
 /// Giao diện báo bài mới (tự lưu hoặc nộp) hoặc thêm cảnh báo
 /// chuyển cửa sổ. Niêm phong trước, gửi sau; trạng thái lưu được
 /// báo ngược vào giao diện qua hàng đợi lệnh.
@@ -680,6 +840,60 @@ fn on_close_from_ui() {
 /// Phân tích một thông điệp IPC từ giao diện. Dòng đầu là lệnh,
 /// phần còn lại (nếu có) là `answers_encoded` nguyên văn.
 fn handle_ipc(body: &str) {
+    // Mật khẩu giáo viên mở khóa khẩn cấp: lấy nguyên phần sau tiền
+    // tố (mật khẩu có thể chứa tab), kiểm chứng trên luồng riêng vì
+    // PBKDF2 chậm, không chặn IPC/giao diện. Không ghi mật khẩu vào
+    // nhật ký ở bất kỳ nhánh nào.
+    if let Some(candidate) = body.strip_prefix("emergency-unlock\t") {
+        let candidate = candidate.to_string();
+        let _ = std::thread::Builder::new()
+            .name("qlpm-exam-emergency-unlock".to_string())
+            .spawn(move || {
+                let mut unlocked_generation = None;
+                let (ok, message) = match attempt_exam_emergency_unlock(&candidate) {
+                    ExamEmergencyOutcome::Unlocked { generation } => {
+                        unlocked_generation = Some(generation);
+                        (
+                            true,
+                            "Đã mở khóa khẩn cấp. Bài làm đã được lưu và niêm phong trên máy này."
+                                .to_string(),
+                        )
+                    }
+                    ExamEmergencyOutcome::Wrong { wait } => (
+                        false,
+                        format!(
+                            "Mật khẩu chưa đúng. Vui lòng chờ {} giây rồi thử lại.",
+                            crate::screen_lock::wait_secs_ceil(wait).max(1)
+                        ),
+                    ),
+                    ExamEmergencyOutcome::Throttled { wait } => (
+                        false,
+                        format!(
+                            "Đang bị khóa tạm do thử sai nhiều lần. Vui lòng chờ {} giây rồi thử lại.",
+                            crate::screen_lock::wait_secs_ceil(wait).max(1)
+                        ),
+                    ),
+                    ExamEmergencyOutcome::NoPasswordConfigured => (
+                        false,
+                        "Máy này chưa cấu hình mật khẩu giáo viên nên chưa mở khóa khẩn cấp được. Em báo thầy cô nhé."
+                            .to_string(),
+                    ),
+                    ExamEmergencyOutcome::NotActive => (
+                        false,
+                        "Không còn phiên làm bài nào đang mở trên máy này.".to_string(),
+                    ),
+                };
+                queue_ui(UiCmd::Eval(format!(
+                    "window.__examEmergencyResult&&window.__examEmergencyResult({ok},{})",
+                    js_string(&message)
+                )));
+                if let Some(generation) = unlocked_generation {
+                    std::thread::sleep(Duration::from_millis(1200));
+                    queue_ui_for(generation, UiCmd::Close);
+                }
+            });
+        return;
+    }
     let (head, rest) = match body.split_once('\n') {
         Some((head, rest)) => (head, rest),
         None => (body, ""),
@@ -791,8 +1005,22 @@ fn seal_key(session_id: &str) -> [u8; 32] {
 /// Niêm phong trạng thái hiện tại; trả `false` nếu ghi tệp thất bại
 /// (bản sao bộ nhớ vẫn được cập nhật để gửi lại trong cùng lần chạy).
 fn seal_current() -> bool {
+    seal_current_inner(None)
+}
+
+/// Niêm phong chỉ khi phiên vẫn là `generation` đã kiểm chứng mở
+/// khóa khẩn cấp; phiên đã bị thay thì không ghi đè niêm phong của
+/// phiên cũ bằng bài rỗng của phiên mới.
+fn seal_current_if_generation(generation: u64) -> bool {
+    seal_current_inner(Some(generation))
+}
+
+fn seal_current_inner(only_generation: Option<u64>) -> bool {
     let (session_id, answers, submitted, focus) = {
         let st = state().lock().unwrap_or_else(|e| e.into_inner());
+        if only_generation.is_some_and(|generation| generation != st.generation || !st.active) {
+            return false;
+        }
         (
             st.session_id.clone(),
             st.answers_encoded.clone(),
@@ -962,7 +1190,7 @@ const EXAM_HTML: &str = r##"<!DOCTYPE html>
   #clock.low { background: #b3261e; }
   #clock.critical { animation: blink 1s steps(2) infinite; }
   @keyframes blink { 50% { background: #7a1610; } }
-  #saveState { font-size: 14px; opacity: .95; }
+  #saveState, #saveState2 { font-size: 14px; opacity: .95; }
   #focusBadge { font-size: 14px; background: rgba(255,255,255,.14); padding: 3px 10px; border-radius: 999px; }
   #focusBadge.warn { background: #b3261e; font-weight: 700; }
   button { font: inherit; cursor: pointer; border-radius: 8px; border: 1px solid #b9cdd4; background: #fff; color: #17323c; padding: 8px 16px; }
@@ -1024,8 +1252,13 @@ const EXAM_HTML: &str = r##"<!DOCTYPE html>
   .navrow .spacer { flex: 1; }
   #flagBtn.on { background: #fdeeda; border-color: #f28c13; font-weight: 700; }
   .clearchoice { font-size: 14px; padding: 5px 12px; margin-top: 4px; }
-  #modal, #overlay { position: fixed; inset: 0; background: rgba(10,35,45,.55); z-index: 50; display: flex; align-items: center; justify-content: center; padding: 18px; }
-  #modal[hidden], #overlay[hidden], #toast[hidden], #warnBanner[hidden] { display: none; }
+  #modal, #overlay, #emergency { position: fixed; inset: 0; background: rgba(10,35,45,.55); z-index: 50; display: flex; align-items: center; justify-content: center; padding: 18px; }
+  #emergency { z-index: 70; }
+  #modal[hidden], #overlay[hidden], #emergency[hidden], #toast[hidden], #warnBanner[hidden] { display: none; }
+  #emergencyPassword { font: inherit; width: 100%; border: 1.5px solid #b9cdd4; border-radius: 10px; padding: 12px 14px; margin-top: 12px; }
+  #emergencyPassword:focus { outline: 2px solid #0e4d64; border-color: #0e4d64; }
+  #emergencyStatus { margin-top: 12px; font-weight: 700; color: #b3261e; min-height: 24px; }
+  #emergencyStatus.ok { color: #1e7d46; }
   .dialog { background: #fff; border-radius: 14px; padding: 26px 30px; max-width: 560px; width: 100%; box-shadow: 0 16px 48px rgba(0,0,0,.35); }
   .dialog h2 { margin: 0 0 14px; color: #0e4d64; }
   .dialog .row { display: flex; gap: 12px; justify-content: flex-end; margin-top: 22px; }
@@ -1046,6 +1279,7 @@ const EXAM_HTML: &str = r##"<!DOCTYPE html>
   <div class="spacer"></div>
   <div id="saveState">Đang chuẩn bị…</div>
   <div id="focusBadge" title="Số lần chuyển khỏi cửa sổ làm bài">Cảnh báo chuyển cửa sổ: 0</div>
+  <div id="saveState2" title="Mở khóa khẩn cấp cục bộ dành cho giáo viên">GV mở khóa khẩn cấp: Ctrl+Alt+Shift+U</div>
   <div id="clock">--:--</div>
   <button class="primary" id="submitTop" type="button">Nộp bài</button>
 </header>
@@ -1090,6 +1324,18 @@ const EXAM_HTML: &str = r##"<!DOCTYPE html>
     <div id="overlayBody"></div>
     <div class="row">
       <button id="overlayClose" class="primary" type="button" hidden>Đóng cửa sổ</button>
+    </div>
+  </div>
+</div>
+<div id="emergency" hidden>
+  <div class="dialog">
+    <h2>Mở khóa khẩn cấp — mật khẩu giáo viên</h2>
+    <div>Chỉ dành cho giáo viên khi máy giáo viên/mạng LAN gặp sự cố. Bài đang làm sẽ được lưu và niêm phong trên máy này trước khi thoát; file thực hành (nếu có) được giữ nguyên.</div>
+    <input id="emergencyPassword" type="password" autocomplete="off" placeholder="Nhập mật khẩu giáo viên">
+    <div id="emergencyStatus"></div>
+    <div class="row">
+      <button id="emergencyCancel" type="button">Hủy</button>
+      <button id="emergencyOk" class="primary" type="button">Mở khóa</button>
     </div>
   </div>
 </div>
@@ -1206,6 +1452,9 @@ let pausedRemainingMs = Math.max(0, META.remainingSecs || 0) * 1000;
 let saveTimer = null;
 let toastTimer = null;
 let warnTimer = null;
+let overlaySuppress = false; // cửa sổ chiếu/khóa của QLPM-AI đang chiếm tiêu điểm
+let pendingFocusTimer = null;
+let emergencyBusy = false;
 
 function blankAnswer() { return { choice: "", choices: [], ds: {}, blanks: {}, match: {}, text: "" }; }
 function pctDecode(s) {
@@ -1354,6 +1603,58 @@ window.__examSaveState = function (kind) {
     setSaveState("Đã lưu trên máy này • đang gửi tới máy giáo viên…");
   } else {
     setSaveState("Đã nộp • đang chờ máy giáo viên xác nhận…");
+  }
+};
+function openEmergency() {
+  const box = document.getElementById("emergency");
+  if (!box.hidden) return;
+  document.getElementById("emergencyStatus").textContent = "";
+  document.getElementById("emergencyStatus").className = "";
+  document.getElementById("emergencyPassword").value = "";
+  box.hidden = false;
+  document.getElementById("emergencyPassword").focus();
+}
+function closeEmergency() {
+  if (emergencyBusy) return;
+  document.getElementById("emergency").hidden = true;
+  document.getElementById("emergencyPassword").value = "";
+}
+function submitEmergency() {
+  if (emergencyBusy) return;
+  const pwd = document.getElementById("emergencyPassword").value;
+  if (!pwd) {
+    document.getElementById("emergencyStatus").textContent = "Vui lòng nhập mật khẩu giáo viên.";
+    return;
+  }
+  emergencyBusy = true;
+  document.getElementById("emergencyOk").disabled = true;
+  document.getElementById("emergencyCancel").disabled = true;
+  const status = document.getElementById("emergencyStatus");
+  status.className = "";
+  status.textContent = "Đang kiểm tra mật khẩu…";
+  // Lưu bản bài mới nhất trước, rồi mới gửi mật khẩu: thứ tự IPC
+  // được giữ nên phía Rust niêm phong đúng bản mới nhất.
+  sendAnswers(false);
+  ipc("emergency-unlock\t" + pwd);
+  document.getElementById("emergencyPassword").value = "";
+}
+window.__examEmergencyResult = function (ok, message) {
+  emergencyBusy = false;
+  document.getElementById("emergencyOk").disabled = false;
+  document.getElementById("emergencyCancel").disabled = false;
+  const status = document.getElementById("emergencyStatus");
+  status.textContent = message || "";
+  status.className = ok ? "ok" : "";
+  if (!ok) document.getElementById("emergencyPassword").focus();
+};
+window.__examOverlaySuppress = function (v) {
+  overlaySuppress = !!v;
+  if (overlaySuppress && pendingFocusTimer) {
+    // Chiếu/khóa của QLPM-AI vừa chiếm tiêu điểm: hủy cảnh báo
+    // chuyển cửa sổ đang chờ, không ghi vi phạm oan.
+    clearTimeout(pendingFocusTimer);
+    pendingFocusTimer = null;
+    away = false;
   }
 };
 window.__examReceipt = function (seq, isSubmitted, message) {
@@ -1713,7 +2014,7 @@ function reportViolation(kind, detail) {
   lastViolationAt[kind] = now;
   ipc("violation\t" + kind + "\t" + String(detail || "").replace(/[\t\r\n]+/g, " ").slice(0, 300));
 }
-function noteFocusLost() {
+function noteFocusLost(kind) {
   if (submitted || paused || away) return;
   if (EXAM.practical && EXAM.practical.enabled) {
     away = true;
@@ -1723,25 +2024,43 @@ function noteFocusLost() {
     return;
   }
   if (Date.now() - readyAt < 1000) return;
-  away = true;
-  focusWarnings++;
-  reportViolation(1, "Chuyển khỏi cửa sổ làm bài (lần " + focusWarnings + ")");
-  const badge = document.getElementById("focusBadge");
-  badge.textContent = "Cảnh báo chuyển cửa sổ: " + focusWarnings;
-  badge.className = "warn";
-  const banner = document.getElementById("warnBanner");
-  banner.textContent = "⚠ Cảnh báo: em vừa chuyển khỏi cửa sổ làm bài (lần " + focusWarnings
-    + "). Số lần này được gửi về máy giáo viên. Em quay lại làm bài ngay nhé!";
-  banner.hidden = false;
-  if (warnTimer) clearTimeout(warnTimer);
-  warnTimer = setTimeout(function () { banner.hidden = true; }, 8000);
-  sendAnswers(false);
+  if (overlaySuppress) return; // chiếu/khóa của QLPM-AI: không ghi oan
+  if (pendingFocusTimer) return; // đã có một lần mất tiêu điểm đang chờ phân loại
+  // Chờ ngắn trước khi đếm: phía Rust kiểm tra cửa sổ tiền cảnh
+  // mỗi 500 ms và báo __examOverlaySuppress nếu chính QLPM-AI
+  // (chiếu/khóa) chiếm tiêu điểm; học sinh quay lại ngay trong
+  // khoảng chờ (focus/visible) cũng hủy cảnh báo. Hết chờ mà vẫn
+  // mất tiêu điểm và không phải lớp phủ QLPM mới đếm đúng một lần.
+  const violationKind = kind || 1;
+  pendingFocusTimer = setTimeout(function () {
+    pendingFocusTimer = null;
+    if (submitted || paused || overlaySuppress || document.hasFocus()) return;
+    if (EXAM.practical && EXAM.practical.enabled) return;
+    away = true;
+    focusWarnings++;
+    reportViolation(violationKind, violationKind === 2
+      ? "Cửa sổ làm bài bị ẩn/thu nhỏ (lần " + focusWarnings + ")"
+      : "Chuyển khỏi cửa sổ làm bài (lần " + focusWarnings + ")");
+    const badge = document.getElementById("focusBadge");
+    badge.textContent = "Cảnh báo chuyển cửa sổ: " + focusWarnings;
+    badge.className = "warn";
+    const banner = document.getElementById("warnBanner");
+    banner.textContent = "⚠ Cảnh báo: em vừa chuyển khỏi cửa sổ làm bài (lần " + focusWarnings
+      + "). Số lần này được gửi về máy giáo viên. Em quay lại làm bài ngay nhé!";
+    banner.hidden = false;
+    if (warnTimer) clearTimeout(warnTimer);
+    warnTimer = setTimeout(function () { banner.hidden = true; }, 8000);
+    sendAnswers(false);
+  }, 1500);
 }
-window.addEventListener("focus", function () { hadFocus = true; away = false; });
-window.addEventListener("blur", function () { if (hadFocus) noteFocusLost(); });
+function cancelPendingFocus() {
+  if (pendingFocusTimer) { clearTimeout(pendingFocusTimer); pendingFocusTimer = null; }
+}
+window.addEventListener("focus", function () { hadFocus = true; away = false; cancelPendingFocus(); });
+window.addEventListener("blur", function () { if (hadFocus) noteFocusLost(1); });
 document.addEventListener("visibilitychange", function () {
-  if (document.hidden) { reportViolation(2, "Cửa sổ làm bài bị ẩn/thu nhỏ"); noteFocusLost(); }
-  else away = false;
+  if (document.hidden) noteFocusLost(2);
+  else { away = false; cancelPendingFocus(); }
 });
 
 // Chặn sao chép/dán/menu chuột phải và phím tắt rời bài (mức JS;
@@ -1764,6 +2083,19 @@ document.addEventListener("selectstart", function (e) {
 });
 document.addEventListener("keydown", function (e) {
   const key = (e.key || "").toLowerCase();
+  // Mở khóa khẩn cấp cục bộ cho giáo viên: kiểm tra trước danh
+  // sách phím chặn (Ctrl+U nằm trong danh sách đó) và không ghi
+  // vi phạm cho tổ hợp này.
+  if (e.ctrlKey && e.altKey && e.shiftKey && key === "u") {
+    e.preventDefault();
+    e.stopPropagation();
+    openEmergency();
+    return;
+  }
+  if (!document.getElementById("emergency").hidden) {
+    if (e.key === "Escape") { e.preventDefault(); closeEmergency(); }
+    return; // giáo viên đang nhập mật khẩu: không chặn/ghi vi phạm phím gõ
+  }
   if (e.key === "F5" || e.key === "F12" || e.metaKey
       || (e.altKey && (e.key === "F4" || e.key === "Tab" || e.key === "Escape"))
       || (e.ctrlKey && ["w", "t", "n", "p", "s", "u", "r"].includes(key))
@@ -1828,6 +2160,11 @@ document.getElementById("modalCancel").addEventListener("click", function () {
 });
 document.getElementById("modalOk").addEventListener("click", submitNow);
 document.getElementById("overlayClose").addEventListener("click", function () { ipc("close"); });
+document.getElementById("emergencyOk").addEventListener("click", submitEmergency);
+document.getElementById("emergencyCancel").addEventListener("click", closeEmergency);
+document.getElementById("emergencyPassword").addEventListener("keydown", function (e) {
+  if (e.key === "Enter") { e.preventDefault(); submitEmergency(); }
+});
 
 document.getElementById("examTitle").textContent = EXAM.title || "Bài kiểm tra";
 document.getElementById("who").textContent =
@@ -1854,7 +2191,10 @@ if (EXAM.questions.length === 0) {
 
 #[cfg(windows)]
 mod win {
-    use super::{build_html, handle_ipc, sealed_path, state, ui_queue, UiCmd};
+    use super::{
+        build_html, focus_loss_suppressed, handle_ipc, qlpm_overlay_active, sealed_path, state,
+        ui_queue, UiCmd,
+    };
     use std::cell::Cell;
     use std::cell::RefCell;
     use std::ffi::c_void;
@@ -1910,6 +2250,8 @@ mod win {
         static MY_GENERATION: Cell<u64> = const { Cell::new(0) };
         static ALLOW_CLOSE: Cell<bool> = const { Cell::new(false) };
         static LAST_SIZE: Cell<(i32, i32)> = const { Cell::new((0, 0)) };
+        /// Trạng thái miễn vi phạm chuyển cửa sổ đã báo vào JS gần nhất.
+        static OVERLAY_SUPPRESS: Cell<bool> = const { Cell::new(false) };
     }
 
     #[repr(C)]
@@ -1950,6 +2292,7 @@ mod win {
     #[link(name = "kernel32")]
     extern "system" {
         fn GetModuleHandleW(name: *const u16) -> *mut c_void;
+        fn GetCurrentProcessId() -> u32;
     }
     #[link(name = "user32")]
     extern "system" {
@@ -2003,6 +2346,9 @@ mod win {
         fn SetTimer(hwnd: Hwnd, id: usize, elapse_ms: u32, proc: *mut c_void) -> usize;
         fn KillTimer(hwnd: Hwnd, id: usize) -> i32;
         fn MessageBoxW(hwnd: Hwnd, text: *const u16, caption: *const u16, ty: u32) -> i32;
+        fn GetForegroundWindow() -> Hwnd;
+        fn GetClassNameW(hwnd: Hwnd, class_name: *mut u16, max_count: i32) -> i32;
+        fn GetWindowThreadProcessId(hwnd: Hwnd, process_id: *mut u32) -> u32;
     }
     #[link(name = "gdi32")]
     extern "system" {
@@ -2089,20 +2435,59 @@ mod win {
             .unwrap_or(false)
     }
 
+    /// Cửa sổ tiền cảnh có phải lớp phủ chiếu/khóa của chính
+    /// QLPM-AI không (lớp cửa sổ + cùng tiến trình agent), để JS
+    /// không ghi vi phạm chuyển cửa sổ oan. Cửa sổ làm bài tự nó
+    /// là tiền cảnh thì không tính là lớp phủ.
+    unsafe fn overlay_suppress_now(hwnd: Hwnd) -> bool {
+        let foreground = GetForegroundWindow();
+        if foreground.is_null() || foreground == hwnd {
+            return false;
+        }
+        let mut process_id: u32 = 0;
+        GetWindowThreadProcessId(foreground, &mut process_id);
+        let own_process = process_id != 0 && process_id == GetCurrentProcessId();
+        if !own_process {
+            // Ứng dụng khác chiếm tiền cảnh: vẫn là chuyển cửa sổ
+            // thật, kể cả khi cửa sổ chiếu chế độ cửa sổ đang mở.
+            return false;
+        }
+        let mut buf = [0u16; 128];
+        let len = GetClassNameW(foreground, buf.as_mut_ptr(), buf.len() as i32);
+        let class_name = if len > 0 {
+            Some(String::from_utf16_lossy(&buf[..len as usize]))
+        } else {
+            None
+        };
+        focus_loss_suppressed(class_name.as_deref(), own_process, qlpm_overlay_active())
+    }
+
+    /// Nhường topmost khi thi thực hành hoặc khi chiếu/khóa màn
+    /// hình của QLPM-AI đang bật, tránh hai cửa sổ topmost tranh
+    /// nhau mỗi nhịp timer; hết lớp phủ, nhịp timer sau tự giành
+    /// lại topmost và đưa cửa sổ làm bài lên trước.
+    fn yield_topmost() -> bool {
+        practical_enabled() || qlpm_overlay_active()
+    }
+
+    fn insert_after() -> Hwnd {
+        if yield_topmost() {
+            (-2isize) as Hwnd // HWND_NOTOPMOST
+        } else {
+            (-1isize) as Hwnd // HWND_TOPMOST
+        }
+    }
+
     unsafe fn cover_screen(hwnd: Hwnd) {
         // Thi hỗn hợp: học sinh được thu nhỏ/chuyển sang ứng dụng được
-        // phép; không kéo cửa sổ lý thuyết lên topmost mỗi 2 giây.
+        // phép; không kéo cửa sổ lý thuyết lên topmost mỗi nhịp timer.
         if practical_enabled() && IsIconic(hwnd) != 0 {
             return;
         }
         let (x, y, w, h) = virtual_screen();
         SetWindowPos(
             hwnd,
-            if practical_enabled() {
-                (-2isize) as Hwnd // HWND_NOTOPMOST
-            } else {
-                (-1isize) as Hwnd // HWND_TOPMOST
-            },
+            insert_after(),
             x,
             y,
             w,
@@ -2126,13 +2511,16 @@ mod win {
     }
 
     unsafe fn bring_front(hwnd: Hwnd) {
+        if qlpm_overlay_active() {
+            // Chiếu/khóa của giáo viên đang chiếm màn hình: không
+            // giành tiêu điểm/topmost lại; hết lớp phủ, timer tự
+            // đưa cửa sổ làm bài lên trước (xem WM_TIMER).
+            cover_screen(hwnd);
+            return;
+        }
         SetWindowPos(
             hwnd,
-            if practical_enabled() {
-                (-2isize) as Hwnd
-            } else {
-                (-1isize) as Hwnd
-            },
+            insert_after(),
             0,
             0,
             0,
@@ -2148,6 +2536,30 @@ mod win {
         });
     }
 
+    /// Nhịp timer: đồng bộ miễn-vi-phạm vào JS khi trạng thái lớp
+    /// phủ QLPM đổi, phủ màn hình/nhường topmost, và khi lớp phủ
+    /// vừa tắt thì đưa cửa sổ làm bài lên trước lại để học sinh
+    /// không ở ngoài kiosk mà không bị đếm cảnh báo.
+    unsafe fn on_timer(hwnd: Hwnd) {
+        let suppress = overlay_suppress_now(hwnd);
+        let was_suppress = OVERLAY_SUPPRESS.with(|slot| slot.replace(suppress));
+        if suppress != was_suppress {
+            WEBVIEW.with(|slot| {
+                if let Some(webview) = slot.borrow().as_ref() {
+                    let _ = webview.evaluate_script(&format!(
+                        "window.__examOverlaySuppress&&window.__examOverlaySuppress({})",
+                        u8::from(suppress)
+                    ));
+                }
+            });
+            if was_suppress && !suppress && !practical_enabled() {
+                bring_front(hwnd);
+                return;
+            }
+        }
+        cover_screen(hwnd);
+    }
+
     fn close_allowed() -> bool {
         if ALLOW_CLOSE.with(|allow| allow.get()) {
             return true;
@@ -2157,11 +2569,14 @@ mod win {
         {
             return true;
         }
-        // Bài nộp đã được máy giáo viên xác nhận thì học sinh được
-        // đóng cửa sổ (Alt+F4/nút đóng) như bấm nút trong giao diện.
+        // Bài nộp đã được máy giáo viên xác nhận, hoặc giáo viên đã
+        // mở khóa khẩn cấp cục bộ bằng mật khẩu đúng, thì được đóng
+        // cửa sổ (Alt+F4/nút đóng) như bấm nút trong giao diện.
+        // Niêm phong chỉ xóa ở đường xác nhận nộp, không xóa ở
+        // đường mở khóa khẩn cấp.
         state()
             .lock()
-            .map(|st| st.submitted_confirmed)
+            .map(|st| st.submitted_confirmed || st.emergency_unlocked)
             .unwrap_or(false)
     }
 
@@ -2234,7 +2649,7 @@ mod win {
             }
             WM_TIMER => {
                 if wp == TIMER_ID {
-                    cover_screen(hwnd);
+                    on_timer(hwnd);
                 }
                 0
             }
@@ -2294,6 +2709,7 @@ mod win {
         MY_GENERATION.with(|gen| gen.set(generation));
         ALLOW_CLOSE.with(|allow| allow.set(false));
         LAST_SIZE.with(|last| last.set((0, 0)));
+        OVERLAY_SUPPRESS.with(|slot| slot.set(false));
         // Chụp HTML từ trạng thái của đúng phiên này; phiên đã bị
         // thay trước khi luồng kịp chạy thì thôi.
         let html = {
@@ -2392,7 +2808,9 @@ mod win {
                 }
             };
             WEBVIEW.with(|slot| *slot.borrow_mut() = Some(webview));
-            SetTimer(hwnd, TIMER_ID, 2000, null_mut());
+            // 500 ms: đủ nhanh để báo lớp phủ QLPM vào JS trong
+            // khoảng chờ phân loại mất tiêu điểm 1,5 giây.
+            SetTimer(hwnd, TIMER_ID, 500, null_mut());
             ShowWindow(hwnd, SW_SHOW);
             UpdateWindow(hwnd);
             bring_front(hwnd);
@@ -2428,7 +2846,9 @@ mod win {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(windows))]
     use std::sync::Mutex as StdMutex;
+    #[cfg(not(windows))]
     use std::time::{Duration, Instant as StdInstant};
 
     #[test]
@@ -2505,6 +2925,36 @@ mod tests {
             html.contains("lưu file bài làm và đóng Word/Excel/PowerPoint/LibreOffice"),
             "thiếu nhắc lưu/đóng ứng dụng trong hộp xác nhận nộp"
         );
+        // Mở khóa khẩn cấp cục bộ + miễn vi phạm khi QLPM chiếu/khóa.
+        assert!(html.contains("id=\"emergencyPassword\""));
+        assert!(html.contains("Ctrl+Alt+Shift+U"));
+        assert!(html.contains("__examOverlaySuppress"));
+        assert!(html.contains("__examEmergencyResult"));
+    }
+
+    #[test]
+    fn focus_loss_classification_suppresses_only_qlpm_overlay() {
+        // Cửa sổ chiếu/khóa (và hộp mật khẩu của chúng) của QLPM-AI.
+        for class in QLPM_OVERLAY_WINDOW_CLASSES {
+            assert!(is_qlpm_overlay_window_class(class));
+            assert!(focus_loss_suppressed(Some(class), true, true));
+        }
+        // Đang chiếu/khóa và tiền cảnh là cửa sổ con cùng tiến trình.
+        assert!(focus_loss_suppressed(Some("Edit"), true, true));
+        // Ứng dụng khác chiếm tiền cảnh: vẫn tính, dù đang chiếu.
+        assert!(!focus_loss_suppressed(
+            Some("Chrome_WidgetWin_1"),
+            false,
+            true
+        ));
+        assert!(!focus_loss_suppressed(None, false, true));
+        // Không chiếu/khóa: cửa sổ lạ cùng tiến trình không được miễn.
+        assert!(!focus_loss_suppressed(
+            Some("QLPM_BubbleClass"),
+            true,
+            false
+        ));
+        assert!(!is_qlpm_overlay_window_class("QLPM_ExamWindowClass"));
     }
 
     /// Toàn bộ vòng đời phiên không giao diện trong một test duy nhất
@@ -2628,6 +3078,79 @@ mod tests {
         assert_eq!(
             pending_sealed(),
             Some(("session-2".to_string(), "q1\tB\t".to_string(), true, 0))
+        );
+        clear_sealed();
+        assert_eq!(pending_sealed(), None);
+
+        // Mở khóa khẩn cấp cục bộ: sai/bị chặn/chưa cấu hình thì
+        // không thoát; đúng thì niêm phong bài rồi mới thoát, bài
+        // vẫn còn để gửi lại khi nối lại được.
+        use crate::screen_lock::{EmergencyVerify, ScreenLockController};
+        let hash = qlpm_common::password::hash_password("GV_Unlock#1").unwrap();
+        start_exam(
+            "session-3".to_string(),
+            "Lê Văn C".to_string(),
+            "7A9".to_string(),
+            300,
+            false,
+            "{}".to_string(),
+            Arc::clone(&send),
+            Arc::clone(&violation_send),
+        );
+        handle_ipc("answers\t0\t1\nq1\tC\t");
+        wait_sent(5);
+        let ctrl = ScreenLockController::new(hash.clone(), false);
+        match attempt_exam_emergency_unlock_with("sai-mat-khau", |pwd| {
+            ctrl.verify_emergency_password_for(pwd, "kiosk thi")
+        }) {
+            ExamEmergencyOutcome::Wrong { wait } => {
+                assert!(wait >= Duration::from_secs(1))
+            }
+            other => panic!("sai mật khẩu phải là Wrong, nhận {other:?}"),
+        }
+        assert!(is_exam_active(), "sai mật khẩu không được thoát kiosk");
+        // Đúng mật khẩu nhưng đang trong thời gian chờ throttle.
+        match attempt_exam_emergency_unlock_with("GV_Unlock#1", |pwd| {
+            ctrl.verify_emergency_password_for(pwd, "kiosk thi")
+        }) {
+            ExamEmergencyOutcome::Throttled { wait } => assert!(wait > Duration::ZERO),
+            other => panic!("thử trong lúc chờ phải là Throttled, nhận {other:?}"),
+        }
+        assert!(is_exam_active());
+        assert_eq!(
+            attempt_exam_emergency_unlock_with("bat-ky", |_| {
+                EmergencyVerify::NoPasswordConfigured
+            }),
+            ExamEmergencyOutcome::NoPasswordConfigured
+        );
+        assert!(is_exam_active());
+        // Controller mới chưa bị throttle (tương đương đã chờ hết):
+        // đúng mật khẩu thì thoát và bài được niêm phong nguyên vẹn.
+        let ctrl = ScreenLockController::new(hash, false);
+        assert_eq!(
+            attempt_exam_emergency_unlock_with("GV_Unlock#1", |pwd| {
+                ctrl.verify_emergency_password_for(pwd, "kiosk thi")
+            }),
+            ExamEmergencyOutcome::Unlocked { generation: 3 }
+        );
+        assert!(!is_exam_active());
+        assert_eq!(
+            pending_sealed(),
+            Some(("session-3".to_string(), "q1\tC\t".to_string(), false, 1)),
+            "mở khóa khẩn cấp không được mất/xóa bài đã niêm phong"
+        );
+        wait_sent(6);
+        assert_eq!(
+            sent.lock().unwrap()[5],
+            ("q1\tC\t".to_string(), false, 1),
+            "bản bài mới nhất được gửi đi khi thoát khẩn cấp"
+        );
+        // Không còn phiên: không kiểm chứng nữa (không đốt throttle).
+        assert_eq!(
+            attempt_exam_emergency_unlock_with("GV_Unlock#1", |_| {
+                panic!("không được kiểm chứng khi không có phiên thi")
+            }),
+            ExamEmergencyOutcome::NotActive
         );
         clear_sealed();
         assert_eq!(pending_sealed(), None);

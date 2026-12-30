@@ -717,6 +717,23 @@ impl StudentState {
 #[derive(Debug, Clone)]
 struct Session {
     id: String,
+    /// Phòng máy ca thi thuộc về (tên phòng lúc phát đề). Mọi đường
+    /// gửi đề/lệnh/khóa/thu/mở khóa phải khớp phòng này với phòng máy
+    /// đang kết nối: máy ở phòng khác trùng mã (MAY01) không được
+    /// nhận đề/khóa/lease của ca này. Rỗng = ca cũ lưu trước khi có
+    /// trường này; khi khôi phục, máy giáo viên gán phòng hiện tại
+    /// bằng `bind_legacy_session_room` (xem lan_server lúc khởi động)
+    /// rồi lưu lại, nên rỗng chỉ còn tồn tại trước bước gán đó.
+    room_name: String,
+    /// Ca vừa hết giờ nhưng lệnh thu bài chưa phát thành công tới các
+    /// máy đang kết nối. Cờ bền vững này là dự phòng để lệnh thu không
+    /// mất khi hết giờ bị kích hoạt bởi một đường không phát lệnh
+    /// (nộp bài đúng giây hết giờ, đóng panel Kiểm tra tắt poll trạng
+    /// thái, khởi động lại máy giáo viên): luồng nền phía máy giáo
+    /// viên kiểm tra định kỳ, phát lệnh rồi mới xóa cờ. Máy ngoại
+    /// tuyến lúc phát vẫn được thu khi kết nối lại qua
+    /// `collect_requested`/`practical_collect_requested` như cũ.
+    expire_broadcast_pending: bool,
     /// Bản chụp đề tại thời điểm phát: sửa/xóa bộ đề sau đó không đổi ca
     /// đang chạy, và khôi phục ca không phụ thuộc file đề còn hay mất.
     exam: Exam,
@@ -746,6 +763,13 @@ struct Session {
 }
 
 impl Session {
+    /// Ca có thuộc phòng `room_name` không. Ca cũ chưa gán phòng
+    /// (rỗng) coi như thuộc phòng hiện tại — lan_server gán phòng
+    /// hiện tại ngay khi khởi động nên trạng thái rỗng không kéo dài
+    /// qua một lần chuyển phòng.
+    fn matches_room(&self, room_name: &str) -> bool {
+        self.room_name.is_empty() || self.room_name == room_name
+    }
     fn remaining_secs(&self, now: i64) -> i64 {
         if self.state == SessionState::Paused {
             return self.paused_remaining_secs.max(0);
@@ -1057,10 +1081,17 @@ struct Inner {
     /// Lịch sử sử dụng đề/ca thi (đợt 4, exam_usage.txt).
     usage: Vec<UsageRecord>,
     session: Option<Session>,
+    /// Một luồng đang phát lệnh thu bài hết giờ (chỉ bộ nhớ): chặn
+    /// luồng nền và các đường khác phát trùng cùng một đợt. Cờ bền
+    /// vững nằm ở `Session::expire_broadcast_pending`.
+    expire_broadcast_in_flight: bool,
     /// Báo cáo dò sẵn sàng gần nhất theo máy (đợt 2, chỉ bộ nhớ).
     probes: HashMap<String, ProbeReport>,
-    /// Lắp ráp đoạn file thực hành đang nhận: (máy, transfer) -> file.
-    practical_transfers: HashMap<(String, String), HashMap<String, PracticalAssembly>>,
+    /// Lắp ráp đoạn file thực hành đang nhận: (ca, máy, transfer) ->
+    /// file. Gắn ca để lượt thu còn sót của ca/phòng cũ không lẫn vào
+    /// ca mới trên máy trùng mã.
+    practical_transfers:
+        HashMap<(String, String, String), HashMap<String, PracticalAssembly>>,
 }
 
 #[derive(Debug, Clone)]
@@ -1594,6 +1625,7 @@ impl ExamManager {
                 meta,
                 usage,
                 session,
+                expire_broadcast_in_flight: false,
                 probes: HashMap::new(),
                 practical_transfers: HashMap::new(),
             }),
@@ -1802,7 +1834,8 @@ impl ExamManager {
         lock_internet: bool,
         roster: Vec<(String, String, String)>,
     ) -> Result<String, String> {
-        self.create_session_with_practical(
+        self.create_session_with_practical_in_room(
+            "",
             exam_id,
             class_name,
             duration_mins,
@@ -1817,6 +1850,35 @@ impl ExamManager {
     #[allow(clippy::too_many_arguments)]
     pub fn create_session_with_practical(
         &self,
+        exam_id: &str,
+        class_name: &str,
+        duration_mins: u32,
+        show_score: bool,
+        lock_internet: bool,
+        roster: Vec<(String, String, String)>,
+        practical: PracticalConfig,
+        starter_data: Vec<PracticalFileData>,
+    ) -> Result<String, String> {
+        self.create_session_with_practical_in_room(
+            "",
+            exam_id,
+            class_name,
+            duration_mins,
+            show_score,
+            lock_internet,
+            roster,
+            practical,
+            starter_data,
+        )
+    }
+
+    /// Tạo ca thi gắn với phòng máy đang phục vụ. Đường sản xuất
+    /// (HTTP phát đề) luôn truyền tên phòng hiện tại; bản không phòng
+    /// ở trên chỉ giữ cho kiểm thử/khôi phục ca cũ.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_session_with_practical_in_room(
+        &self,
+        room_name: &str,
         exam_id: &str,
         class_name: &str,
         duration_mins: u32,
@@ -1930,6 +1992,8 @@ impl ExamManager {
         };
         let session = Session {
             id: session_id,
+            room_name: room_name.trim().to_string(),
+            expire_broadcast_pending: false,
             exam,
             class_name: class_name.trim().to_string(),
             duration_mins,
@@ -2133,7 +2197,7 @@ impl ExamManager {
         };
         format!(
             "{{\"ok\":true,\"session\":{{\"id\":{},\"exam_id\":{},\"title\":{},\
-             \"subject\":{},\"grade\":{},\"class_name\":{},\"state\":{},\
+             \"subject\":{},\"grade\":{},\"class_name\":{},\"room_name\":{},\"state\":{},\
              \"started_unix\":{},\"ends_unix\":{},\"remaining_secs\":{},\
              \"duration_mins\":{},\"show_score\":{},\"lock_internet\":{},\
              \"question_count\":{},\"image_count\":{},\"max_milli\":{},\
@@ -2148,6 +2212,7 @@ impl ExamManager {
             jstr(&session.exam.subject),
             jstr(&session.exam.grade),
             jstr(&session.class_name),
+            jstr(&session.room_name),
             jstr(session.state.as_str()),
             session.started_unix,
             session.ends_unix,
@@ -2179,6 +2244,12 @@ impl ExamManager {
         report.received_unix = now_unix();
         let mut inner = self.lock();
         inner.probes.insert(machine_id.to_string(), report);
+    }
+
+    /// Xóa báo cáo dò sẵn sàng (chuyển phòng): báo cáo của máy phòng
+    /// cũ không thành báo cáo của máy trùng mã ở phòng mới.
+    pub fn clear_probes(&self) {
+        self.lock().probes.clear();
     }
 
     /// Chuẩn bị một lượt dò sẵn sàng: trả (mã lượt dò, các máy cần dò,
@@ -2302,13 +2373,101 @@ impl ExamManager {
             .unwrap_or(false)
     }
 
+    /// Tên phòng ca hiện tại thuộc về (`None` khi chưa có ca; chuỗi
+    /// rỗng là ca cũ chưa được gán phòng hiện tại).
+    pub fn session_room_name(&self) -> Option<String> {
+        let inner = self.lock();
+        inner.session.as_ref().map(|s| s.room_name.clone())
+    }
+
+    /// Ca hiện tại có thuộc phòng `room_name` không (ca cũ rỗng phòng
+    /// coi như phòng hiện tại; chưa có ca thì `false`).
+    pub fn session_matches_room(&self, room_name: &str) -> bool {
+        let inner = self.lock();
+        inner
+            .session
+            .as_ref()
+            .map(|s| s.matches_room(room_name))
+            .unwrap_or(false)
+    }
+
+    /// Còn ca chưa kết thúc không (đang chạy/tạm dừng/hết giờ/đang
+    /// thu). Dùng để chặn chuyển phòng giữa ca.
+    pub fn has_unfinished_session(&self) -> bool {
+        let mut inner = self.lock();
+        expire_locked(&mut inner);
+        inner
+            .session
+            .as_ref()
+            .map(|s| s.state != SessionState::Finished)
+            .unwrap_or(false)
+    }
+
+    /// Máy đang làm phần lý thuyết của ca chưa kết thúc thuộc phòng
+    /// `room_name` (chưa nộp bài). Chiếu màn hình/khóa màn hình lên
+    /// các máy này giữa giờ sẽ chiếm tiêu điểm cửa sổ làm bài và ghi
+    /// vi phạm chuyển cửa sổ oan, nên máy giáo viên chặn hai lệnh đó
+    /// tới đúng các máy này; máy ngoài ca hoặc đã nộp không bị chặn.
+    pub fn theory_exam_active_machines(&self, room_name: &str) -> Vec<String> {
+        let mut inner = self.lock();
+        expire_locked(&mut inner);
+        let Some(session) = &inner.session else {
+            return Vec::new();
+        };
+        if session.state == SessionState::Finished
+            || !session.matches_room(room_name)
+            || session.exam.questions.is_empty()
+        {
+            return Vec::new();
+        }
+        session
+            .roster
+            .iter()
+            .filter(|st| !st.submitted && !st.machine_id.trim().is_empty())
+            .map(|st| st.machine_id.clone())
+            .collect()
+    }
+
+    /// Gán phòng hiện tại cho ca cũ khôi phục từ file chưa có trường
+    /// phòng (rỗng = phòng hiện tại lúc khôi phục), rồi lưu lại để
+    /// lần khởi động sau ca đã gắn đúng phòng đó. Ca đã có phòng thì
+    /// không đổi. Trả `true` khi vừa gán.
+    pub fn bind_legacy_session_room(&self, room_name: &str) -> bool {
+        let room_name = room_name.trim();
+        if room_name.is_empty() {
+            return false;
+        }
+        let mut inner = self.lock();
+        let Some(session) = &mut inner.session else {
+            return false;
+        };
+        if !session.room_name.is_empty() {
+            return false;
+        }
+        session.room_name = room_name.to_string();
+        let session = inner.session.clone();
+        if let Err(e) = persist_session(&inner.data_dir, session.as_ref()) {
+            eprintln!("[exam] Không lưu được phòng cho ca cũ đã khôi phục: {e}");
+        }
+        true
+    }
+
     pub fn practical_needs_collect(&self, machine_id: &str) -> bool {
+        self.practical_needs_collect_in_room(None, machine_id)
+    }
+
+    pub fn practical_needs_collect_in_room(
+        &self,
+        room_name: Option<&str>,
+        machine_id: &str,
+    ) -> bool {
         let inner = self.lock();
         inner
             .session
             .as_ref()
             .map(|s| {
-                s.practical.enabled
+                room_name.map(|room| s.matches_room(room)).unwrap_or(true)
+                    && s.practical.enabled
                     && s.roster.iter().any(|r| {
                         r.machine_id == machine_id
                             && (r.practical_collect_requested
@@ -2338,11 +2497,24 @@ impl ExamManager {
     /// chỗ cũ). Ca đã kết thúc thì rỗng; hết giờ vẫn trả với
     /// `remaining_secs = 0` để máy niêm phong bài.
     pub fn start_payloads(&self) -> Vec<(String, String, String, String, i64, bool, String)> {
+        self.start_payloads_for_room(None)
+    }
+
+    /// Như `start_payloads` nhưng chỉ khi ca thuộc đúng phòng
+    /// `room_name`: máy phòng khác trùng mã không nhận đề của ca này.
+    /// Đường sản xuất luôn truyền phòng đang phục vụ.
+    pub fn start_payloads_for_room(
+        &self,
+        room_name: Option<&str>,
+    ) -> Vec<(String, String, String, String, i64, bool, String)> {
         let mut inner = self.lock();
         expire_locked(&mut inner);
         let Some(session) = &inner.session else {
             return Vec::new();
         };
+        if room_name.map(|room| !session.matches_room(room)).unwrap_or(false) {
+            return Vec::new();
+        }
         if matches!(
             session.state,
             SessionState::Closing | SessionState::Finished
@@ -2381,21 +2553,38 @@ impl ExamManager {
     /// Danh sách máy/session để gửi lệnh điều khiển ở mọi trạng thái ca,
     /// kể cả Closing/Finished (không phụ thuộc payload phát đề).
     pub fn control_targets(&self) -> Vec<(String, String, i64)> {
+        self.control_targets_for_room(None)
+    }
+
+    /// Như `control_targets` nhưng chỉ khi ca thuộc đúng phòng
+    /// `room_name` (lệnh thu/mở khóa/điều khiển không tới máy phòng
+    /// khác trùng mã). Đường sản xuất luôn truyền phòng đang phục vụ
+    /// hoặc phòng của ca.
+    pub fn control_targets_for_room(
+        &self,
+        room_name: Option<&str>,
+    ) -> Vec<(String, String, i64)> {
         let mut inner = self.lock();
         expire_locked(&mut inner);
         match &inner.session {
-            Some(session) => session
-                .roster
-                .iter()
-                .map(|student| {
-                    (
-                        student.machine_id.clone(),
-                        session.id.clone(),
-                        session.remaining_secs(now_unix()),
-                    )
-                })
-                .collect(),
-            None => Vec::new(),
+            Some(session)
+                if room_name
+                    .map(|room| session.matches_room(room))
+                    .unwrap_or(true) =>
+            {
+                session
+                    .roster
+                    .iter()
+                    .map(|student| {
+                        (
+                            student.machine_id.clone(),
+                            session.id.clone(),
+                            session.remaining_secs(now_unix()),
+                        )
+                    })
+                    .collect()
+            }
+            _ => Vec::new(),
         }
     }
 
@@ -2405,10 +2594,23 @@ impl ExamManager {
     }
 
     pub fn machine_fully_collected(&self, machine_id: &str) -> bool {
+        self.machine_fully_collected_in_room(None, machine_id)
+    }
+
+    pub fn machine_fully_collected_in_room(
+        &self,
+        room_name: Option<&str>,
+        machine_id: &str,
+    ) -> bool {
         let inner = self.lock();
         inner
             .session
             .as_ref()
+            .filter(|session| {
+                room_name
+                    .map(|room| session.matches_room(room))
+                    .unwrap_or(true)
+            })
             .and_then(|session| {
                 session
                     .student(machine_id)
@@ -2423,6 +2625,16 @@ impl ExamManager {
         &self,
         machine_id: &str,
     ) -> Option<(String, String, String, String, i64, bool, String)> {
+        self.start_payload_for_in_room(None, machine_id)
+    }
+
+    /// Như `start_payload_for` nhưng máy kết nối lại ở phòng khác
+    /// (trùng mã) không nhận lại đề của ca này.
+    pub fn start_payload_for_in_room(
+        &self,
+        room_name: Option<&str>,
+        machine_id: &str,
+    ) -> Option<(String, String, String, String, i64, bool, String)> {
         let submitted = {
             let inner = self.lock();
             inner.session.as_ref().and_then(|s| {
@@ -2435,7 +2647,7 @@ impl ExamManager {
         if submitted != Some(false) {
             return None;
         }
-        self.start_payloads()
+        self.start_payloads_for_room(room_name)
             .into_iter()
             .find(|p| p.0 == machine_id)
     }
@@ -3091,10 +3303,113 @@ impl ExamManager {
     }
 
     /// Chuyển ca đang chạy sang hết giờ nếu đã qua `ends_unix`.
-    /// Trả `true` đúng lần chuyển trạng thái đó.
+    /// Trả `true` đúng lần chuyển trạng thái đó. Chuyển trạng thái
+    /// đồng thời đặt cờ `expire_broadcast_pending` bền vững, nên nơi
+    /// gọi bỏ qua giá trị trả về (nộp bài đúng giây hết giờ, xem trạng
+    /// thái, đồng bộ khóa...) cũng không làm mất lệnh thu bài: luồng
+    /// nền phía máy giáo viên sẽ phát lệnh theo cờ đó.
     pub fn expire_if_needed(&self) -> bool {
         let mut inner = self.lock();
         expire_locked(&mut inner)
+    }
+
+    /// Lệnh thu bài hết giờ còn chờ phát không (tự chuyển hết giờ
+    /// trước khi trả lời, không phụ thuộc panel Kiểm tra có poll
+    /// trạng thái hay không).
+    pub fn expire_broadcast_pending(&self) -> bool {
+        let mut inner = self.lock();
+        expire_locked(&mut inner);
+        inner
+            .session
+            .as_ref()
+            .map(|s| s.state == SessionState::Expired && s.expire_broadcast_pending)
+            .unwrap_or(false)
+    }
+
+    /// Nhận quyền phát lệnh thu bài hết giờ đúng một luồng tại một
+    /// thời điểm. Trả `false` khi không còn chờ phát hoặc luồng khác
+    /// đang phát, để không phát trùng.
+    pub fn claim_expire_broadcast(&self) -> bool {
+        let mut inner = self.lock();
+        expire_locked(&mut inner);
+        let pending = inner
+            .session
+            .as_ref()
+            .map(|s| s.state == SessionState::Expired && s.expire_broadcast_pending)
+            .unwrap_or(false);
+        if !pending || inner.expire_broadcast_in_flight {
+            return false;
+        }
+        inner.expire_broadcast_in_flight = true;
+        true
+    }
+
+    /// Kết thúc một đợt phát lệnh thu bài hết giờ đã claim: phát
+    /// thành công tới các máy đang kết nối thì xóa cờ chờ (lưu bền
+    /// vững) để không phát trùng vô hạn; phát lỗi thì giữ cờ để
+    /// luồng nền thử lại. Máy ngoại tuyến không tính là lỗi: máy đó
+    /// vẫn giữ `collect_requested` và được thu khi kết nối lại.
+    pub fn finish_expire_broadcast(&self, success: bool) {
+        let mut inner = self.lock();
+        inner.expire_broadcast_in_flight = false;
+        if !success {
+            return;
+        }
+        if let Some(session) = &mut inner.session {
+            if session.expire_broadcast_pending {
+                session.expire_broadcast_pending = false;
+                let session = inner.session.clone();
+                if let Err(e) = persist_session(&inner.data_dir, session.as_ref()) {
+                    eprintln!("[exam] Không lưu được trạng thái đã phát lệnh thu bài hết giờ: {e}");
+                }
+            }
+        }
+    }
+
+    /// Máy cần nhận lệnh thu khi hết giờ trong đúng phòng `room_name`:
+    /// `(machine_id, session_id, thu_lý_thuyết, thu_thực_hành)`. Chỉ
+    /// máy chưa nộp/chưa thu đủ mới có mặt, nên máy đã nộp đúng giây
+    /// hết giờ không bị thu lại và máy còn lại vẫn nhận lệnh.
+    pub fn expire_collect_targets(
+        &self,
+        room_name: &str,
+    ) -> Vec<(String, String, bool, bool)> {
+        let mut inner = self.lock();
+        expire_locked(&mut inner);
+        let Some(session) = &inner.session else {
+            return Vec::new();
+        };
+        if session.state != SessionState::Expired || !session.matches_room(room_name) {
+            return Vec::new();
+        }
+        session
+            .roster
+            .iter()
+            .filter_map(|student| {
+                let theory = student.collect_requested && !student.submitted;
+                let practical = session.practical.enabled
+                    && student.practical_collect_requested
+                    && !practical_verified(student);
+                (theory || practical).then(|| {
+                    (
+                        student.machine_id.clone(),
+                        session.id.clone(),
+                        theory,
+                        practical,
+                    )
+                })
+            })
+            .collect()
+    }
+
+    /// Chỉ dùng trong kiểm thử: đặt lại mốc hết giờ của ca hiện tại
+    /// (ví dụ lùi về quá khứ để mô phỏng hết giờ mà không chờ thật).
+    #[cfg(test)]
+    pub fn set_session_ends_unix_for_test(&self, ends_unix: i64) {
+        let mut inner = self.lock();
+        if let Some(session) = &mut inner.session {
+            session.ends_unix = ends_unix;
+        }
     }
 
     /// Sửa ca trên bản sao, lưu đĩa rồi mới thay vào bộ nhớ.
@@ -3109,6 +3424,12 @@ impl ExamManager {
         };
         let mut next = session.clone();
         f(&mut next)?;
+        // Ca rời trạng thái hết giờ (gia hạn/mở lại/kết thúc) thì đợt
+        // thu bài hết giờ không còn cần phát nữa; đường kết thúc ca tự
+        // phát lệnh thu/mở khóa của nó. Ca vẫn hết giờ thì giữ cờ.
+        if next.state != SessionState::Expired {
+            next.expire_broadcast_pending = false;
+        }
         persist_session(&inner.data_dir, Some(&next))?;
         inner.session = Some(next);
         upsert_usage_locked(&mut inner);
@@ -3947,12 +4268,26 @@ impl ExamManager {
         &self,
         only_machine: Option<&str>,
     ) -> Vec<(String, String, String, String, i64, Vec<PracticalFileData>)> {
+        self.practical_start_payloads_for_room(None, only_machine)
+    }
+
+    /// Như `practical_start_payloads` nhưng chỉ khi ca thuộc đúng
+    /// phòng `room_name`: máy phòng khác trùng mã không nhận cấu
+    /// hình/file thực hành của ca này.
+    pub fn practical_start_payloads_for_room(
+        &self,
+        room_name: Option<&str>,
+        only_machine: Option<&str>,
+    ) -> Vec<(String, String, String, String, i64, Vec<PracticalFileData>)> {
         let mut inner = self.lock();
         expire_locked(&mut inner);
         let data_dir = inner.data_dir.clone();
         let Some(session) = &inner.session else {
             return Vec::new();
         };
+        if room_name.map(|room| !session.matches_room(room)).unwrap_or(false) {
+            return Vec::new();
+        }
         if !session.practical.enabled {
             return Vec::new();
         }
@@ -4029,7 +4364,7 @@ impl ExamManager {
         }
         let mut inner = self.lock();
         let now = now_unix();
-        let expired_keys: Vec<(String, String)> = inner
+        let expired_keys: Vec<(String, String, String)> = inner
             .practical_transfers
             .iter()
             .filter(|(_, files)| {
@@ -4058,11 +4393,15 @@ impl ExamManager {
                 "Máy {machine_id} không nằm trong danh sách lớp của ca này."
             ));
         }
-        let key = (machine_id.to_string(), transfer_id.to_string());
+        let key = (
+            session_id.to_string(),
+            machine_id.to_string(),
+            transfer_id.to_string(),
+        );
         let machine_transfers = inner
             .practical_transfers
             .keys()
-            .filter(|(m, _)| m == machine_id)
+            .filter(|(_, m, _)| m == machine_id)
             .count();
         if machine_transfers >= 2 && !inner.practical_transfers.contains_key(&key) {
             return Err("Máy học sinh có quá nhiều lượt thu thực hành chưa hoàn tất.".into());
@@ -4211,7 +4550,11 @@ impl ExamManager {
                 "submitted" | "collected" | "deleted"
             )
         {
-            let key = (machine_id.to_string(), transfer_id.to_string());
+            let key = (
+            session_id.to_string(),
+            machine_id.to_string(),
+            transfer_id.to_string(),
+        );
             if let Some(files) = inner.practical_transfers.remove(&key) {
                 for assembly in files.values() {
                     let _ = std::fs::remove_file(&assembly.path);
@@ -4227,7 +4570,11 @@ impl ExamManager {
                 session_finished: false,
             });
         }
-        let key = (machine_id.to_string(), transfer_id.to_string());
+        let key = (
+            session_id.to_string(),
+            machine_id.to_string(),
+            transfer_id.to_string(),
+        );
         let assemblies = inner.practical_transfers.remove(&key).unwrap_or_default();
         // Kiểm chứng từng file ngay trên đĩa tạm theo luồng; chỉ nạp
         // vào RAM file được tiêu chí tự động tham chiếu và đủ nhỏ.
@@ -5125,6 +5472,9 @@ fn expire_locked(inner: &mut Inner) -> bool {
     }
     if let Some(session) = &mut inner.session {
         session.state = SessionState::Expired;
+        // Lệnh thu bài phải được phát dù nơi kích hoạt hết giờ này
+        // không phát lệnh: cờ chờ phát bền vững cho luồng nền.
+        session.expire_broadcast_pending = true;
         for student in &mut session.roster {
             if !student.submitted {
                 student.collect_requested = true;
@@ -5162,7 +5512,7 @@ fn persist_session(data_dir: &Path, session: Option<&Session>) -> Result<(), Str
     };
     let mut out = String::from("QLPM_EXAM_SESSION_V1\n");
     out.push_str(&format!(
-        "session\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+        "session\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
         esc(&session.id),
         esc(&session.exam.id),
         esc(&session.class_name),
@@ -5173,7 +5523,13 @@ fn persist_session(data_dir: &Path, session: Option<&Session>) -> Result<(), Str
         session.lock_internet as u8,
         session.state.as_str(),
         session.paused_remaining_secs,
-        session.journal_watermark
+        session.journal_watermark,
+        // Hai cột cuối thêm sau: phòng của ca + cờ chờ phát lệnh thu
+        // bài hết giờ. File ca cũ thiếu hai cột này vẫn đọc được
+        // (phòng rỗng = phòng hiện tại khi khôi phục, cờ suy từ trạng
+        // thái hết giờ/chờ thu).
+        esc(&session.room_name),
+        session.expire_broadcast_pending as u8
     ));
     out.push_str(&format!(
         "exam_snapshot\t{}\n",
@@ -5610,6 +5966,10 @@ fn load_session(path: &Path, exams: &[Exam]) -> Option<Session> {
     }
     let mut session = Session {
         id: header[1].clone(),
+        // File ca cũ chưa có cột phòng: rỗng = phòng hiện tại khi
+        // khôi phục (lan_server gán ngay lúc khởi động).
+        room_name: header.get(12).cloned().unwrap_or_default(),
+        expire_broadcast_pending: header.get(13).map(|v| v == "1").unwrap_or(false),
         exam,
         class_name: header[3].clone(),
         duration_mins: header[4].parse().unwrap_or(0),
@@ -5634,7 +5994,32 @@ fn load_session(path: &Path, exams: &[Exam]) -> Option<Session> {
         replay_answer_journal(data_dir, &mut session);
     }
     if session.state == SessionState::Running && now_unix() >= session.ends_unix {
+        // Máy giáo viên tắt qua mốc hết giờ: khôi phục thành hết giờ,
+        // đánh dấu chờ thu mọi máy chưa nộp và đặt cờ chờ phát lệnh
+        // thu để luồng nền phát ngay khi khởi động lại, không chờ
+        // giáo viên mở panel Kiểm tra.
         session.state = SessionState::Expired;
+        session.expire_broadcast_pending = true;
+        let practical_enabled = session.practical.enabled;
+        for student in &mut session.roster {
+            if !student.submitted {
+                student.collect_requested = true;
+            }
+            if practical_enabled && !practical_verified(student) {
+                student.practical_collect_requested = true;
+            }
+        }
+    } else if session.state == SessionState::Expired
+        && header.get(13).is_none()
+        && session
+            .roster
+            .iter()
+            .any(|student| !student_fully_collected(&session, student))
+    {
+        // File ca cũ đã hết giờ nhưng chưa có cột cờ chờ phát: coi như
+        // lệnh thu chưa chắc đã phát, đặt cờ để luồng nền phát lại
+        // một đợt (lệnh thu idempotent, máy đã nộp không bị thu lại).
+        session.expire_broadcast_pending = true;
     }
     Some(session)
 }
@@ -7112,6 +7497,149 @@ A. Huế  *B. Hà Nội
         // Lịch sử sống qua khởi động lại.
         let reopened = ExamManager::new(dir.clone());
         assert!(reopened.bank_history_json(&exam_id).contains("\"uses\":1"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn session_room_isolation_same_machine_id_two_rooms() {
+        let (manager, dir) = temp_manager("room-isolation");
+        let exam_id = manager
+            .save_exam(
+                "Đề cách ly phòng",
+                "Tin học",
+                "7",
+                "[MCQ|diem=1] Câu 1: Thủ đô?\nA. Huế  *B. Hà Nội\n",
+                Vec::new(),
+            )
+            .unwrap();
+        manager
+            .create_session_with_practical_in_room(
+                "Phòng Tin 1",
+                &exam_id,
+                "7A9",
+                15,
+                true,
+                true,
+                vec![("HS01".into(), "Nguyễn Văn A".into(), "MAY01".into())],
+                PracticalConfig::default(),
+                Vec::new(),
+            )
+            .unwrap();
+        assert_eq!(manager.session_room_name().as_deref(), Some("Phòng Tin 1"));
+        assert!(manager.has_unfinished_session());
+        assert!(manager.session_matches_room("Phòng Tin 1"));
+        assert!(!manager.session_matches_room("Phòng Tin 2"));
+        // Máy MAY01 ở phòng 2 không nhận đề/lệnh điều khiển của ca phòng 1.
+        assert_eq!(manager.start_payloads_for_room(Some("Phòng Tin 1")).len(), 1);
+        assert!(manager.start_payloads_for_room(Some("Phòng Tin 2")).is_empty());
+        assert!(manager
+            .start_payload_for_in_room(Some("Phòng Tin 2"), "MAY01")
+            .is_none());
+        assert_eq!(manager.control_targets_for_room(Some("Phòng Tin 1")).len(), 1);
+        assert!(manager.control_targets_for_room(Some("Phòng Tin 2")).is_empty());
+        assert!(manager
+            .practical_start_payloads_for_room(Some("Phòng Tin 2"), None)
+            .is_empty());
+        // Phòng của ca sống qua khôi phục từ đĩa.
+        let restored = ExamManager::new(dir.clone());
+        assert_eq!(restored.session_room_name().as_deref(), Some("Phòng Tin 1"));
+        assert!(restored.start_payloads_for_room(Some("Phòng Tin 2")).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_session_without_room_binds_to_current_room() {
+        let (manager, dir, _session_id) = started_manager("legacy-room");
+        // Giả lập file ca cũ: bỏ hai cột cuối (phòng + cờ chờ phát)
+        // khỏi dòng session rồi khôi phục.
+        let path = dir.join(SESSION_FILE);
+        let text = std::fs::read_to_string(&path).unwrap();
+        let legacy: Vec<String> = text
+            .lines()
+            .map(|line| {
+                if line.starts_with("session\t") {
+                    let fields: Vec<&str> = line.split('\t').collect();
+                    fields[..fields.len() - 2].join("\t")
+                } else {
+                    line.to_string()
+                }
+            })
+            .collect();
+        std::fs::write(&path, legacy.join("\n") + "\n").unwrap();
+        drop(manager);
+        let restored = ExamManager::new(dir.clone());
+        assert_eq!(restored.session_room_name().as_deref(), Some(""));
+        // Rỗng = phòng hiện tại khi khôi phục: gán rồi lưu lại, sau đó
+        // ca chỉ thuộc đúng phòng đó.
+        assert!(restored.bind_legacy_session_room("Phòng Tin 1"));
+        assert!(!restored.bind_legacy_session_room("Phòng Tin 2"));
+        assert_eq!(restored.session_room_name().as_deref(), Some("Phòng Tin 1"));
+        assert!(restored.start_payloads_for_room(Some("Phòng Tin 2")).is_empty());
+        let reopened = ExamManager::new(dir.clone());
+        assert_eq!(reopened.session_room_name().as_deref(), Some("Phòng Tin 1"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn expire_broadcast_pending_survives_submit_at_expiry_second() {
+        let (manager, dir, session_id) = started_manager("expire-pending");
+        // Hết giờ ngay: MAY01 nộp đúng giây hết giờ, đường nộp bài là
+        // nơi kích hoạt chuyển trạng thái (không ai phát lệnh thu).
+        manager.set_session_ends_unix_for_test(now_unix() - 1);
+        let (ok, code) = manager
+            .record_answer(
+                "MAY01",
+                &session_id,
+                10,
+                vec![tok_ans(&manager, "MAY01", "q3", &["B"])],
+                true,
+                0,
+            )
+            .unwrap();
+        assert!(ok && code == "submitted");
+        assert_eq!(manager.session_state().as_deref(), Some("expired"));
+        // Cờ chờ phát còn đó cho luồng nền, máy còn lại vẫn trong
+        // danh sách thu, máy đã nộp không bị thu lại.
+        assert!(manager.expire_broadcast_pending());
+        let targets = manager.expire_collect_targets("");
+        assert_eq!(targets.len(), 1, "{targets:?}");
+        assert_eq!(targets[0].0, "MAY02");
+        assert!(targets[0].2, "thu lý thuyết MAY02");
+        // Claim đúng một luồng; phát lỗi giữ cờ để thử lại, phát
+        // thành công xóa cờ và không claim lại được (không phát trùng).
+        assert!(manager.claim_expire_broadcast());
+        assert!(!manager.claim_expire_broadcast());
+        manager.finish_expire_broadcast(false);
+        assert!(manager.expire_broadcast_pending());
+        assert!(manager.claim_expire_broadcast());
+        manager.finish_expire_broadcast(true);
+        assert!(!manager.expire_broadcast_pending());
+        assert!(!manager.claim_expire_broadcast());
+        // Cờ đã xóa bền vững qua khôi phục.
+        let restored = ExamManager::new(dir.clone());
+        assert!(!restored.expire_broadcast_pending());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn expire_pending_restored_after_restart_and_cleared_by_extend() {
+        let (manager, dir, _session_id) = started_manager("expire-restart");
+        manager.set_session_ends_unix_for_test(now_unix() - 1);
+        // Không poll trạng thái, không nộp bài: chỉ cần một đường đọc
+        // bất kỳ chạm mốc hết giờ là cờ chờ phát được đặt và lưu đĩa.
+        assert!(manager.expire_if_needed());
+        assert!(manager.expire_broadcast_pending());
+        drop(manager);
+        // Khởi động lại máy giáo viên sau hết giờ: cờ vẫn chờ phát để
+        // luồng nền thu bài, không chờ giáo viên mở panel.
+        let restored = ExamManager::new(dir.clone());
+        assert_eq!(restored.session_state().as_deref(), Some("expired"));
+        assert!(restored.expire_broadcast_pending());
+        assert_eq!(restored.expire_collect_targets("").len(), 2);
+        // Gia hạn mở lại ca thì đợt thu hết giờ không còn cần phát.
+        restored.extend(5).unwrap();
+        assert_eq!(restored.session_state().as_deref(), Some("running"));
+        assert!(!restored.expire_broadcast_pending());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

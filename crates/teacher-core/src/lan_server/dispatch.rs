@@ -502,11 +502,7 @@ pub(super) fn snapshot_station_lock_state(
 
 /// Xóa máy khỏi phòng (thu hồi): quên trạng thái khóa đã nhớ, máy cài
 /// lại là agent mới với mặc định, không gieo khóa của bản cài cũ.
-pub(super) fn forget_station_lock_state(
-    shared: &ServerShared,
-    room_name: &str,
-    machine_id: &str,
-) {
+pub(super) fn forget_station_lock_state(shared: &ServerShared, room_name: &str, machine_id: &str) {
     ensure_station_lock_states_loaded(shared);
     let removed = shared
         .station_lock_states
@@ -521,7 +517,12 @@ pub(super) fn forget_station_lock_state(
 
 /// Nạp lease khóa kiểm tra đã lưu (máy giáo viên khởi động lại giữa
 /// ca) đúng một lần; các lần sau map trong bộ nhớ là nguồn sự thật.
-fn ensure_exam_lock_leases_loaded(shared: &ServerShared) {
+/// Định dạng mới 9 cột: `phòng, máy, session, 6 bit khóa`. File cũ
+/// 8 cột thiếu phòng (`máy, session, 6 bit`) vẫn đọc được: dòng cũ
+/// được gán phòng hiện tại lúc nạp (lan_server nạp ngay khi khởi
+/// động, trước mọi lần chuyển phòng) nên lease không mất và không
+/// lẫn sang phòng khác; lần ghi tiếp theo ghi lại theo định dạng mới.
+pub(super) fn ensure_exam_lock_leases_loaded(shared: &ServerShared) {
     if shared.exam_lock_leases_loaded.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -533,20 +534,25 @@ fn ensure_exam_lock_leases_loaded(shared: &ServerShared) {
         .exam_lock_leases
         .lock()
         .unwrap_or_else(|e| e.into_inner());
+    let current_room = active_room_snapshot(shared).name;
     for line in text.lines() {
         let f: Vec<&str> = line.split('\t').collect();
-        if f.len() != 8 || f[0].is_empty() {
-            continue;
-        }
+        // (phòng, máy, cột session): file mới có phòng ở cột đầu,
+        // file cũ thiếu phòng thì gán phòng hiện tại.
+        let (room, machine, at) = match f.len() {
+            9 if !f[0].is_empty() && !f[1].is_empty() => (f[0].to_string(), f[1].to_string(), 2),
+            8 if !f[0].is_empty() => (current_room.clone(), f[0].to_string(), 1),
+            _ => continue,
+        };
         let bit = |s: &str| s == "1";
-        guard.entry(f[0].to_string()).or_insert(ExamLockLease {
-            session_id: f[1].to_string(),
-            pre_internet: bit(f[2]),
-            pre_usb: bit(f[3]),
-            pre_app: bit(f[4]),
-            applied_internet: bit(f[5]),
-            applied_usb: bit(f[6]),
-            applied_app: bit(f[7]),
+        guard.entry((room, machine)).or_insert(ExamLockLease {
+            session_id: f[at].to_string(),
+            pre_internet: bit(f[at + 1]),
+            pre_usb: bit(f[at + 2]),
+            pre_app: bit(f[at + 3]),
+            applied_internet: bit(f[at + 4]),
+            applied_usb: bit(f[at + 5]),
+            applied_app: bit(f[at + 6]),
         });
     }
 }
@@ -563,10 +569,11 @@ fn persist_exam_lock_leases(shared: &ServerShared) {
         let guard = &_guard;
         guard
             .iter()
-            .map(|(machine, lease)| {
+            .map(|((room, machine), lease)| {
                 let clean = |s: &str| s.replace(['\t', '\n', '\r'], " ");
                 format!(
-                    "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                    "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                    clean(room),
                     clean(machine),
                     clean(&lease.session_id),
                     u8::from(lease.pre_internet),
@@ -603,30 +610,36 @@ fn persist_exam_lock_leases(shared: &ServerShared) {
 /// có lease cho máy.
 pub(super) fn capture_exam_lock_lease(
     shared: &ServerShared,
+    room_name: &str,
     machine_id: &str,
     session_id: &str,
     applied: (bool, bool, bool),
 ) -> bool {
     ensure_exam_lock_leases_loaded(shared);
-    let pre = {
+    // Trạng thái trước ca chỉ lấy từ station khi máy đang kết nối ở
+    // đúng phòng của ca; máy phòng khác trùng mã không được chụp
+    // thành trạng thái trước ca của phòng này. Máy ngoại tuyến thì
+    // lấy trạng thái đã nhớ của đúng (phòng, máy).
+    let active = active_room_snapshot(shared);
+    let pre = if active.name == room_name {
         let guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
         guard
             .get(machine_id)
+            .filter(|st| st.room_generation == active.generation)
             .map(|st| (st.internet_lock, st.usb_locked, st.app_lock))
+    } else {
+        None
     }
     .or_else(|| {
-        remembered_station_lock_state(
-            shared,
-            &active_room_snapshot(shared).name,
-            machine_id,
-        )
-        .map(|state| (state.internet, state.usb, state.app))
+        remembered_station_lock_state(shared, room_name, machine_id)
+            .map(|state| (state.internet, state.usb, state.app))
     });
+    let key = (room_name.to_string(), machine_id.to_string());
     let mut guard = shared
         .exam_lock_leases
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let existing = guard.get(machine_id).cloned();
+    let existing = guard.get(&key).cloned();
     if existing.is_none() && pre.is_none() {
         return false;
     }
@@ -636,19 +649,23 @@ pub(super) fn capture_exam_lock_lease(
         pre.unwrap_or((false, false, true)),
         applied,
     );
-    guard.insert(machine_id.to_string(), lease);
+    guard.insert(key, lease);
     drop(guard);
     persist_exam_lock_leases(shared);
     true
 }
 
-pub(super) fn exam_lock_lease(shared: &ServerShared, machine_id: &str) -> Option<ExamLockLease> {
+pub(super) fn exam_lock_lease(
+    shared: &ServerShared,
+    room_name: &str,
+    machine_id: &str,
+) -> Option<ExamLockLease> {
     ensure_exam_lock_leases_loaded(shared);
     shared
         .exam_lock_leases
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .get(machine_id)
+        .get(&(room_name.to_string(), machine_id.to_string()))
         .cloned()
 }
 
@@ -658,10 +675,16 @@ pub(super) fn exam_lock_lease(shared: &ServerShared, machine_id: &str) -> Option
 /// áp dụng; quy tắc còn lại giữ nguyên trạng thái station đang có.
 pub(super) fn apply_exam_locks_to_machine(
     shared: &ServerShared,
+    room_name: &str,
     machine_id: &str,
     applied: (bool, bool, bool),
     request_id: u64,
 ) -> bool {
+    // Khóa ca thi chỉ áp cho máy ở đúng phòng của ca: đang phục vụ
+    // phòng khác thì máy trùng mã ở phòng đó không bị khóa theo ca này.
+    if active_room_snapshot(shared).name != room_name {
+        return false;
+    }
     let station = {
         let generation = active_room_snapshot(shared).generation;
         let guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
@@ -717,10 +740,12 @@ pub(super) fn apply_exam_locks_to_machine(
 /// khi máy kết nối lại. Trả `true` khi không còn lease chờ hoàn nguyên.
 pub(super) fn restore_exam_lock_lease(
     shared: &ServerShared,
+    room_name: &str,
     machine_id: &str,
     request_id: u64,
 ) -> bool {
-    let Some(lease) = exam_lock_lease(shared, machine_id) else {
+    let key = (room_name.to_string(), machine_id.to_string());
+    let Some(lease) = exam_lock_lease(shared, room_name, machine_id) else {
         return true;
     };
     let (internet, usb, app) = lease.restore_plan();
@@ -729,9 +754,15 @@ pub(super) fn restore_exam_lock_lease(
             .exam_lock_leases
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .remove(machine_id);
+            .remove(&key);
         persist_exam_lock_leases(shared);
         return true;
+    }
+    // Đang phục vụ phòng khác: giữ nguyên lease của phòng này, không
+    // hoàn nguyên lên máy trùng mã ở phòng đang phục vụ. Lease được
+    // hoàn nguyên khi quay lại đúng phòng và máy kết nối lại.
+    if active_room_snapshot(shared).name != room_name {
+        return false;
     }
     let station = {
         let generation = active_room_snapshot(shared).generation;
@@ -778,10 +809,170 @@ pub(super) fn restore_exam_lock_lease(
             .exam_lock_leases
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .remove(machine_id);
+            .remove(&key);
         persist_exam_lock_leases(shared);
     }
     ok
+}
+
+/// Máy kết nối lại mà còn lease của một ca đã kết thúc (hoặc ca của
+/// phòng khác đang chạy) thì hoàn nguyên lease của đúng (phòng, máy)
+/// này ngay, kể cả khi ca hiện tại không còn là ca đã tạo lease
+/// (giáo viên đã phát ca mới ở phòng khác sau khi ca cũ kết thúc).
+/// Ca chưa kết thúc của chính phòng này thì không hoàn nguyên: phần
+/// đồng bộ khóa ca thi xử lí.
+pub(super) fn restore_stale_exam_lock_lease(
+    shared: &ServerShared,
+    room_name: &str,
+    machine_id: &str,
+) {
+    // Chưa có ca nào thì giữ lease: lease có thể vừa được chụp cho ca
+    // sắp bắt đầu, hoàn nguyên ngay khi máy kết nối lại sẽ xóa mất
+    // trạng thái trước ca. Chỉ hoàn nguyên khi ca hiện tại đã kết
+    // thúc hoặc thuộc phòng khác (ca tạo lease chắc chắn đã xong).
+    if shared.exam.session_room_name().is_none() {
+        return;
+    }
+    if shared.exam.has_unfinished_session() && shared.exam.session_matches_room(room_name) {
+        return;
+    }
+    restore_exam_lock_lease(shared, room_name, machine_id, 0);
+}
+
+/// Phát lệnh thu bài hết giờ nếu cờ chờ phát đang bật. Đây là đường
+/// phát lệnh chính khi hết giờ, chạy từ luồng nền phía máy giáo viên
+/// nên không phụ thuộc panel Kiểm tra có đang mở/poll trạng thái hay
+/// không, và không mất lệnh khi hết giờ bị kích hoạt bởi nộp bài đúng
+/// giây hết giờ hay một đường đọc trạng thái khác.
+///
+/// Trả `None` khi không có đợt nào chờ phát (hoặc ca thuộc phòng
+/// khác phòng đang phục vụ — giữ cờ, không phát cho máy trùng mã ở
+/// phòng này), `Some(true)` khi đã phát thành công tới mọi máy đang
+/// kết nối cần thu (cờ đã xóa, không phát trùng), `Some(false)` khi
+/// có máy đang kết nối gửi lỗi (giữ cờ để thử lại). Máy ngoại tuyến
+/// hoặc bản cũ không hỗ trợ kiểm tra không tính là lỗi: máy ngoại
+/// tuyến vẫn giữ `collect_requested` và được thu khi kết nối lại.
+pub(super) fn broadcast_expire_collect_if_pending(shared: &ServerShared) -> Option<bool> {
+    let room = active_room_snapshot(shared);
+    if !shared.exam.session_matches_room(&room.name) {
+        return None;
+    }
+    if !shared.exam.claim_expire_broadcast() {
+        return None;
+    }
+    let targets = shared.exam.expire_collect_targets(&room.name);
+    let mut success = true;
+    for (machine_id, session_id, theory, practical) in targets {
+        // Giáo viên vừa gia hạn/mở lại/kết thúc ca trong lúc phát:
+        // đợt thu hết giờ không còn hiệu lực, dừng phát ngay.
+        if shared.exam.session_state().as_deref() != Some("expired") {
+            break;
+        }
+        let station = {
+            let guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+            guard
+                .get(&machine_id)
+                .filter(|st| st.ready && st.room_generation == room.generation)
+                .map(|st| (Arc::clone(&st.writer), st.agent_capabilities))
+        };
+        let Some((writer, capabilities)) = station else {
+            continue; // ngoại tuyến: thu khi kết nối lại
+        };
+        if practical && capabilities & qlpm_common::wire::AGENT_CAP_EXAM_V3 != 0 {
+            let packet = TeacherPacket::ExamPracticalControl {
+                request_id: 0,
+                session_id: session_id.clone(),
+                action: 1,
+                remaining_secs: 0,
+                message: "Hết giờ, thu cả phần thực hành. Em lưu file và đóng Word/Excel/PowerPoint/LibreOffice ngay nhé.".to_string(),
+                payload: String::new(),
+            };
+            if write_teacher_packet(&writer, &packet).is_err() {
+                success = false;
+            }
+        }
+        if theory && capabilities & qlpm_common::wire::AGENT_CAP_EXAM != 0 {
+            let packet = TeacherPacket::ExamControl {
+                request_id: 0,
+                session_id,
+                action: 2,
+                remaining_secs: 0,
+                message: "Hết giờ, bài đã được thu tự động.".to_string(),
+            };
+            if write_teacher_packet(&writer, &packet).is_err() {
+                success = false;
+            }
+        }
+    }
+    shared.exam.finish_expire_broadcast(success);
+    Some(success)
+}
+
+/// Luồng nền phía máy giáo viên: định kỳ kiểm tra ca thi hết giờ và
+/// phát lệnh thu bài, độc lập hoàn toàn với giao diện/panel Kiểm tra
+/// (đóng panel, tắt poll trạng thái vẫn thu bài đúng giờ). Phát lỗi
+/// thì chờ lâu hơn rồi thử lại theo cờ chờ phát, không phát trùng vô
+/// hạn vì phát thành công là xóa cờ.
+pub(super) fn run_exam_expire_watchdog(shared: Arc<ServerShared>) {
+    while !shared.shutdown.load(Ordering::SeqCst) {
+        let wait = match broadcast_expire_collect_if_pending(&shared) {
+            Some(false) => Duration::from_secs(5),
+            _ => Duration::from_millis(500),
+        };
+        // Ngủ theo lát nhỏ để tắt máy giáo viên không chờ hết chu kỳ.
+        let mut slept = Duration::ZERO;
+        while slept < wait && !shared.shutdown.load(Ordering::SeqCst) {
+            let step = Duration::from_millis(100).min(wait - slept);
+            thread::sleep(step);
+            slept += step;
+        }
+    }
+}
+
+/// Chặn lệnh chiếm màn hình (chiếu/khóa màn hình) tới máy đang làm
+/// phần lý thuyết của ca kiểm tra chưa kết thúc ở phòng hiện tại:
+/// lớp phủ chiếu/khóa chiếm tiêu điểm cửa sổ làm bài, ghi vi phạm
+/// chuyển cửa sổ oan cho học sinh và tranh topmost với kiosk thi.
+/// `targets = None` nghĩa là cả phòng. Máy ngoài ca/đã nộp không bị
+/// chặn, nên chiếu/khóa cho máy còn lại vẫn làm được.
+pub(super) fn ensure_no_theory_exam_conflict(
+    shared: &Arc<ServerShared>,
+    targets: Option<&[String]>,
+    action: &str,
+) -> Result<(), String> {
+    let room = active_room_snapshot(shared).name;
+    let active = shared.exam.theory_exam_active_machines(&room);
+    if active.is_empty() {
+        return Ok(());
+    }
+    let hit = match targets {
+        None => true,
+        Some(list) => list.iter().any(|id| active.contains(id)),
+    };
+    if !hit {
+        return Ok(());
+    }
+    Err(format!(
+        "Chưa {action} được: đang có ca kiểm tra lý thuyết chưa kết thúc ở phòng '{room}' và học sinh chưa nộp bài. {action_cap} giữa giờ sẽ chiếm màn hình làm bài và ghi vi phạm chuyển cửa sổ oan. Thầy thu/kết thúc ca kiểm tra xong rồi mới {action}, hoặc chỉ chọn máy không thuộc ca thi.",
+        action_cap = {
+            let mut chars = action.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                None => String::new(),
+            }
+        },
+    ))
+}
+
+fn ensure_screen_lock_allowed(
+    shared: &Arc<ServerShared>,
+    targets: Option<&[String]>,
+    packet: &TeacherPacket,
+) -> Result<(), String> {
+    if matches!(packet, TeacherPacket::SetScreenLock { locked: true, .. }) {
+        ensure_no_theory_exam_conflict(shared, targets, "khóa màn hình")?;
+    }
+    Ok(())
 }
 
 impl TeacherServerHandle {
@@ -793,8 +984,20 @@ impl TeacherServerHandle {
         session_id: &str,
         applied: (bool, bool, bool),
     ) {
+        let room = self.room_name();
+        self.capture_exam_lock_leases_in_room(&room, machine_ids, session_id, applied);
+    }
+
+    /// Chụp lease cho các máy của đúng phòng `room_name` (phòng của ca).
+    pub fn capture_exam_lock_leases_in_room(
+        &self,
+        room_name: &str,
+        machine_ids: &[String],
+        session_id: &str,
+        applied: (bool, bool, bool),
+    ) {
         for machine_id in machine_ids {
-            capture_exam_lock_lease(&self.shared, machine_id, session_id, applied);
+            capture_exam_lock_lease(&self.shared, room_name, machine_id, session_id, applied);
         }
     }
 
@@ -805,9 +1008,23 @@ impl TeacherServerHandle {
         applied: (bool, bool, bool),
         next_req_id: &AtomicU64,
     ) {
+        let room = self.room_name();
+        self.apply_exam_locks_in_room(&room, machine_ids, applied, next_req_id);
+    }
+
+    /// Gửi lệnh khóa ca thi cho các máy của đúng phòng `room_name`;
+    /// đang phục vụ phòng khác thì không gửi gì.
+    pub fn apply_exam_locks_in_room(
+        &self,
+        room_name: &str,
+        machine_ids: &[String],
+        applied: (bool, bool, bool),
+        next_req_id: &AtomicU64,
+    ) {
         for machine_id in machine_ids {
             apply_exam_locks_to_machine(
                 &self.shared,
+                room_name,
                 machine_id,
                 applied,
                 next_req_id.fetch_add(1, Ordering::SeqCst),
@@ -819,9 +1036,22 @@ impl TeacherServerHandle {
     /// (kể cả ca lý thuyết không thực hành). Máy ngoại tuyến giữ lease
     /// và được hoàn nguyên khi kết nối lại.
     pub fn restore_exam_lock_leases(&self, machine_ids: &[String], next_req_id: &AtomicU64) {
+        let room = self.room_name();
+        self.restore_exam_lock_leases_in_room(&room, machine_ids, next_req_id);
+    }
+
+    /// Hoàn nguyên lease của đúng phòng `room_name`; đang phục vụ
+    /// phòng khác thì giữ lease, không chạm máy trùng mã ở phòng đó.
+    pub fn restore_exam_lock_leases_in_room(
+        &self,
+        room_name: &str,
+        machine_ids: &[String],
+        next_req_id: &AtomicU64,
+    ) {
         for machine_id in machine_ids {
             restore_exam_lock_lease(
                 &self.shared,
+                room_name,
                 machine_id,
                 next_req_id.fetch_add(1, Ordering::SeqCst),
             );
@@ -829,6 +1059,7 @@ impl TeacherServerHandle {
     }
 
     pub fn send_to_station(&self, machine_id: &str, packet: &TeacherPacket) -> Result<(), String> {
+        ensure_screen_lock_allowed(&self.shared, Some(&[machine_id.to_string()]), packet)?;
         let (writer, agent_capabilities) = {
             let generation = active_room_snapshot(&self.shared).generation;
             let guard = self
@@ -864,6 +1095,7 @@ impl TeacherServerHandle {
         machine_ids: &[String],
         packet: &TeacherPacket,
     ) -> Result<usize, String> {
+        ensure_screen_lock_allowed(&self.shared, Some(machine_ids), packet)?;
         let mut seen = HashSet::new();
         let generation = active_room_snapshot(&self.shared).generation;
         let (targets, missing): (Vec<(String, Arc<Mutex<StationWriter>>, u32)>, Vec<String>) = {
@@ -1333,6 +1565,7 @@ impl TeacherServerHandle {
     }
 
     pub fn send_to_all(&self, packet: &TeacherPacket) -> Result<usize, String> {
+        ensure_screen_lock_allowed(&self.shared, None, packet)?;
         let generation = active_room_snapshot(&self.shared).generation;
         let targets: Vec<(String, Arc<Mutex<StationWriter>>, u32)> = {
             let guard = self

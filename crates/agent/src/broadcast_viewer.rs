@@ -663,9 +663,21 @@ impl BroadcastViewer {
     }
 }
 
+static SHARED_VIEWER: OnceLock<Arc<BroadcastViewer>> = OnceLock::new();
+
 pub fn shared_viewer() -> Arc<BroadcastViewer> {
-    static VIEWER: OnceLock<Arc<BroadcastViewer>> = OnceLock::new();
-    Arc::clone(VIEWER.get_or_init(|| Arc::new(BroadcastViewer::new(false))))
+    Arc::clone(SHARED_VIEWER.get_or_init(|| Arc::new(BroadcastViewer::new(false))))
+}
+
+/// Đang chiếu màn hình trên máy này hay không (chỉ đọc, không tạo
+/// viewer mới): kiosk thi dùng để không ghi vi phạm chuyển cửa sổ
+/// oan và nhường topmost khi cửa sổ chiếu của chính QLPM-AI chiếm
+/// tiêu điểm giữa giờ lý thuyết.
+pub fn shared_broadcast_active() -> bool {
+    SHARED_VIEWER
+        .get()
+        .map(|viewer| viewer.snapshot().active)
+        .unwrap_or(false)
 }
 
 #[cfg(windows)]
