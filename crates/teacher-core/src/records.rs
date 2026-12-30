@@ -118,9 +118,15 @@ impl LocalDateTime {
         if parts.len() != 3 {
             return Err(format!("Giờ không hợp lệ: '{time}' (cần HH:MM:SS)"));
         }
-        let hour: u32 = parts[0].parse().map_err(|_| format!("Giờ không hợp lệ: '{time}'"))?;
-        let minute: u32 = parts[1].parse().map_err(|_| format!("Giờ không hợp lệ: '{time}'"))?;
-        let second: u32 = parts[2].parse().map_err(|_| format!("Giờ không hợp lệ: '{time}'"))?;
+        let hour: u32 = parts[0]
+            .parse()
+            .map_err(|_| format!("Giờ không hợp lệ: '{time}'"))?;
+        let minute: u32 = parts[1]
+            .parse()
+            .map_err(|_| format!("Giờ không hợp lệ: '{time}'"))?;
+        let second: u32 = parts[2]
+            .parse()
+            .map_err(|_| format!("Giờ không hợp lệ: '{time}'"))?;
         if hour > 23 || minute > 59 || second > 59 {
             return Err(format!("Giờ không hợp lệ: '{time}'"));
         }
@@ -216,9 +222,7 @@ pub fn validate_date(date: &str) -> bool {
     if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
         return false;
     }
-    let num = |from: usize, len: usize| -> Option<u32> {
-        date[from..from + len].parse().ok()
-    };
+    let num = |from: usize, len: usize| -> Option<u32> { date[from..from + len].parse().ok() };
     let (Some(year), Some(month), Some(day)) = (num(0, 4), num(5, 2), num(8, 2)) else {
         return false;
     };
@@ -284,10 +288,30 @@ pub(crate) fn is_windows_reserved_name(component: &str) -> bool {
         .to_ascii_uppercase();
     matches!(
         stem.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-            | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7"
-            | "COM8" | "COM9" | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5"
-            | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "CONIN$"
+            | "CONOUT$"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
     )
 }
 
@@ -332,7 +356,9 @@ fn room_dir_component(room: &str) -> String {
     while out.contains("..") {
         out = out.replace("..", "_");
     }
-    let cleaned = out.trim_matches(|c: char| c == '.' || c.is_whitespace()).to_string();
+    let cleaned = out
+        .trim_matches(|c: char| c == '.' || c.is_whitespace())
+        .to_string();
     if !cleaned.chars().any(char::is_alphanumeric) {
         "PhongTinHoc".to_string()
     } else if is_windows_reserved_name(&cleaned) {
@@ -420,10 +446,7 @@ impl RecordsStore {
         let path = self.attendance_path(&room, &now.date);
         let mut entries = read_attendance_file(&path);
         let entry = match entries.iter_mut().find(|e| {
-            e.room == room
-                && e.date == now.date
-                && e.machine_id == machine_id
-                && e.period == period
+            e.room == room && e.date == now.date && e.machine_id == machine_id && e.period == period
         }) {
             Some(existing) => {
                 // A re-check-in that leaves class/number/user blank keeps
@@ -479,13 +502,20 @@ impl RecordsStore {
         }
         entries.retain(|e| e.date == date);
         entries.sort_by(|a, b| {
-            (&a.room, &a.class_name, &a.period, &a.machine_number, &a.machine_id).cmp(&(
-                &b.room,
-                &b.class_name,
-                &b.period,
-                &b.machine_number,
-                &b.machine_id,
-            ))
+            (
+                &a.room,
+                &a.class_name,
+                &a.period,
+                &a.machine_number,
+                &a.machine_id,
+            )
+                .cmp(&(
+                    &b.room,
+                    &b.class_name,
+                    &b.period,
+                    &b.machine_number,
+                    &b.machine_id,
+                ))
         });
         Ok(entries)
     }
@@ -572,8 +602,7 @@ impl RecordsStore {
             .append(true)
             .open(&path)
             .map_err(|e| format!("Không mở được tệp nhật ký '{}': {e}", path.display()))?;
-        writeln!(file, "{line}")
-            .map_err(|e| format!("Không ghi được nhật ký hoạt động: {e}"))?;
+        writeln!(file, "{line}").map_err(|e| format!("Không ghi được nhật ký hoạt động: {e}"))?;
         Ok(())
     }
 
@@ -587,7 +616,8 @@ impl RecordsStore {
             entries.extend(read_activity_file(&path));
         }
         entries.retain(|e| e.at.starts_with(date));
-        entries.sort_by(|a, b| (&a.at, &a.room, &a.machine_id).cmp(&(&b.at, &b.room, &b.machine_id)));
+        entries
+            .sort_by(|a, b| (&a.at, &a.room, &a.machine_id).cmp(&(&b.at, &b.room, &b.machine_id)));
         Ok(entries)
     }
 
@@ -622,13 +652,20 @@ impl RecordsStore {
             .collect();
         let entry = ClassLogEntry {
             time: now.time.clone(),
-            kind: if kind.is_empty() { "info".to_string() } else { kind },
+            kind: if kind.is_empty() {
+                "info".to_string()
+            } else {
+                kind
+            },
             text,
         };
         let path = self.class_log_path(&room, &now.date);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|e| {
-                format!("Không tạo được thư mục nhật ký lớp '{}': {e}", parent.display())
+                format!(
+                    "Không tạo được thư mục nhật ký lớp '{}': {e}",
+                    parent.display()
+                )
             })?;
         }
         let line = [&entry.time, &entry.kind, &entry.text]
@@ -641,8 +678,7 @@ impl RecordsStore {
             .append(true)
             .open(&path)
             .map_err(|e| format!("Không mở được tệp nhật ký lớp '{}': {e}", path.display()))?;
-        writeln!(file, "{line}")
-            .map_err(|e| format!("Không ghi được nhật ký lớp: {e}"))?;
+        writeln!(file, "{line}").map_err(|e| format!("Không ghi được nhật ký lớp: {e}"))?;
         Ok(Some(entry))
     }
 
@@ -663,9 +699,8 @@ impl RecordsStore {
     /// rendered and the server recorded never shows twice after reload.
     pub fn class_log_entries(&self, room: &str, date: &str) -> Result<Vec<ClassLogEntry>, String> {
         let activity = self.list_activity(date)?;
-        let mut entries = activity_to_class_log(
-            activity.into_iter().filter(|e| e.room == room).collect(),
-        );
+        let mut entries =
+            activity_to_class_log(activity.into_iter().filter(|e| e.room == room).collect());
         let server_keys: std::collections::HashSet<(String, String)> = entries
             .iter()
             .map(|e| (e.time.clone(), e.text.clone()))
@@ -758,7 +793,10 @@ fn read_attendance_file(path: &Path) -> Vec<AttendanceEntry> {
 fn write_attendance_file(path: &Path, entries: &[AttendanceEntry]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| {
-            format!("Không tạo được thư mục điểm danh '{}': {e}", parent.display())
+            format!(
+                "Không tạo được thư mục điểm danh '{}': {e}",
+                parent.display()
+            )
         })?;
     }
     let mut text = String::from(
@@ -1079,6 +1117,17 @@ pub fn ack_is_routine_noise(ok: bool, summary: &str) -> bool {
         "điều khiển chuột",
         "điều khiển bàn phím",
         "di chuyển chuột",
+        "nhấn nút chuột",
+        "nhả nút chuột",
+        "nhấp chuột",
+        "cuộn chuột",
+        "gõ phím",
+        "nhấn phím",
+        "nhả phím",
+        "phím tắt",
+        "remote input",
+        "heartbeat",
+        "ping",
     ];
     NOISE_MARKERS.iter().any(|m| lower.contains(m))
 }
@@ -1092,7 +1141,11 @@ pub fn ack_activity(ok: bool, summary: &str) -> Option<(&'static str, String)> {
     }
     let lower = summary.to_lowercase();
     let kind = if lower.contains("chế độ kiểm tra") && lower.contains("đã xóa") {
-        if ok { "exam-delete-request" } else { "exam-delete-error" }
+        if ok {
+            "exam-delete-request"
+        } else {
+            "exam-delete-error"
+        }
     } else if lower.contains("usb") {
         if !ok {
             "usb-lock-error"
@@ -1113,12 +1166,25 @@ pub fn ack_activity(ok: bool, summary: &str) -> Option<(&'static str, String)> {
         "power-restart"
     } else if lower.contains("thu") && lower.contains("tệp") {
         "collect"
-    } else if lower.contains("gửi tệp") || lower.contains("nhận tệp") || lower.contains("đã lưu tệp") {
+    } else if lower.contains("gửi tệp")
+        || lower.contains("nhận tệp")
+        || lower.contains("đã lưu tệp")
+    {
         "send-file"
     } else if lower.contains("điểm danh") {
         "checkin"
+    } else if lower.contains("internet") || lower.contains("cốc cốc") || lower.contains("quy tắc") {
+        "rules"
+    } else if lower.contains("ứng dụng") || lower.contains("desktop") {
+        "teacher-command"
+    } else if lower.contains("chiếu") || lower.contains("âm thanh") {
+        "broadcast"
+    } else if lower.contains("vi phạm") || lower.contains("cảnh báo") {
+        "violation"
     } else {
-        "ack"
+        // Allowlist: unknown successful acks (mouse/key/routine) are
+        // not important activity and must not flood the log.
+        return None;
     };
     Some((kind, summary.to_string()))
 }
@@ -1173,22 +1239,46 @@ mod tests {
         assert_eq!(again.id, first.id);
         assert_eq!(again.checked_at, first.checked_at);
         assert_eq!(again.updated_at, "2026-12-27T09:05:00");
-        assert_eq!(again.class_name, "7A9", "blank re-check-in class keeps saved class");
+        assert_eq!(
+            again.class_name, "7A9",
+            "blank re-check-in class keeps saved class"
+        );
         assert_eq!(store.list_attendance("2026-12-27").unwrap().len(), 1);
 
         // Another machine + another room on the same date both list.
         store
-            .record_checkin("Phòng Tin học 1", "MAY02", "08", "HS08", "Trần Thị B", "7A9", &at("2026-12-27", "08:59:00"))
+            .record_checkin(
+                "Phòng Tin học 1",
+                "MAY02",
+                "08",
+                "HS08",
+                "Trần Thị B",
+                "7A9",
+                &at("2026-12-27", "08:59:00"),
+            )
             .unwrap();
         store
-            .record_checkin("Phòng Tin học 2", "MAY01", "01", "HS01", "Lê Văn C", "8A11", &at("2026-12-27", "13:02:00"))
+            .record_checkin(
+                "Phòng Tin học 2",
+                "MAY01",
+                "01",
+                "HS01",
+                "Lê Văn C",
+                "8A11",
+                &at("2026-12-27", "13:02:00"),
+            )
             .unwrap();
         assert_eq!(store.list_attendance("2026-12-27").unwrap().len(), 3);
         assert!(dir.join("DiemDanh/Phòng Tin học 1/2026-12-27.tsv").exists());
 
         // Teacher fixes a mistyped name/class by id...
         let fixed = store
-            .update_attendance(&first.id, Some("Nguyễn Văn An"), Some("7A10"), &at("2026-12-27", "09:10:00"))
+            .update_attendance(
+                &first.id,
+                Some("Nguyễn Văn An"),
+                Some("7A10"),
+                &at("2026-12-27", "09:10:00"),
+            )
             .unwrap();
         assert_eq!(fixed.student_name, "Nguyễn Văn An");
         assert_eq!(fixed.class_name, "7A10");
@@ -1202,9 +1292,15 @@ mod tests {
         assert_eq!(row.user_name, "HS07");
 
         // Bad updates are clear errors, never silent writes.
-        assert!(store.update_attendance("khong-co", Some("X"), None, &at("2026-12-27", "09:11:00")).is_err());
-        assert!(store.update_attendance(&first.id, Some("  "), None, &at("2026-12-27", "09:11:00")).is_err());
-        assert!(store.update_attendance(&first.id, None, None, &at("2026-12-27", "09:11:00")).is_err());
+        assert!(store
+            .update_attendance("khong-co", Some("X"), None, &at("2026-12-27", "09:11:00"))
+            .is_err());
+        assert!(store
+            .update_attendance(&first.id, Some("  "), None, &at("2026-12-27", "09:11:00"))
+            .is_err());
+        assert!(store
+            .update_attendance(&first.id, None, None, &at("2026-12-27", "09:11:00"))
+            .is_err());
         assert!(store.list_attendance("2026-02-30").is_err());
         assert!(store.list_attendance("../../etc").is_err());
         let _ = fs::remove_dir_all(&dir);
@@ -1215,7 +1311,15 @@ mod tests {
         let dir = temp_dir("csv");
         let store = RecordsStore::new(dir.clone());
         store
-            .record_checkin("Phòng 1", "MAY01", "07", "HS07", "=Nguyễn, \"Văn\" A", "7A9", &at("2026-12-27", "07:01:00"))
+            .record_checkin(
+                "Phòng 1",
+                "MAY01",
+                "07",
+                "HS07",
+                "=Nguyễn, \"Văn\" A",
+                "7A9",
+                &at("2026-12-27", "07:01:00"),
+            )
             .unwrap();
         let csv = store.attendance_csv("2026-12-27").unwrap();
         assert_eq!(&csv[..3], &[0xEF, 0xBB, 0xBF], "UTF-8 BOM for Excel");
@@ -1268,10 +1372,34 @@ mod tests {
 
         // Sự kiện server tự sinh nằm trong activity log.
         for (at, machine, number, kind, detail) in [
-            ("2026-12-27T07:01:00", "MAY01", "01", "connected", "Kết nối và xác thực thành công."),
-            ("2026-12-27T07:02:00", "MAY01", "01", "send-file", "Giáo viên gửi tệp 'De.txt' vào thư mục 'BaiTap' (10 bytes)"),
-            ("2026-12-27T07:02:00", "MAY02", "02", "send-file", "Giáo viên gửi tệp 'De.txt' vào thư mục 'BaiTap' (10 bytes)"),
-            ("2026-12-27T07:03:00", "MAY01", "01", "violation", "Vi phạm quy tắc: game"),
+            (
+                "2026-12-27T07:01:00",
+                "MAY01",
+                "01",
+                "connected",
+                "Kết nối và xác thực thành công.",
+            ),
+            (
+                "2026-12-27T07:02:00",
+                "MAY01",
+                "01",
+                "send-file",
+                "Giáo viên gửi tệp 'De.txt' vào thư mục 'BaiTap' (10 bytes)",
+            ),
+            (
+                "2026-12-27T07:02:00",
+                "MAY02",
+                "02",
+                "send-file",
+                "Giáo viên gửi tệp 'De.txt' vào thư mục 'BaiTap' (10 bytes)",
+            ),
+            (
+                "2026-12-27T07:03:00",
+                "MAY01",
+                "01",
+                "violation",
+                "Vi phạm quy tắc: game",
+            ),
         ] {
             store
                 .append_activity(&ActivityEntry {
@@ -1287,16 +1415,30 @@ mod tests {
         }
         // Dòng giao diện POST lên; nhiễu chụp ảnh bị lọc, không ghi file.
         let stored = store
-            .append_class_log(room, "info", "Giáo viên mở panel gửi bài", &at("2026-12-27", "07:02:30"))
+            .append_class_log(
+                room,
+                "info",
+                "Giáo viên mở panel gửi bài",
+                &at("2026-12-27", "07:02:30"),
+            )
             .unwrap()
             .unwrap();
         assert_eq!(stored.time, "07:02:30");
         assert!(store
-            .append_class_log(room, "info", "Đã chụp và gửi ảnh màn hình 320x180 JPEG", &at("2026-12-27", "07:02:40"))
+            .append_class_log(
+                room,
+                "info",
+                "Đã chụp và gửi ảnh màn hình 320x180 JPEG",
+                &at("2026-12-27", "07:02:40")
+            )
             .unwrap()
             .is_none());
-        assert!(store.append_class_log(room, "info", "  ", &at("2026-12-27", "07:02:50")).is_err());
-        assert!(dir.join("NhatKyLop/Phòng Tin học 1/2026-12-27.tsv").exists());
+        assert!(store
+            .append_class_log(room, "info", "  ", &at("2026-12-27", "07:02:50"))
+            .is_err());
+        assert!(dir
+            .join("NhatKyLop/Phòng Tin học 1/2026-12-27.tsv")
+            .exists());
 
         // Store mới trên cùng thư mục (reload/khởi động lại server) đọc
         // lại đủ: server + UI, đúng thứ tự giờ, lệnh gửi 2 máy gộp 1 dòng.
@@ -1311,7 +1453,10 @@ mod tests {
         assert_eq!(entries[2].text, "Giáo viên mở panel gửi bài");
         assert_eq!(entries[3].kind, "error");
         // Phòng khác không lẫn dòng.
-        assert!(reopened.class_log_entries("Phòng khác", "2026-12-27").unwrap().is_empty());
+        assert!(reopened
+            .class_log_entries("Phòng khác", "2026-12-27")
+            .unwrap()
+            .is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1321,13 +1466,29 @@ mod tests {
         let store = RecordsStore::new(dir.clone());
         // Tiết 3 sáng: học sinh A ngồi MAY01.
         let first = store
-            .record_checkin("Phòng 1", "MAY01", "07", "HS07", "Nguyễn Văn A", "7A9", &at("2026-12-27", "08:58:00"))
+            .record_checkin(
+                "Phòng 1",
+                "MAY01",
+                "07",
+                "HS07",
+                "Nguyễn Văn A",
+                "7A9",
+                &at("2026-12-27", "08:58:00"),
+            )
             .unwrap();
         assert_eq!(first.period, "Tiết 3 (sáng)");
         // Tiết 4 sáng cùng ngày, cùng máy, học sinh khác: dòng mới,
         // không ghi đè điểm danh tiết trước.
         let second = store
-            .record_checkin("Phòng 1", "MAY01", "07", "HS07", "Trần Thị B", "8A11", &at("2026-12-27", "09:50:00"))
+            .record_checkin(
+                "Phòng 1",
+                "MAY01",
+                "07",
+                "HS07",
+                "Trần Thị B",
+                "8A11",
+                &at("2026-12-27", "09:50:00"),
+            )
             .unwrap();
         assert_eq!(second.period, "Tiết 4 (sáng)");
         assert_ne!(second.id, first.id);
@@ -1339,7 +1500,15 @@ mod tests {
         assert_eq!(kept.checked_at, "2026-12-27T08:58:00");
         // Điểm danh lại trong cùng tiết 4 vẫn cập nhật dòng tiết 4.
         let again = store
-            .record_checkin("Phòng 1", "MAY01", "07", "HS07", "Trần Thị Bích", "8A11", &at("2026-12-27", "09:55:00"))
+            .record_checkin(
+                "Phòng 1",
+                "MAY01",
+                "07",
+                "HS07",
+                "Trần Thị Bích",
+                "8A11",
+                &at("2026-12-27", "09:55:00"),
+            )
             .unwrap();
         assert_eq!(again.id, second.id);
         assert_eq!(store.list_attendance("2026-12-27").unwrap().len(), 2);
@@ -1364,18 +1533,39 @@ mod tests {
         assert_eq!(rows[0].id, "legacyid12345678");
         // Điểm danh lại đúng tiết cũ: cập nhật dòng cũ, giữ nguyên id cũ.
         let again = store
-            .record_checkin("Phòng 1", "MAY01", "07", "HS07", "Nguyễn Văn An", "7A9", &at("2026-12-27", "09:05:00"))
+            .record_checkin(
+                "Phòng 1",
+                "MAY01",
+                "07",
+                "HS07",
+                "Nguyễn Văn An",
+                "7A9",
+                &at("2026-12-27", "09:05:00"),
+            )
             .unwrap();
         assert_eq!(again.id, "legacyid12345678");
         assert_eq!(again.checked_at, "2026-12-27T08:58:00");
         // Giáo viên sửa theo id cũ vẫn được.
         let fixed = store
-            .update_attendance("legacyid12345678", Some("Nguyễn Văn Anh"), None, &at("2026-12-27", "09:10:00"))
+            .update_attendance(
+                "legacyid12345678",
+                Some("Nguyễn Văn Anh"),
+                None,
+                &at("2026-12-27", "09:10:00"),
+            )
             .unwrap();
         assert_eq!(fixed.student_name, "Nguyễn Văn Anh");
         // Tiết sau tạo dòng mới, dòng cũ còn nguyên.
         store
-            .record_checkin("Phòng 1", "MAY01", "07", "HS07", "Trần Thị B", "8A11", &at("2026-12-27", "09:50:00"))
+            .record_checkin(
+                "Phòng 1",
+                "MAY01",
+                "07",
+                "HS07",
+                "Trần Thị B",
+                "8A11",
+                &at("2026-12-27", "09:50:00"),
+            )
             .unwrap();
         assert_eq!(store.list_attendance("2026-12-27").unwrap().len(), 2);
         let _ = fs::remove_dir_all(&dir);
@@ -1383,7 +1573,9 @@ mod tests {
 
     #[test]
     fn room_dir_component_avoids_windows_device_names() {
-        for room in ["CON", "con", "NUL", "COM1", "com9.txt", "LPT1", "AUX", "PRN"] {
+        for room in [
+            "CON", "con", "NUL", "COM1", "com9.txt", "LPT1", "AUX", "PRN",
+        ] {
             let component = room_dir_component(room);
             assert!(
                 component.starts_with('_'),
@@ -1417,16 +1609,32 @@ mod tests {
     #[test]
     fn ack_activity_filters_routine_noise_but_keeps_meaningful_events() {
         // Normal screenshot/stream/remote-input/bubble acks: not logged.
-        assert!(ack_activity(true, "Đã chụp và gửi ảnh màn hình 320x180 JPEG (1234 bytes)").is_none());
+        assert!(ack_activity(
+            true,
+            "Đã chụp và gửi ảnh màn hình 320x180 JPEG (1234 bytes)"
+        )
+        .is_none());
         assert!(ack_activity(true, "Đã chuyển chế độ ảnh sang HD 1280x720").is_none());
         assert!(ack_activity(true, "RequestThumb ok").is_none());
         assert!(ack_activity(true, "RemoteInput: di chuyển chuột").is_none());
         assert!(ack_activity(true, "SetBubble: bong bóng giao tiếp đã cập nhật").is_none());
         // Failures and meaningful results are logged with a kind.
-        assert_eq!(ack_activity(false, "Chụp ảnh màn hình thất bại").unwrap().0, "ack-error");
+        assert_eq!(
+            ack_activity(false, "Chụp ảnh màn hình thất bại").unwrap().0,
+            "ack-error"
+        );
         assert_eq!(ack_activity(true, "Đã khóa màn hình").unwrap().0, "lock");
-        assert_eq!(ack_activity(true, "Đã mở khóa màn hình").unwrap().0, "unlock");
-        assert_eq!(ack_activity(true, "Sẽ tắt máy sau 10 giây").unwrap().0, "power-shutdown");
-        assert_eq!(ack_activity(true, "Đã thu 3 tệp (100 bytes)").unwrap().0, "collect");
+        assert_eq!(
+            ack_activity(true, "Đã mở khóa màn hình").unwrap().0,
+            "unlock"
+        );
+        assert_eq!(
+            ack_activity(true, "Sẽ tắt máy sau 10 giây").unwrap().0,
+            "power-shutdown"
+        );
+        assert_eq!(
+            ack_activity(true, "Đã thu 3 tệp (100 bytes)").unwrap().0,
+            "collect"
+        );
     }
 }

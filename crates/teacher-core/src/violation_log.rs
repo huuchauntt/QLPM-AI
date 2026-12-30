@@ -24,7 +24,11 @@ fn csv_escape(s: &str) -> String {
 }
 
 /// Append a real-time violation event to `logs_dir/violations_<date>.csv` (auto-creates header with UTF-8 BOM).
-pub fn append_violation_csv(logs_dir: &Path, date_ymd: &str, ev: &SafetyViolationEvent) -> Result<PathBuf, String> {
+pub fn append_violation_csv(
+    logs_dir: &Path,
+    date_ymd: &str,
+    ev: &SafetyViolationEvent,
+) -> Result<PathBuf, String> {
     // Ngày đi thẳng vào tên tệp: chỉ chấp nhận YYYY-MM-DD thật, không
     // để chuỗi lạ (../, "live"...) tạo tệp ngoài ý muốn/gộp mọi ngày.
     if !crate::records::validate_date(date_ymd) {
@@ -32,8 +36,12 @@ pub fn append_violation_csv(logs_dir: &Path, date_ymd: &str, ev: &SafetyViolatio
             "Ngày nhật ký vi phạm không hợp lệ: '{date_ymd}' (cần YYYY-MM-DD)"
         ));
     }
-    fs::create_dir_all(logs_dir)
-        .map_err(|e| format!("Không tạo được thư mục nhật ký '{}': {e}", logs_dir.display()))?;
+    fs::create_dir_all(logs_dir).map_err(|e| {
+        format!(
+            "Không tạo được thư mục nhật ký '{}': {e}",
+            logs_dir.display()
+        )
+    })?;
     let path = logs_dir.join(format!("violations_{date_ymd}.csv"));
     let is_new = !path.exists();
 
@@ -64,7 +72,11 @@ pub fn append_violation_csv(logs_dir: &Path, date_ymd: &str, ev: &SafetyViolatio
         csv_escape(&ev.matched_rule),
         csv_escape(&ev.detail),
         if ev.auto_locked { "Có" } else { "Không" },
-        if ev.process_terminated { "Có" } else { "Không" },
+        if ev.process_terminated {
+            "Có"
+        } else {
+            "Không"
+        },
     )
     .map_err(|e| format!("Lỗi ghi dòng nhật ký vi phạm: {e}"))?;
 
@@ -79,7 +91,10 @@ mod tests {
 
     #[test]
     fn logs_violation_to_utf8_bom_csv() {
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let dir = std::env::temp_dir().join(format!("qlpm_vlog_{nanos}"));
         let ev = SafetyViolationEvent {
             timestamp_iso: "2026-12-24T08:45:00+07:00".to_string(),

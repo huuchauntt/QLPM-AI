@@ -420,6 +420,18 @@ pub fn password_hash_needs_upgrade(stored_hash: &str) -> bool {
     }
 }
 
+/// True only for a well-formed current-format hash at full strength
+/// (`qlpm3` PBKDF2-HMAC-SHA256, >= [`PBKDF2_ITERATIONS`] rounds, 128-bit
+/// salt, 256-bit derived key, no stray whitespace/control characters).
+/// Pairing claims and teacher-pushed hash updates accept nothing weaker:
+/// a legacy `qlpm2` hash or a tampered value must never replace the
+/// emergency-unlock hash on a student machine.
+pub fn is_current_password_hash(stored_hash: &str) -> bool {
+    stored_hash == stored_hash.trim()
+        && !stored_hash.chars().any(|c| c.is_control() || c.is_whitespace())
+        && !password_hash_needs_upgrade(stored_hash)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -45,8 +45,13 @@
 //! match QLPM's own policy values are removed, so a school's pre-existing
 //! policies are never wiped.
 //!
-//! Known limit: the complement rules cover IPv4. IPv6 outbound from browsers
-//! is not covered by these rules and must be verified on a real machine.
+//! Internet scope additionally adds program-independent outbound BLOCK
+//! rules for the IPv4 complement of the teacher LAN and for global IPv6
+//! (2000::/3), so portable/renamed browsers and non-browser apps cannot
+//! bypass it by path; LAN/ULA/link-local traffic stays reachable. Rules
+//! are verified to exist after adding; a missing rule fails the lock
+//! instead of reporting fake success. Admin rights are still required
+//! for netsh/HKLM; without them apply fails and is reported.
 
 use std::path::{Path, PathBuf};
 
@@ -54,6 +59,8 @@ pub const FIREWALL_RULE_PREFIX: &str = "QLPM_Block_Browser_";
 /// Rule prefix for the Cốc Cốc-only scope. Distinct from the Internet scope
 /// so plans/acks/tests can tell the two locks apart; rollback deletes both.
 pub const COCCOC_FIREWALL_RULE_PREFIX: &str = "QLPM_Block_CocCocOnly_";
+/// Program-independent Internet-lock rules (all apps, outside LAN only).
+pub const INTERNET_FIREWALL_RULE_PREFIX: &str = "QLPM_Block_Internet_";
 /// Legacy allow rule from v1.1; always cleaned up on apply/rollback.
 pub const LEGACY_ALLOW_RULE: &str = "QLPM_Allow_Teacher_LAN";
 
@@ -71,6 +78,12 @@ pub const BROWSER_EXECUTABLES: &[(&str, &str)] = &[
     ("Brave", r"%ProgramFiles%\BraveSoftware\Brave-Browser\Application\brave.exe"),
     ("Brave_User", r"%LOCALAPPDATA%\BraveSoftware\Brave-Browser\Application\brave.exe"),
     ("Opera", r"%LOCALAPPDATA%\Programs\Opera\opera.exe"),
+    ("OperaGX", r"%LOCALAPPDATA%\Programs\Opera GX\opera.exe"),
+    ("Vivaldi", r"%LOCALAPPDATA%\Vivaldi\Application\vivaldi.exe"),
+    ("Vivaldi_PF", r"%ProgramFiles%\Vivaldi\Application\vivaldi.exe"),
+    ("Yandex", r"%LOCALAPPDATA%\Yandex\YandexBrowser\Application\browser.exe"),
+    ("Firefox_User", r"%LOCALAPPDATA%\Mozilla Firefox\firefox.exe"),
+    ("Edge_User", r"%LOCALAPPDATA%\Microsoft\Edge\Application\msedge.exe"),
 ];
 
 /// Browser image names terminated when hard lock is enabled (no tree kill).
@@ -81,6 +94,7 @@ pub const BROWSER_IMAGE_NAMES: &[&str] = &[
     "firefox.exe",
     "brave.exe",
     "opera.exe",
+    "vivaldi.exe",
 ];
 
 pub const CHROMIUM_POLICY_ROOTS: &[&str] = &[
@@ -351,9 +365,19 @@ fn firewall_delete_commands() -> Vec<Vec<String>> {
         "rule".into(),
         format!("name={LEGACY_ALLOW_RULE}"),
     ]];
+    for suffix in ["All_TCP", "All_UDP", "All_TCP6", "All_UDP6"] {
+        commands.push(vec![
+            "netsh.exe".into(),
+            "advfirewall".into(),
+            "firewall".into(),
+            "delete".into(),
+            "rule".into(),
+            format!("name={INTERNET_FIREWALL_RULE_PREFIX}{suffix}"),
+        ]);
+    }
     for (label, _) in BROWSER_EXECUTABLES {
         for prefix in [FIREWALL_RULE_PREFIX, COCCOC_FIREWALL_RULE_PREFIX] {
-            for proto in ["TCP", "UDP"] {
+            for proto in ["TCP", "UDP", "TCP6", "UDP6"] {
                 commands.push(vec![
                     "netsh.exe".into(),
                     "advfirewall".into(),
@@ -416,6 +440,33 @@ fn build_browser_lock_plan_with_existence(
         .join(",");
 
     let mut firewall_add_commands = Vec::new();
+    if scope == BrowserLockScope::Internet && !complement.is_empty() {
+        // Program-independent block: portable/renamed browsers and any
+        // other app are covered, not only known install paths. LAN
+        // (teacher PC, DNS/router inside subnet) is excluded by the
+        // complement; global IPv6 is blocked while ULA/link-local stay.
+        for (suffix, proto, remote) in [
+            ("All_TCP", "TCP", remote_ip_list.as_str()),
+            ("All_UDP", "UDP", remote_ip_list.as_str()),
+            ("All_TCP6", "TCP", "2000::/3"),
+            ("All_UDP6", "UDP", "2000::/3"),
+        ] {
+            firewall_add_commands.push(vec![
+                "netsh.exe".into(),
+                "advfirewall".into(),
+                "firewall".into(),
+                "add".into(),
+                "rule".into(),
+                format!("name={INTERNET_FIREWALL_RULE_PREFIX}{suffix}"),
+                "dir=out".into(),
+                "action=block".into(),
+                format!("protocol={proto}"),
+                format!("remoteip={remote}"),
+                "profile=any".into(),
+                "enable=yes".into(),
+            ]);
+        }
+    }
     if !complement.is_empty() {
         for (label, template) in BROWSER_EXECUTABLES
             .iter()
@@ -441,8 +492,26 @@ fn build_browser_lock_plan_with_existence(
                     format!("program={exe_path}"),
                     format!("protocol={proto}"),
                     format!("remoteip={remote_ip_list}"),
+                    "profile=any".into(),
                     "enable=yes".into(),
                 ]);
+                if scope == BrowserLockScope::CocCoc {
+                    firewall_add_commands.push(vec![
+                        "netsh.exe".into(),
+                        "advfirewall".into(),
+                        "firewall".into(),
+                        "add".into(),
+                        "rule".into(),
+                        format!("name={}{label}_{proto}6", scope.firewall_rule_prefix()),
+                        "dir=out".into(),
+                        "action=block".into(),
+                        format!("program={exe_path}"),
+                        format!("protocol={proto}"),
+                        "remoteip=2000::/3".into(),
+                        "profile=any".into(),
+                        "enable=yes".into(),
+                    ]);
+                }
             }
         }
     }
@@ -1014,6 +1083,25 @@ mod exec {
     }
 
     pub fn apply(plan: &CocCocLockPlan) -> Result<String, String> {
+        // Rules do nothing when Windows Firewall is off (common on
+        // ghosted classroom PCs): fail loudly instead of fake success.
+        if let Ok(out) = run_hidden_command(
+            "netsh.exe",
+            &[
+                "advfirewall".into(),
+                "show".into(),
+                "allprofiles".into(),
+                "state".into(),
+            ],
+        ) {
+            let upper = out.to_uppercase();
+            if upper.contains("OFF") && !upper.contains("ON") {
+                return Err(
+                    "Tường lửa Windows đang TẮT trên máy học sinh nên khóa Internet không có tác dụng. Hãy bật Windows Firewall (cả 3 profile) rồi khóa lại."
+                        .to_string(),
+                );
+            }
+        }
         let backup_path = policy_backup_path();
         // Merge, never blindly reuse, an existing backup: upgrading from
         // Cốc Cốc-only to Internet must add Chrome/Edge originals before
@@ -1103,6 +1191,36 @@ mod exec {
                     "Thêm rule firewall thất bại ({e}); đã rollback: {fw_rb}; {reg_rb}"
                 ));
             }
+        }
+
+        // Verify every rule we just added really exists; netsh can
+        // report success for a rule that does not apply (profile/path),
+        // and the teacher must never see a fake locked state.
+        for argv in &plan.firewall_add_commands {
+            if let Some(name) = rule_name_of(argv) {
+                if !firewall_rule_exists(&name) {
+                    let fw_rb = delete_firewall_rules(plan)
+                        .map(|n| format!("đã gỡ {n} rule"))
+                        .unwrap_or_else(|re| format!("gỡ rule cũng lỗi: {re}"));
+                    let reg_rb = restore_registry(plan)
+                        .unwrap_or_else(|re| format!("rollback policy cũng lỗi: {re}"));
+                    return Err(format!(
+                        "Rule firewall '{name}' không tồn tại sau khi thêm (thiếu quyền quản trị?); đã rollback: {fw_rb}; {reg_rb}"
+                    ));
+                }
+            }
+        }
+        if plan.scope == BrowserLockScope::Internet
+            && !plan
+                .firewall_add_commands
+                .iter()
+                .any(|a| a.iter().any(|x| x.contains(INTERNET_FIREWALL_RULE_PREFIX)))
+        {
+            let reg_rb = restore_registry(plan)
+                .unwrap_or_else(|re| format!("rollback policy cũng lỗi: {re}"));
+            return Err(format!(
+                "Khóa Internet không có rule chặn toàn bộ ngoài LAN; đã rollback policy: {reg_rb}"
+            ));
         }
 
         let mut warnings = Vec::new();
@@ -1283,7 +1401,8 @@ mod tests {
             assert!(argv.iter().any(|a| a == "action=block"));
             let remote = argv.iter().find(|a| a.starts_with("remoteip=")).unwrap();
             assert!(!remote.contains("192.168.1.0/24"), "LAN itself must not be blocked: {remote}");
-            assert!(remote.contains("0.0.0.0/1"));
+            assert!(remote.contains("0.0.0.0/1") || remote.contains("2000::/3"), "{remote}");
+            assert!(argv.iter().any(|a| a == "profile=any"));
             assert!(!argv.iter().any(|a| a.contains(LEGACY_ALLOW_RULE)));
         }
         assert!(plan
@@ -1351,9 +1470,17 @@ mod tests {
             .iter()
             .any(|p| p.hive_key.contains(r"Policies\Microsoft\Edge")));
         assert!(internet.firewall_add_commands.iter().all(|argv| {
-            argv.join(" ").contains(FIREWALL_RULE_PREFIX)
+            (argv.join(" ").contains(FIREWALL_RULE_PREFIX)
+                || argv.join(" ").contains(INTERNET_FIREWALL_RULE_PREFIX))
                 && !argv.join(" ").contains(COCCOC_FIREWALL_RULE_PREFIX)
         }));
+        // Program-independent Internet rules: 4 All_* incl IPv6 global.
+        for suffix in ["All_TCP", "All_UDP", "All_TCP6", "All_UDP6"] {
+            assert!(internet.firewall_add_commands.iter().any(|argv| {
+                argv.join(" ").contains(&format!("{INTERNET_FIREWALL_RULE_PREFIX}{suffix}"))
+                    && !argv.iter().any(|a| a.starts_with("program="))
+            }), "missing {suffix}");
+        }
         assert!(internet.registry_policies.len() > coccoc.registry_policies.len());
         assert!(internet.firewall_add_commands.len() > coccoc.firewall_add_commands.len());
 
@@ -1408,6 +1535,10 @@ mod tests {
         assert!(!internet.firewall_add_commands.is_empty());
         for argv in &internet.firewall_add_commands {
             let joined = argv.join(" ").to_ascii_lowercase();
+            if joined.contains("qlpm_block_internet_") {
+                assert!(!joined.contains("program="), "{joined}");
+                continue;
+            }
             assert!(joined.contains("msedge.exe"), "{joined}");
             assert!(!joined.contains("browser.exe"), "{joined}");
             assert!(!joined.contains("chrome.exe"), "{joined}");

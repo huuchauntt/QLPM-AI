@@ -419,6 +419,52 @@ impl ScreenLockController {
         }
     }
 
+    pub fn has_password_hash(&self) -> bool {
+        !self.inner.password_hash().trim().is_empty()
+    }
+
+    /// Verify teacher emergency password reusing the shared rate-limit throttle
+    /// and unlock audit log (used by both screen lock and locked broadcast viewer).
+    pub fn verify_emergency_password(&self, password: &str) -> Result<bool, Duration> {
+        {
+            let mut throttle = self
+                .inner
+                .throttle
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            throttle.check_and_reserve(Instant::now())?;
+        }
+        struct ReserveGuard<'a>(&'a Mutex<UnlockThrottle>);
+        impl Drop for ReserveGuard<'_> {
+            fn drop(&mut self) {
+                if let Ok(mut t) = self.0.lock() {
+                    t.finish_attempt();
+                }
+            }
+        }
+        let _guard = ReserveGuard(&self.inner.throttle);
+        let hash = self.inner.password_hash();
+        let matched = verify_password(password, &hash);
+        let mut throttle = self
+            .inner
+            .throttle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if matched {
+            throttle.record_success();
+            drop(throttle);
+            log_unlock_event("Mở khóa khẩn cấp chiếu màn hình thành công.");
+        } else {
+            let wait = throttle.record_failure(Instant::now());
+            drop(throttle);
+            log_unlock_event(&format!(
+                "Thử mật khẩu mở khóa khẩn cấp chiếu màn hình sai (chờ {}s).",
+                wait_secs_ceil(wait)
+            ));
+        }
+        Ok(matched)
+    }
+
     /// Lock or unlock. Locking is refused (C12) when no emergency password hash is
     /// configured: a remote lock with no local way back in must never happen.
     pub fn set_locked(&self, locked: bool, message: &str) -> Result<(), String> {
@@ -519,6 +565,11 @@ pub fn shared_desired_locked() -> bool {
         .get()
         .map(|controller| controller.desired_locked())
         .unwrap_or(false)
+}
+
+#[cfg(windows)]
+pub fn existing_shared_controller() -> Option<Arc<ScreenLockController>> {
+    SHARED_CONTROLLER.get().map(Arc::clone)
 }
 
 pub fn shared_controller(password_hash: &str, enable_os_ui: bool) -> Arc<ScreenLockController> {
@@ -720,6 +771,7 @@ mod win32 {
         fn GetMessageW(lp_msg: *mut Msg, hwnd: HWND, min: u32, max: u32) -> i32;
         fn TranslateMessage(lp_msg: *const Msg) -> i32;
         fn DispatchMessageW(lp_msg: *const Msg) -> isize;
+        fn IsDialogMessageW(h_dlg: HWND, lp_msg: *mut Msg) -> i32;
         fn PostMessageW(hwnd: HWND, msg: u32, w_param: usize, l_param: isize) -> i32;
         fn PostQuitMessage(n_exit_code: i32);
         fn GetSystemMetrics(index: i32) -> i32;
@@ -1204,7 +1256,7 @@ mod win32 {
         match msg {
             WM_COMMAND => {
                 let id = w_param & 0xFFFF;
-                if id == ID_BTN_CANCEL {
+                if id == ID_BTN_CANCEL || id == 2 {
                     // Đang kiểm chứng thì không hủy/đóng được: hủy rồi
                     // mở lại prompt để thử chồng là đường lách throttle.
                     if verify_in_flight() {
@@ -1213,7 +1265,7 @@ mod win32 {
                     DestroyWindow(hwnd);
                     return 0;
                 }
-                if id == ID_BTN_OK {
+                if id == ID_BTN_OK || id == 1 {
                     if verify_in_flight() {
                         return 0;
                     }
@@ -1615,6 +1667,13 @@ mod win32 {
 
                 let mut msg: Msg = std::mem::zeroed();
                 while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+                    let prompt = GLOBAL_UI
+                        .get()
+                        .and_then(|c| c.lock().ok().map(|s| s.prompt_hwnd))
+                        .unwrap_or(0);
+                    if prompt != 0 && IsDialogMessageW(prompt as HWND, &mut msg) != 0 {
+                        continue;
+                    }
                     TranslateMessage(&msg);
                     DispatchMessageW(&msg);
                 }

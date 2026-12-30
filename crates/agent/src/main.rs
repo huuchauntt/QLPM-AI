@@ -6,7 +6,10 @@
 //!   --connect <ip:port> [--room <key>] [--id <id>] [--student <name>] [--mac <mac>] [--workdir <dir>] [--dry-run-os] [--live-loop] [--tamper-alert <N>]
 //!   --discover [--room <key>] [--udp-port <port>] [--timeout-ms <ms>] ...
 
+#![allow(clashing_extern_declarations)]
 pub mod actions;
+pub mod broadcast_audio;
+pub mod broadcast_viewer;
 pub mod capture;
 pub mod classroom_ui;
 pub mod coccoc_lock;
@@ -16,6 +19,7 @@ pub mod net_client;
 pub mod remote_input;
 pub mod safeguard;
 pub mod screen_lock;
+pub mod self_update;
 pub mod tray;
 pub mod usb_lock;
 pub mod win_os;
@@ -85,6 +89,8 @@ fn load_agent_config_optional(path: &PathBuf) -> AgentConfig {
         always_on_safeguard: true,
         auto_lock_on_violation: true,
         mac_address: String::new(),
+        device_token: String::new(),
+        update_public_key: String::new(),
     })
 }
 
@@ -415,6 +421,8 @@ fn run_worker(args: &[String]) {
             execute_os_actions: true,
             enable_background_loop: true,
             password_hash: cfg.uninstall_password_hash.clone(),
+            device_token: cfg.device_token.clone(),
+            update_public_key: cfg.update_public_key.clone(),
             workdir_override: None,
             initial_tamper_count: pending_tamper,
             always_on_safeguard: cfg.always_on_safeguard,
@@ -504,6 +512,56 @@ fn main() {
     // bị Windows co giãn mờ trên màn hình DPI cao.
     #[cfg(windows)]
     enable_dpi_awareness();
+    // Common-Controls 6 (theo dependency trong app.manifest) ngay sau
+    // DPI, vẫn trước mọi cửa sổ: điều khiển có chủ đề Windows và
+    // EM_SETCUEBANNER (chữ gợi ý ô điểm danh) mới hiện — manifest một
+    // mình chưa nạp comctl32.
+    #[cfg(windows)]
+    enable_common_controls();
+
+    /// Nạp comctl32 chỉ từ System32 (chống DLL sideloading cạnh .exe)
+    /// rồi InitCommonControlsEx(ICC_STANDARD_CLASSES), nạp động để
+    /// Windows cũ không lỗi khởi động. Thất bại thì bỏ qua: điều
+    /// khiển vẫn dùng được, chỉ kém đẹp và mất chữ gợi ý.
+    #[cfg(windows)]
+    fn enable_common_controls() {
+        use std::ffi::c_void;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn LoadLibraryExW(name: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
+            fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
+        }
+        #[repr(C)]
+        struct InitCommonControlsEx {
+            dw_size: u32,
+            dw_icc: u32,
+        }
+        const ICC_STANDARD_CLASSES: u32 = 0x0000_4000;
+        fn wide(s: &str) -> Vec<u16> {
+            s.encode_utf16().chain(std::iter::once(0)).collect()
+        }
+        unsafe {
+            let comctl32 = LoadLibraryExW(
+                wide("comctl32.dll").as_ptr(),
+                std::ptr::null_mut(),
+                LOAD_LIBRARY_SEARCH_SYSTEM32,
+            );
+            if comctl32.is_null() {
+                return;
+            }
+            let proc = GetProcAddress(comctl32, b"InitCommonControlsEx\0".as_ptr());
+            if proc.is_null() {
+                return;
+            }
+            let init: unsafe extern "system" fn(*const InitCommonControlsEx) -> i32 =
+                std::mem::transmute(proc);
+            let args = InitCommonControlsEx {
+                dw_size: std::mem::size_of::<InitCommonControlsEx>() as u32,
+                dw_icc: ICC_STANDARD_CLASSES,
+            };
+            let _ = init(&args);
+        }
+    }
 
     /// Bật DPI awareness theo mức tốt nhất Windows hiện tại hỗ trợ, nạp
     /// động qua GetProcAddress: import tĩnh
@@ -753,6 +811,8 @@ fn main() {
             execute_os_actions: !dry_run_os,
             enable_background_loop: live_loop,
             password_hash: cfg.uninstall_password_hash.clone(),
+            device_token: cfg.device_token.clone(),
+            update_public_key: cfg.update_public_key.clone(),
             workdir_override: workdir_arg.map(PathBuf::from),
             initial_tamper_count: tamper_alert,
             always_on_safeguard: cfg.always_on_safeguard,

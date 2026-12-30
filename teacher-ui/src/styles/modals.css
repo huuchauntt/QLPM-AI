@@ -1,0 +1,24 @@
+    /* HD modal sits above the banner (z-65), command bar (z-60) and the
+       dropdown menus inside them (z-85), so its header buttons (view /
+       control / close) are always visible and clickable. */
+    #remote-modal { z-index:200; padding:12px; }
+    #launch-fleet-modal { z-index:120; }
+    #remote-modal .remote-shell { width:min(calc(100vw - 24px),1500px); max-height:calc(100dvh - 24px); display:flex; flex-direction:column; }
+    #remote-modal .remote-head { flex:0 0 auto; position:relative; z-index:1; }
+    #remote-modal .remote-body { flex:1 1 auto; min-height:0; overflow-y:auto; }
+    #rm-viewport { position:relative; height:min(72dvh,820px); min-height:min(320px,50dvh); background:#0f172a; outline:none; overflow:hidden; }
+    #rm-viewport:focus { box-shadow:0 0 0 3px rgba(255,212,103,.9); }
+    #rm-viewport.remote-controlling { cursor:crosshair; }
+    #rm-screen-img { width:100%; height:100%; object-fit:contain; user-select:none; -webkit-user-drag:none; touch-action:none; }
+    #rm-placeholder { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:#e2e8f0; text-align:center; padding:1rem; }
+    #rm-placeholder > div { width:100%; }
+    .remote-mode-btn[aria-pressed="true"] { background:#fdb666 !important; color:#1e293b !important; }
+    #qlpm-dialog-modal { z-index:300; padding:12px; }
+    #qlpm-dialog-modal .qlpm-dialog-shell { width:min(calc(100vw - 24px),460px); border-radius:16px; border:1px solid #cde3e9; background:#ffffff; overflow:hidden; box-shadow:0 20px 45px rgba(15,23,42,.28); }
+    #qlpm-dialog-header { background:#157a94; color:#ffffff; padding:8px 12px; display:flex; align-items:center; justify-content:space-between; gap:8px; }
+    #qlpm-dialog-header.qlpm-dialog-header-danger { background:#b91c1c; }
+    #qlpm-dialog-message { white-space:pre-line; line-height:1.4; color:#1e293b; font-size:13px; }
+    #qlpm-dialog-ok { background:#157a94; color:#ffffff; }
+    #qlpm-dialog-ok.qlpm-dialog-btn-danger { background:#dc2626; color:#ffffff; }
+    #qlpm-dialog-ok:hover { filter:brightness(1.06); }
+    @media (max-width:700px) { #rm-viewport { height:58dvh; min-height:min(260px,50dvh); } .command-group { flex:1 1 100%; } }

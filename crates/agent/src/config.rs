@@ -8,6 +8,15 @@
 //!   delete it (the agent runs in the student's session, so it must be
 //!   able to read it; see README for the residual risk and the planned
 //!   service/helper split).
+//! * `update_public_key.conf` — the teacher's Ed25519 *public* key for
+//!   self-update packages, pinned by the elevated installer during
+//!   pairing/room-code install, same read-only ACL. The agent only ever
+//!   reads the pin from this dedicated file: a key arriving over the
+//!   network or in a student-writable file is never trusted, because
+//!   whoever knows the room key could otherwise pin their own key and
+//!   feed the SYSTEM updater a forged `MayTram.exe`. Missing/invalid pin
+//!   does not stop the agent; it only refuses self-updates with a clear
+//!   "manual install once to pin" message.
 //!
 //! Loading is fail-closed: a missing/short/public `room_key`, a malformed
 //! value, or an unreadable file is an error — the agent must never silently
@@ -30,6 +39,9 @@ pub const MIN_ROOM_KEY_CHARS: usize = 24;
 pub const LEGACY_PUBLIC_ROOM_KEY: &str = "phongmay";
 /// File name of the secret companion file next to `agent_config.conf`.
 pub const SECRET_CONFIG_FILE_NAME: &str = "agent_secret.conf";
+/// File name of the pinned update public key next to `agent_config.conf`.
+pub const UPDATE_PUBLIC_KEY_FILE_NAME: &str =
+    qlpm_common::update::UPDATE_PUBLIC_KEY_FILE_NAME;
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct AgentConfig {
@@ -43,6 +55,11 @@ pub struct AgentConfig {
     pub always_on_safeguard: bool,
     pub auto_lock_on_violation: bool,
     pub mac_address: String,
+    pub device_token: String,
+    /// Khóa công khai Ed25519 đã ghim của máy giáo viên (hex 64 ký tự),
+    /// rỗng khi chưa ghim. Không phải bí mật; chỉ bộ cài quyền quản trị
+    /// ghi được file chứa nó.
+    pub update_public_key: String,
 }
 
 impl fmt::Debug for AgentConfig {
@@ -65,6 +82,18 @@ impl fmt::Debug for AgentConfig {
             .field("always_on_safeguard", &self.always_on_safeguard)
             .field("auto_lock_on_violation", &self.auto_lock_on_violation)
             .field("mac_address", &self.mac_address)
+            .field(
+                "update_public_key",
+                &if self.update_public_key.is_empty() {
+                    "<not pinned>".to_string()
+                } else {
+                    format!(
+                        "pinned:{}",
+                        qlpm_common::update::public_key_fingerprint(&self.update_public_key)
+                    )
+                },
+            )
+            .field("device_token", &if self.device_token.is_empty() { "<not set>" } else { "<redacted>" })
             .finish()
     }
 }
@@ -145,6 +174,14 @@ impl AgentConfig {
         if self.mac_address.chars().any(|c| c.is_control() || c.is_whitespace()) {
             return Err("mac_address chứa ký tự không hợp lệ.".to_string());
         }
+        if !self.update_public_key.trim().is_empty()
+            && !qlpm_common::update::is_valid_update_public_key_hex(&self.update_public_key)
+        {
+            return Err(
+                "update_public_key đã ghim không phải khóa công khai Ed25519 hợp lệ (64 ký tự hex); hãy cài lại thủ công bằng bộ cài để ghim lại khóa."
+                    .to_string(),
+            );
+        }
         Ok(())
     }
 
@@ -174,6 +211,27 @@ impl AgentConfig {
         }
     }
 
+    /// Path of the pinned update public key file for a given config path.
+    pub fn update_public_key_path_for(config_path: &Path) -> PathBuf {
+        match config_path.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => {
+                parent.join(UPDATE_PUBLIC_KEY_FILE_NAME)
+            }
+            _ => PathBuf::from(UPDATE_PUBLIC_KEY_FILE_NAME),
+        }
+    }
+
+    /// Khóa công khai đã ghim hợp lệ, hoặc `None` khi chưa ghim/hỏng.
+    /// Phía cập nhật dùng giá trị này và từ chối gói khi `None`.
+    pub fn pinned_update_public_key(&self) -> Option<&str> {
+        let key = self.update_public_key.trim();
+        if qlpm_common::update::is_valid_update_public_key_hex(key) {
+            Some(key)
+        } else {
+            None
+        }
+    }
+
     /// Serialize split across `path` (non-secret) and the sibling
     /// `agent_secret.conf` (room_key + password hash), each written via a
     /// temporary file + rename so a crash cannot leave a half-written file.
@@ -198,10 +256,23 @@ impl AgentConfig {
             self.mac_address,
         );
         let secret_body = format!(
-            "room_key={}\nuninstall_password_hash={}\n",
-            self.room_key, self.uninstall_password_hash
+            "room_key={}\nuninstall_password_hash={}\ndevice_token={}\n",
+            self.room_key, self.uninstall_password_hash, self.device_token
         );
         write_atomic(&Self::secret_path_for(path), &secret_body)?;
+        // Khóa công khai đã ghim đi file riêng cùng ACL chỉ đọc; rỗng
+        // nghĩa là chưa ghim (cập nhật tự động sẽ bị từ chối rõ ràng).
+        let pin_body = if self.update_public_key.trim().is_empty() {
+            "# Chua ghim khoa cong khai cap nhat. Cai thu cong bang bo cai QLPM-AI de ghim khoa.\n"
+                .to_string()
+        } else {
+            format!(
+                "{}={}\n",
+                qlpm_common::update::UPDATE_PUBLIC_KEY_FIELD,
+                self.update_public_key.trim().to_ascii_lowercase()
+            )
+        };
+        write_atomic(&Self::update_public_key_path_for(path), &pin_body)?;
         write_atomic(path, &public_body)
     }
 
@@ -225,6 +296,8 @@ impl AgentConfig {
             always_on_safeguard: true,
             auto_lock_on_violation: true,
             mac_address: String::new(),
+            device_token: String::new(),
+            update_public_key: String::new(),
         };
         apply_key_values(&mut cfg, &raw, path)?;
 
@@ -237,6 +310,25 @@ impl AgentConfig {
                 )
             })?;
             apply_key_values(&mut cfg, &secret_raw, &secret_path)?;
+        }
+
+        // Khóa ghim CHỈ đọc từ file riêng do bộ cài quyền quản trị ghi
+        // (ACL Users chỉ đọc). Khóa xuất hiện trong agent_config.conf/
+        // agent_secret.conf bị bỏ qua có chủ đích. Thiếu/hỏng không làm
+        // agent dừng: chỉ cập nhật tự động bị từ chối kèm hướng dẫn cài
+        // thủ công ghim khóa, lớp học vẫn chạy bình thường.
+        cfg.update_public_key = String::new();
+        let pin_path = Self::update_public_key_path_for(path);
+        if let Ok(pin_raw) = fs::read_to_string(&pin_path) {
+            for line in pin_raw.lines() {
+                if let Some((key, value)) = line.split_once('=') {
+                    if key.trim() == qlpm_common::update::UPDATE_PUBLIC_KEY_FIELD
+                        && qlpm_common::update::is_valid_update_public_key_hex(value.trim())
+                    {
+                        cfg.update_public_key = value.trim().to_ascii_lowercase();
+                    }
+                }
+            }
         }
 
         cfg.validate().map_err(|e| {
@@ -295,6 +387,7 @@ fn apply_key_values(cfg: &mut AgentConfig, raw: &str, path: &Path) -> Result<(),
                 })?;
             }
             "uninstall_password_hash" => cfg.uninstall_password_hash = v.to_string(),
+            "device_token" => cfg.device_token = v.trim().to_ascii_lowercase(),
             "watchdog_enabled" => cfg.watchdog_enabled = parse_bool(v, "watchdog_enabled", path)?,
             "always_on_safeguard" => {
                 cfg.always_on_safeguard = parse_bool(v, "always_on_safeguard", path)?
@@ -337,6 +430,8 @@ mod tests {
             always_on_safeguard: true,
             auto_lock_on_violation: true,
             mac_address: "AA:BB:CC:DD:EE:FF".to_string(),
+            device_token: "a".repeat(64),
+            update_public_key: qlpm_common::update::UpdateSigningKey::generate().public_key_hex(),
         }
     }
 
@@ -466,5 +561,29 @@ mod tests {
         assert!(validate_server_ip("192.168.1.1\nroom_key=x").is_err());
         assert!(validate_server_ip("a b").is_err());
         assert!(validate_server_ip("-bad-").is_err());
+    }
+    #[test]
+    fn pinned_update_key_only_from_dedicated_file() {
+        let dir = temp_dir("pin");
+        let file = dir.join("agent_config.conf");
+        let cfg = sample_cfg();
+        cfg.save_to_file(&file).unwrap();
+        let loaded = AgentConfig::load_from_file(&file).unwrap();
+        assert_eq!(loaded.pinned_update_public_key(), Some(cfg.update_public_key.as_str()));
+        // Khóa đặt trong agent_config.conf (không phải file ghim riêng)
+        // không được tin: xóa file ghim, chèn khóa lạ vào config công khai.
+        let _ = fs::remove_file(dir.join(UPDATE_PUBLIC_KEY_FILE_NAME));
+        let attacker = qlpm_common::update::UpdateSigningKey::generate().public_key_hex();
+        let mut public = fs::read_to_string(&file).unwrap();
+        public.push_str(&format!("update_public_key={attacker}\n"));
+        fs::write(&file, public).unwrap();
+        let loaded = AgentConfig::load_from_file(&file).unwrap();
+        assert_eq!(loaded.pinned_update_public_key(), None);
+        // File ghim hỏng: agent vẫn tải được cấu hình (lớp học chạy),
+        // chỉ cập nhật tự động bị từ chối vì không có khóa ghim hợp lệ.
+        fs::write(dir.join(UPDATE_PUBLIC_KEY_FILE_NAME), "update_public_key=xyz\n").unwrap();
+        let loaded = AgentConfig::load_from_file(&file).unwrap();
+        assert_eq!(loaded.pinned_update_public_key(), None);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

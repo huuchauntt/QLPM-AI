@@ -1,9 +1,9 @@
-# Hướng dẫn Cài đặt & Sử dụng **QLPM-AI v1.1.1**
+# Hướng dẫn Cài đặt & Sử dụng **QLPM-AI v1.2.0**
 
-Tài liệu dành cho **giáo viên Tin học** và **kỹ thuật viên quản lý phòng máy** sử dụng **QLPM-AI v1.1.1** trên Windows 10/11 (phù hợp phòng **30–50 máy**, phòng **không có Internet**). Lưu ý: học sinh có quyền **Admin** cục bộ vẫn can thiệp sâu được vào hệ thống; các biện pháp chống gỡ/chống tắt chỉ làm tăng chi phí can thiệp và để lại cảnh báo, không chống được quản trị viên cục bộ.
+Tài liệu dành cho **giáo viên Tin học** và **kỹ thuật viên quản lý phòng máy** sử dụng **QLPM-AI v1.2.0** trên Windows 10/11 (phù hợp phòng **30–50 máy**, phòng **không có Internet**). Lưu ý: học sinh có quyền **Admin** cục bộ vẫn can thiệp sâu được vào hệ thống; các biện pháp chống gỡ/chống tắt chỉ làm tăng chi phí can thiệp và để lại cảnh báo, không chống được quản trị viên cục bộ.
 
 > [!NOTE]
-> Phiên bản **v1.1.1** siết bảo mật cài đặt (không bí mật mặc định, secret phòng >= 24 ký tự từ server giáo viên, mật khẩu >= 10 ký tự, PBKDF2 600.000 vòng, gỡ có xác thực + hoàn nguyên, MSI chỉ nhận `PARAMSFILE`), mã hóa LAN **ChaCha20-Poly1305 AEAD**, cửa sổ chương trình Windows nhúng **WebView2** (`wry`), lõi Windows thật (chụp màn hình GDI → JPEG 320×180 & HD 1280×720 kèm điều khiển chuột/phím từ xa, thực thi lệnh OS ẩn console, khóa màn hình Win32 `WH_KEYBOARD_LL` scale DPI, Watchdog + cảnh báo `TamperAttempt`, thư mục thật `Desktop\BaiTap`/`Desktop\NopBai`/`Archive`, điểm danh theo tiết, giơ tay, lưu sơ đồ riêng từng phòng, gửi bài 3 chế độ + gửi cả thư mục, thu bài kiểm tra kiểm chứng SHA-256, khóa USB thật, giao diện **100% offline không CDN**, và bộ cài im lặng **`.msi`**). Bắt buộc **thử trọn vòng cài → đăng nhập lại → nâng cấp/repair → gỡ sai mật khẩu → gỡ đúng mật khẩu → cài lại trên 1 máy HS cô lập** trước khi triển khai toàn phòng. Các mục nâng cao còn lại (trình chiếu màn hình GV, chiếu bài bạn, che màn, điều khiển từ điện thoại QR/PIN, lịch đặt phòng, tạo câu hỏi AI, Game 3D, sổ điểm vnEdu/SMAS) dự kiến ở **v1.2+**.
+> Phiên bản **v1.1.1** siết bảo mật cài đặt (không bí mật mặc định, secret phòng >= 24 ký tự từ server giáo viên, mật khẩu >= 10 ký tự, PBKDF2 600.000 vòng, gỡ có xác thực + hoàn nguyên, MSI chỉ nhận `PARAMSFILE`), mã hóa LAN **ChaCha20-Poly1305 AEAD**, cửa sổ chương trình Windows nhúng **WebView2** (`wry`), lõi Windows thật (chụp màn hình GDI → JPEG 320×180 & HD 1280×720 kèm điều khiển chuột/phím từ xa, thực thi lệnh OS ẩn console, khóa màn hình Win32 `WH_KEYBOARD_LL` scale DPI, Watchdog + cảnh báo `TamperAttempt`, thư mục thật `Desktop\BaiTap`/`Desktop\NopBai`/`Archive`, điểm danh theo tiết, giơ tay, lưu sơ đồ riêng từng phòng, gửi bài 3 chế độ + gửi cả thư mục, thu bài kiểm tra kiểm chứng SHA-256, khóa USB thật, giao diện **100% offline không CDN**, và bộ cài im lặng **`.msi`**). Bắt buộc **thử trọn vòng cài → đăng nhập lại → nâng cấp/repair → gỡ sai mật khẩu → gỡ đúng mật khẩu → cài lại trên 1 máy HS cô lập** trước khi triển khai toàn phòng. **v1.2.0** bổ sung chiếu màn hình giáo viên, chiếu bài bạn, điều khiển từ điện thoại qua QR/PIN trong LAN và **Lịch phòng máy** (thứ 2–thứ 7, sáng/chiều 5 tiết, lặp theo học kỳ, chặn trùng lịch, xóa một buổi trong chuỗi). Xem ghi chú phát hành tại `docs/RELEASE_NOTES_v1.2.md`.
 
 ---
 
@@ -17,19 +17,19 @@ Tài liệu dành cho **giáo viên Tin học** và **kỹ thuật viên quản 
 | Trình duyệt | Edge WebView2 Runtime (hoặc trình duyệt hiện đại khi dự phòng) | — |
 | Phần cứng bổ sung | — | Card mạng hỗ trợ **Wake-on-LAN (WOL)** nếu muốn bật máy từ xa |
 
-### Các tệp trong gói `QLPM-AI-v1.1.1-windows-x64.zip`
+### Các tệp trong gói `QLPM-AI-v1.2.0-windows-x64.zip`
 
 | Tệp / Thư mục | Đặt ở đâu | Vai trò |
 |---|---|---|
 | `QLPM_AI_Server.exe` | Máy giáo viên | Máy chủ LAN (TCP/UDP) + HTTP API + cửa sổ WebView2 |
 | `teacher-ui\` | Máy giáo viên | Giao diện giám sát **100% offline** (không CDN, chứa `index.html`) |
-| `QLPM-AI-Student-v1.1.1.msi` | Máy học sinh | Gói cài đặt im lặng (WiX v5) tự chạy `CaiDat_QLPM_AI.exe` |
+| `QLPM-AI-Student-v1.2.0.msi` | Máy học sinh | Gói cài đặt im lặng (WiX v5) tự chạy `CaiDat_QLPM_AI.exe` |
 | `CaiDat_QLPM_AI.exe` | Máy học sinh | Bộ cài thật: mật khẩu gỡ, Watchdog, ACL, Firewall & WOL |
 | `MayTram.exe` | Máy học sinh | Agent chạy ngầm: GDI JPEG/HD, SafeGuard, khóa Win32, khóa USB & khóa Cốc Cốc |
 | `docs\`, `BUILD_WINDOWS.md` | Tham khảo | Tài liệu hướng dẫn & tự biên dịch từ mã nguồn |
 
 > [!TIP]
-> **Tải gói v1.1.1 mới nhất:** Vào kho GitHub `huuchauntt/QLPM-AI` → tab **Actions** → chọn lần chạy xanh ✓ mới nhất của **Windows build (.exe + .msi)** → mục **Artifacts** → tải **`QLPM-AI-v1.1.1-windows-x64.zip`**.
+> **Tải gói v1.2.0 mới nhất:** Vào kho GitHub `huuchauntt/QLPM-AI` → tab **Actions** → chọn lần chạy xanh ✓ mới nhất của **Windows build (.exe + .msi)** → mục **Artifacts** → tải **`QLPM-AI-v1.2.0-windows-x64.zip`**.
 
 ### Bảng cổng mạng (Firewall / LAN)
 
@@ -46,11 +46,13 @@ Tài liệu dành cho **giáo viên Tin học** và **kỹ thuật viên quản 
 
 1. **Máy giáo viên:** giải nén gói, nhấp đúp **`QLPM_AI_Server.exe`**. Lần đầu, cửa sổ thiết lập hiện ra: thầy đặt **Tên phòng** (ví dụ Phòng Tin học 1) và **Mã phòng do thầy tự chọn** (ít nhất 8 ký tự, ví dụ phongtin1-2026), nhập lại mã để xác nhận rồi bấm **Lưu và mở giao diện giám sát**. Nếu Windows hỏi quyền tường lửa, bấm **Yes** một lần. **Cửa sổ chương trình QLPM-AI** tự mở (tiêu đề kèm tên phòng, có biểu tượng QLPM-AI) — **không mở trình duyệt**. Đóng cửa sổ chỉ ẩn xuống khay hệ thống, máy chủ vẫn chạy nền; **nhấp biểu tượng QLPM-AI ở khay** (góc dưới phải màn hình) hoặc nhấp đúp lại chương trình/lối tắt để hiện lại cửa sổ, **bấm chuột phải** vào biểu tượng để mở menu **Mở giao diện giám sát**, **Tự khởi động khi đăng nhập Windows**, **Sửa tường lửa / Kiểm tra cổng điều khiển** hoặc **Thoát** (chỉ **Thoát** mới dừng hẳn máy chủ). Sau lần chạy đầu tiên, chương trình tự đăng ký **tự khởi động khi thầy đăng nhập Windows** (không cần quyền quản trị, chỉ chạy khay, không bật cửa sổ) và tạo lối tắt **QLPM-AI Máy giáo viên** trên Desktop + Start Menu. Cửa sổ chương trình cần **Microsoft Edge WebView2 Runtime** (có sẵn trên Windows 11 và hầu hết Windows 10 đã cập nhật); máy chưa có, chương trình báo rõ và tạm mở giao diện bằng trình duyệt, máy chủ vẫn chạy ở khay. Giao diện giám sát cũng có nút **Sửa tường lửa** và hiện trạng thái tường lửa; nếu máy học sinh quét thấy phòng nhưng không hiện trong lưới, thầy bấm nút này rồi bấm **Yes** khi Windows hỏi quyền. Nếu một bản QLPM-AI cũ vẫn đang chạy ở khay hệ thống, nhấp đúp bản mới sẽ hỏi thầy có muốn dừng bản cũ và khởi động lại bằng bản mới không, thầy chọn **Yes**. Đóng cửa sổ chương trình không dừng máy chủ; không còn cửa sổ đen phải giữ mở.
 2. **Máy học sinh:** sao chép cả thư mục gói sang máy học sinh (cùng mạng LAN), nhấp đúp **`CaiDat_QLPM_AI.exe`**, bấm **Yes** khi Windows hỏi quyền quản trị.
-3. Bấm **Quét phòng**, nhấp chọn đúng **Tên phòng** trong danh sách, nhập **Mã phòng** thầy đã đặt, nhập mật khẩu giáo viên (từ 10 ký tự, hiện dấu *) hai lần. Phím **Tab** chuyển ô, **Enter** bấm nút chính.
-4. Bấm **Kiểm tra kết nối** để xem chẩn đoán từng bước bằng tiếng Việt, hoặc bấm **Cài đặt** luôn. Bước 1-3 là kết nối chẩn đoán của bộ cài, chưa phải agent thật; bộ cài chỉ báo **Cài đặt thành công và kết nối tốt** ở Bước 4 khi agent MayTram thật đã xác thực, hiện biểu tượng QLPM-AI ở khay hệ thống máy học sinh và máy phải hiện trong lưới máy giáo viên. Địa chỉ máy giáo viên đã chọn được lưu làm dự phòng nếu lần sau dò phòng qua UDP không được.
-5. Quay lại máy giáo viên kiểm tra máy học sinh đã hiện trong lưới màn hình.
-6. **Gỡ cài đặt:** nhấp đúp `CaiDat_QLPM_AI.exe`, nhập mật khẩu giáo viên, bấm **Gỡ cài đặt**.
-7. **Đổi mã phòng:** nếu máy giáo viên đặt mã phòng mới, máy học sinh đã cài bằng mã cũ sẽ không kết nối nữa và phải cài lại bằng mã mới; cửa sổ cài đặt và nút Kiểm tra kết nối sẽ báo rõ điều này.
+3. **Đặt mật khẩu giáo viên một lần trên máy giáo viên:** trong giao diện giám sát mở **Cài đặt > Mật khẩu GV & ghép nối**, đặt mật khẩu giáo viên (ít nhất 10 ký tự, nhập hai lần, xác nhận). Chương trình chỉ lưu bản băm (hash) trong `server_data`, không lưu mật khẩu gốc nên không xem lại được; quên thì đặt lại tại đây.
+4. **Tạo mã ghép nối:** vẫn trong **Mật khẩu GV & ghép nối**, bấm **Tạo mã ghép nối** để nhận mã **6 số dùng một lần** (hiệu lực khoảng 10 phút, nhập sai quá 5 lần mã tự hủy, tạo mã mới hủy mã cũ). Mỗi mã chỉ cài được **một máy học sinh**; cài máy tiếp theo thầy tạo mã mới.
+5. **Trên máy học sinh:** bấm **Quét phòng**, nhấp chọn đúng **Tên phòng**, nhập **Mã phòng** thầy đã đặt, giữ lựa chọn **Ghép nối bằng mã 6 số một lần**, nhập mã ghép nối rồi bấm **CÀI ĐẶT** — **không phải gõ mật khẩu giáo viên tại máy học sinh**. Bộ cài chỉ nhận **hash mật khẩu đã niêm phong** từ máy giáo viên, không bao giờ nhận mật khẩu gốc. Cách nhập mật khẩu thủ công hai lần vẫn còn làm dự phòng khi không ghép nối được. Phím **Tab** chuyển ô, **Enter** bấm nút chính.
+6. Bấm **Kiểm tra kết nối** để xem chẩn đoán từng bước bằng tiếng Việt, hoặc bấm **Cài đặt** luôn. Bước 1-3 là kết nối chẩn đoán của bộ cài, chưa phải agent thật; bộ cài chỉ báo **Cài đặt thành công và kết nối tốt** ở Bước 4 khi agent MayTram thật đã xác thực, hiện biểu tượng QLPM-AI ở khay hệ thống máy học sinh và máy phải hiện trong lưới máy giáo viên. Địa chỉ máy giáo viên đã chọn được lưu làm dự phòng nếu lần sau dò phòng qua UDP không được.
+7. Quay lại máy giáo viên kiểm tra máy học sinh đã hiện trong lưới màn hình.
+8. **Gỡ cài đặt:** nhấp đúp `CaiDat_QLPM_AI.exe`, nhập **mật khẩu giáo viên hiện tại của máy đó** (mã ghép nối không dùng để gỡ), bấm **Gỡ cài đặt**.
+9. **Đổi mã phòng:** nếu máy giáo viên đặt mã phòng mới, máy học sinh đã cài bằng mã cũ sẽ không kết nối nữa và phải cài lại bằng mã mới; cửa sổ cài đặt và nút Kiểm tra kết nối sẽ báo rõ điều này.
 
 
 ### Máy giáo viên: tự khởi động, lối tắt và nhiều phòng
@@ -70,7 +72,7 @@ PowerShell/dòng lệnh và MSI im lặng chỉ dành cho triển khai hàng lo�
 
 ### 2.1. Cài đặt trên **Máy Giáo viên**
 
-1. Tạo thư mục `C:\QLPM-AI\` và giải nén `QLPM-AI-v1.1.1-windows-x64.zip`, giữ **`QLPM_AI_Server.exe`** và thư mục **`teacher-ui\`** nằm cạnh nhau:
+1. Tạo thư mục `C:\QLPM-AI\` và giải nén `QLPM-AI-v1.2.0-windows-x64.zip`, giữ **`QLPM_AI_Server.exe`** và thư mục **`teacher-ui\`** nằm cạnh nhau:
    ```text
    C:\QLPM-AI\
    ├── QLPM_AI_Server.exe
@@ -119,11 +121,24 @@ room=<secret phòng >= 24 ký tự lấy từ server giáo viên>
 server=AUTO
 password=<mật khẩu giáo viên >= 10 ký tự>
 ```
-Cài mới thiếu file tham số và thiếu `ROOM`/`PASSWORD`, hoặc `ROOM` < 24 ký tự, hoặc mật khẩu < 10 ký tự đều **thất bại** — không có giá trị mặc định nào được tự dùng.
+Hoặc cài bằng **mã ghép nối một lần** (không đặt mật khẩu trong file tham số; mỗi mã chỉ dùng cho một máy, khoảng 10 phút):
+```text
+room_name=<tên phòng>
+room=<mã phòng thầy đã đặt>
+server=AUTO
+pairing_code=<mã ghép nối 6 số tạo trên máy giáo viên>
+```
+Cài mới thiếu file tham số và thiếu `ROOM` kèm `PASSWORD` hoặc `pairing_code`, hoặc `ROOM` < 24 ký tự (cách secret cũ), hoặc mật khẩu < 10 ký tự đều **thất bại** — không có giá trị mặc định nào được tự dùng. Không truyền cả `pairing_code` và `password` cùng lúc. `--dry-run` với mã ghép nối **không gửi mã** nên mã vẫn còn nguyên để cài thật.
+
+#### Mật khẩu giáo viên, mã ghép nối và đặt lại mật khẩu
+
+- **Đặt/đặt lại mật khẩu:** chỉ trên máy giáo viên, **Cài đặt > Mật khẩu GV & ghép nối** (điện thoại LAN không thao tác được kể cả đã đăng nhập PIN). Đặt lại có hộp xác nhận nêu rõ hậu quả. Chỉ hash được lưu (`server_data\teacher_password.conf`); mã ghép nối chỉ sống trong bộ nhớ máy giáo viên, không ghi đĩa/log, mất khi tắt chương trình, chuyển phòng hoặc đặt lại mật khẩu.
+- **Khi đặt lại mật khẩu:** máy học sinh **đang kết nối** (agent bản mới) nhận hash mới ngay trong bộ nhớ cho mở khóa khẩn cấp/chiếu màn hình. Máy đang tắt, agent cũ, và việc **gỡ cài đặt/khởi động lại** vẫn dùng mật khẩu **cũ** cho tới khi ghép nối hoặc cài lại bằng mã ghép nối mới — vì agent chạy bằng tài khoản học sinh, `agent_secret.conf` chỉ đọc nên không tự ghi hash mới bền vững được (ghi vào nơi học sinh sửa được sẽ thành lỗ hổng tự đổi mật khẩu). Thầy ghi nhớ mật khẩu cũ cho tới khi mọi máy đã ghép nối/cài lại xong.
+- **Mã ghép nối sai/hết hạn/đã dùng:** bộ cài báo rõ bằng tiếng Việt; thầy tạo mã mới rồi thử lại. Nếu bộ cài đã gửi đúng mã mà không nhận được kết quả (mất mạng giữa chừng), mã coi như đã dùng — tạo mã mới. Trước khi gửi mã, bộ cài kiểm tra đúng tên phòng/mã phòng; sai phòng thì mã chưa bị dùng.
 
 #### Cách A — Cài im lặng hàng loạt bằng `.msi` (Khuyến nghị cho 30–50 máy)
 ```powershell
-msiexec /i QLPM-AI-Student-v1.1.1.msi /qn PARAMSFILE=C:\QLPM-Setup\params.txt
+msiexec /i QLPM-AI-Student-v1.2.0.msi /qn PARAMSFILE=C:\QLPM-Setup\params.txt
 ```
 - Đổi `server=AUTO` trong file tham số thành IP cố định của máy giáo viên nếu mạng chặn UDP broadcast hoặc chia nhiều VLAN.
 - **MSI chỉ chấp nhận `PARAMSFILE`** (truyền thẳng `ROOM=`/`PASSWORD=` trên dòng lệnh `msiexec` bị `<Launch>` chặn để tránh lộ mật khẩu và lỗi ký tự `"`/`\`).
@@ -161,10 +176,10 @@ Cờ tùy chọn hữu ích:
 ```powershell
 # Cách 1: bộ gỡ hỏi mật khẩu (không hiện trên dòng lệnh), rồi gỡ nốt bản ghi MSI
 C:\ProgramData\QLPM-AI\CaiDat_QLPM_AI.exe --uninstall
-msiexec /x QLPM-AI-Student-v1.1.1.msi /qn QLPM_ADMIN_FORCE_UNINSTALL=1
+msiexec /x QLPM-AI-Student-v1.2.0.msi /qn QLPM_ADMIN_FORCE_UNINSTALL=1
 
 # Cách 2: gỡ thẳng bằng MSI kèm file tham số chứa password
-msiexec /x QLPM-AI-Student-v1.1.1.msi /qn PARAMSFILE=C:\QLPM-Setup\params.txt
+msiexec /x QLPM-AI-Student-v1.2.0.msi /qn PARAMSFILE=C:\QLPM-Setup\params.txt
 ```
 - Sai/thiếu mật khẩu: bộ gỡ **từ chối** và gỡ qua **Apps and Features** không mật khẩu cũng bị chặn. Chỉ quản trị viên mới gỡ không mật khẩu được bằng cờ tường minh `--admin-force-uninstall` / `QLPM_ADMIN_FORCE_UNINSTALL=1`.
 - Thêm `--purge-archive` (exe) hoặc `PURGEARCHIVE=1` (MSI) để xóa cả thư mục `Archive`; mặc định giữ nguyên dữ liệu Clear Desktop. Archive trong profile từng học sinh (`%LOCALAPPDATA%`) chỉ xóa được của tài khoản đang chạy bộ gỡ; các profile khác giáo viên tự xóa nếu cần.
@@ -222,7 +237,7 @@ Mọi vi phạm **SafeGuard** (từ khóa nhạy cảm/18+/bạo lực, giả l�
 Nhấp đúp máy hoặc bấm **Xem & Điều khiển HD** để mở màn hình lớn. Chọn **Chỉ xem** hoặc **Điều khiển**; ở chế độ Điều khiển, chuột và bàn phím giáo viên điều khiển máy học sinh trong LAN. Bấm **Thoát** để đóng và trả ảnh lưới về chế độ gọn. Nhật ký lớp học chỉ ghi kết nối/ngắt, lệnh, lỗi, cảnh báo, điểm danh, gửi/thu bài và giơ tay; không ghi từng lần chụp ảnh bình thường.
 
 ### 3.8. Quy tắc lớp học
-Giáo viên bật/tắt từng quy tắc bằng nhấp chuột cho máy đã chọn/cả phòng: **Khóa Internet**, **Khóa phần mềm/ứng dụng**, **Từ khóa nhạy cảm**, **Khóa nền/trình duyệt Cốc Cốc**. Ứng dụng học tập chỉ cảnh báo để tránh giết nhầm bài đang làm; chỉ tiến trình cấm rõ ràng mới bị chặn khi quy tắc tương ứng bật. Vi phạm hiện trên lưới/nhật ký và ghi CSV. Cần thử trên máy Windows thật với Word/Excel/Scratch/trình duyệt học tập trước khi áp dụng cả phòng, nhất là khóa Internet/Cốc Cốc vì liên quan firewall/policy và IPv6.
+Giáo viên bật/tắt từng quy tắc bằng nhấp chuột cho máy đã chọn/cả phòng: **Khóa Internet**, **Khóa phần mềm/ứng dụng**, **Từ khóa nhạy cảm**, **Khóa nền/trình duyệt Cốc Cốc**. Ứng dụng học tập chỉ cảnh báo để tránh giết nhầm bài đang làm; chỉ tiến trình cấm rõ ràng mới bị chặn khi quy tắc tương ứng bật. Vi phạm hiện trên lưới/nhật ký và ghi CSV. Cần thử trên máy Windows thật với Word/Excel/Scratch/trình duyệt học tập trước khi áp dụng cả phòng, nhất là khóa Internet/Cốc Cốc vì liên quan firewall/policy; khóa Internet chặn cả app học tập cần Internet ngoài LAN, mở khóa khi bài học cần mạng.
 
 ---
 
@@ -247,8 +262,9 @@ Giáo viên bật/tắt từng quy tắc bằng nhấp chuột cho máy đã ch�
 ### 3.9. Chọn nhiều máy, điểm danh và nhật ký tiết (bản sửa 27/12/2026)
 - Kéo chuột trên lưới để khoanh chọn nhiều khung máy học sinh (Ctrl+kéo để cộng thêm); bấm từng máy hoặc nút **Chọn dãy** vẫn dùng được. Mọi nút lệnh có mô tả khi đưa chuột vào.
 - Nút mũi tên ở mép trái mở/ẩn menu bộ lọc; khi mở, vùng giám sát được đẩy sang phải, không bị che.
-- **Điểm danh & Nhật ký tiết**: xem danh sách điểm danh theo ngày, sửa họ tên/lớp khi học sinh gõ sai, xuất CSV; xem và xuất nhật ký hoạt động trong tiết. Dữ liệu lưu tại `server_data\DiemDanh\` và `server_data\NhatKyHoatDong\` cạnh chương trình giáo viên.
-- SafeGuard chạy nền, từ khóa nhạy cảm, chặn giả lập/game và khóa Cốc Cốc mặc định luôn khóa, không hỏi; giáo viên tắt được từng quy tắc trong panel Quy tắc khi cần. **Khóa Internet / Mở Internet** nằm ngay trong menu **Khóa**. Lưu ý giới hạn: khóa Internet/Cốc Cốc chỉ bao phủ trình duyệt đã biết qua IPv4; Cốc Cốc đang mở từ trước không bị đóng ngay khi agent khởi động để tránh mất bài chưa lưu, kết nối mới ngoài LAN bị chặn.
+- **Điểm danh & Nhật ký tiết**: xem danh sách điểm danh theo ngày, sửa họ tên/lớp khi học sinh gõ sai, xuất CSV; nhật ký chỉ lưu hoạt động quan trọng (vi phạm, giơ tay/báo cáo, mở/tắt ứng dụng, mở/đổi tab, tắt/khởi động lại máy, khóa/mở, điểm danh, gửi/thu bài), không lưu nhấp chuột/gõ phím; lọc theo máy, loại, từ khóa và xuất CSV đúng phần đã lọc.
+- **Giám sát → Ứng dụng đang mở theo máy**: liệt kê từng máy, ứng dụng đang dùng, tiêu đề cửa sổ và mọi ứng dụng đang mở; tìm/lọc theo ứng dụng hoặc máy. Dữ liệu lưu tại `server_data\DiemDanh\` và `server_data\NhatKyHoatDong\` cạnh chương trình giáo viên.
+- SafeGuard chạy nền, từ khóa nhạy cảm, chặn giả lập/game và khóa Cốc Cốc mặc định luôn khóa, không hỏi; giáo viên tắt được từng quy tắc trong panel Quy tắc khi cần. **Khóa Internet / Mở Internet** nằm ngay trong menu **Khóa**. Lưu ý giới hạn: khóa Internet chặn mọi chương trình ra ngoài LAN (IPv4 ngoài subnet + IPv6 toàn cầu), khóa Cốc Cốc chặn riêng Cốc Cốc gồm IPv6; cần Windows Firewall đang bật và quyền quản trị, nếu không app báo lỗi thay vì báo khóa giả; Cốc Cốc đang mở từ trước không bị đóng ngay khi agent khởi động để tránh mất bài chưa lưu, kết nối mới ngoài LAN bị chặn.
 
 ### 3.10. Khóa USB, thư mục gửi/thu bài và thu bài kiểm tra
 
@@ -273,3 +289,50 @@ Giáo viên bật/tắt từng quy tắc bằng nhấp chuột cho máy đã ch�
 3. Thu rỗng, thu lỗi, thiếu tệp, lệch dung lượng hoặc lưu trên máy giáo viên lỗi thì **tuyệt đối không xóa** và nhật ký ghi rõ lý do.
 4. Nhật ký lớp học/nhật ký tiết ghi rõ từng máy: đã thu, đã gửi lệnh xóa, máy học sinh xác nhận đã xóa bao nhiêu tệp hoặc lỗi gì.
 5. Lần đầu hãy thử với **một máy** và một tệp mẫu trước khi dùng cho cả phòng trong tiết kiểm tra thật.
+
+
+### 3.11. Lịch phòng máy, chiếu màn hình và điều khiển bằng điện thoại (v1.2.0)
+
+**Lịch phòng máy (Mốc 3):**
+1. Bấm nút **Lịch phòng** trên thanh tiêu đề. Bảng hiện **thứ 2 đến thứ 7**, mỗi ngày **sáng 5 tiết** và **chiều 5 tiết** của tuần đang xem.
+2. Chọn **Phòng** ở bộ lọc để xem lịch từng phòng, hoặc **Tất cả các phòng**. Bấm **Tuần trước/Tuần sau** hoặc chọn ngày bất kỳ trong ô **Tuần** (chương trình tự quy về thứ 2).
+3. Xếp lịch mới: bấm dấu **+** ở ô trống, hoặc điền biểu mẫu **Xếp lịch lặp theo học kỳ** (phòng, thứ, buổi, tiết, lớp, môn, giáo viên, ghi chú, ngày bắt đầu/kết thúc học kỳ) rồi bấm **Xếp lịch**. Lịch tự lặp hằng tuần trong khoảng học kỳ đã chọn.
+4. **Chặn trùng lịch:** cùng phòng + thứ + buổi + tiết còn buổi học thật chung trong học kỳ sẽ bị chặn, thông báo ghi rõ lớp đang giữ chỗ và ngày trùng đầu tiên.
+5. Nghỉ một tuần: trong ô lịch bấm **Xóa buổi này** — chỉ buổi ngày đó bị xóa, các tuần còn lại giữ nguyên, và tiết đó của đúng ngày đó có thể xếp lịch khác. Bấm **Xóa cả chuỗi** khi muốn xóa toàn bộ lịch lặp của lớp trong học kỳ (đều có hộp xác nhận).
+6. Lịch lưu bền vững tại `server_data\LichPhong\lich_phong.tsv` cạnh chương trình giáo viên; sao lưu thư mục `server_data` là giữ được lịch. Điện thoại điều khiển chỉ **xem** lịch, xếp/xóa lịch thực hiện trên máy giáo viên.
+
+**Chiếu màn hình giáo viên / chiếu bài bạn:**
+- Bấm **Chiếu GV** để chiếu màn hình giáo viên, hoặc chọn một máy học sinh rồi bấm **Chiếu bài bạn** để cả lớp xem bài mẫu. Hai chế độ hiển thị: toàn màn hình khóa phím/chuột hoặc cửa sổ thu phóng. Ba hồ sơ chiếu: **Slide / tiết kiệm băng thông** (mặc định) chạy 8/10/12 fps; **Video mượt (JPEG)** chạy 15/18/20 fps; **H.264 mượt 24–30 fps** nén video thật bằng Media Foundation có sẵn trong Windows nên nhẹ mạng hơn nhiều ở cùng độ mượt (chỉ chiếu màn hình giáo viên; chiếu bài mẫu học sinh vẫn chuyển tiếp JPEG gốc và báo rõ là JPEG dự phòng). Video JPEG và H.264 đều tự hạ nhịp, chất lượng/bitrate và độ phân giải theo bậc khi nhiều máy rớt khung, ghi chậm hoặc máy giáo viên quá tải CPU, rồi tự tăng lại thận trọng khi ổn định. Khung tối đa 1280×720. Thanh đang chiếu và hộp thoại chiếu hiện hồ sơ/codec thực tế, fps, bitrate H.264, số máy nhận H.264/JPEG dự phòng, băng thông hình ước lượng, tổng khung rớt và máy rớt nhiều nhất để biết máy nào yếu.
+- **H.264 và máy không hỗ trợ:** phải cập nhật cả máy giáo viên và máy học sinh cùng bản mới. Máy học sinh chỉ nhận H.264 khi Windows của máy đó có bộ giải mã H.264 Media Foundation; Windows bản N có thể cần cài Media Feature Pack. Máy cũ, máy thiếu bộ giải mã hoặc máy báo lỗi giải mã giữa phiên tự nhận **JPEG dự phòng của cùng khung hình** trong cùng phiên, không bị ngắt kết nối và không kéo máy khác xuống JPEG. Nếu máy giáo viên không tạo được bộ mã hóa H.264 (ví dụ Windows bản N chưa có Media Feature Pack) thì cả phiên tự chuyển sang JPEG dự phòng, thanh đang chiếu hiện “H.264 → JPEG dự phòng” kèm lý do trong hộp thoại. Máy H.264 lỡ khung hình sẽ giữ khung tốt cuối cùng và chờ khung khóa kế tiếp (chương trình tự ép khung khóa khi máy mới vào/lỡ khung, tối đa 1 lần/giây) thay vì hiện hình vỡ.
+- **Âm thanh kèm hình chiếu** (mặc định tắt): khi chiếu màn hình giáo viên, tích ô **Âm thanh kèm hình chiếu** trong hộp thoại chiếu để phát tiếng đầu ra của máy giáo viên (tiếng video/bài giảng đang phát trên máy GV) tới máy học sinh đồng bộ với hình. Tiếng được thu từ thiết bị phát mặc định của Windows, chuyển về mono 22050 Hz, thêm khoảng **0,35 Mbps mỗi máy** (30 máy khoảng 11 Mbps, 50 máy khoảng 18 Mbps). Chỉ chiếu màn hình giáo viên mới có tiếng; chiếu bài mẫu học sinh không kèm tiếng. Máy học sinh chạy Agent bản cũ chưa hỗ trợ tiếng vẫn nhận hình như thường. Nếu máy giáo viên không có thiết bị phát tiếng hoặc thiết bị lỗi, hình vẫn chiếu và thanh đang chiếu/hộp thoại báo rõ lỗi tiếng để kiểm tra loa/tai nghe, thiết bị đầu ra mặc định của Windows. Máy mạng chậm tự bỏ gói tiếng để không kéo chậm hình; trạng thái tiếng và số gói tiếng đã gửi/bỏ hiện trong hộp thoại chiếu.
+- Màn hình đứng yên (slide không đổi) chỉ gửi nhịp giữ khoảng 1 lần/giây, nên giờ dạy slide tốn rất ít băng thông. Máy ghi chậm bị bỏ qua tạm thời để không kéo cả lớp chậm theo, máy đó tự nhận khung mới nhất sau đó.
+- Băng thông H.264 ở bậc cao nhất: khoảng **2,4 Mbps/máy ở 24 fps** và **3,0 Mbps/máy ở 30 fps**, tức 30 máy khoảng 72/90 Mbps, 40 máy khoảng 96/120 Mbps; bật tiếng cộng thêm khoảng 0,35 Mbps/máy. Khi quá tải chương trình tự hạ xuống tối thiểu 12 fps, 854×480, 0,6 Mbps/máy. Máy nhận JPEG dự phòng tốn băng thông cao hơn H.264, nên tổng thực tế tăng theo số máy dự phòng hiện trên thanh đang chiếu. Vẫn khuyến nghị **mạng dây Gigabit** cho 30–40 máy; không coi switch/cổng 100 Mbps là đủ cho cả phòng khi bật tiếng hoặc có nhiều máy JPEG dự phòng. Để so sánh, JPEG khi hình thay đổi liên tục (khung khoảng 100 KB ở 10 fps) tốn khoảng 240 Mbps cho 30 máy, 320 Mbps cho 40 máy; Video JPEG 18–20 fps có thể cần khoảng 400–700 Mbps cho 30–40 máy trước khi tự điều tiết. Máy giáo viên nối Wi-Fi không phù hợp để chiếu cả phòng; khi mạng yếu hãy chọn H.264 24 fps, Slide 8 fps hoặc chiếu cho nhóm máy đã chọn. Đo thực tế theo `docs/PHIEU_DO_H264.md`.
+
+**Điều khiển bằng điện thoại (QR + PIN):**
+- Bấm **Kết nối Điện thoại** trên máy giáo viên để bật (mặc định tắt), quét mã QR hiện trên máy giáo viên và nhập mã PIN 6 số. Mã QR/PIN chỉ hiện trên máy giáo viên.
+- Điện thoại điều khiển được các lệnh lớp học thường dùng và xem lịch phòng; các thao tác quản trị nhạy cảm (bật/tắt kết nối điện thoại, đổi PIN, sửa tường lửa, hồ sơ phòng, thư mục gửi/thu bài, xếp/xóa lịch) chỉ làm trên máy giáo viên.
+- Dùng xong bấm tắt kết nối điện thoại. Chỉ bật khi thầy cần điều khiển và điện thoại cùng mạng Wi-Fi/LAN với phòng máy.
+
+## Cập nhật 30/12/2026 — Mã phòng 4 ký tự, tự vào, xóa máy thu hồi
+
+- Mã phòng mới gồm **đúng 4 ký tự** chữ/số (ví dụ `A1B2`). Phòng cũ mã dài vẫn chạy; khi sửa/tạo phòng mới phải đặt mã 4 ký tự.
+- Cài máy học sinh: chọn đúng tên phòng trong danh sách quét (phòng trùng tên phân biệt bằng tên máy giáo viên + địa chỉ IP), nhập mã phòng 4 ký tự, bấm Cài đặt. Đúng phòng, đúng mã là tự kết nối, không cần thầy phê duyệt, không nhập mã ghép nối, không gõ mật khẩu giáo viên tại máy học sinh.
+- Máy học sinh chỉ nhận **bản băm** mật khẩu giáo viên đã niêm phong để kiểm tra khi gỡ cài đặt/mở khóa khẩn cấp; mật khẩu gốc không rời máy giáo viên. Đổi mật khẩu chỉ ghi nhật ký thời điểm/số máy đã cập nhật, không ghi mật khẩu cũ hay mới.
+- Sai mã phòng nhiều lần từ một máy sẽ bị tạm khóa gia nhập 5 phút (chống dò mã).
+- Mỗi lần cài máy học sinh tạo một khóa thiết bị riêng. Thầy chuột phải vào máy > **Xóa máy này khỏi phòng (thu hồi)**: máy bị ngắt ngay, khóa cũ bị chặn kể cả đổi tên/IP/khởi động lại; muốn vào lại phải cài lại và nhập đúng mã phòng. Xóa không gỡ cài đặt trên máy học sinh.
+- Mã ghép nối 6 số cũ vẫn dùng được như cách dự phòng, không còn bắt buộc.
+
+## Cập nhật 30/12/2026 — Cập nhật máy học sinh từ máy giáo viên (v1.3.1, chữ ký Ed25519)
+
+Từ bản này, thầy không phải đi từng máy cài lại khi có bản mới:
+
+1. **Một lần cài thủ công cuối cùng để ghim khóa:** cập nhật máy giáo viên lên v1.3.1 trước, mở chương trình giáo viên, rồi cài v1.3.1 lên máy học sinh bằng bộ cài như bình thường (chọn đúng phòng, nhập mã phòng 4 ký tự; hoặc mã ghép nối 6 số). Bộ cài đăng ký bộ cập nhật quyền hệ thống `QLPM_MayTram_Update` chạy mỗi phút và ghim khóa công khai ký cập nhật của máy giáo viên vào `update_public_key.conf` trên máy học sinh (học sinh chỉ đọc). Máy còn v1.3.0/bản cũ chưa tự cập nhật được, giao diện báo rõ từng máy cần cài thủ công ghim khóa. Không dùng v1.3.0 để tự cập nhật: bản đó ký gói bằng khóa phòng mà học sinh tự ký giả được.
+2. Khi có bản mới, thầy chỉ cập nhật gói trên **máy giáo viên** (giải nén trọn gói vào thư mục mới, giữ `MayTram.exe` nằm cạnh `QLPM_AI_Server.exe`), mở chương trình giáo viên.
+3. Vào **Cài đặt > Cập nhật máy HS**. Chưa chọn máy nào là cập nhật cả phòng; chọn một số máy trên lưới là chỉ cập nhật các máy đó. Bảng hiện phiên bản và trạng thái từng máy.
+4. Chọn **Ngay khi tải xong**, **Sau giờ học** (hẹn số phút) hoặc **Khi máy khởi động lại**, rồi bấm **Bắt đầu cập nhật** và xác nhận.
+5. Gói phát theo đợt 5 máy trong mạng phòng học, kiểm tra SHA-256 và chữ ký Ed25519 bằng khóa công khai đã ghim (agent kiểm tra khi tải, bộ cập nhật SYSTEM kiểm tra lại trước khi thay file), chống cài bản cũ hơn. Gói ký bằng khóa khác/khóa phòng, gói bị sửa và máy chưa ghim khóa đều bị từ chối rõ ràng. Cấu hình phòng, số máy, khóa thiết bị, khóa ghim và mật khẩu gỡ cài đặt được giữ nguyên, không nhập lại mã phòng.
+6. Máy ngoại tuyến vào hàng chờ và tự cập nhật khi kết nối lại. Có nút **Tạm dừng / Tiếp tục / Thử lại máy lỗi / Hủy đợt**.
+7. Không cập nhật khi đang trình chiếu, thu bài/kiểm tra hoặc điểm danh; chương trình chặn và báo rõ. Đang cập nhật cũng không bắt đầu chiếu/thu bài được.
+8. Bản mới không kết nối khỏe trong 4 phút thì máy tự quay về bản cũ và báo trạng thái trên máy giáo viên.
+
+Lưu ý: gói chưa có chữ ký số Windows của nhà phát hành; chữ ký Ed25519 chứng minh gói do đúng máy giáo viên đã ghim khóa phát hành. Khóa riêng chỉ nằm trong `server_data\update_signing_key.conf` trên máy giáo viên — thầy sao lưu cả thư mục `server_data`, không gửi file khóa riêng cho máy học sinh/chat/ảnh chụp. Mất khóa riêng thì máy giáo viên sinh khóa mới và từng máy học sinh phải cài thủ công một lần để ghim lại khóa. Học sinh có quyền quản trị Windows vẫn can thiệp được như các giới hạn đã nêu.

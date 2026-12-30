@@ -155,10 +155,12 @@ pub(crate) fn firewall_rule_matches(
     exe_path: &str,
 ) -> bool {
     let port = port.to_string();
-    netsh_rule_value_blocks(output, rule_name).iter().any(|values| {
-        let lower: Vec<String> = values.iter().map(|v| v.to_lowercase()).collect();
-        let has = |wanted: &[&str]| lower.iter().any(|v| wanted.contains(&v.as_str()));
-        values.iter().any(|v| v == rule_name)
+    netsh_rule_value_blocks(output, rule_name)
+        .iter()
+        .any(|values| {
+            let lower: Vec<String> = values.iter().map(|v| v.to_lowercase()).collect();
+            let has = |wanted: &[&str]| lower.iter().any(|v| wanted.contains(&v.as_str()));
+            values.iter().any(|v| v == rule_name)
             && has(&["yes", "có", "true"]) // Enabled
             && has(&["in", "vào"]) // Direction
             && has(&["allow", "cho phép"]) // Action
@@ -174,7 +176,7 @@ pub(crate) fn firewall_rule_matches(
                 .iter()
                 .filter_map(|v| extract_windows_path(v))
                 .any(|p| windows_paths_match(&p, exe_path)) // Program
-    })
+        })
 }
 
 #[cfg(windows)]
@@ -186,15 +188,33 @@ pub(crate) fn is_elevated() -> bool {
     }
     #[link(name = "advapi32")]
     extern "system" {
-        fn OpenProcessToken(p: *mut core::ffi::c_void, access: u32, token: *mut *mut core::ffi::c_void) -> i32;
-        fn GetTokenInformation(t: *mut core::ffi::c_void, class: u32, info: *mut core::ffi::c_void, len: u32, ret: *mut u32) -> i32;
+        fn OpenProcessToken(
+            p: *mut core::ffi::c_void,
+            access: u32,
+            token: *mut *mut core::ffi::c_void,
+        ) -> i32;
+        fn GetTokenInformation(
+            t: *mut core::ffi::c_void,
+            class: u32,
+            info: *mut core::ffi::c_void,
+            len: u32,
+            ret: *mut u32,
+        ) -> i32;
     }
     unsafe {
         let mut token: *mut core::ffi::c_void = core::ptr::null_mut();
-        if OpenProcessToken(GetCurrentProcess(), 0x0008, &mut token) == 0 { return false; }
+        if OpenProcessToken(GetCurrentProcess(), 0x0008, &mut token) == 0 {
+            return false;
+        }
         let mut elevation: u32 = 0;
         let mut returned: u32 = 0;
-        let ok = GetTokenInformation(token, 20, &mut elevation as *mut u32 as *mut core::ffi::c_void, 4, &mut returned) != 0;
+        let ok = GetTokenInformation(
+            token,
+            20,
+            &mut elevation as *mut u32 as *mut core::ffi::c_void,
+            4,
+            &mut returned,
+        ) != 0;
         CloseHandle(token);
         ok && elevation != 0
     }
@@ -202,9 +222,13 @@ pub(crate) fn is_elevated() -> bool {
 
 #[cfg(windows)]
 pub(crate) fn netsh(args: &[&str]) -> bool {
-    std::process::Command::new("netsh.exe").args(args)
-        .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
-        .status().map(|st| st.success()).unwrap_or(false)
+    std::process::Command::new("netsh.exe")
+        .args(args)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|st| st.success())
+        .unwrap_or(false)
 }
 
 /// `netsh ... show rule name=X verbose` output (verbose is required to see
@@ -217,11 +241,7 @@ pub(crate) fn netsh_show_rule_verbose(name: &str) -> Option<String> {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     // Tên quy tắc đi vào dòng lệnh cmd /C: chỉ chấp nhận tên cố định
     // dạng chữ/số/gạch dưới, không bao giờ nội suy chuỗi lạ vào shell.
-    if name.is_empty()
-        || !name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_')
-    {
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
         return None;
     }
     let cmdline =
@@ -236,7 +256,14 @@ pub(crate) fn netsh_show_rule_verbose(name: &str) -> Option<String> {
         }
     }
     let out = std::process::Command::new("netsh.exe")
-        .args(["advfirewall", "firewall", "show", "rule", &format!("name={name}"), "verbose"])
+        .args([
+            "advfirewall",
+            "firewall",
+            "show",
+            "rule",
+            &format!("name={name}"),
+            "verbose",
+        ])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
         .ok()?;
@@ -278,20 +305,40 @@ pub(crate) fn setup_teacher_firewall(tcp_port: u16, udp_port: u16) -> Result<(),
     remove_conflicting_block_rules(tcp_port, udp_port);
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let exe = exe.to_string_lossy().into_owned();
-    for (name, proto, port) in [("QLPM_Teacher_TCP", "TCP", tcp_port), ("QLPM_Teacher_UDP", "UDP", udp_port)] {
-        let _ = netsh(&["advfirewall", "firewall", "delete", "rule", &format!("name={name}")]);
+    for (name, proto, port) in [
+        ("QLPM_Teacher_TCP", "TCP", tcp_port),
+        ("QLPM_Teacher_UDP", "UDP", udp_port),
+    ] {
+        let _ = netsh(&[
+            "advfirewall",
+            "firewall",
+            "delete",
+            "rule",
+            &format!("name={name}"),
+        ]);
         let port_s = port.to_string();
         let program = format!("program={exe}");
         let localport = format!("localport={port_s}");
-        if !netsh(&["advfirewall", "firewall", "add", "rule", &format!("name={name}"),
-            "dir=in", "action=allow", &format!("protocol={proto}"), &localport,
-            &program, "remoteip=LocalSubnet", "profile=any", "enable=yes"]) {
+        if !netsh(&[
+            "advfirewall",
+            "firewall",
+            "add",
+            "rule",
+            &format!("name={name}"),
+            "dir=in",
+            "action=allow",
+            &format!("protocol={proto}"),
+            &localport,
+            &program,
+            "remoteip=LocalSubnet",
+            "profile=any",
+            "enable=yes",
+        ]) {
             return Err(format!("Không tạo được rule tường lửa {name}."));
         }
     }
     Ok(())
 }
-
 
 /// Firewall health for the teacher UI / tray. `state` is one of
 /// "ok" | "missing" | "blocked" | "unknown"; message is teacher-facing
@@ -303,7 +350,9 @@ pub struct FirewallStatus {
 }
 
 impl FirewallStatus {
-    pub fn is_ok(&self) -> bool { self.state == "ok" }
+    pub fn is_ok(&self) -> bool {
+        self.state == "ok"
+    }
 }
 
 /// True when `netsh ... show rule name=all verbose` output contains an
@@ -313,26 +362,43 @@ impl FirewallStatus {
 /// prompt is dismissed; block wins over allow, which is exactly the
 /// "rule looks right, no prompt, connection timed out" failure.
 #[cfg(any(windows, test))]
-pub(crate) fn block_rule_conflicts(output: &str, exe_path: &str, tcp_port: u16, udp_port: u16) -> bool {
-    for chunk in output.split("----------------------------------------------------------------------") {
-        let values: Vec<String> = chunk.lines()
+pub(crate) fn block_rule_conflicts(
+    output: &str,
+    exe_path: &str,
+    tcp_port: u16,
+    udp_port: u16,
+) -> bool {
+    for chunk in
+        output.split("----------------------------------------------------------------------")
+    {
+        let values: Vec<String> = chunk
+            .lines()
             .filter_map(|l| l.split_once(':').map(|(_, v)| v.trim().to_string()))
             .collect();
-        if values.is_empty() { continue; }
+        if values.is_empty() {
+            continue;
+        }
         let lower: Vec<String> = values.iter().map(|v| v.to_lowercase()).collect();
         let has = |wanted: &[&str]| lower.iter().any(|v| wanted.contains(&v.as_str()));
         let is_block = has(&["block", "chặn", "chan"]);
         let inbound = has(&["in", "vào"]);
         let enabled = has(&["yes", "có", "true"]);
-        if !(is_block && inbound && enabled) { continue; }
-        let program_match = values.iter()
+        if !(is_block && inbound && enabled) {
+            continue;
+        }
+        let program_match = values
+            .iter()
             .filter_map(|v| extract_windows_path(v))
             .any(|p| windows_paths_match(&p, exe_path));
-        let port_match = (lower.iter().any(|v| v == "tcp")
-                && values.iter().any(|v| v == &tcp_port.to_string()))
-            || (lower.iter().any(|v| v == "udp")
+        let port_match = (tcp_port > 0
+            && lower.iter().any(|v| v == "tcp")
+            && values.iter().any(|v| v == &tcp_port.to_string()))
+            || (udp_port > 0
+                && lower.iter().any(|v| v == "udp")
                 && values.iter().any(|v| v == &udp_port.to_string()));
-        if program_match || port_match { return true; }
+        if program_match || port_match {
+            return true;
+        }
     }
     false
 }
@@ -343,7 +409,9 @@ fn netsh_show_all_rules_verbose() -> Option<String> {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let cmdline = "chcp 65001 >nul && netsh.exe advfirewall firewall show rule name=all verbose";
     if let Ok(out) = std::process::Command::new("cmd.exe")
-        .args(["/C", cmdline]).creation_flags(CREATE_NO_WINDOW).output()
+        .args(["/C", cmdline])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
     {
         if out.status.success() {
             return Some(String::from_utf8_lossy(&out.stdout).into_owned());
@@ -451,8 +519,7 @@ pub fn teacher_firewall_status(tcp_port: u16, udp_port: u16) -> FirewallStatus {
     // kiểm chứng, tính lại từ trạng thái mới thay vì trả/lưu kết quả cũ.
     let mut last_status = None;
     for _ in 0..3 {
-        if let Some(status) =
-            cached_firewall_status(tcp_port, udp_port, std::time::Instant::now())
+        if let Some(status) = cached_firewall_status(tcp_port, udp_port, std::time::Instant::now())
         {
             return status;
         }
@@ -460,8 +527,7 @@ pub fn teacher_firewall_status(tcp_port: u16, udp_port: u16) -> FirewallStatus {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         // Yêu cầu khác có thể đã kiểm chứng xong trong lúc chờ khóa.
-        if let Some(status) =
-            cached_firewall_status(tcp_port, udp_port, std::time::Instant::now())
+        if let Some(status) = cached_firewall_status(tcp_port, udp_port, std::time::Instant::now())
         {
             return status;
         }
@@ -499,7 +565,10 @@ fn teacher_firewall_status_uncached(tcp_port: u16, udp_port: u16) -> FirewallSta
 
 #[cfg(not(windows))]
 fn teacher_firewall_status_uncached(_tcp_port: u16, _udp_port: u16) -> FirewallStatus {
-    FirewallStatus { state: "ok", message: "Không áp dụng tường lửa Windows trên hệ điều hành này.".into() }
+    FirewallStatus {
+        state: "ok",
+        message: "Không áp dụng tường lửa Windows trên hệ điều hành này.".into(),
+    }
 }
 
 /// Remove enabled inbound block rules that conflict with QLPM (this exe or
@@ -530,14 +599,24 @@ const REMOVE_BLOCK_RULES_SCRIPT: &str = "$ErrorActionPreference='SilentlyContinu
 fn remove_conflicting_block_rules(tcp_port: u16, udp_port: u16) {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let Ok(exe) = std::env::current_exe() else { return };
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
     let _ = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", REMOVE_BLOCK_RULES_SCRIPT])
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            REMOVE_BLOCK_RULES_SCRIPT,
+        ])
         .env("QLPM_FW_EXE", exe.as_os_str())
         .env("QLPM_FW_TCP_PORT", tcp_port.to_string())
         .env("QLPM_FW_UDP_PORT", udp_port.to_string())
         .creation_flags(CREATE_NO_WINDOW)
-        .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .status();
 }
 
@@ -550,7 +629,10 @@ pub fn repair_teacher_firewall(tcp_port: u16, udp_port: u16) -> Result<String, S
     invalidate_firewall_status_cache();
     let before = teacher_firewall_status(tcp_port, udp_port);
     if before.is_ok() {
-        return Ok(format!("{} Cổng điều khiển đang sẵn sàng, thầy không cần làm gì thêm.", before.message));
+        return Ok(format!(
+            "{} Cổng điều khiển đang sẵn sàng, thầy không cần làm gì thêm.",
+            before.message
+        ));
     }
     if is_elevated() {
         // `setup_teacher_firewall` tự xóa rule chặn xung đột trước khi
@@ -578,14 +660,26 @@ pub fn repair_teacher_firewall(_tcp_port: u16, _udp_port: u16) -> Result<String,
 fn relaunch_elevated_setup(tcp_port: u16, udp_port: u16) -> Result<(), String> {
     #[repr(C)]
     struct ShellExecuteInfoW {
-        cb_size: u32, f_mask: u32, hwnd: *mut core::ffi::c_void,
-        lp_verb: *const u16, lp_file: *const u16, lp_parameters: *const u16,
-        lp_directory: *const u16, n_show: i32, h_inst_app: *mut core::ffi::c_void,
-        lp_id_list: *mut core::ffi::c_void, lp_class: *const u16, hkey_class: *mut core::ffi::c_void,
-        dw_hot_key: u32, h_icon_or_monitor: *mut core::ffi::c_void, h_process: *mut core::ffi::c_void,
+        cb_size: u32,
+        f_mask: u32,
+        hwnd: *mut core::ffi::c_void,
+        lp_verb: *const u16,
+        lp_file: *const u16,
+        lp_parameters: *const u16,
+        lp_directory: *const u16,
+        n_show: i32,
+        h_inst_app: *mut core::ffi::c_void,
+        lp_id_list: *mut core::ffi::c_void,
+        lp_class: *const u16,
+        hkey_class: *mut core::ffi::c_void,
+        dw_hot_key: u32,
+        h_icon_or_monitor: *mut core::ffi::c_void,
+        h_process: *mut core::ffi::c_void,
     }
     #[link(name = "shell32")]
-    extern "system" { fn ShellExecuteExW(info: *mut ShellExecuteInfoW) -> i32; }
+    extern "system" {
+        fn ShellExecuteExW(info: *mut ShellExecuteInfoW) -> i32;
+    }
     #[link(name = "kernel32")]
     extern "system" {
         fn WaitForSingleObject(h: *mut core::ffi::c_void, ms: u32) -> u32;
@@ -599,11 +693,19 @@ fn relaunch_elevated_setup(tcp_port: u16, udp_port: u16) -> Result<(), String> {
     let mut info = ShellExecuteInfoW {
         cb_size: std::mem::size_of::<ShellExecuteInfoW>() as u32,
         f_mask: 0x0000_0040,
-        hwnd: core::ptr::null_mut(), lp_verb: verb.as_ptr(), lp_file: file.as_ptr(),
-        lp_parameters: params.as_ptr(), lp_directory: core::ptr::null(),
-        n_show: 0, h_inst_app: core::ptr::null_mut(), lp_id_list: core::ptr::null_mut(),
-        lp_class: core::ptr::null(), hkey_class: core::ptr::null_mut(),
-        dw_hot_key: 0, h_icon_or_monitor: core::ptr::null_mut(), h_process: core::ptr::null_mut(),
+        hwnd: core::ptr::null_mut(),
+        lp_verb: verb.as_ptr(),
+        lp_file: file.as_ptr(),
+        lp_parameters: params.as_ptr(),
+        lp_directory: core::ptr::null(),
+        n_show: 0,
+        h_inst_app: core::ptr::null_mut(),
+        lp_id_list: core::ptr::null_mut(),
+        lp_class: core::ptr::null(),
+        hkey_class: core::ptr::null_mut(),
+        dw_hot_key: 0,
+        h_icon_or_monitor: core::ptr::null_mut(),
+        h_process: core::ptr::null_mut(),
     };
     unsafe {
         if ShellExecuteExW(&mut info) == 0 || info.h_process.is_null() {
@@ -623,7 +725,10 @@ pub(crate) fn ensure_teacher_firewall(tcp_port: u16, udp_port: u16) {
         println!("- {}", status.message);
         return;
     }
-    println!("- {} Windows sẽ hỏi quyền, thầy bấm Yes giúp em.", status.message);
+    println!(
+        "- {} Windows sẽ hỏi quyền, thầy bấm Yes giúp em.",
+        status.message
+    );
     match repair_teacher_firewall(tcp_port, udp_port) {
         Ok(msg) => println!("- {msg}"),
         Err(e) => eprintln!("[QLPM-AI] {e}"),
@@ -632,6 +737,214 @@ pub(crate) fn ensure_teacher_firewall(tcp_port: u16, udp_port: u16) {
 
 #[cfg(not(windows))]
 pub(crate) fn ensure_teacher_firewall(_tcp_port: u16, _udp_port: u16) {}
+
+pub const MOBILE_HTTP_RULE_NAME: &str = "QLPM_Teacher_Mobile_HTTP";
+
+#[cfg(windows)]
+const REMOVE_MOBILE_BLOCK_RULES_SCRIPT: &str = "$ErrorActionPreference='SilentlyContinue'; \
+    $exe=$env:QLPM_FW_EXE; $tcp=$env:QLPM_FW_TCP_PORT; \
+    Get-NetFirewallRule -Direction Inbound -Action Block -Enabled True | ForEach-Object { \
+      $r=$_; $app=$r|Get-NetFirewallApplicationFilter; $port=$r|Get-NetFirewallPortFilter; \
+      $proto=[string]$port.Protocol; \
+      $tcpBlock=(($proto -eq 'TCP') -or ($proto -eq '6') -or ($proto -eq 'Any')) -and ($port.LocalPort -contains $tcp); \
+      if (($app.Program -eq $exe) -or $tcpBlock) { \
+        $r|Remove-NetFirewallRule } }";
+
+/// Check Windows firewall status for the optional Mobile Wi-Fi LAN TCP port.
+#[cfg(windows)]
+pub fn mobile_firewall_status(mobile_port: u16) -> FirewallStatus {
+    let Ok(exe) = std::env::current_exe() else {
+        return FirewallStatus {
+            state: "unknown",
+            message: "Chưa kiểm chứng được tường lửa cho cổng Điện thoại LAN.".into(),
+        };
+    };
+    let exe = exe.to_string_lossy().into_owned();
+    let allow_ok = netsh_show_rule_verbose(MOBILE_HTTP_RULE_NAME)
+        .map(|out| firewall_rule_matches(&out, MOBILE_HTTP_RULE_NAME, "TCP", mobile_port, &exe))
+        .unwrap_or(false);
+    match netsh_show_all_rules_verbose() {
+        Some(all) => {
+            if block_rule_conflicts(&all, &exe, mobile_port, 0) {
+                FirewallStatus {
+                    state: "blocked",
+                    message: format!(
+                        "Tường lửa đang CHẶN cổng TCP {mobile_port} cho Điện thoại LAN. Bấm \"Mở cổng tường lửa Mobile\" (chọn Yes khi Windows hỏi UAC)."
+                    ),
+                }
+            } else if allow_ok {
+                FirewallStatus {
+                    state: "ok",
+                    message: format!(
+                        "Tường lửa đã mở cổng TCP {mobile_port} (chỉ trong mạng LAN) cho Điện thoại."
+                    ),
+                }
+            } else {
+                FirewallStatus {
+                    state: "missing",
+                    message: format!(
+                        "Tường lửa chưa mở cổng TCP {mobile_port} cho Điện thoại LAN. Nếu điện thoại quét QR không vào được, bấm \"Mở cổng tường lửa Mobile\"."
+                    ),
+                }
+            }
+        }
+        None => FirewallStatus {
+            state: "unknown",
+            message: format!(
+                "Chưa kiểm chứng được tường lửa cổng TCP {mobile_port}. Nếu điện thoại không vào được, bấm \"Mở cổng tường lửa Mobile\"."
+            ),
+        },
+    }
+}
+
+#[cfg(not(windows))]
+pub fn mobile_firewall_status(_mobile_port: u16) -> FirewallStatus {
+    FirewallStatus {
+        state: "ok",
+        message: "Không áp dụng tường lửa Windows trên hệ điều hành này.".into(),
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn setup_mobile_firewall(mobile_port: u16) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let _ = std::process::Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            REMOVE_MOBILE_BLOCK_RULES_SCRIPT,
+        ])
+        .env("QLPM_FW_EXE", exe.as_os_str())
+        .env("QLPM_FW_TCP_PORT", mobile_port.to_string())
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    let exe_str = exe.to_string_lossy().into_owned();
+    let _ = netsh(&[
+        "advfirewall",
+        "firewall",
+        "delete",
+        "rule",
+        &format!("name={MOBILE_HTTP_RULE_NAME}"),
+    ]);
+    let port_s = mobile_port.to_string();
+    let program = format!("program={exe_str}");
+    let localport = format!("localport={port_s}");
+    if !netsh(&[
+        "advfirewall",
+        "firewall",
+        "add",
+        "rule",
+        &format!("name={MOBILE_HTTP_RULE_NAME}"),
+        "dir=in",
+        "action=allow",
+        "protocol=TCP",
+        &localport,
+        &program,
+        "remoteip=LocalSubnet",
+        "profile=any",
+        "enable=yes",
+    ]) {
+        return Err(format!(
+            "Không tạo được rule tường lửa {MOBILE_HTTP_RULE_NAME}."
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn relaunch_elevated_mobile_setup(mobile_port: u16) -> Result<(), String> {
+    #[repr(C)]
+    struct ShellExecuteInfoW {
+        cb_size: u32,
+        f_mask: u32,
+        hwnd: *mut core::ffi::c_void,
+        lp_verb: *const u16,
+        lp_file: *const u16,
+        lp_parameters: *const u16,
+        lp_directory: *const u16,
+        n_show: i32,
+        h_inst_app: *mut core::ffi::c_void,
+        lp_id_list: *mut core::ffi::c_void,
+        lp_class: *const u16,
+        hkey_class: *mut core::ffi::c_void,
+        dw_hot_key: u32,
+        h_icon_or_monitor: *mut core::ffi::c_void,
+        h_process: *mut core::ffi::c_void,
+    }
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteExW(info: *mut ShellExecuteInfoW) -> i32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn WaitForSingleObject(h: *mut core::ffi::c_void, ms: u32) -> u32;
+        fn CloseHandle(h: *mut core::ffi::c_void) -> i32;
+    }
+    let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let verb = wide("runas");
+    let file = wide(&exe.to_string_lossy());
+    let params = wide(&format!("--setup-mobile-firewall {mobile_port}"));
+    let mut info = ShellExecuteInfoW {
+        cb_size: std::mem::size_of::<ShellExecuteInfoW>() as u32,
+        f_mask: 0x0000_0040,
+        hwnd: core::ptr::null_mut(),
+        lp_verb: verb.as_ptr(),
+        lp_file: file.as_ptr(),
+        lp_parameters: params.as_ptr(),
+        lp_directory: core::ptr::null(),
+        n_show: 0,
+        h_inst_app: core::ptr::null_mut(),
+        lp_id_list: core::ptr::null_mut(),
+        lp_class: core::ptr::null(),
+        hkey_class: core::ptr::null_mut(),
+        dw_hot_key: 0,
+        h_icon_or_monitor: core::ptr::null_mut(),
+        h_process: core::ptr::null_mut(),
+    };
+    unsafe {
+        if ShellExecuteExW(&mut info) == 0 || info.h_process.is_null() {
+            return Err("Windows chưa cấp quyền quản trị (có thể thầy đã bấm No). Thầy bấm lại nút Mở cổng tường lửa Mobile và chọn Yes giúp em.".into());
+        }
+        WaitForSingleObject(info.h_process, 60_000);
+        CloseHandle(info.h_process);
+    }
+    Ok(())
+}
+
+/// One-click repair for the optional Mobile Wi-Fi LAN firewall rule (UAC if needed).
+#[cfg(windows)]
+pub fn repair_mobile_firewall(mobile_port: u16) -> Result<String, String> {
+    if is_elevated() {
+        setup_mobile_firewall(mobile_port)?;
+    } else {
+        relaunch_elevated_mobile_setup(mobile_port)?;
+    }
+    let after = mobile_firewall_status(mobile_port);
+    if after.is_ok() {
+        Ok(format!(
+            "Đã mở cổng tường lửa cho Điện thoại LAN. {}",
+            after.message
+        ))
+    } else {
+        Err(format!(
+            "Chưa xác nhận mở được cổng tường lửa Mobile: {}",
+            after.message
+        ))
+    }
+}
+
+#[cfg(not(windows))]
+pub fn repair_mobile_firewall(_mobile_port: u16) -> Result<String, String> {
+    Ok("Không áp dụng tường lửa Windows trên hệ điều hành này.".into())
+}
 
 #[cfg(test)]
 mod tests {
@@ -668,7 +981,13 @@ mod tests {
     #[test]
     fn firewall_rule_matches_current_exe_only() {
         let good = netsh_tcp_rule(EXE_NOW);
-        assert!(firewall_rule_matches(&good, "QLPM_Teacher_TCP", "TCP", 45450, EXE_NOW));
+        assert!(firewall_rule_matches(
+            &good,
+            "QLPM_Teacher_TCP",
+            "TCP",
+            45450,
+            EXE_NOW
+        ));
         // Case / separator / verbatim-prefix differences are the same file.
         assert!(firewall_rule_matches(
             &good,
@@ -682,11 +1001,23 @@ mod tests {
         // extracted copy. Name-only checking said "present"; the running
         // exe in the new folder was never allowed inbound.
         let stale = netsh_tcp_rule(r"C:\Users\ThayChau\Downloads\QLPM-AI-cu\QLPM_AI_Server.exe");
-        assert!(!firewall_rule_matches(&stale, "QLPM_Teacher_TCP", "TCP", 45450, EXE_NOW));
+        assert!(!firewall_rule_matches(
+            &stale,
+            "QLPM_Teacher_TCP",
+            "TCP",
+            45450,
+            EXE_NOW
+        ));
 
         // Port-scoped rule (Program: Any) is not our program-scoped rule.
         let port_only = netsh_tcp_rule("Any");
-        assert!(!firewall_rule_matches(&port_only, "QLPM_Teacher_TCP", "TCP", 45450, EXE_NOW));
+        assert!(!firewall_rule_matches(
+            &port_only,
+            "QLPM_Teacher_TCP",
+            "TCP",
+            45450,
+            EXE_NOW
+        ));
 
         // Missing rule / unrelated output.
         assert!(!firewall_rule_matches(
@@ -703,12 +1034,45 @@ mod tests {
         let good = netsh_tcp_rule(EXE_NOW);
         for (label, mutated) in [
             ("wrong local port", good.replace("45450", "45451")),
-            ("wrong protocol", good.replace("Protocol:                             TCP", "Protocol:                             UDP")),
-            ("private/domain only", good.replace("Domain,Private,Public", "Domain,Private")),
-            ("disabled", good.replace("Enabled:                              Yes", "Enabled:                              No")),
-            ("outbound", good.replace("Direction:                            In", "Direction:                            Out")),
-            ("block action", good.replace("Action:                               Allow", "Action:                               Block")),
-            ("remote any", good.replace("RemoteIP:                             LocalSubnet", "RemoteIP:                             Any")),
+            (
+                "wrong protocol",
+                good.replace(
+                    "Protocol:                             TCP",
+                    "Protocol:                             UDP",
+                ),
+            ),
+            (
+                "private/domain only",
+                good.replace("Domain,Private,Public", "Domain,Private"),
+            ),
+            (
+                "disabled",
+                good.replace(
+                    "Enabled:                              Yes",
+                    "Enabled:                              No",
+                ),
+            ),
+            (
+                "outbound",
+                good.replace(
+                    "Direction:                            In",
+                    "Direction:                            Out",
+                ),
+            ),
+            (
+                "block action",
+                good.replace(
+                    "Action:                               Allow",
+                    "Action:                               Block",
+                ),
+            ),
+            (
+                "remote any",
+                good.replace(
+                    "RemoteIP:                             LocalSubnet",
+                    "RemoteIP:                             Any",
+                ),
+            ),
         ] {
             assert!(
                 !firewall_rule_matches(&mutated, "QLPM_Teacher_TCP", "TCP", 45450, EXE_NOW),
@@ -716,7 +1080,13 @@ mod tests {
             );
         }
         // Asking for the UDP rule against TCP output must fail too.
-        assert!(!firewall_rule_matches(&good, "QLPM_Teacher_UDP", "UDP", 45451, EXE_NOW));
+        assert!(!firewall_rule_matches(
+            &good,
+            "QLPM_Teacher_UDP",
+            "UDP",
+            45451,
+            EXE_NOW
+        ));
     }
 
     #[test]
@@ -738,20 +1108,38 @@ mod tests {
              Chương trình: {EXE_NOW}\r\n\
              Ok.\r\n"
         );
-        assert!(firewall_rule_matches(&vi, "QLPM_Teacher_TCP", "TCP", 45450, EXE_NOW));
+        assert!(firewall_rule_matches(
+            &vi,
+            "QLPM_Teacher_TCP",
+            "TCP",
+            45450,
+            EXE_NOW
+        ));
 
         // Duplicate same-named rules: one stale + one correct = traffic is
         // allowed by the correct one, so present.
         let stale = netsh_tcp_rule(r"C:\Users\ThayChau\Downloads\QLPM-AI-cu\QLPM_AI_Server.exe");
         let both = format!("{stale}\r\n{}", netsh_tcp_rule(EXE_NOW));
-        assert!(firewall_rule_matches(&both, "QLPM_Teacher_TCP", "TCP", 45450, EXE_NOW));
+        assert!(firewall_rule_matches(
+            &both,
+            "QLPM_Teacher_TCP",
+            "TCP",
+            45450,
+            EXE_NOW
+        ));
 
         // Fields must match within one block, not be mixed across blocks:
         // correct program on the wrong port + wrong program on the right
         // port still leaves the running exe blocked.
         let wrong_port = netsh_tcp_rule(EXE_NOW).replace("45450", "45499");
         let mixed = format!("{wrong_port}\r\n{stale}");
-        assert!(!firewall_rule_matches(&mixed, "QLPM_Teacher_TCP", "TCP", 45450, EXE_NOW));
+        assert!(!firewall_rule_matches(
+            &mixed,
+            "QLPM_Teacher_TCP",
+            "TCP",
+            45450,
+            EXE_NOW
+        ));
     }
 
     #[test]
@@ -792,13 +1180,22 @@ mod tests {
     fn block_rule_for_program_or_port_is_a_conflict() {
         let block = netsh_block_rule(EXE_NOW, "Block");
         assert!(block_rule_conflicts(&block, EXE_NOW, 45450, 45451));
-        let old = netsh_block_rule(r"C:\Users\ThayChau\Downloads\QLPM-AI-cu\QLPM_AI_Server.exe", "Block");
+        let old = netsh_block_rule(
+            r"C:\Users\ThayChau\Downloads\QLPM-AI-cu\QLPM_AI_Server.exe",
+            "Block",
+        );
         assert!(!block_rule_conflicts(&old, EXE_NOW, 45450, 45451));
         let allow = netsh_block_rule(EXE_NOW, "Allow");
         assert!(!block_rule_conflicts(&allow, EXE_NOW, 45450, 45451));
-        let port_block = netsh_tcp_rule("Any").replace("Action:                               Allow", "Action:                               Block");
+        let port_block = netsh_tcp_rule("Any").replace(
+            "Action:                               Allow",
+            "Action:                               Block",
+        );
         assert!(block_rule_conflicts(&port_block, EXE_NOW, 45450, 45451));
-        let disabled = block.replace("Enabled:                              Yes", "Enabled:                              No");
+        let disabled = block.replace(
+            "Enabled:                              Yes",
+            "Enabled:                              No",
+        );
         assert!(!block_rule_conflicts(&disabled, EXE_NOW, 45450, 45451));
         let vi = format!(
             "Tên quy tắc: QLPM_AI_Server\r\n\
@@ -853,12 +1250,10 @@ mod tests {
         // Khác cổng thì không dùng cache của cổng cũ.
         assert!(cached_firewall_status(45452, 45451, now).is_none());
         // Quá TTL 45 giây thì hết hạn.
-        assert!(cached_firewall_status(
-            45450,
-            45451,
-            now + std::time::Duration::from_secs(46)
-        )
-        .is_none());
+        assert!(
+            cached_firewall_status(45450, 45451, now + std::time::Duration::from_secs(46))
+                .is_none()
+        );
         invalidate_firewall_status_cache();
         assert!(cached_firewall_status(45450, 45451, now).is_none());
 

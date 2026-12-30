@@ -42,8 +42,7 @@ mod windows_pick {
     const COINIT_APARTMENTTHREADED: u32 = 0x2;
     const RPC_E_CHANGED_MODE: Hresult = -2147417850; // 0x80010106
 
-    type BrowseCallback =
-        Option<unsafe extern "system" fn(Hwnd, u32, isize, isize) -> i32>;
+    type BrowseCallback = Option<unsafe extern "system" fn(Hwnd, u32, isize, isize) -> i32>;
 
     #[repr(C)]
     struct BrowseInfoW {
@@ -92,10 +91,7 @@ mod windows_pick {
         0
     }
 
-    pub fn pick_folder(
-        title: &str,
-        initial_dir: Option<&Path>,
-    ) -> Result<Option<PathBuf>, String> {
+    pub fn pick_folder(title: &str, initial_dir: Option<&Path>) -> Result<Option<PathBuf>, String> {
         // BIF_NEWDIALOGSTYLE cần COM STA trên luồng gọi. Nếu luồng đã ở
         // chế độ COM khác (RPC_E_CHANGED_MODE) vẫn dùng tiếp chế độ đó và
         // không CoUninitialize thay chủ sở hữu ban đầu.
@@ -123,10 +119,7 @@ mod windows_pick {
             } else {
                 None
             },
-            l_param: initial_w
-                .as_ref()
-                .map(|w| w.as_ptr() as isize)
-                .unwrap_or(0),
+            l_param: initial_w.as_ref().map(|w| w.as_ptr() as isize).unwrap_or(0),
             i_image: 0,
         };
 
@@ -139,10 +132,7 @@ mod windows_pick {
             let ok = unsafe { SHGetPathFromIDListW(pidl, path_buf.as_mut_ptr()) };
             unsafe { CoTaskMemFree(pidl) };
             if ok == 0 {
-                Err(
-                    "Không đọc được đường dẫn thư mục đã chọn từ hộp thoại Windows."
-                        .to_string(),
-                )
+                Err("Không đọc được đường dẫn thư mục đã chọn từ hộp thoại Windows.".to_string())
             } else {
                 let len = path_buf
                     .iter()

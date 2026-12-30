@@ -35,19 +35,27 @@ pub fn discovery_probe() -> String {
 pub const ROOM_ANNOUNCE_PREFIX: &str = "QLPM-AI-ROOM-V1";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RoomAnnouncement { pub room_name: String, pub tcp_port: u16 }
+pub struct RoomAnnouncement { pub room_name: String, pub tcp_port: u16, pub teacher_label: String }
 
 pub fn encode_room_announcement(room_name: &str, tcp_port: u16) -> String {
-    format!("{ROOM_ANNOUNCE_PREFIX}|{tcp_port}|{}", sanitize_label(room_name))
+    encode_room_announcement_with_teacher(room_name, tcp_port, "")
+}
+
+/// Announcement with the teacher machine label so two rooms with the same
+/// display name can be told apart in the student installer list. The label
+/// is display-only; authentication still uses the derived room key.
+pub fn encode_room_announcement_with_teacher(room_name: &str, tcp_port: u16, teacher_label: &str) -> String {
+    format!("{ROOM_ANNOUNCE_PREFIX}|{tcp_port}|{}|{}", sanitize_label(room_name), sanitize_label(teacher_label))
 }
 
 pub fn decode_room_announcement(raw: &str) -> Option<RoomAnnouncement> {
-    let mut parts = raw.trim().splitn(3, '|');
+    let mut parts = raw.trim().splitn(4, '|');
     if parts.next()? != ROOM_ANNOUNCE_PREFIX { return None; }
     let tcp_port = parts.next()?.parse::<u16>().ok()?;
     let room_name = sanitize_label(parts.next()?);
+    let teacher_label = sanitize_label(parts.next().unwrap_or(""));
     if tcp_port == 0 || room_name.is_empty() { return None; }
-    Some(RoomAnnouncement { room_name, tcp_port })
+    Some(RoomAnnouncement { room_name, tcp_port, teacher_label })
 }
 
 /// Derive the internal room key from the teacher-chosen room name + code.
@@ -59,15 +67,30 @@ pub fn derive_room_key(room_name: &str, room_code: &str) -> String {
     hex_encode(&crate::password::pbkdf2_hmac_sha256(room_code.as_bytes(), salt.as_bytes(), 600_000))
 }
 
-/// Validate a teacher-chosen room code: memorable but not trivial.
+/// Validate a newly chosen room code: exactly 4 letters/digits, easy to
+/// type on every student PC (teacher decision 30/12/2026). The short code
+/// is never sent on the wire; the derived room key uses PBKDF2-HMAC-SHA256
+/// 600k rounds and the teacher rate-limits failed joins per source IP.
 pub fn validate_room_code(code: &str) -> Result<(), String> {
-    if code.chars().count() < 8 {
-        return Err("Mã phòng cần dài ít nhất 8 ký tự (ví dụ: phongtin1-2026).".to_string());
-    }
-    if code.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return Err("Mã phòng không được chứa khoảng trắng.".to_string());
+    if code.chars().count() != 4 || !code.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Err("Mã phòng gồm đúng 4 ký tự chữ hoặc số, không khoảng trắng (ví dụ: A1B2).".to_string());
     }
     Ok(())
+}
+
+/// Validate a room code typed in the student installer. Accepts the new
+/// 4-character code and, for rooms created before 30/12/2026 that have not
+/// changed their code yet, the legacy code of at least 8 characters.
+pub fn validate_room_code_input(code: &str) -> Result<(), String> {
+    if validate_room_code(code).is_ok() {
+        return Ok(());
+    }
+    if code.chars().count() >= 8
+        && !code.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Ok(());
+    }
+    Err("Mã phòng gồm đúng 4 ký tự chữ hoặc số (phòng cũ chưa đổi mã thì nhập mã cũ ít nhất 8 ký tự).".to_string())
 }
 
 pub fn is_discovery_probe(raw: &str) -> bool {
@@ -127,6 +150,78 @@ pub fn broadcast_targets() -> Vec<Ipv4Addr> {
         }
     }
     targets
+}
+
+fn is_private_ipv4(ip: Ipv4Addr) -> bool {
+    let [a, b, _, _] = ip.octets();
+    a == 10 || (a == 172 && (16..=31).contains(&b)) || (a == 192 && b == 168)
+}
+
+/// Parse EN/VI `ipconfig` output into usable non-loopback, non-link-local IPv4
+/// addresses (stripping trailing `(Preferred)` annotations). Private RFC1918
+/// addresses are ordered ahead of other routable addresses, de-duplicated.
+pub fn ipv4s_from_ipconfig(text: &str) -> Vec<Ipv4Addr> {
+    let mut privates: Vec<Ipv4Addr> = Vec::new();
+    let mut others: Vec<Ipv4Addr> = Vec::new();
+    for line in text.lines() {
+        let lower = line.to_ascii_lowercase();
+        if !lower.contains("ipv4") {
+            continue;
+        }
+        let Some((_, value)) = line.rsplit_once(':') else {
+            continue;
+        };
+        let cleaned = value.split('(').next().unwrap_or(value).trim();
+        let Ok(ip) = cleaned.parse::<Ipv4Addr>() else {
+            continue;
+        };
+        if ip.is_loopback() || ip.is_link_local() || ip.is_unspecified() {
+            continue;
+        }
+        if is_private_ipv4(ip) {
+            if !privates.contains(&ip) {
+                privates.push(ip);
+            }
+        } else if !others.contains(&ip) {
+            others.push(ip);
+        }
+    }
+    privates.extend(others);
+    privates
+}
+
+/// Detect local LAN IPv4 addresses suitable for a phone on the same Wi-Fi/LAN.
+/// Uses a non-transmitting UDP route probe first so the primary LAN adapter
+/// comes first, then supplements with `ipconfig.exe` on Windows.
+pub fn local_lan_ipv4s() -> Vec<Ipv4Addr> {
+    let mut out: Vec<Ipv4Addr> = Vec::new();
+    if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
+        if sock.connect("1.1.1.1:80").is_ok() {
+            if let Ok(std::net::SocketAddr::V4(addr)) = sock.local_addr() {
+                let ip = *addr.ip();
+                if !ip.is_loopback() && !ip.is_link_local() && !ip.is_unspecified() {
+                    out.push(ip);
+                }
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        if let Ok(output) = std::process::Command::new("ipconfig.exe")
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            let text = String::from_utf8_lossy(&output.stdout);
+            for ip in ipv4s_from_ipconfig(&text) {
+                if !out.contains(&ip) {
+                    out.push(ip);
+                }
+            }
+        }
+    }
+    out
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -352,6 +447,28 @@ mod tests {
         assert_eq!(normalize_room_secret("room_secret= abc123 \n"), "abc123");
         let text = "Ethernet adapter LAN:\n   IPv4 Address. . . : 192.168.1.10\n   Subnet Mask . . . : 255.255.255.0\nWi-Fi:\n   IPv4 Address. . . : 10.0.0.5\n   Subnet Mask . . . : 255.255.0.0\n";
         assert_eq!(subnet_broadcasts_from_ipconfig(text), vec![Ipv4Addr::new(192,168,1,255), Ipv4Addr::new(10,0,255,255)]);
+    }
+
+    #[test]
+    fn ipv4s_from_ipconfig_parses_en_vi_and_prioritizes_private() {
+        let text = "\
+Ethernet adapter vEthernet:\n\
+   IPv4 Address. . . . . . . . . . . : 169.254.12.34(Preferred)\n\
+   IPv4 Address. . . . . . . . . . . : 127.0.0.1\n\
+Wireless LAN adapter Wi-Fi:\n\
+   Địa chỉ IPv4. . . . . . . . . . . : 192.168.1.42(Preferred)\n\
+Ethernet adapter LAN:\n\
+   IPv4 Address. . . . . . . . . . . : 10.20.30.40 (Preferred)\n\
+   IPv4 Address. . . . . . . . . . . : 192.168.1.42\n\
+   IPv4 Address. . . . . . . . . . . : 100.64.5.6(Preferred)\n";
+        assert_eq!(
+            ipv4s_from_ipconfig(text),
+            vec![
+                Ipv4Addr::new(192, 168, 1, 42),
+                Ipv4Addr::new(10, 20, 30, 40),
+                Ipv4Addr::new(100, 64, 5, 6),
+            ]
+        );
     }
 
     #[test]

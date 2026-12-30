@@ -37,8 +37,59 @@ pub const MAX_DELETE_RELATIVE_PATH_CHARS: usize = 1024;
 /// gói dạng cũ (kết thúc ngay sau `relative_paths`, xóa theo đường dẫn
 /// như trước) thay vì byte thừa làm decode lỗi và ngắt phiên.
 pub const AGENT_CAP_DELETE_COLLECTED_CHECKS: u32 = 1 << 0;
-/// Mọi khả năng bản agent hiện tại quảng bá trong Hello.
-pub const AGENT_CAPABILITIES_CURRENT: u32 = AGENT_CAP_DELETE_COLLECTED_CHECKS;
+/// Agent hỗ trợ nhận chiếu màn hình (tags 121/122/123).
+pub const AGENT_CAP_BROADCAST_VIEWER: u32 = 1 << 1;
+/// Agent hỗ trợ phát âm thanh đồng bộ với chiếu màn hình (tags 124/125/126).
+/// Teacher chỉ gửi gói âm thanh cho agent quảng bá cờ này; agent cũ nhận
+/// tag lạ sẽ ngắt phiên nên không được gửi thử.
+pub const AGENT_CAP_BROADCAST_AUDIO: u32 = 1 << 2;
+/// Agent hiểu gói `SetTeacherPasswordHash` (tag 128): khi giáo viên đặt
+/// lại mật khẩu, teacher đẩy hash mới cho máy đang kết nối quảng bá cờ
+/// này; agent cũ nhận tag lạ sẽ ngắt phiên nên tuyệt đối không gửi thử.
+pub const AGENT_CAP_TEACHER_PASSWORD_HASH: u32 = 1 << 3;
+/// Agent giải mã được H.264 chiếu màn hình (tags 129/130) bằng Media
+/// Foundation của Windows. Agent chỉ quảng bá cờ này khi dò thấy bộ
+/// giải mã thật lúc kết nối; máy không có cờ nhận khung JPEG dự phòng
+/// trong cùng phiên chiếu H.264, không bao giờ nhận tag lạ.
+pub const AGENT_CAP_BROADCAST_H264: u32 = 1 << 4;
+/// Agent nhận cập nhật MayTram từ máy giáo viên (tags 131-134). Bản
+/// v1.3.0 đầu tiên ký gói bằng HMAC khóa phòng; cờ này một mình không
+/// còn đủ để máy giáo viên phát gói (xem cờ Ed25519 dưới đây).
+pub const AGENT_CAP_SELF_UPDATE: u32 = 1 << 5;
+/// Agent kiểm chứng gói cập nhật bằng chữ ký Ed25519 với khóa công khai
+/// đã ghim lúc cài đặt (chữ ký hex 128 ký tự trong `UpdateBegin`), thay
+/// vì HMAC khóa phòng mà học sinh tự ký được. Teacher chỉ phát gói cho
+/// agent quảng bá cờ này; agent v1.3.0 cũ (chỉ có `AGENT_CAP_SELF_UPDATE`,
+/// giới hạn chữ ký 64 ký tự khi decode) được báo rõ cần cài thủ công lần
+/// cuối để ghim khóa, thay vì nhận gói rồi rớt phiên vì decode lỗi.
+pub const AGENT_CAP_SELF_UPDATE_ED25519: u32 = 1 << 6;
+/// Mọi khả năng bản agent hiện tại có thể quảng bá trong Hello. Cờ
+/// H.264 chỉ được bật khi `qlpm_common::h264::h264_decoder_available`
+/// đúng trên máy đó (xem phía agent), nên hằng này là trần khả năng.
+pub const AGENT_CAPABILITIES_CURRENT: u32 = AGENT_CAP_DELETE_COLLECTED_CHECKS
+    | AGENT_CAP_BROADCAST_VIEWER
+    | AGENT_CAP_BROADCAST_AUDIO
+    | AGENT_CAP_TEACHER_PASSWORD_HASH
+    | AGENT_CAP_BROADCAST_H264
+    | AGENT_CAP_SELF_UPDATE
+    | AGENT_CAP_SELF_UPDATE_ED25519;
+
+/// BroadcastStart.mode: 1 = toàn màn hình & khóa chuột/phím, 2 = cửa sổ thu phóng không tự đóng.
+pub const BROADCAST_MODE_LOCKED: u8 = 1;
+pub const BROADCAST_MODE_WINDOW: u8 = 2;
+pub const MAX_BROADCAST_LABEL_CHARS: usize = 120;
+pub const MAX_BROADCAST_JPEG_BYTES: usize = 2 * 1024 * 1024;
+/// Trần khung H.264 Annex-B và blob SPS/PPS trên dây (xem `crate::h264`).
+pub const MAX_BROADCAST_H264_BYTES: usize = crate::h264::MAX_BROADCAST_H264_BYTES;
+pub const MAX_BROADCAST_H264_SEQUENCE_HEADER_BYTES: usize =
+    crate::h264::MAX_BROADCAST_H264_SEQUENCE_HEADER_BYTES;
+/// Tần số lấy mẫu chuẩn của âm thanh chiếu: PCM16 little-endian, mono,
+/// chunk khoảng 100 ms (4 410 bytes). Decode vẫn nhận dải rộng hơn
+/// (8 000..=48 000 Hz, 1..=2 kênh) để hai phía nâng cấp lệch nhịp được.
+pub const BROADCAST_AUDIO_SAMPLE_RATE: u16 = 22_050;
+/// Giới hạn một chunk PCM của `BroadcastAudio` (tag 125). Vượt giới hạn
+/// thì gói bị từ chối khi decode, agent không phát phần nào của chunk đó.
+pub const MAX_BROADCAST_AUDIO_PCM_BYTES: usize = 32_768;
 /// Độ dài thẻ xác thực AEAD nối sau ciphertext khi `SecureSession::seal`.
 pub const AEAD_TAG_BYTES: usize = 16;
 
@@ -141,6 +192,25 @@ pub enum AgentPacket {
     UsbLockStatus {
         locked: bool,
         error: String,
+    },
+    /// Bộ cài máy học sinh xin hash mật khẩu giáo viên bằng mã ghép nối
+    /// 6 số một lần (tag 10). Chỉ gửi thay cho `Hello` trong bắt tay đầu
+    /// tiên, sau khi nhận `Challenge`. Mã ghép nối KHÔNG nằm trong gói:
+    /// `proof` là HMAC của khóa chủ PBKDF2(mã ghép nối, muối gắn khóa
+    /// phòng + hai nonce) — xem `crate::pairing`. `claim_id` dạng
+    /// `PAIR-<hex>` chỉ để ghi nhật ký, không đăng ký máy trạm.
+    PairingClaim {
+        claim_id: String,
+        client_nonce: String,
+        proof: String,
+    },
+    /// Trạng thái cập nhật agent (tag 11).
+    UpdateStatus {
+        request_id: u64,
+        state: u8,
+        percent: u8,
+        version: String,
+        message: String,
     },
 }
 
@@ -302,6 +372,126 @@ pub enum TeacherPacket {
         /// `checks` rỗng và agent từ chối xóa (fail-closed).
         checks: Vec<(u64, String)>,
     },
+    /// Bắt đầu chiếu màn hình GV hoặc bài mẫu HS tới máy trạm (tag 121).
+    BroadcastStart {
+        request_id: u64,
+        mode: u8,
+        label: String,
+        fps: u8,
+    },
+    /// Khung hình JPEG của phiên chiếu đang mở (tag 122, không ack).
+    BroadcastFrame {
+        seq: u64,
+        width: u16,
+        height: u16,
+        jpeg_bytes: Vec<u8>,
+    },
+    /// Kết thúc chiếu màn hình trên máy trạm (tag 123). Agent dừng cả
+    /// âm thanh chiếu kèm theo, kể cả khi chưa nhận `BroadcastAudioStop`.
+    BroadcastStop {
+        request_id: u64,
+    },
+    /// Bắt đầu phát âm thanh đồng bộ với phiên chiếu (tag 124). Định dạng
+    /// chuẩn: PCM16 little-endian, mono, `BROADCAST_AUDIO_SAMPLE_RATE` Hz.
+    /// Agent ack kết quả mở thiết bị phát mặc định; máy không có thiết bị
+    /// âm thanh ack `ok=false` nhưng chiếu hình vẫn chạy bình thường.
+    BroadcastAudioStart {
+        request_id: u64,
+        sample_rate: u16,
+        channels: u8,
+    },
+    /// Một chunk PCM16 little-endian của phiên chiếu (tag 125, không ack,
+    /// khoảng 100 ms mỗi chunk). `seq` tăng dần theo chunk, `timestamp_ms`
+    /// là mốc thời gian phía giáo viên để agent bỏ chunk quá cũ thay vì
+    /// phát trễ dần khi mạng nghẽn.
+    BroadcastAudio {
+        seq: u64,
+        timestamp_ms: u64,
+        pcm_bytes: Vec<u8>,
+    },
+    /// Dừng phát âm thanh chiếu ngay (tag 126); chiếu hình vẫn tiếp tục
+    /// cho tới `BroadcastStop`.
+    BroadcastAudioStop {
+        request_id: u64,
+    },
+    /// Trả lời `PairingClaim` (tag 127, gói bắt tay không mã hóa phiên):
+    /// khi `accepted`, `sealed_password_hash` là hash mật khẩu giáo viên
+    /// kèm khóa công khai ký cập nhật Ed25519 (dòng
+    /// `update_public_key=<hex>`) niêm phong AEAD bằng khóa dẫn xuất từ
+    /// mã phòng + mã ghép nối + hai nonce (xem `crate::pairing`); mật
+    /// khẩu gốc và khóa riêng ký cập nhật không bao giờ lên dây.
+    /// Khi bị từ chối, `sealed_password_hash` rỗng và `reason_code` là một
+    /// hằng `PAIRING_*` trong `crate::pairing`, `attempts_left` là số lần
+    /// thử còn lại của mã đang hoạt động (0 khi không còn mã).
+    PairingResult {
+        accepted: bool,
+        reason_code: u8,
+        attempts_left: u8,
+        message: String,
+        server_nonce: String,
+        sealed_password_hash: Vec<u8>,
+    },
+    /// Đẩy hash mật khẩu giáo viên mới cho máy đang kết nối (tag 128,
+    /// trong phiên AEAD, chỉ gửi cho agent quảng bá
+    /// `AGENT_CAP_TEACHER_PASSWORD_HASH`). Agent áp dụng ngay cho mở khóa
+    /// khẩn cấp trong bộ nhớ và ack; agent không ghi đè được
+    /// `agent_secret.conf` (chỉ đọc với tài khoản học sinh) nên sau khi
+    /// khởi động lại/gỡ cài đặt vẫn là hash cũ cho tới khi ghép nối/cài
+    /// lại — giới hạn này được ghi rõ trong giao diện giáo viên.
+    SetTeacherPasswordHash {
+        request_id: u64,
+        password_hash: String,
+    },
+    /// Cấu hình luồng H.264 của phiên chiếu (tag 129, chỉ gửi cho agent
+    /// quảng bá `AGENT_CAP_BROADCAST_H264`, sau `BroadcastStart` và mỗi
+    /// khi độ phân giải/fps/bitrate đổi). Agent ack bằng `request_id`
+    /// này: `ok=false` nghĩa là không mở được bộ giải mã, máy giáo
+    /// viên chuyển máy đó sang JPEG dự phòng và hiện rõ trong trạng
+    /// thái. `sequence_header` là SPS/PPS Annex-B (có thể rỗng nếu bộ
+    /// mã hóa chưa trả; khung khóa vẫn kèm SPS/PPS).
+    BroadcastH264Start {
+        request_id: u64,
+        width: u16,
+        height: u16,
+        fps: u8,
+        bitrate_kbps: u32,
+        sequence_header: Vec<u8>,
+    },
+    /// Một khung H.264 Annex-B (tag 130, không ack). `seq` dùng chung
+    /// dãy với khung JPEG của phiên để máy nhận phát hiện lỡ khung:
+    /// lỡ khung thường thì bỏ các khung thường tiếp theo cho tới
+    /// `keyframe=true` kế tiếp (chống vỡ hình), giữ khung tốt cuối.
+    /// `timestamp_ms` tính từ đầu phiên chiếu, cùng gốc với mốc âm
+    /// thanh kèm hình để đo độ lệch tiếng/hình.
+    BroadcastH264Frame {
+        seq: u64,
+        timestamp_ms: u64,
+        width: u16,
+        height: u16,
+        keyframe: bool,
+        data: Vec<u8>,
+    },
+    /// Bắt đầu cập nhật MayTram (tag 131, chỉ agent quảng bá
+    /// SELF_UPDATE + SELF_UPDATE_ED25519). `signature` là chữ ký
+    /// Ed25519 hex 128 ký tự trên manifest (phiên bản, dung lượng,
+    /// SHA-256, tên file `MayTram.exe`); agent và bộ cập nhật SYSTEM
+    /// kiểm tra bằng khóa công khai đã ghim, không dùng khóa phòng.
+    UpdateBegin {
+        request_id: u64,
+        version: String,
+        total_size: u64,
+        sha256_hex: String,
+        signature: String,
+        mode: u8,
+        apply_after_unix: u64,
+    },
+    UpdateChunk {
+        request_id: u64,
+        offset: u64,
+        data: Vec<u8>,
+    },
+    UpdateCommit { request_id: u64 },
+    UpdateCancel { request_id: u64 },
 }
 
 struct Enc(Vec<u8>);
@@ -427,6 +617,10 @@ impl<'a> Dec<'a> {
     }
 }
 
+fn packet_percent_invalid(p: &AgentPacket) -> bool {
+    matches!(p, AgentPacket::UpdateStatus { percent, .. } if *percent > 100)
+}
+
 impl AgentPacket {
     pub fn encode(&self) -> Vec<u8> {
         match self {
@@ -533,6 +727,22 @@ impl AgentPacket {
                 e.str(error);
                 e.finish()
             }
+            Self::PairingClaim {
+                claim_id,
+                client_nonce,
+                proof,
+            } => {
+                let mut e = Enc::new(10);
+                e.str(claim_id);
+                e.str(client_nonce);
+                e.str(proof);
+                e.finish()
+            }
+            Self::UpdateStatus { request_id, state, percent, version, message } => {
+                let mut e = Enc::new(11);
+                e.u64(*request_id); e.u8(*state); e.u8(*percent); e.str(version); e.str(message);
+                e.finish()
+            }
         }
     }
 
@@ -599,6 +809,27 @@ impl AgentPacket {
                 d.finish("UsbLockStatus")?;
                 Ok(packet)
             }
+            10 => {
+                let packet = Self::PairingClaim {
+                    claim_id: d.str_limit("PairingClaim.claim_id", 64)?,
+                    client_nonce: d.str_limit("PairingClaim.client_nonce", 128)?,
+                    proof: d.str_limit("PairingClaim.proof", 128)?,
+                };
+                d.finish("PairingClaim")?;
+                Ok(packet)
+            }
+            11 => {
+                let packet = Self::UpdateStatus {
+                    request_id: d.u64()?,
+                    state: d.u8()?,
+                    percent: d.u8()?,
+                    version: d.str_limit("UpdateStatus.version", 32)?,
+                    message: d.str_limit("UpdateStatus.message", 512)?,
+                };
+                if packet_percent_invalid(&packet) { return Err("UpdateStatus.percent > 100".into()); }
+                d.finish("UpdateStatus")?;
+                Ok(packet)
+            }
             tag => Err(format!("Mã gói AgentPacket không hợp lệ: {tag}")),
         }
     }
@@ -635,10 +866,66 @@ pub fn hello_capabilities(frame: &[u8]) -> u32 {
         return 0;
     };
     let base_len = packet.encode().len();
-    match frame.get(base_len..) {
+    match frame.get(base_len..base_len + 4) {
         Some([a, b, c, d]) => u32::from_be_bytes([*a, *b, *c, *d]),
         _ => 0,
     }
+}
+
+/// Hello kèm khóa thiết bị riêng (hex 64 ký tự) nối sau cờ khả năng:
+/// `[capabilities u32][len u16][token bytes]`. Teacher cũ bỏ qua byte
+/// thừa; teacher mới dùng token để đăng ký/thu hồi từng máy. Token là
+/// bí mật của riêng máy đó, sinh mới mỗi lần cài lại.
+pub fn encode_hello_with_device(packet: &AgentPacket, capabilities: u32, device_token: &str) -> Option<Vec<u8>> {
+    let mut frame = encode_hello_with_capabilities(packet, capabilities)?;
+    let token = device_token.trim();
+    if token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()) {
+        frame.extend_from_slice(&(token.len() as u16).to_be_bytes());
+        frame.extend_from_slice(token.as_bytes());
+    }
+    Some(frame)
+}
+
+pub fn hello_device_token(frame: &[u8]) -> String {
+    let Ok(packet @ AgentPacket::Hello { .. }) = AgentPacket::decode(frame) else {
+        return String::new();
+    };
+    let base_len = packet.encode().len();
+    let Some(rest) = frame.get(base_len + 4..) else { return String::new() };
+    if rest.len() < 2 { return String::new() }
+    let len = u16::from_be_bytes([rest[0], rest[1]]) as usize;
+    if len != 64 || rest.len() < 2 + len { return String::new() }
+    let token = String::from_utf8_lossy(&rest[2..2 + len]).into_owned();
+    if token.bytes().all(|b| b.is_ascii_hexdigit()) { token.to_ascii_lowercase() } else { String::new() }
+}
+
+/// Hello kèm phiên bản agent sau khóa thiết bị: `[len u16][version]`.
+/// Teacher cũ bỏ qua byte thừa.
+pub fn encode_hello_with_device_version(packet: &AgentPacket, capabilities: u32, device_token: &str, version: &str) -> Option<Vec<u8>> {
+    let mut frame = encode_hello_with_device(packet, capabilities, device_token)?;
+    let v = version.trim();
+    if !v.is_empty() && v.len() <= 32 {
+        // Chỉ nối khi đã có khóa thiết bị để vị trí đọc xác định.
+        if device_token.trim().len() == 64 {
+            frame.extend_from_slice(&(v.len() as u16).to_be_bytes());
+            frame.extend_from_slice(v.as_bytes());
+        }
+    }
+    Some(frame)
+}
+
+pub fn hello_agent_version(frame: &[u8]) -> String {
+    let Ok(packet @ AgentPacket::Hello { .. }) = AgentPacket::decode(frame) else { return String::new() };
+    let base = packet.encode().len();
+    let Some(rest) = frame.get(base + 4..) else { return String::new() };
+    if rest.len() < 2 { return String::new() }
+    let tlen = u16::from_be_bytes([rest[0], rest[1]]) as usize;
+    if tlen != 64 || rest.len() < 2 + tlen + 2 { return String::new() }
+    let vrest = &rest[2 + tlen..];
+    let vlen = u16::from_be_bytes([vrest[0], vrest[1]]) as usize;
+    if vlen == 0 || vlen > 32 || vrest.len() < 2 + vlen { return String::new() }
+    let v = String::from_utf8_lossy(&vrest[2..2 + vlen]).into_owned();
+    if crate::update::parse_version(&v).is_some() { v } else { String::new() }
 }
 
 impl TeacherPacket {
@@ -901,6 +1188,136 @@ impl TeacherPacket {
                 }
                 e.finish()
             }
+            Self::BroadcastStart {
+                request_id,
+                mode,
+                label,
+                fps,
+            } => {
+                let mut e = Enc::new(121);
+                e.u64(*request_id);
+                e.u8(*mode);
+                e.str(label);
+                e.u8(*fps);
+                e.finish()
+            }
+            Self::BroadcastFrame {
+                seq,
+                width,
+                height,
+                jpeg_bytes,
+            } => {
+                let mut e = Enc::new(122);
+                e.u64(*seq);
+                e.u16(*width);
+                e.u16(*height);
+                e.bytes(jpeg_bytes);
+                e.finish()
+            }
+            Self::BroadcastStop { request_id } => {
+                let mut e = Enc::new(123);
+                e.u64(*request_id);
+                e.finish()
+            }
+            Self::BroadcastAudioStart {
+                request_id,
+                sample_rate,
+                channels,
+            } => {
+                let mut e = Enc::new(124);
+                e.u64(*request_id);
+                e.u16(*sample_rate);
+                e.u8(*channels);
+                e.finish()
+            }
+            Self::BroadcastAudio {
+                seq,
+                timestamp_ms,
+                pcm_bytes,
+            } => {
+                let mut e = Enc::new(125);
+                e.u64(*seq);
+                e.u64(*timestamp_ms);
+                e.bytes(pcm_bytes);
+                e.finish()
+            }
+            Self::BroadcastAudioStop { request_id } => {
+                let mut e = Enc::new(126);
+                e.u64(*request_id);
+                e.finish()
+            }
+            Self::PairingResult {
+                accepted,
+                reason_code,
+                attempts_left,
+                message,
+                server_nonce,
+                sealed_password_hash,
+            } => {
+                let mut e = Enc::new(127);
+                e.bool(*accepted);
+                e.u8(*reason_code);
+                e.u8(*attempts_left);
+                e.str(message);
+                e.str(server_nonce);
+                e.bytes(sealed_password_hash);
+                e.finish()
+            }
+            Self::SetTeacherPasswordHash {
+                request_id,
+                password_hash,
+            } => {
+                let mut e = Enc::new(128);
+                e.u64(*request_id);
+                e.str(password_hash);
+                e.finish()
+            }
+            Self::BroadcastH264Start {
+                request_id,
+                width,
+                height,
+                fps,
+                bitrate_kbps,
+                sequence_header,
+            } => {
+                let mut e = Enc::new(129);
+                e.u64(*request_id);
+                e.u16(*width);
+                e.u16(*height);
+                e.u8(*fps);
+                e.u32(*bitrate_kbps);
+                e.bytes(sequence_header);
+                e.finish()
+            }
+            Self::BroadcastH264Frame {
+                seq,
+                timestamp_ms,
+                width,
+                height,
+                keyframe,
+                data,
+            } => {
+                let mut e = Enc::new(130);
+                e.u64(*seq);
+                e.u64(*timestamp_ms);
+                e.u16(*width);
+                e.u16(*height);
+                e.bool(*keyframe);
+                e.bytes(data);
+                e.finish()
+            }
+            Self::UpdateBegin { request_id, version, total_size, sha256_hex, signature, mode, apply_after_unix } => {
+                let mut e = Enc::new(131);
+                e.u64(*request_id); e.str(version); e.u64(*total_size); e.str(sha256_hex); e.str(signature); e.u8(*mode); e.u64(*apply_after_unix);
+                e.finish()
+            }
+            Self::UpdateChunk { request_id, offset, data } => {
+                let mut e = Enc::new(132);
+                e.u64(*request_id); e.u64(*offset); e.bytes(data);
+                e.finish()
+            }
+            Self::UpdateCommit { request_id } => { let mut e = Enc::new(133); e.u64(*request_id); e.finish() }
+            Self::UpdateCancel { request_id } => { let mut e = Enc::new(134); e.u64(*request_id); e.finish() }
         }
     }
 
@@ -1138,6 +1555,258 @@ impl TeacherPacket {
                 d.finish("DeleteCollectedFiles")?;
                 Ok(packet)
             }
+            121 => {
+                let request_id = d.u64()?;
+                let mode = d.u8()?;
+                if mode != BROADCAST_MODE_LOCKED && mode != BROADCAST_MODE_WINDOW {
+                    return Err(format!(
+                        "BroadcastStart.mode phải là {BROADCAST_MODE_LOCKED} hoặc {BROADCAST_MODE_WINDOW}, nhận {mode}"
+                    ));
+                }
+                let label = d.str_limit("BroadcastStart.label", MAX_BROADCAST_LABEL_CHARS)?;
+                let fps = d.u8()?;
+                if !(1..=30).contains(&fps) {
+                    return Err(format!("BroadcastStart.fps phải trong 1..=30, nhận {fps}"));
+                }
+                d.finish("BroadcastStart")?;
+                Ok(Self::BroadcastStart {
+                    request_id,
+                    mode,
+                    label,
+                    fps,
+                })
+            }
+            122 => {
+                let seq = d.u64()?;
+                let width = d.u16()?;
+                let height = d.u16()?;
+                let jpeg_bytes = d.bytes()?;
+                if width == 0 || height == 0 {
+                    return Err("BroadcastFrame.width/height phải > 0".to_string());
+                }
+                if jpeg_bytes.is_empty() || jpeg_bytes.len() > MAX_BROADCAST_JPEG_BYTES {
+                    return Err(format!(
+                        "BroadcastFrame.jpeg_bytes phải có 1..={MAX_BROADCAST_JPEG_BYTES} bytes, nhận {}",
+                        jpeg_bytes.len()
+                    ));
+                }
+                d.finish("BroadcastFrame")?;
+                Ok(Self::BroadcastFrame {
+                    seq,
+                    width,
+                    height,
+                    jpeg_bytes,
+                })
+            }
+            123 => {
+                let request_id = d.u64()?;
+                d.finish("BroadcastStop")?;
+                Ok(Self::BroadcastStop { request_id })
+            }
+            124 => {
+                let request_id = d.u64()?;
+                let sample_rate = d.u16()?;
+                if !(8_000..=48_000).contains(&sample_rate) {
+                    return Err(format!(
+                        "BroadcastAudioStart.sample_rate phải trong 8000..=48000, nhận {sample_rate}"
+                    ));
+                }
+                let channels = d.u8()?;
+                if !(1..=2).contains(&channels) {
+                    return Err(format!(
+                        "BroadcastAudioStart.channels phải trong 1..=2, nhận {channels}"
+                    ));
+                }
+                d.finish("BroadcastAudioStart")?;
+                Ok(Self::BroadcastAudioStart {
+                    request_id,
+                    sample_rate,
+                    channels,
+                })
+            }
+            125 => {
+                let seq = d.u64()?;
+                let timestamp_ms = d.u64()?;
+                let pcm_bytes = d.bytes()?;
+                if pcm_bytes.is_empty()
+                    || pcm_bytes.len() % 2 != 0
+                    || pcm_bytes.len() > MAX_BROADCAST_AUDIO_PCM_BYTES
+                {
+                    return Err(format!(
+                        "BroadcastAudio.pcm_bytes phải chẵn và có 2..={MAX_BROADCAST_AUDIO_PCM_BYTES} bytes, nhận {}",
+                        pcm_bytes.len()
+                    ));
+                }
+                d.finish("BroadcastAudio")?;
+                Ok(Self::BroadcastAudio {
+                    seq,
+                    timestamp_ms,
+                    pcm_bytes,
+                })
+            }
+            126 => {
+                let request_id = d.u64()?;
+                d.finish("BroadcastAudioStop")?;
+                Ok(Self::BroadcastAudioStop { request_id })
+            }
+            127 => {
+                let accepted = d.bool_strict("PairingResult.accepted")?;
+                let reason_code = d.u8()?;
+                if reason_code > crate::pairing::PAIRING_PASSWORD_NOT_SET {
+                    return Err(format!(
+                        "PairingResult.reason_code không hợp lệ: {reason_code}"
+                    ));
+                }
+                if accepted != (reason_code == crate::pairing::PAIRING_OK) {
+                    return Err(
+                        "PairingResult.accepted không khớp reason_code".to_string()
+                    );
+                }
+                let attempts_left = d.u8()?;
+                if attempts_left > crate::pairing::PAIRING_MAX_ATTEMPTS {
+                    return Err(format!(
+                        "PairingResult.attempts_left vượt giới hạn: {attempts_left}"
+                    ));
+                }
+                let message = d.str_limit("PairingResult.message", 512)?;
+                let server_nonce = d.str_limit("PairingResult.server_nonce", 128)?;
+                let sealed_password_hash = d.bytes()?;
+                // Hash qlpm3 dài ~140 ký tự + dòng khóa công khai cập
+                // nhật ~84 ký tự + thẻ AEAD 16 byte; trần 512 chặn gói
+                // rác, và gói từ chối tuyệt đối không mang dữ liệu.
+                if sealed_password_hash.len() > 512 {
+                    return Err("PairingResult.sealed_password_hash quá dài".to_string());
+                }
+                if accepted && sealed_password_hash.len() <= AEAD_TAG_BYTES {
+                    return Err(
+                        "PairingResult được chấp nhận nhưng thiếu hash niêm phong".to_string()
+                    );
+                }
+                if !accepted && !sealed_password_hash.is_empty() {
+                    return Err(
+                        "PairingResult bị từ chối nhưng vẫn mang dữ liệu niêm phong".to_string()
+                    );
+                }
+                d.finish("PairingResult")?;
+                Ok(Self::PairingResult {
+                    accepted,
+                    reason_code,
+                    attempts_left,
+                    message,
+                    server_nonce,
+                    sealed_password_hash,
+                })
+            }
+            128 => {
+                let request_id = d.u64()?;
+                let password_hash =
+                    d.str_limit("SetTeacherPasswordHash.password_hash", 256)?;
+                if !crate::password::is_current_password_hash(&password_hash) {
+                    return Err(
+                        "SetTeacherPasswordHash.password_hash không phải hash qlpm3 hợp lệ"
+                            .to_string(),
+                    );
+                }
+                d.finish("SetTeacherPasswordHash")?;
+                Ok(Self::SetTeacherPasswordHash {
+                    request_id,
+                    password_hash,
+                })
+            }
+            129 => {
+                let request_id = d.u64()?;
+                let width = d.u16()?;
+                let height = d.u16()?;
+                let fps = d.u8()?;
+                let bitrate_kbps = d.u32()?;
+                let sequence_header = d.bytes()?;
+                if width < 64 || height < 64 || width % 2 != 0 || height % 2 != 0 {
+                    return Err(format!(
+                        "BroadcastH264Start.width/height phải chẵn và >= 64, nhận {width}x{height}"
+                    ));
+                }
+                if !(1..=30).contains(&fps) {
+                    return Err(format!("BroadcastH264Start.fps phải trong 1..=30, nhận {fps}"));
+                }
+                if !(100..=20_000).contains(&bitrate_kbps) {
+                    return Err(format!(
+                        "BroadcastH264Start.bitrate_kbps phải trong 100..=20000, nhận {bitrate_kbps}"
+                    ));
+                }
+                if sequence_header.len() > MAX_BROADCAST_H264_SEQUENCE_HEADER_BYTES {
+                    return Err(format!(
+                        "BroadcastH264Start.sequence_header phải có tối đa {MAX_BROADCAST_H264_SEQUENCE_HEADER_BYTES} bytes, nhận {}",
+                        sequence_header.len()
+                    ));
+                }
+                d.finish("BroadcastH264Start")?;
+                Ok(Self::BroadcastH264Start {
+                    request_id,
+                    width,
+                    height,
+                    fps,
+                    bitrate_kbps,
+                    sequence_header,
+                })
+            }
+            130 => {
+                let seq = d.u64()?;
+                let timestamp_ms = d.u64()?;
+                let width = d.u16()?;
+                let height = d.u16()?;
+                let keyframe = d.bool_strict("BroadcastH264Frame.keyframe")?;
+                let data = d.bytes()?;
+                if width < 64 || height < 64 || width % 2 != 0 || height % 2 != 0 {
+                    return Err(format!(
+                        "BroadcastH264Frame.width/height phải chẵn và >= 64, nhận {width}x{height}"
+                    ));
+                }
+                if data.is_empty() || data.len() > MAX_BROADCAST_H264_BYTES {
+                    return Err(format!(
+                        "BroadcastH264Frame.data phải có 1..={MAX_BROADCAST_H264_BYTES} bytes, nhận {}",
+                        data.len()
+                    ));
+                }
+                d.finish("BroadcastH264Frame")?;
+                Ok(Self::BroadcastH264Frame {
+                    seq,
+                    timestamp_ms,
+                    width,
+                    height,
+                    keyframe,
+                    data,
+                })
+            }
+            131 => {
+                let packet = Self::UpdateBegin {
+                    request_id: d.u64()?,
+                    version: d.str_limit("UpdateBegin.version", 32)?,
+                    total_size: d.u64()?,
+                    sha256_hex: d.str_limit("UpdateBegin.sha256", 64)?,
+                    signature: d.str_limit("UpdateBegin.signature", crate::update::UPDATE_SIGNATURE_HEX_LEN)?,
+                    mode: d.u8()?,
+                    apply_after_unix: d.u64()?,
+                };
+                if let Self::UpdateBegin { total_size, mode, .. } = &packet {
+                    if *total_size == 0 || *total_size > crate::update::MAX_UPDATE_BYTES || !(1..=3).contains(mode) {
+                        return Err("UpdateBegin không hợp lệ (dung lượng/chế độ)".into());
+                    }
+                }
+                d.finish("UpdateBegin")?;
+                Ok(packet)
+            }
+            132 => {
+                let packet = Self::UpdateChunk { request_id: d.u64()?, offset: d.u64()?, data: d.bytes()? };
+                if let Self::UpdateChunk { data, .. } = &packet {
+                    if data.is_empty() || data.len() > crate::update::UPDATE_CHUNK_BYTES {
+                        return Err("UpdateChunk.data vượt giới hạn".into());
+                    }
+                }
+                d.finish("UpdateChunk")?;
+                Ok(packet)
+            }
+            133 => { let id = d.u64()?; d.finish("UpdateCommit")?; Ok(Self::UpdateCommit { request_id: id }) }
+            134 => { let id = d.u64()?; d.finish("UpdateCancel")?; Ok(Self::UpdateCancel { request_id: id }) }
             tag => Err(format!("Mã gói TeacherPacket không hợp lệ: {tag}")),
         }
     }
@@ -1715,7 +2384,7 @@ mod tests {
         // (teacher cũ bỏ qua 4 byte cuối, proof không đổi).
         let frame =
             encode_hello_with_capabilities(&hello, AGENT_CAPABILITIES_CURRENT).unwrap();
-        assert_eq!(hello_capabilities(&frame), AGENT_CAP_DELETE_COLLECTED_CHECKS);
+        assert_eq!(hello_capabilities(&frame), AGENT_CAPABILITIES_CURRENT);
         assert_eq!(AgentPacket::decode(&frame).unwrap(), hello);
         // Byte thừa lạ / gói khác: coi như agent cũ, không lỗi.
         let mut garbage = hello.encode();
@@ -1732,6 +2401,313 @@ mod tests {
     }
 
     #[test]
+    fn broadcast_packets_roundtrip_and_validate() {
+        assert_ne!(AGENT_CAPABILITIES_CURRENT & AGENT_CAP_BROADCAST_VIEWER, 0);
+
+        let start = TeacherPacket::BroadcastStart {
+            request_id: 42,
+            mode: BROADCAST_MODE_LOCKED,
+            label: "Màn hình GV — Tin 8".into(),
+            fps: 10,
+        };
+        assert_eq!(TeacherPacket::decode(&start.encode()).unwrap(), start);
+
+        let start_win = TeacherPacket::BroadcastStart {
+            request_id: 43,
+            mode: BROADCAST_MODE_WINDOW,
+            label: "Bài mẫu MAY01".into(),
+            fps: 12,
+        };
+        assert_eq!(TeacherPacket::decode(&start_win.encode()).unwrap(), start_win);
+
+        // Invalid mode / fps / oversized label rejected
+        for bad in [
+            TeacherPacket::BroadcastStart { request_id: 1, mode: 0, label: "x".into(), fps: 10 },
+            TeacherPacket::BroadcastStart { request_id: 1, mode: 3, label: "x".into(), fps: 10 },
+            TeacherPacket::BroadcastStart { request_id: 1, mode: 1, label: "x".into(), fps: 0 },
+            TeacherPacket::BroadcastStart { request_id: 1, mode: 1, label: "x".into(), fps: 31 },
+            TeacherPacket::BroadcastStart {
+                request_id: 1,
+                mode: 1,
+                label: "a".repeat(MAX_BROADCAST_LABEL_CHARS + 1),
+                fps: 10,
+            },
+        ] {
+            assert!(TeacherPacket::decode(&bad.encode()).is_err(), "{bad:?}");
+        }
+
+        let frame = TeacherPacket::BroadcastFrame {
+            seq: 9,
+            width: 1280,
+            height: 720,
+            jpeg_bytes: vec![0xFF, 0xD8, 0xFF, 0xD9],
+        };
+        assert_eq!(TeacherPacket::decode(&frame.encode()).unwrap(), frame);
+        assert!(TeacherPacket::decode(&TeacherPacket::BroadcastFrame {
+            seq: 1, width: 0, height: 720, jpeg_bytes: vec![1, 2],
+        }.encode()).is_err());
+        assert!(TeacherPacket::decode(&TeacherPacket::BroadcastFrame {
+            seq: 1, width: 1280, height: 720, jpeg_bytes: Vec::new(),
+        }.encode()).is_err());
+
+        let stop = TeacherPacket::BroadcastStop { request_id: 44 };
+        assert_eq!(TeacherPacket::decode(&stop.encode()).unwrap(), stop);
+    }
+
+    #[test]
+    fn broadcast_audio_packets_roundtrip_and_validate() {
+        assert_ne!(AGENT_CAPABILITIES_CURRENT & AGENT_CAP_BROADCAST_AUDIO, 0);
+        assert_eq!(AGENT_CAP_BROADCAST_AUDIO, 1 << 2);
+        assert_eq!(BROADCAST_AUDIO_SAMPLE_RATE, 22_050);
+        assert_eq!(MAX_BROADCAST_AUDIO_PCM_BYTES, 32_768);
+
+        let start = TeacherPacket::BroadcastAudioStart {
+            request_id: 50,
+            sample_rate: BROADCAST_AUDIO_SAMPLE_RATE,
+            channels: 1,
+        };
+        assert_eq!(start.encode()[0], 124);
+        assert_eq!(TeacherPacket::decode(&start.encode()).unwrap(), start);
+
+        // Biên hợp lệ của sample_rate / channels.
+        for (sample_rate, channels) in [(8_000, 1), (48_000, 2)] {
+            let p = TeacherPacket::BroadcastAudioStart {
+                request_id: 51,
+                sample_rate,
+                channels,
+            };
+            assert_eq!(TeacherPacket::decode(&p.encode()).unwrap(), p);
+        }
+        for bad in [
+            TeacherPacket::BroadcastAudioStart {
+                request_id: 1,
+                sample_rate: 7_999,
+                channels: 1,
+            },
+            TeacherPacket::BroadcastAudioStart {
+                request_id: 1,
+                sample_rate: 48_001,
+                channels: 1,
+            },
+            TeacherPacket::BroadcastAudioStart {
+                request_id: 1,
+                sample_rate: BROADCAST_AUDIO_SAMPLE_RATE,
+                channels: 0,
+            },
+            TeacherPacket::BroadcastAudioStart {
+                request_id: 1,
+                sample_rate: BROADCAST_AUDIO_SAMPLE_RATE,
+                channels: 3,
+            },
+        ] {
+            assert!(TeacherPacket::decode(&bad.encode()).is_err(), "{bad:?}");
+        }
+
+        // Chunk chuẩn ~100 ms mono 22050 Hz = 2205 mẫu = 4410 bytes.
+        let chunk = TeacherPacket::BroadcastAudio {
+            seq: 7,
+            timestamp_ms: 1_700,
+            pcm_bytes: vec![0x34, 0x12].repeat(2_205),
+        };
+        assert_eq!(chunk.encode()[0], 125);
+        assert_eq!(TeacherPacket::decode(&chunk.encode()).unwrap(), chunk);
+
+        // Chunk tối đa hợp lệ, và các chunk không hợp lệ bị từ chối.
+        let max_chunk = TeacherPacket::BroadcastAudio {
+            seq: 8,
+            timestamp_ms: 1_800,
+            pcm_bytes: vec![0; MAX_BROADCAST_AUDIO_PCM_BYTES],
+        };
+        assert_eq!(
+            TeacherPacket::decode(&max_chunk.encode()).unwrap(),
+            max_chunk
+        );
+        for bad_pcm in [
+            Vec::new(),
+            vec![0u8; 3],
+            vec![0u8; MAX_BROADCAST_AUDIO_PCM_BYTES + 2],
+        ] {
+            let bad = TeacherPacket::BroadcastAudio {
+                seq: 9,
+                timestamp_ms: 1_900,
+                pcm_bytes: bad_pcm,
+            };
+            assert!(TeacherPacket::decode(&bad.encode()).is_err());
+        }
+
+        let stop = TeacherPacket::BroadcastAudioStop { request_id: 52 };
+        assert_eq!(stop.encode()[0], 126);
+        assert_eq!(TeacherPacket::decode(&stop.encode()).unwrap(), stop);
+
+        // Byte thừa sau gói âm thanh bị từ chối như các gói chiếu khác.
+        let mut trailing = stop.encode();
+        trailing.push(0);
+        assert!(TeacherPacket::decode(&trailing).is_err());
+    }
+
+    #[test]
+    fn broadcast_h264_packets_roundtrip_and_validate() {
+        assert_eq!(AGENT_CAP_BROADCAST_H264, 1 << 4);
+        assert_ne!(AGENT_CAPABILITIES_CURRENT & AGENT_CAP_BROADCAST_H264, 0);
+
+        let start = TeacherPacket::BroadcastH264Start {
+            request_id: 60,
+            width: 1280,
+            height: 720,
+            fps: 30,
+            bitrate_kbps: 3000,
+            sequence_header: vec![0, 0, 0, 1, 0x67, 0x42, 0, 0, 0, 1, 0x68, 0xce],
+        };
+        assert_eq!(start.encode()[0], 129);
+        assert_eq!(TeacherPacket::decode(&start.encode()).unwrap(), start);
+
+        let frame = TeacherPacket::BroadcastH264Frame {
+            seq: 12,
+            timestamp_ms: 400,
+            width: 1280,
+            height: 720,
+            keyframe: true,
+            data: vec![0, 0, 0, 1, 0x65, 0x88],
+        };
+        assert_eq!(frame.encode()[0], 130);
+        assert_eq!(TeacherPacket::decode(&frame.encode()).unwrap(), frame);
+
+        for bad in [
+            TeacherPacket::BroadcastH264Start {
+                request_id: 1, width: 1279, height: 720, fps: 30,
+                bitrate_kbps: 3000, sequence_header: Vec::new(),
+            },
+            TeacherPacket::BroadcastH264Start {
+                request_id: 1, width: 1280, height: 720, fps: 31,
+                bitrate_kbps: 3000, sequence_header: Vec::new(),
+            },
+            TeacherPacket::BroadcastH264Start {
+                request_id: 1, width: 1280, height: 720, fps: 30,
+                bitrate_kbps: 99, sequence_header: Vec::new(),
+            },
+            TeacherPacket::BroadcastH264Start {
+                request_id: 1, width: 1280, height: 720, fps: 30,
+                bitrate_kbps: 3000,
+                sequence_header: vec![0; MAX_BROADCAST_H264_SEQUENCE_HEADER_BYTES + 1],
+            },
+            TeacherPacket::BroadcastH264Frame {
+                seq: 1, timestamp_ms: 0, width: 1280, height: 720,
+                keyframe: false, data: Vec::new(),
+            },
+            TeacherPacket::BroadcastH264Frame {
+                seq: 1, timestamp_ms: 0, width: 0, height: 720,
+                keyframe: false, data: vec![1, 2, 3],
+            },
+        ] {
+            assert!(TeacherPacket::decode(&bad.encode()).is_err(), "{bad:?}");
+        }
+
+        let mut trailing = frame.encode();
+        trailing.push(0);
+        assert!(TeacherPacket::decode(&trailing).is_err());
+    }
+
+    #[test]
+    fn pairing_and_password_hash_packets_roundtrip_and_validate() {
+        let claim = AgentPacket::PairingClaim {
+            claim_id: "PAIR-0123abcd".into(),
+            client_nonce: "aa".repeat(16),
+            proof: "bb".repeat(32),
+        };
+        assert_eq!(claim.encode()[0], 10);
+        assert_eq!(AgentPacket::decode(&claim.encode()).unwrap(), claim);
+        let mut trailing = claim.encode();
+        trailing.push(0);
+        assert!(AgentPacket::decode(&trailing).is_err());
+
+        let ok = TeacherPacket::PairingResult {
+            accepted: true,
+            reason_code: crate::pairing::PAIRING_OK,
+            attempts_left: 0,
+            message: "Ghép nối đạt.".into(),
+            server_nonce: "cc".repeat(16),
+            sealed_password_hash: vec![7u8; 160],
+        };
+        assert_eq!(ok.encode()[0], 127);
+        assert_eq!(TeacherPacket::decode(&ok.encode()).unwrap(), ok);
+
+        let denied = TeacherPacket::PairingResult {
+            accepted: false,
+            reason_code: crate::pairing::PAIRING_WRONG_CODE,
+            attempts_left: 4,
+            message: "Mã ghép nối hoặc mã phòng chưa đúng.".into(),
+            server_nonce: "cc".repeat(16),
+            sealed_password_hash: Vec::new(),
+        };
+        assert_eq!(TeacherPacket::decode(&denied.encode()).unwrap(), denied);
+
+        // Gói từ chối mang dữ liệu niêm phong, gói chấp nhận thiếu hash,
+        // reason_code lạ và attempts_left quá trần đều bị từ chối.
+        for bad in [
+            TeacherPacket::PairingResult {
+                accepted: false,
+                reason_code: crate::pairing::PAIRING_WRONG_CODE,
+                attempts_left: 4,
+                message: String::new(),
+                server_nonce: "cc".repeat(16),
+                sealed_password_hash: vec![1u8; 32],
+            },
+            TeacherPacket::PairingResult {
+                accepted: true,
+                reason_code: crate::pairing::PAIRING_OK,
+                attempts_left: 0,
+                message: String::new(),
+                server_nonce: "cc".repeat(16),
+                sealed_password_hash: Vec::new(),
+            },
+            TeacherPacket::PairingResult {
+                accepted: false,
+                reason_code: 99,
+                attempts_left: 0,
+                message: String::new(),
+                server_nonce: "cc".repeat(16),
+                sealed_password_hash: Vec::new(),
+            },
+            TeacherPacket::PairingResult {
+                accepted: false,
+                reason_code: crate::pairing::PAIRING_NO_ACTIVE_CODE,
+                attempts_left: 99,
+                message: String::new(),
+                server_nonce: "cc".repeat(16),
+                sealed_password_hash: Vec::new(),
+            },
+        ] {
+            assert!(TeacherPacket::decode(&bad.encode()).is_err(), "{bad:?}");
+        }
+
+        let hash = format!(
+            "qlpm3$pbkdf2-hmac-sha256$600000${}${}",
+            "00".repeat(16),
+            "11".repeat(32)
+        );
+        let push = TeacherPacket::SetTeacherPasswordHash {
+            request_id: 77,
+            password_hash: hash,
+        };
+        assert_eq!(push.encode()[0], 128);
+        assert_eq!(TeacherPacket::decode(&push.encode()).unwrap(), push);
+        // Hash yếu/cũ/rác không bao giờ được đẩy xuống máy học sinh.
+        for bad_hash in [
+            "qlpm2$12000$salt$00".to_string(),
+            "khong-phai-hash".to_string(),
+            format!("qlpm3$pbkdf2-hmac-sha256$1000${}${}", "00".repeat(16), "11".repeat(32)),
+            String::new(),
+        ] {
+            let bad = TeacherPacket::SetTeacherPasswordHash {
+                request_id: 78,
+                password_hash: bad_hash,
+            };
+            assert!(TeacherPacket::decode(&bad.encode()).is_err());
+        }
+        assert_ne!(AGENT_CAPABILITIES_CURRENT & AGENT_CAP_TEACHER_PASSWORD_HASH, 0);
+    }
+
+    #[test]
     fn secure_session_clone_split_directions() {
         let secret = "test-room-secret-0123456789abcdef";
         let teacher = SecureSession::new(secret, "an", "sn", true);
@@ -1742,5 +2718,33 @@ mod tests {
         assert_eq!(agent.open(&cmd).unwrap(), b"cmd1");
         let ack = agent.seal(b"ack1");
         assert_eq!(teacher_read.open(&ack).unwrap(), b"ack1");
+    }
+    #[test]
+    fn update_begin_ed25519_signature_length() {
+        // Chữ ký Ed25519 hex 128 ký tự đi trọn gói; dài hơn bị từ chối
+        // ngay ở decode, không tràn giới hạn gói tin.
+        let begin = TeacherPacket::UpdateBegin {
+            request_id: 9,
+            version: "1.3.1".into(),
+            total_size: 123_456,
+            sha256_hex: "ab".repeat(32),
+            signature: "cd".repeat(64),
+            mode: crate::update::UPDATE_MODE_NOW,
+            apply_after_unix: 0,
+        };
+        assert_eq!(begin.encode()[0], 131);
+        assert_eq!(TeacherPacket::decode(&begin.encode()).unwrap(), begin);
+        let too_long = TeacherPacket::UpdateBegin {
+            request_id: 9,
+            version: "1.3.1".into(),
+            total_size: 123_456,
+            sha256_hex: "ab".repeat(32),
+            signature: "c".repeat(crate::update::UPDATE_SIGNATURE_HEX_LEN + 1),
+            mode: crate::update::UPDATE_MODE_NOW,
+            apply_after_unix: 0,
+        };
+        assert!(TeacherPacket::decode(&too_long.encode()).is_err());
+        assert_ne!(AGENT_CAPABILITIES_CURRENT & AGENT_CAP_SELF_UPDATE_ED25519, 0);
+        assert_eq!(AGENT_CAP_SELF_UPDATE_ED25519, 1 << 6);
     }
 }

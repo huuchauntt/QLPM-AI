@@ -8,6 +8,9 @@ use qlpm_common::discovery::{
     broadcast_targets, decode_room_announcement, derive_room_key, discover_teacher,
     discovery_probe, DiscoveryError, DEFAULT_UDP_DISCOVERY_PORT,
 };
+use qlpm_common::pairing::{
+    normalize_pairing_code, open_sealed_pairing_payload, pairing_claim_proof,
+};
 use qlpm_common::protocol::{read_frame, write_frame};
 use qlpm_common::wire::{agent_proof, teacher_proof, AgentPacket, TeacherPacket};
 use std::collections::{BTreeMap, HashSet};
@@ -20,6 +23,7 @@ pub struct HeardRoom {
     pub room_name: String,
     pub teacher_ip: String,
     pub tcp_port: u16,
+    pub teacher_label: String,
 }
 
 /// Listen briefly for room announcements (and probe actively) so the
@@ -48,12 +52,15 @@ pub fn discover_rooms(timeout: Duration) -> Vec<HeardRoom> {
             if let Ok((n, src)) = sock.recv_from(&mut buf) {
                 if let Ok(text) = std::str::from_utf8(&buf[..n]) {
                     if let Some(ann) = decode_room_announcement(text) {
+                        // Trùng tên phòng: khóa theo tên + IP máy giáo
+                        // viên, không gộp mất phòng thứ hai.
                         rooms.insert(
-                            ann.room_name.clone(),
+                            format!("{}|{}", ann.room_name, src.ip()),
                             HeardRoom {
                                 room_name: ann.room_name,
                                 teacher_ip: src.ip().to_string(),
                                 tcp_port: ann.tcp_port,
+                                teacher_label: ann.teacher_label,
                             },
                         );
                     }
@@ -114,16 +121,12 @@ fn check_connection_inner(room_name: &str, code_input: &str) -> (bool, Vec<Strin
         &mut seen,
     ) {
         Ok(found) => {
-            lines.push(format!(
-                "✓ Bước 1: Đã dò thấy máy giáo viên tại {}:{} và mã phòng khớp.",
-                found.0, found.1
-            ));
+            lines.push("✓ Bước 1: Đã dò thấy máy giáo viên và mã phòng khớp.".to_string());
             found
         }
         Err(DiscoveryError::WrongRoomCode { teacher_ip }) => {
-            lines.push(format!(
-                "✗ Bước 1: Nghe thấy máy giáo viên ({teacher_ip}) nhưng mã phòng chưa khớp."
-            ));
+            let _ = teacher_ip;
+            lines.push("✗ Bước 1: Nghe thấy máy giáo viên nhưng mã phòng chưa khớp.".to_string());
             lines.push(
                 "Cách sửa: kiểm tra lại tên phòng đã chọn và mã phòng do thầy đặt trên máy giáo viên. Nếu máy giáo viên vừa đổi mã phòng, máy học sinh phải cài lại bằng mã mới."
                     .to_string(),
@@ -201,7 +204,7 @@ fn check_connection_inner(room_name: &str, code_input: &str) -> (bool, Vec<Strin
             if accepted && ct_eq(proof.as_bytes(), expected.as_bytes()) {
                 lines.push("✓ Bước 3: Xác thực mã phòng thành công.".to_string());
                 lines.push(
-                    "Kết luận chẩn đoán: mạng và mã phòng đạt. Đây là kết nối kiểm tra của bộ cài, chưa phải agent MayTram thật; bấm Cài đặt để bộ cài cập nhật cấu hình và chờ agent thật hiện trên giao diện máy giáo viên."
+                    "Mạng và mã phòng đạt. Bấm Cài đặt để chương trình máy học sinh kết nối thật."
                         .to_string(),
                 );
                 (true, lines, Some(ip.clone()), Some(addr.clone()))
@@ -217,6 +220,180 @@ fn check_connection_inner(room_name: &str, code_input: &str) -> (bool, Vec<Strin
             );
             (false, lines, Some(ip.clone()), Some(addr.clone()))
         }
+    }
+}
+
+/// Ghép nối một lần với máy giáo viên để nhận hash mật khẩu giáo viên
+/// (không bao giờ nhận mật khẩu gốc) kèm khóa công khai ký cập nhật
+/// Ed25519 để ghim: bộ cài chứng minh biết khóa phòng + mã ghép nối 6
+/// số (hoặc mã phòng ở luồng ROOMCODE-AUTO), máy giáo viên trả cả hai
+/// niêm phong AEAD. Khóa riêng ký cập nhật không bao giờ rời máy giáo
+/// viên.
+///
+/// - `preferred_addr`: địa chỉ máy giáo viên đã kiểm chứng ngay trước đó
+///   (GUI vừa kiểm tra kết nối đạt, hoặc `--server` cố định thầy truyền).
+///   Khi không có, bộ cài dò máy giáo viên bằng beacon đã ký của đúng
+///   phòng trước khi gửi claim, nên sai tên/mã phòng không làm mất lượt
+///   thử mã ghép nối.
+/// - Chỉ gửi claim đúng một lần, không tự thử lại: thử lại có thể đốt
+///   lượt thử hoặc tiêu thụ mã hai lần. Lỗi trả về là câu tiếng Việt rõ
+///   ràng để thầy biết tạo mã mới hay kiểm tra mã phòng.
+/// - Trả `(password_hash, update_public_key, teacher_ip)`. Máy giáo
+///   viên bản cũ không gửi khóa công khai thì lỗi rõ ràng và chưa cài
+///   đặt gì: cài xong mà không ghim khóa thì cập nhật tự động bị từ
+///   chối, thầy phải cập nhật máy giáo viên trước rồi cài lại.
+pub fn claim_pairing_password_hash(
+    room_key: &str,
+    pairing_code_raw: &str,
+    preferred_addr: Option<&str>,
+) -> Result<(String, String, String), String> {
+    // "ROOMCODE-AUTO": luồng mặc định mới — đúng tên phòng + mã phòng
+    // 4 ký tự là tự vào, không nhập mã ghép nối. Chứng minh bằng khóa
+    // phòng dẫn xuất, nhận chỉ bản băm mật khẩu giáo viên.
+    let pairing_code = if pairing_code_raw.trim() == "ROOMCODE-AUTO" {
+        room_key.to_string()
+    } else {
+        normalize_pairing_code(pairing_code_raw)?
+    };
+    if room_key.chars().count() < 24 {
+        return Err(
+            "Khóa phòng chưa hợp lệ nên chưa ghép nối được. Thầy chọn đúng tên phòng và nhập đúng mã phòng trước."
+                .to_string(),
+        );
+    }
+    let addr = match preferred_addr.map(str::trim).filter(|a| !a.is_empty()) {
+        Some(addr) if addr.contains(':') => addr.to_string(),
+        Some(ip) => format!("{ip}:{}", qlpm_common::discovery::DEFAULT_TCP_PORT),
+        None => {
+            let mut seen: HashSet<String> = HashSet::new();
+            match discover_teacher(
+                room_key,
+                DEFAULT_UDP_DISCOVERY_PORT,
+                Duration::from_secs(6),
+                &mut seen,
+            ) {
+                Ok((ip, port, _label)) => format!("{ip}:{port}"),
+                Err(DiscoveryError::WrongRoomCode { .. }) => {
+                    return Err(
+                        "Nghe thấy máy giáo viên nhưng tên phòng/mã phòng chưa khớp nên chưa gửi mã ghép nối (mã vẫn còn nguyên). Thầy kiểm tra lại tên phòng đã chọn và mã phòng do thầy đặt, rồi bấm Cài đặt lại."
+                            .to_string(),
+                    );
+                }
+                Err(DiscoveryError::NoTeacher) => {
+                    return Err(
+                        "Không nghe thấy máy giáo viên trong mạng LAN nên chưa gửi mã ghép nối (mã vẫn còn nguyên). Thầy mở QLPM_AI_Server.exe trên máy giáo viên, kiểm tra hai máy cùng mạng LAN/Wi-Fi, rồi thử lại."
+                            .to_string(),
+                    );
+                }
+                Err(DiscoveryError::Other(e)) => {
+                    return Err(format!(
+                        "Chưa dò được máy giáo viên nên chưa gửi mã ghép nối (mã vẫn còn nguyên): {e}"
+                    ));
+                }
+            }
+        }
+    };
+    let socket_addr: std::net::SocketAddr = addr.parse().map_err(|_| {
+        format!("Địa chỉ máy giáo viên '{addr}' không hợp lệ nên chưa gửi mã ghép nối.")
+    })?;
+    let mut stream = TcpStream::connect_timeout(&socket_addr, Duration::from_secs(5)).map_err(
+        |e| {
+            format!(
+                "Không kết nối được tới máy giáo viên ({e}) nên mã ghép nối chưa bị dùng. Thầy kiểm tra máy giáo viên đã mở QLPM-AI và tường lửa đã cho phép, rồi thử lại."
+            )
+        },
+    )?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+
+    let server_nonce = match read_frame(&mut stream)
+        .ok()
+        .and_then(|f| TeacherPacket::decode(&f).ok())
+    {
+        Some(TeacherPacket::Challenge { server_nonce }) => server_nonce,
+        _ => {
+            return Err(
+                "Máy giáo viên không gửi thử thách xác thực nên mã ghép nối chưa bị dùng. Thầy kiểm tra máy giáo viên đang chạy bản QLPM-AI mới, rồi thử lại."
+                    .to_string(),
+            );
+        }
+    };
+    let claim_id = format!("PAIR-{}", &hex_encode(&random_bytes(4))[..8]);
+    let client_nonce = hex_encode(&random_bytes(16));
+    // PBKDF2 600k vòng: mã 6 số không bị dò ngoại tuyến từ gói claim bị
+    // nghe lén trên LAN (xem qlpm_common::pairing).
+    let proof = pairing_claim_proof(
+        room_key,
+        &pairing_code,
+        &client_nonce,
+        &server_nonce,
+        &claim_id,
+    );
+    let claim = AgentPacket::PairingClaim {
+        claim_id,
+        client_nonce: client_nonce.clone(),
+        proof,
+    };
+    if write_frame(&mut stream, &claim.encode()).is_err() || stream.flush().is_err() {
+        return Err(
+            "Không gửi được yêu cầu ghép nối tới máy giáo viên. Mã có thể chưa bị dùng; thầy kiểm tra kết nối rồi thử lại, nếu báo mã không còn hiệu lực thì tạo mã mới."
+                .to_string(),
+        );
+    }
+    let result = read_frame(&mut stream)
+        .ok()
+        .and_then(|f| TeacherPacket::decode(&f).ok());
+    match result {
+        Some(TeacherPacket::PairingResult {
+            accepted,
+            message,
+            server_nonce: result_nonce,
+            sealed_password_hash,
+            ..
+        }) => {
+            if result_nonce != server_nonce {
+                return Err(
+                    "Kết quả ghép nối không khớp phiên bắt tay này nên bộ cài từ chối dùng. Thầy tạo mã ghép nối mới rồi thử lại."
+                        .to_string(),
+                );
+            }
+            if !accepted {
+                return Err(if message.trim().is_empty() {
+                    "Máy giáo viên từ chối ghép nối. Thầy tạo mã ghép nối mới rồi thử lại."
+                        .to_string()
+                } else {
+                    message
+                });
+            }
+            let payload = open_sealed_pairing_payload(
+                room_key,
+                &pairing_code,
+                &client_nonce,
+                &server_nonce,
+                &sealed_password_hash,
+            )?;
+            if !qlpm_common::password::is_current_password_hash(&payload.password_hash) {
+                return Err(
+                    "Hash mật khẩu nhận từ máy giáo viên không hợp lệ nên bộ cài không cài đặt. Thầy đặt lại mật khẩu trên máy giáo viên, tạo mã ghép nối mới rồi thử lại."
+                        .to_string(),
+                );
+            }
+            let Some(update_public_key) = payload.update_public_key else {
+                return Err(
+                    "Máy giáo viên đang chạy bản cũ chưa gửi khóa công khai cập nhật nên bộ cài chưa cài đặt (cài xong máy cũng không tự cập nhật được vì chưa ghim khóa). Thầy cập nhật chương trình máy giáo viên lên bản mới, mở lại, rồi cài lại máy học sinh này; nếu vừa dùng mã ghép nối 6 số thì tạo mã mới."
+                        .to_string(),
+                );
+            };
+            Ok((
+                payload.password_hash,
+                update_public_key,
+                socket_addr.ip().to_string(),
+            ))
+        }
+        _ => Err(
+            "Máy giáo viên không trả lời ghép nối. Nếu mã đã đúng, mã có thể đã bị tiêu thụ; thầy tạo mã ghép nối mới rồi thử lại."
+                .to_string(),
+        ),
     }
 }
 

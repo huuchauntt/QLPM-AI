@@ -21,29 +21,33 @@
 //! Microsoft Edge WebView2 Runtime the app explains in Vietnamese and
 //! falls back to tray + browser. `--serve` stays for technicians.
 
+pub mod audio_capture;
 pub mod autostart;
 pub mod firewall;
 pub mod folder_picker;
 pub mod http_api;
 pub mod instance;
 pub mod lan_server;
+pub mod mobile_lan;
 pub mod paths_settings;
 pub mod records;
 pub mod room_layout;
+pub mod room_schedule;
 pub mod rooms;
+pub mod screen_capture;
 pub mod violation_log;
 pub mod win_ui;
 
-use crate::firewall::{ensure_teacher_firewall, repair_teacher_firewall, teacher_firewall_status};
 #[cfg(windows)]
 use crate::firewall::setup_teacher_firewall;
+use crate::firewall::{ensure_teacher_firewall, repair_teacher_firewall, teacher_firewall_status};
 use crate::http_api::{start_http_bridge, FirewallHooks, RoomHooks};
 use crate::lan_server::TeacherServer;
 use qlpm_common::crypto::{hex_encode, random_bytes};
 use qlpm_common::discovery::{DEFAULT_TCP_PORT, DEFAULT_UDP_DISCOVERY_PORT};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -55,7 +59,7 @@ struct ServeConfig {
     udp_port: u16,
     http_port: u16,
     data_dir: PathBuf,
-    ui_html: PathBuf,
+    ui_html: Option<PathBuf>,
     /// Technician `--serve --open`: open the UI in the browser.
     open_browser: bool,
     /// Double-click: show the application window at startup.
@@ -72,7 +76,7 @@ impl Default for ServeConfig {
             udp_port: DEFAULT_UDP_DISCOVERY_PORT,
             http_port: DEFAULT_HTTP_PORT,
             data_dir: PathBuf::from("./server_data"),
-            ui_html: PathBuf::from("teacher-ui/dist/index.html"),
+            ui_html: None, // embedded UI; --ui-html overrides (dev only)
             open_browser: false,
             show_window: false,
             tray_mode: false,
@@ -166,7 +170,7 @@ fn parse_serve_args(args: &[String]) -> Result<Option<ServeConfig>, String> {
                 let val = args
                     .get(i + 1)
                     .ok_or_else(|| "Thiếu giá trị cho --ui-html".to_string())?;
-                cfg.ui_html = PathBuf::from(val);
+                cfg.ui_html = Some(PathBuf::from(val));
                 i += 2;
             }
             other => {
@@ -268,9 +272,13 @@ fn resolve_room_secret_from(
 fn parse_config_value(text: &str, wanted: &str) -> Option<String> {
     for line in text.lines() {
         let line = line.trim();
-        if line.is_empty() || line.starts_with('#') || line.starts_with(';') { continue; }
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
         if let Some((key, value)) = line.split_once('=') {
-            if key.trim() == wanted { return Some(value.trim().to_string()); }
+            if key.trim() == wanted {
+                return Some(value.trim().to_string());
+            }
         }
     }
     None
@@ -292,7 +300,8 @@ fn resolve_rooms(
 ) -> Result<(String, String, Option<Arc<Mutex<rooms::RoomStore>>>), String> {
     if let Ok(env_secret) = std::env::var("QLPM_ROOM_SECRET") {
         if !env_secret.trim().is_empty() {
-            let name = std::fs::read_to_string(config_path).ok()
+            let name = std::fs::read_to_string(config_path)
+                .ok()
                 .and_then(|t| parse_config_value(&t, "room_name"))
                 .unwrap_or_else(|| "Phòng Tin học".to_string());
             return Ok((name, validate_room_secret(&env_secret)?, None));
@@ -300,8 +309,8 @@ fn resolve_rooms(
     }
     let text = std::fs::read_to_string(config_path).unwrap_or_default();
     let existing_name = parse_config_value(&text, "room_name");
-    let existing_key = parse_config_value(&text, "room_secret")
-        .and_then(|v| validate_room_secret(&v).ok());
+    let existing_key =
+        parse_config_value(&text, "room_secret").and_then(|v| validate_room_secret(&v).ok());
     let legacy = match (&existing_name, &existing_key) {
         (Some(name), Some(key)) => Some((name.clone(), key.clone())),
         _ => None,
@@ -317,8 +326,7 @@ fn resolve_rooms(
             match win_ui::room_setup_window(legacy_key.is_some()) {
                 Some((name, code)) => {
                     if code.is_empty() {
-                        let key = legacy_key
-                            .unwrap_or_else(|| hex_encode(&random_bytes(32)));
+                        let key = legacy_key.unwrap_or_else(|| hex_encode(&random_bytes(32)));
                         store.create_with_key(name, key)?;
                     } else {
                         store.create(&name, &code)?;
@@ -327,10 +335,7 @@ fn resolve_rooms(
                 None if legacy_key.is_some() => {
                     // Teacher closed setup: keep old key, default name,
                     // do not block (students keep connecting).
-                    store.create_with_key(
-                        "Phòng Tin học".to_string(),
-                        legacy_key.unwrap(),
-                    )?;
+                    store.create_with_key("Phòng Tin học".to_string(), legacy_key.unwrap())?;
                 }
                 None => {
                     return Err("Thầy chưa thiết lập tên phòng và mã phòng nên máy chủ chưa khởi động. Nhấp đúp lại chương trình để thiết lập.".to_string());
@@ -411,9 +416,7 @@ fn open_browser(url: &str) {
                 n_show_cmd: i32,
             ) -> isize;
         }
-        let wide = |s: &str| -> Vec<u16> {
-            s.encode_utf16().chain(std::iter::once(0)).collect()
-        };
+        let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
         // SAFETY: opening the local UI URL in the default browser.
         unsafe {
             ShellExecuteW(
@@ -435,7 +438,6 @@ fn open_browser(url: &str) {
         let _ = std::process::Command::new("xdg-open").arg(url).spawn();
     }
 }
-
 
 fn run_serve(cfg: ServeConfig) -> Result<(), String> {
     if cfg.tray_mode {
@@ -471,7 +473,7 @@ fn run_serve(cfg: ServeConfig) -> Result<(), String> {
         cfg.data_dir.clone(),
     )?;
     let bound_tcp = server.bound_tcp_port();
-    let ui_html = resolve_ui_html_path(&cfg.ui_html);
+    let ui_html = cfg.ui_html.as_ref().map(resolve_ui_html_path);
 
     let http_bind = format!("127.0.0.1:{}", cfg.http_port);
     let (fw_tcp, fw_udp) = (cfg.tcp_port, cfg.udp_port);
@@ -517,13 +519,22 @@ fn run_serve(cfg: ServeConfig) -> Result<(), String> {
     println!("[QLPM-AI — Teacher Core Server] Phòng: {room_name}");
     println!("- LAN TCP Server     : 0.0.0.0:{bound_tcp} (challenge-response + mã hóa phiên)");
     if cfg.udp_port > 0 {
-        println!("- UDP Discovery v2   : 255.255.255.255:{} (beacon ký HMAC)", cfg.udp_port);
+        println!(
+            "- UDP Discovery v2   : 255.255.255.255:{} (beacon ký HMAC)",
+            cfg.udp_port
+        );
     } else {
         println!("- UDP Discovery      : Tắt (udp_port=0)");
     }
     println!("- HTTP Bridge / UI   : http://127.0.0.1:{bound_http}");
     println!("- Thư mục dữ liệu    : {}", cfg.data_dir.display());
-    println!("- Giao diện HTML     : {}", ui_html.display());
+    println!(
+        "- Giao diện HTML     : {}",
+        ui_html
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "nhúng trong chương trình".to_string())
+    );
     if cfg.tray_mode {
         // Application window + tray: double-click shows the window,
         // logon autostart stays in the tray. Closing the window hides
@@ -553,15 +564,19 @@ fn run_serve(cfg: ServeConfig) -> Result<(), String> {
     Ok(())
 }
 
-
 /// Double-click single-instance handling. Returns true when this process
 /// should start serving; false when it already opened the existing UI or
 /// the teacher declined replacing the old instance.
 fn handle_existing_instance(autostart_run: bool) -> bool {
-    let Ok(exe) = std::env::current_exe() else { return true };
+    let Ok(exe) = std::env::current_exe() else {
+        return true;
+    };
     let exe = exe.to_string_lossy().into_owned();
     let existing = instance::read_registry();
-    let alive = existing.as_ref().map(|i| instance::pid_alive(i.pid)).unwrap_or(false);
+    let alive = existing
+        .as_ref()
+        .map(|i| instance::pid_alive(i.pid))
+        .unwrap_or(false);
     match instance::decide(existing, &exe, alive) {
         instance::InstanceDecision::StartFresh => true,
         // Logon autostart while a copy already runs: exit silently —
@@ -603,18 +618,51 @@ fn handle_existing_instance(autostart_run: bool) -> bool {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().map(|a| a == "--setup-firewall").unwrap_or(false) {
+    if args
+        .first()
+        .map(|a| a == "--setup-firewall")
+        .unwrap_or(false)
+    {
         #[cfg(windows)]
         {
-            let tcp = args.get(1).and_then(|v| v.parse().ok()).unwrap_or(DEFAULT_TCP_PORT);
-            let udp = args.get(2).and_then(|v| v.parse().ok()).unwrap_or(DEFAULT_UDP_DISCOVERY_PORT);
-            std::process::exit(if setup_teacher_firewall(tcp, udp).is_ok() { 0 } else { 1 });
+            let tcp = args
+                .get(1)
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(DEFAULT_TCP_PORT);
+            let udp = args
+                .get(2)
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(DEFAULT_UDP_DISCOVERY_PORT);
+            std::process::exit(if setup_teacher_firewall(tcp, udp).is_ok() {
+                0
+            } else {
+                1
+            });
         }
         #[cfg(not(windows))]
         std::process::exit(0);
     }
-    let autostart_run = !args.is_empty()
-        && args.iter().all(|a| a == autostart::AUTOSTART_ARG);
+    if args
+        .first()
+        .map(|a| a == "--setup-mobile-firewall")
+        .unwrap_or(false)
+    {
+        #[cfg(windows)]
+        {
+            let port = args
+                .get(1)
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(mobile_lan::DEFAULT_MOBILE_HTTP_PORT);
+            std::process::exit(if firewall::setup_mobile_firewall(port).is_ok() {
+                0
+            } else {
+                1
+            });
+        }
+        #[cfg(not(windows))]
+        std::process::exit(0);
+    }
+    let autostart_run = !args.is_empty() && args.iter().all(|a| a == autostart::AUTOSTART_ARG);
     if (args.is_empty() || autostart_run) && !handle_existing_instance(autostart_run) {
         return;
     }
@@ -733,11 +781,14 @@ mod tests {
 
         std::fs::write(&path, "room_secret=phongmay\n").unwrap();
         assert!(resolve_room_secret_from(None, &path).is_err());
-        std::fs::write(&path, "# comment\nroom_secret=file-room-secret-0123456789ab\n").unwrap();
+        std::fs::write(
+            &path,
+            "# comment\nroom_secret=file-room-secret-0123456789ab\n",
+        )
+        .unwrap();
         let (from_file, generated) = resolve_room_secret_from(None, &path).unwrap();
         assert_eq!(from_file, "file-room-secret-0123456789ab");
         assert!(!generated);
         let _ = std::fs::remove_file(&path);
     }
-
 }

@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!--
+  QLPM-AI application manifest, embedded in every Windows .exe
+  (QLPM_AI_Server, MayTram, CaiDat_QLPM_AI) as RT_MANIFEST resource
+  ID 1 via assets/qlpm-ai.rc (see assets/embed_icon_build.rs).
+
+  - Common-Controls 6.0: themed (visual-styles) EDIT/BUTTON/STATIC
+    controls and EM_SETCUEBANNER cue banners in the room-setup and
+    installer windows. The code also calls InitCommonControlsEx
+    (loaded dynamically from System32) before creating those windows,
+    which is what actually activates the v6 controls.
+  - PerMonitorV2 DPI awareness (PerMonitor fallback, plus the legacy
+    dpiAware true/pm for Windows 8.1): windows stay sharp on scaled
+    displays. The runtime SetProcessDpiAwarenessContext fallback chain
+    in each binary still runs for builds where the manifest could not
+    be embedded; with this manifest present those calls simply fail
+    harmlessly because awareness is already set.
+  - supportedOS: declare Windows 7 through Windows 10/11 so Windows
+    does not apply old-version compatibility shims.
+  - requestedExecutionLevel asInvoker: no exe asks for admin by
+    itself; the installer self-elevates through UAC only when needed.
+-->
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity version="1.2.0.0" processorArchitecture="*" name="QLPM-AI" type="win32"/>
+  <description>QLPM-AI - Quan ly phong may Tin hoc</description>
+  <dependency>
+    <dependentAssembly>
+      <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/>
+    </dependentAssembly>
+  </dependency>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2, PerMonitor</dpiAwareness>
+    </windowsSettings>
+  </application>
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <!-- Windows 10 and Windows 11 -->
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
+      <!-- Windows 8.1 -->
+      <supportedOS Id="{1f676c76-80e1-4239-95bb-83d0f6d0da78}"/>
+      <!-- Windows 8 -->
+      <supportedOS Id="{4a2f28e3-53b9-4441-ba9c-d69d4a4a6e38}"/>
+      <!-- Windows 7 -->
+      <supportedOS Id="{35138b9a-5d96-4fbd-8e2d-a2440225f93a}"/>
+      <!-- Windows Vista -->
+      <supportedOS Id="{e2011457-1546-43c5-a5fe-008deee3d3f0}"/>
+    </application>
+  </compatibility>
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+    <security>
+      <requestedPrivileges>
+        <requestedExecutionLevel level="asInvoker" uiAccess="false"/>
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+</assembly>
