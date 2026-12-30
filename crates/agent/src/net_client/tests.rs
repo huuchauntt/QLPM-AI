@@ -174,6 +174,9 @@ fn discover_only_trusts_signed_fresh_non_replayed_beacons() {
 
 #[test]
 fn run_agent_session_returns_err_when_teacher_rejects_welcome() {
+    // Phiên thật kết thúc sẽ xóa trạng thái lớp học toàn cục:
+    // giữ khóa chung như các kiểm thử phiên khác.
+    let _session_guard = session_test_guard();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     let workdir = temp_session_dir("reject");
@@ -201,6 +204,9 @@ fn run_agent_session_returns_err_when_teacher_rejects_welcome() {
 
 #[test]
 fn run_agent_session_rejects_fake_teacher_with_bad_proof() {
+    // Phiên thật kết thúc sẽ xóa trạng thái lớp học toàn cục:
+    // giữ khóa chung như các kiểm thử phiên khác.
+    let _session_guard = session_test_guard();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     let workdir = temp_session_dir("fake_teacher");
@@ -1670,6 +1676,9 @@ fn shared_process_sampler_reuses_fresh_snapshot() {
 
 #[test]
 fn set_stream_mode_accepts_100ms_interval() {
+    // Phiên thật kết thúc sẽ xóa trạng thái lớp học toàn cục:
+    // giữ khóa chung như các kiểm thử phiên khác.
+    let _session_guard = session_test_guard();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let teacher_thread = thread::spawn(move || {

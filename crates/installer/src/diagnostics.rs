@@ -11,7 +11,11 @@ use qlpm_common::discovery::{
 use qlpm_common::pairing::{
     normalize_pairing_code, open_sealed_pairing_payload, pairing_claim_proof,
 };
-use qlpm_common::protocol::{read_frame, write_frame};
+use qlpm_common::protocol::write_frame;
+use qlpm_common::timeouts::{
+    handshake_write_timeout, is_timeout_error, read_frame_before_deadline, HANDSHAKE_TIMEOUT,
+    TCP_CONNECT_TIMEOUT,
+};
 use qlpm_common::wire::{agent_proof, teacher_proof, AgentPacket, TeacherPacket};
 use std::collections::{BTreeMap, HashSet};
 use std::io::Write;
@@ -81,6 +85,32 @@ pub fn room_key_from_input(room_name: &str, code_input: &str) -> String {
     } else {
         derive_room_key(room_name, &code)
     }
+}
+
+/// Lỗi đọc một gói bắt tay: phân biệt quá hạn tổng 30 giây với đóng
+/// kết nối/gói hỏng để thông báo đúng nguyên nhân (quá hạn không
+/// đồng nghĩa sai mã phòng).
+enum HandshakeReadError {
+    Timeout,
+    Other(String),
+}
+
+/// Đọc một gói của máy giáo viên trong tổng hạn bắt tay dùng chung
+/// (`qlpm_common::timeouts::HANDSHAKE_TIMEOUT`, khớp máy giáo viên
+/// và máy trạm; trước v1.7.4 bộ cài chỉ chờ 5–10 giây nên máy giáo
+/// viên bận là báo lỗi oan).
+fn read_teacher_packet(
+    stream: &mut TcpStream,
+    deadline: Instant,
+) -> Result<TeacherPacket, HandshakeReadError> {
+    let frame = read_frame_before_deadline(stream, deadline).map_err(|e| {
+        if is_timeout_error(&e) {
+            HandshakeReadError::Timeout
+        } else {
+            HandshakeReadError::Other(e.to_string())
+        }
+    })?;
+    TeacherPacket::decode(&frame).map_err(HandshakeReadError::Other)
 }
 
 pub struct ConnectionCheck {
@@ -162,7 +192,7 @@ fn check_connection_inner(
         &addr
             .parse()
             .unwrap_or_else(|_| "127.0.0.1:45450".parse().unwrap()),
-        Duration::from_secs(5),
+        TCP_CONNECT_TIMEOUT,
     ) {
         Ok(s) => {
             lines.push("✓ Bước 2: Đã mở được kết nối điều khiển tới máy giáo viên.".to_string());
@@ -170,7 +200,8 @@ fn check_connection_inner(
         }
         Err(e) => {
             lines.push(format!(
-                "✗ Bước 2: Dò thấy máy giáo viên nhưng không kết nối được cổng điều khiển ({e})."
+                "✗ Bước 2: Dò thấy máy giáo viên nhưng không kết nối được cổng điều khiển trong {} giây ({e}).",
+                TCP_CONNECT_TIMEOUT.as_secs()
             ));
             lines.push(
                 "Cách sửa: trên máy giáo viên, chạy lại QLPM_AI_Server.exe và bấm Yes khi Windows hỏi quyền tường lửa; kiểm tra mạng đang là cùng một mạng LAN."
@@ -179,14 +210,26 @@ fn check_connection_inner(
             return (false, lines, Some(ip.clone()), Some(addr.clone()));
         }
     };
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+    // Tổng hạn bắt tay 30 giây dùng chung ba phía, tính từ lúc nối
+    // TCP xong (không phải 5 giây từng gói như trước).
+    let handshake_deadline = Instant::now() + HANDSHAKE_TIMEOUT;
+    let _ = stream.set_write_timeout(handshake_write_timeout(handshake_deadline));
 
-    let challenge = match read_frame(&mut stream)
-        .ok()
-        .and_then(|f| TeacherPacket::decode(&f).ok())
-    {
-        Some(TeacherPacket::Challenge { server_nonce }) => server_nonce,
+    let challenge = match read_teacher_packet(&mut stream, handshake_deadline) {
+        Ok(TeacherPacket::Challenge { server_nonce }) => server_nonce,
+        Err(HandshakeReadError::Timeout) => {
+            lines.push(format!(
+                "✗ Bước 3: Đã nối được tới máy giáo viên nhưng quá {} giây chưa nhận được thử thách xác thực. Máy giáo viên có thể đang bận xử lí nhiều máy cùng vào hoặc đang treo; thầy chờ một lúc rồi bấm Kiểm tra kết nối lại, chưa kết luận sai mã phòng.",
+                HANDSHAKE_TIMEOUT.as_secs()
+            ));
+            return (false, lines, Some(ip.clone()), Some(addr.clone()));
+        }
+        Err(HandshakeReadError::Other(e)) => {
+            lines.push(format!(
+                "✗ Bước 3: Máy giáo viên không gửi thử thách xác thực ({e})."
+            ));
+            return (false, lines, Some(ip.clone()), Some(addr.clone()));
+        }
         _ => {
             lines.push("✗ Bước 3: Máy giáo viên không gửi thử thách xác thực.".to_string());
             return (false, lines, Some(ip.clone()), Some(addr.clone()));
@@ -203,15 +246,13 @@ fn check_connection_inner(
         agent_nonce: agent_nonce.clone(),
         proof,
     };
+    let _ = stream.set_write_timeout(handshake_write_timeout(handshake_deadline));
     if write_frame(&mut stream, &hello.encode()).is_err() || stream.flush().is_err() {
         lines.push("✗ Bước 3: Không gửi được xác thực mã phòng.".to_string());
         return (false, lines, Some(ip.clone()), Some(addr.clone()));
     }
-    match read_frame(&mut stream)
-        .ok()
-        .and_then(|f| TeacherPacket::decode(&f).ok())
-    {
-        Some(TeacherPacket::Welcome {
+    match read_teacher_packet(&mut stream, handshake_deadline) {
+        Ok(TeacherPacket::Welcome {
             accepted,
             message,
             server_nonce,
@@ -230,6 +271,19 @@ fn check_connection_inner(
                 lines.push(format!("✗ Bước 3: Máy giáo viên từ chối: {message}"));
                 (false, lines, Some(ip.clone()), Some(addr.clone()))
             }
+        }
+        Err(HandshakeReadError::Timeout) => {
+            lines.push(format!(
+                "✗ Bước 3: Đã gửi xác thực nhưng quá {} giây (tổng hạn bắt tay) chưa nhận được trả lời của máy giáo viên. Máy giáo viên có thể đang bận; thầy chờ một lúc rồi bấm Kiểm tra kết nối lại, chưa kết luận sai mã phòng.",
+                HANDSHAKE_TIMEOUT.as_secs()
+            ));
+            (false, lines, Some(ip.clone()), Some(addr.clone()))
+        }
+        Err(HandshakeReadError::Other(e)) => {
+            lines.push(format!(
+                "✗ Bước 3: Máy giáo viên không trả lời xác thực ({e}; mã phòng có thể chưa đúng)."
+            ));
+            (false, lines, Some(ip.clone()), Some(addr.clone()))
         }
         _ => {
             lines.push(
@@ -314,21 +368,33 @@ pub fn claim_pairing_password_hash(
     let socket_addr: std::net::SocketAddr = addr.parse().map_err(|_| {
         format!("Địa chỉ máy giáo viên '{addr}' không hợp lệ nên chưa gửi mã ghép nối.")
     })?;
-    let mut stream = TcpStream::connect_timeout(&socket_addr, Duration::from_secs(5)).map_err(
-        |e| {
+    let mut stream =
+        TcpStream::connect_timeout(&socket_addr, TCP_CONNECT_TIMEOUT).map_err(|e| {
             format!(
-                "Không kết nối được tới máy giáo viên ({e}) nên mã ghép nối chưa bị dùng. Thầy kiểm tra máy giáo viên đã mở QLPM-AI và tường lửa đã cho phép, rồi thử lại."
+                "Không kết nối được tới máy giáo viên trong {} giây ({e}) nên mã ghép nối chưa bị dùng. Thầy kiểm tra máy giáo viên đã mở QLPM-AI và tường lửa đã cho phép, rồi thử lại.",
+                TCP_CONNECT_TIMEOUT.as_secs()
             )
-        },
-    )?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+        })?;
+    // Tổng hạn bắt tay 30 giây dùng chung ba phía: máy giáo viên
+    // kiểm tra mã ghép nối bằng PBKDF2 có thể chậm trên máy yếu,
+    // bộ cài không bỏ cuộc ở 10 giây như trước (bỏ cuộc sớm rồi thử
+    // lại dễ đốt mã đã bị tiêu thụ).
+    let handshake_deadline = Instant::now() + HANDSHAKE_TIMEOUT;
+    let _ = stream.set_write_timeout(handshake_write_timeout(handshake_deadline));
 
-    let server_nonce = match read_frame(&mut stream)
-        .ok()
-        .and_then(|f| TeacherPacket::decode(&f).ok())
-    {
-        Some(TeacherPacket::Challenge { server_nonce }) => server_nonce,
+    let server_nonce = match read_teacher_packet(&mut stream, handshake_deadline) {
+        Ok(TeacherPacket::Challenge { server_nonce }) => server_nonce,
+        Err(HandshakeReadError::Timeout) => {
+            return Err(format!(
+                "Đã nối được tới máy giáo viên nhưng quá {} giây chưa nhận được thử thách xác thực nên mã ghép nối chưa bị dùng. Máy giáo viên có thể đang bận hoặc treo; thầy chờ một lúc rồi thử lại bằng chính mã này.",
+                HANDSHAKE_TIMEOUT.as_secs()
+            ));
+        }
+        Err(HandshakeReadError::Other(e)) => {
+            return Err(format!(
+                "Máy giáo viên không gửi thử thách xác thực ({e}) nên mã ghép nối chưa bị dùng. Thầy kiểm tra máy giáo viên đang chạy bản QLPM-AI mới, rồi thử lại."
+            ));
+        }
         _ => {
             return Err(
                 "Máy giáo viên không gửi thử thách xác thực nên mã ghép nối chưa bị dùng. Thầy kiểm tra máy giáo viên đang chạy bản QLPM-AI mới, rồi thử lại."
@@ -352,17 +418,16 @@ pub fn claim_pairing_password_hash(
         client_nonce: client_nonce.clone(),
         proof,
     };
+    let _ = stream.set_write_timeout(handshake_write_timeout(handshake_deadline));
     if write_frame(&mut stream, &claim.encode()).is_err() || stream.flush().is_err() {
         return Err(
             "Không gửi được yêu cầu ghép nối tới máy giáo viên. Mã có thể chưa bị dùng; thầy kiểm tra kết nối rồi thử lại, nếu báo mã không còn hiệu lực thì tạo mã mới."
                 .to_string(),
         );
     }
-    let result = read_frame(&mut stream)
-        .ok()
-        .and_then(|f| TeacherPacket::decode(&f).ok());
+    let result = read_teacher_packet(&mut stream, handshake_deadline);
     match result {
-        Some(TeacherPacket::PairingResult {
+        Ok(TeacherPacket::PairingResult {
             accepted,
             message,
             server_nonce: result_nonce,
@@ -408,6 +473,13 @@ pub fn claim_pairing_password_hash(
                 socket_addr.ip().to_string(),
             ))
         }
+        Err(HandshakeReadError::Timeout) => Err(format!(
+            "Đã gửi yêu cầu ghép nối nhưng quá {} giây (tổng hạn bắt tay) chưa nhận được trả lời của máy giáo viên. Mã có thể đã bị tiêu thụ trong lúc máy giáo viên xử lí; thầy tạo mã ghép nối mới rồi thử lại, không gửi lại mã cũ.",
+            HANDSHAKE_TIMEOUT.as_secs()
+        )),
+        Err(HandshakeReadError::Other(e)) => Err(format!(
+            "Máy giáo viên không trả lời ghép nối ({e}). Nếu mã đã đúng, mã có thể đã bị tiêu thụ; thầy tạo mã ghép nối mới rồi thử lại."
+        )),
         _ => Err(
             "Máy giáo viên không trả lời ghép nối. Nếu mã đã đúng, mã có thể đã bị tiêu thụ; thầy tạo mã ghép nối mới rồi thử lại."
                 .to_string(),

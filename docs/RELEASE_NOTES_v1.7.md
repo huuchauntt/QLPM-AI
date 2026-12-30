@@ -114,3 +114,25 @@
   lạ cảnh báo và chờ giáo viên chọn, không tự đổi lặng lẽ.
 - Chưa kiểm chứng trên Windows/máy thật; thử một máy cô lập trước
   khi gộp và dùng cả phòng.
+
+## v1.7.4 — Sửa 2 lưu ý biên trước khi gộp
+
+- Phiếu điểm danh mở sẵn (chưa nộp, đã nhập dở) khi giáo viên bật
+  Chiếu khóa Chế độ 1 hoặc bắt đầu kiosk thi lý thuyết: phiếu ẩn
+  xuống dưới màn hình chiếu/kiosk, giữ nguyên họ tên/lớp đã nhập,
+  không còn nổi giữa màn hình và không giật focus khỏi hộp mật
+  khẩu khẩn cấp Ctrl+Alt+Shift+U theo nhịp timer. Panel đang mở ẩn
+  khi chiếu khóa (trong giờ thi chat vẫn hiện như cũ), bong bóng hạ
+  như trước. Hết chiếu/thi phiếu và panel tự hiện lại, focus vào ô
+  chưa nhập để nhập tiếp. Lệnh điểm danh gửi giữa chiếu khóa được
+  xếp hàng và báo rõ sẽ hiện sau chiếu.
+- Hạn chờ socket đồng bộ một nguồn chung (`qlpm_common::timeouts`)
+  cho máy giáo viên, máy trạm và bộ cài: mở TCP 5 giây, tổng hạn
+  bắt tay xác thực 30 giây (trước đây máy trạm chờ 10 giây, bộ cài
+  kiểm tra 5 giây, ghép nối 10 giây trong khi máy giáo viên chờ 30
+  giây), ghi socket 10 giây, phiên im lặng 30 giây. Hạn 30 giây
+  tính tổng cả bắt tay và cắt cả đối tác gửi nhỏ giọt; quá hạn báo
+  rõ giai đoạn chờ và mã ghép nối đã bị dùng hay chưa, không kết
+  luận oan sai mã phòng khi máy giáo viên bận.
+- Chưa kiểm chứng trên Windows/máy thật; thử một máy cô lập theo
+  Phần G phiếu thử trước khi gộp PR #3 và gắn thẻ.

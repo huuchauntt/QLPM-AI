@@ -38,9 +38,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MAX_GLOBAL_ACKS: usize = 1_000;
 const MAX_CONNECTIONS: usize = 128;
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
-const HEARTBEAT_DEADLINE: Duration = Duration::from_secs(30);
-const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Hạn chờ lấy từ nguồn chung `qlpm_common::timeouts` để máy giáo
+/// viên, máy trạm và bộ cài cùng một phân tầng (bắt tay tổng 30
+/// giây, ghi 10 giây, phiên im lặng 30 giây).
+const HANDSHAKE_TIMEOUT: Duration = qlpm_common::timeouts::HANDSHAKE_TIMEOUT;
+const HEARTBEAT_DEADLINE: Duration = qlpm_common::timeouts::SESSION_IDLE_TIMEOUT;
+const WRITE_TIMEOUT: Duration = qlpm_common::timeouts::SOCKET_WRITE_TIMEOUT;
 const MAX_RECENT_VIOLATIONS: usize = 200;
 const MAX_LAYOUT_JSON_BYTES: usize = 512 * 1024;
 /// Trần số tệp một phiên thu (khớp giới hạn gói xóa pha 2): chặn máy

@@ -259,7 +259,8 @@ impl BroadcastViewer {
             #[cfg(windows)]
             win32::ensure_ui_and_sync(Arc::clone(&self.inner));
         }
-        // Chiếu khóa bắt đầu/đổi chế độ: bong bóng hạ topmost ngay.
+        // Chiếu khóa bắt đầu/đổi chế độ: bong bóng hạ topmost, phiếu
+        // điểm danh/panel đang mở ẩn xuống dưới màn hình chiếu ngay.
         crate::classroom_ui::notify_zorder_changed();
         Ok(())
     }

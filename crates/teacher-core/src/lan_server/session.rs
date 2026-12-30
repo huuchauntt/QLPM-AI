@@ -208,6 +208,13 @@ impl FrameReader {
                     return Ok(frame);
                 }
             }
+            // Kiểm tra hạn chót trước mỗi lần đọc thêm, không chỉ khi
+            // socket báo hết hạn đọc: đối tác gửi nhỏ giọt từng byte
+            // dưới nhịp đọc 1 giây cũng không kéo dài quá hạn tổng.
+            // Khung đã đủ trong bộ đệm ở trên vẫn được trả như cũ.
+            if Instant::now() >= deadline {
+                return Err("Quá hạn chờ khung dữ liệu/heartbeat".to_string());
+            }
             let mut chunk = [0u8; 64 * 1024];
             match self.stream.read(&mut chunk) {
                 Ok(0) => return Err("Kết nối đã đóng".to_string()),

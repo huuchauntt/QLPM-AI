@@ -1,8 +1,8 @@
-# Phiếu thử kiểm tra lý thuyết + thực hành hỗn hợp + ngân hàng đề trên 1 máy cô lập (v1.7.3, đợt 4)
+# Phiếu thử kiểm tra lý thuyết + thực hành hỗn hợp + ngân hàng đề trên 1 máy cô lập (v1.7.4, đợt 4 + 2 lưu ý biên)
 
 Chuẩn bị: cập nhật máy giáo viên và 1 máy học sinh cô lập lên cùng
-bản v1.7.3 (giải nén thư mục mới, Chrome chặn thì Edge > Keep). Phần E chỉ cần cập nhật máy giáo viên.
-Tiêu đề cửa sổ máy giáo viên hiện **QLPM-AI v1.7.3**. Che mã
+bản v1.7.4 (giải nén thư mục mới, Chrome chặn thì Edge > Keep). Phần E chỉ cần cập nhật máy giáo viên.
+Tiêu đề cửa sổ máy giáo viên hiện **QLPM-AI v1.7.4**. Che mã
 phòng/mật khẩu khi chụp ảnh gửi lại.
 
 Đề mẫu đợt 2 nên có đủ: 1 câu `[MULTI]`, 1 câu `[MATCH]`, 1 nhóm
@@ -122,4 +122,17 @@ Dùng đề mẫu không chứa đáp án thật của kì thi sắp tới khi t
 | F2 | Dạy 2 phòng cùng ngày, mở Điểm danh và Nhật ký | Mặc định chỉ phòng hiện tại, có cột Phòng; chọn Tất cả mới gộp; CSV khớp bộ lọc | ☐ |
 | F3 | Trong ca thi lý thuyết mở chat với giáo viên; giáo viên điểm danh cả lớp | Chat không ghi vi phạm oan; bong bóng không đè đồng hồ; máy đang thi bị bỏ qua và báo số máy | ☐ |
 | F4 | Nhập gói sao lưu có ca thiếu phòng hoặc phòng lạ | Ca thiếu phòng gắn phòng hiện tại; ca phòng lạ cảnh báo và chờ chọn, không tự đổi | ☐ |
-| F5 | Mở sẵn hộp điểm danh rồi bắt đầu ca thi lý thuyết | Ghi nhận hộp cũ có che kiosk không để báo lại; lệnh điểm danh mới phải bị hoãn/bỏ qua | ☐ |
+| F5 | Mở sẵn hộp điểm danh rồi bắt đầu ca thi lý thuyết | Hộp cũ ẩn dưới kiosk, không che bài làm; lệnh điểm danh mới bị hoãn/bỏ qua; hết ca hộp hiện lại giữ nội dung đã nhập | ☐ |
+
+## Phần G — Hai lưu ý biên v1.7.4 (cập nhật cả máy giáo viên và máy học sinh)
+
+| Bước | Thao tác | Dấu hiệu đạt | Kết quả |
+|---|---|---|---|
+| G1 | Mở điểm danh, nhập họ tên nhưng chưa nhập lớp/chưa Xác nhận; giáo viên bật Chiếu khóa Chế độ 1 | Phiếu điểm danh biến mất khỏi màn hình chiếu, chỉ còn hình chiếu khóa; bong bóng không đè lên | ☐ |
+| G2 | Trong lúc chiếu khóa nhấn Ctrl+Alt+Shift+U, gõ mật khẩu giáo viên chậm rãi quá 2 giây, thử sai 1 lần rồi đúng | Hộp mật khẩu khẩn cấp giữ focus liên tục, chữ gõ không bị giật mất; mở khóa khẩn cấp được như cũ | ☐ |
+| G3 | Chiếu khóa lại rồi giáo viên tắt chiếu từ máy giáo viên | Phiếu điểm danh tự hiện lại, họ tên đã nhập còn nguyên, con trỏ ở ô Lớp; nhập lớp + Xác nhận gửi thành công | ☐ |
+| G4 | Mở panel chat/nhắn dở chưa gửi, bật Chiếu khóa, rồi tắt chiếu | Panel ẩn trong lúc chiếu, hiện lại sau chiếu với nội dung đang nhắn còn nguyên | ☐ |
+| G5 | Mở sẵn phiếu điểm danh nhập dở, bắt đầu ca thi lý thuyết ngắn, nộp bài/kết thúc ca | Phiếu ẩn dưới kiosk suốt ca thi, không ghi vi phạm oan; hết ca phiếu hiện lại giữ nội dung | ☐ |
+| G6 | Đang chiếu khóa, giáo viên gửi lệnh điểm danh | Máy giáo viên báo phiếu đã xếp hàng ẩn dưới màn hình chiếu; tắt chiếu phiếu hiện để nhập | ☐ |
+| G7 | Tắt QLPM_AI_Server, chạy bộ cài máy học sinh bấm Kiểm tra kết nối; mở lại server, kiểm tra lại và cài/ghép nối như thường | Kiểm tra báo rõ bước không nghe thấy/không nối được trong ít giây, không treo lâu; mở lại server thì kiểm tra + ghép nối đạt bình thường | ☐ |
+| G8 | (Nếu làm được) Nhiều máy cùng mở QLPM_AI/máy giáo viên đang bận, máy học sinh kết nối lại | Máy trạm chờ tối đa khoảng 30 giây cho bắt tay rồi tự thử lại, nhật ký ghi rõ quá hạn giai đoạn nào; không báo sai mã phòng oan | ☐ |
