@@ -122,3 +122,4 @@ Dùng đề mẫu không chứa đáp án thật của kì thi sắp tới khi t
 | F2 | Dạy 2 phòng cùng ngày, mở Điểm danh và Nhật ký | Mặc định chỉ phòng hiện tại, có cột Phòng; chọn Tất cả mới gộp; CSV khớp bộ lọc | ☐ |
 | F3 | Trong ca thi lý thuyết mở chat với giáo viên; giáo viên điểm danh cả lớp | Chat không ghi vi phạm oan; bong bóng không đè đồng hồ; máy đang thi bị bỏ qua và báo số máy | ☐ |
 | F4 | Nhập gói sao lưu có ca thiếu phòng hoặc phòng lạ | Ca thiếu phòng gắn phòng hiện tại; ca phòng lạ cảnh báo và chờ chọn, không tự đổi | ☐ |
+| F5 | Mở sẵn hộp điểm danh rồi bắt đầu ca thi lý thuyết | Ghi nhận hộp cũ có che kiosk không để báo lại; lệnh điểm danh mới phải bị hoãn/bỏ qua | ☐ |
