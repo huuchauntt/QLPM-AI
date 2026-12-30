@@ -100,7 +100,7 @@ pub fn run_agent_session_with_options(
     // H.264 khi có bộ giải mã Media Foundation thật) để teacher mới
     // gửi đúng dạng gói; teacher cũ bỏ qua 4 byte cuối, proof giữ
     // nguyên công thức cũ.
-    let hello_frame = qlpm_common::wire::encode_hello_with_device(&hello, advertised_capabilities(), &options.device_token)
+    let hello_frame = qlpm_common::wire::encode_hello_with_device_version(&hello, advertised_capabilities(), &options.device_token, env!("CARGO_PKG_VERSION"))
         .ok_or_else(|| "Không mã hóa được gói Hello kèm cờ khả năng".to_string())?;
     write_frame(&mut read_stream, &hello_frame)?;
     read_stream
@@ -132,6 +132,8 @@ pub fn run_agent_session_with_options(
                     "Đã kết nối và xác thực máy giáo viên tại {server_addr}: {message} (chu kỳ ảnh {thumb_interval_ms} ms)"
                 ),
             );
+            crate::self_update::promote_pending_on_start(options.workdir_override.as_deref());
+            crate::self_update::write_health(options.workdir_override.as_deref());
             if let Some(callback) = &options.on_authenticated {
                 callback(server_addr);
             }
@@ -519,6 +521,7 @@ pub fn run_agent_session_with_options(
         &shared_rules,
         &screen_lock,
         options,
+        room_secret,
         &derived_subnet,
         &usb_state_path,
         &paths,

@@ -9,6 +9,7 @@ pub(super) fn run_command_loop(
     shared_rules: &Arc<SharedRulesState>,
     screen_lock: &Arc<ScreenLockController>,
     options: &AgentSessionOptions,
+    room_secret: &str,
     derived_subnet: &str,
     usb_state_path: &Path,
     paths: &StudentPaths,
@@ -24,6 +25,7 @@ pub(super) fn run_command_loop(
     // teacher packet only performs a real OS transition when it actually
     // changes the effective scope (or retries a failed default apply).
     let mut browser_lock_subnet = derived_subnet.to_string();
+    let mut pending_update: Option<crate::self_update::PendingUpdate> = None;
 
     'command_loop: loop {
         if let Some(limit) = max_commands {
@@ -78,6 +80,52 @@ pub(super) fn run_command_loop(
         };
 
         match packet {
+            TeacherPacket::UpdateBegin { request_id, version, total_size, sha256_hex, signature, mode, apply_after_unix } => {
+                let dir = crate::self_update::update_dir(options.workdir_override.as_deref());
+                let (state, percent, message) = match crate::self_update::PendingUpdate::begin(dir, room_secret, request_id, version.clone(), total_size, sha256_hex, signature, mode, apply_after_unix) {
+                    Ok(p) => { pending_update = Some(p); (qlpm_common::update::UPDATE_STATE_DOWNLOADING, 0, format!("Bắt đầu tải bản {version}")) }
+                    Err(e) => (qlpm_common::update::UPDATE_STATE_FAILED, 0, e),
+                };
+                write_packet(&writer, &AgentPacket::UpdateStatus { request_id, state, percent, version, message: message.clone() })?;
+                push_log(log_lines, format!("[#{request_id}] UpdateBegin -> {message}"));
+                commands_handled += 1;
+            }
+            TeacherPacket::UpdateChunk { request_id, offset, data } => {
+                if let Some(p) = pending_update.as_mut().filter(|p| p.request_id == request_id) {
+                    match p.chunk(offset, &data) {
+                        Ok(percent) => {
+                            let version = p.version.clone();
+                            write_packet(&writer, &AgentPacket::UpdateStatus { request_id, state: qlpm_common::update::UPDATE_STATE_DOWNLOADING, percent, version, message: format!("Đang tải {percent}%") })?;
+                        }
+                        Err(e) => {
+                            let version = p.version.clone();
+                            write_packet(&writer, &AgentPacket::UpdateStatus { request_id, state: qlpm_common::update::UPDATE_STATE_FAILED, percent: 0, version, message: e })?;
+                            pending_update = None;
+                        }
+                    }
+                }
+                commands_handled += 1;
+            }
+            TeacherPacket::UpdateCommit { request_id } => {
+                let (state, percent, version, message) = match pending_update.take().filter(|p| p.request_id == request_id) {
+                    Some(p) => {
+                        let version = p.version.clone();
+                        match p.commit(room_secret) {
+                            Ok(msg) => (qlpm_common::update::UPDATE_STATE_STAGED, 100, version, msg),
+                            Err(e) => (qlpm_common::update::UPDATE_STATE_FAILED, 0, version, e),
+                        }
+                    }
+                    None => (qlpm_common::update::UPDATE_STATE_FAILED, 0, String::new(), "Không có gói cập nhật đang tải".into()),
+                };
+                write_packet(&writer, &AgentPacket::UpdateStatus { request_id, state, percent, version, message: message.clone() })?;
+                push_log(log_lines, format!("[#{request_id}] UpdateCommit -> {message}"));
+                commands_handled += 1;
+            }
+            TeacherPacket::UpdateCancel { request_id } => {
+                if let Some(p) = pending_update.take().filter(|p| p.request_id == request_id) { p.cancel(); }
+                write_packet(&writer, &AgentPacket::UpdateStatus { request_id, state: qlpm_common::update::UPDATE_STATE_CANCELLED, percent: 0, version: String::new(), message: "Đã hủy cập nhật".into() })?;
+                commands_handled += 1;
+            }
             TeacherPacket::Challenge { .. }
             | TeacherPacket::Welcome { .. }
             | TeacherPacket::PairingResult { .. } => {

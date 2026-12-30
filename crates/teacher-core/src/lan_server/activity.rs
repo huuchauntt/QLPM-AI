@@ -188,6 +188,15 @@ pub(super) fn teacher_command_activity(packet: &TeacherPacket) -> Option<(&'stat
             "teacher-password",
             "Giáo viên đẩy mật khẩu bảo vệ mới cho máy đang kết nối".to_string(),
         )),
+        TeacherPacket::UpdateBegin { version, .. } => Some((
+            "student-update",
+            format!("Giáo viên cập nhật máy học sinh lên phiên bản {version}"),
+        )),
+        TeacherPacket::UpdateCancel { .. } => Some((
+            "student-update",
+            "Giáo viên hủy cập nhật máy học sinh".to_string(),
+        )),
+        TeacherPacket::UpdateChunk { .. } | TeacherPacket::UpdateCommit { .. } => None,
         TeacherPacket::Challenge { .. }
         | TeacherPacket::Welcome { .. }
         | TeacherPacket::PairingResult { .. }

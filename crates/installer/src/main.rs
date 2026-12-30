@@ -22,6 +22,7 @@
 pub mod diagnostics;
 pub mod gui;
 pub mod provisioning;
+pub mod updater;
 
 use provisioning::{
     acquire_installer_mutex, build_provisioning_plan_with_password_hash, build_reprovision_plan,
@@ -45,6 +46,7 @@ struct Cli {
     room: Option<String>,
     room_name: Option<String>,
     check_connection: bool,
+    apply_update: bool,
     server: Option<String>,
     last_teacher_ip: Option<String>,
     password: Option<String>,
@@ -112,6 +114,7 @@ fn parse_cli(args: &[String]) -> Result<Cli, String> {
             "--room" => cli.room = Some(take_value("--room")?),
             "--room-name" => cli.room_name = Some(take_value("--room-name")?),
             "--check-connection" => cli.check_connection = true,
+            "--apply-student-update" => cli.apply_update = true,
             "--server" => cli.server = Some(take_value("--server")?),
             "--password" => cli.password = Some(take_value("--password")?),
             "--pairing-code" => cli.pairing_code = Some(take_value("--pairing-code")?),
@@ -759,7 +762,12 @@ fn main() {
 
     // Double-click (no arguments) or explicit --gui: click-only window.
     // CLI modes below remain for bulk/MSI deployment.
-    let code = if cli.check_connection {
+    let code = if cli.apply_update {
+        match updater::apply_student_update(&dir) {
+            Ok(msg) => { println!("{msg}"); 0 }
+            Err(e) => { eprintln!("Cập nhật máy học sinh lỗi: {e}"); 1 }
+        }
+    } else if cli.check_connection {
         let name = cli.room_name.clone().unwrap_or_else(|| "Phòng Tin học".to_string());
         let code_input = cli.room.clone().unwrap_or_default();
         let (ok, lines) = diagnostics::check_connection(&name, &code_input);

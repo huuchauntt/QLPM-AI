@@ -239,6 +239,7 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
     // Cờ khả năng nối cuối Hello (agent cũ = 0): quyết định gói xóa bài
     // kiểm tra có kèm checks hay gửi dạng cũ cho agent này.
     let agent_capabilities = hello_capabilities(&hello_frame);
+    let agent_version = hello_agent_version(&hello_frame);
     let hostname = sanitize_limited_text(&hostname_raw, 128);
     let student_name = sanitize_limited_text(&student_raw, 128);
     let mac_address = sanitize_limited_text(&mac_raw, 32).filter(|mac| {
@@ -423,6 +424,10 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                     coccoc_lock: true,
                     usb_locked: false,
                     usb_lock_error: String::new(),
+                    agent_version: agent_version.clone(),
+                    update_state: String::new(),
+                    update_percent: 0,
+                    update_message: String::new(),
                     collect_sessions: BTreeMap::new(),
                     ready: false,
                     writer: Arc::clone(&writer),
@@ -517,6 +522,7 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
             }
         }
     }
+    super::update::note_station_version(&shared, &machine_id, &agent_version);
     log_activity(
         &shared,
         &room.name,
@@ -1058,6 +1064,9 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                         }
                     }
                 }
+            }
+            AgentPacket::UpdateStatus { state, percent, message, .. } => {
+                super::update::note_update_status(&shared, &machine_id, state, percent, &message);
             }
             AgentPacket::UsbLockStatus { locked, error } => {
                 let error = clean_display_text(&error, 512);

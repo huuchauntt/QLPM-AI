@@ -387,3 +387,7 @@
     .broadcast-body .space-y-1\.5 > :not([hidden]) ~ :not([hidden]) { margin-top: 5px; }
     .broadcast-body select, .broadcast-body button { min-height: 32px; }
     .broadcast-body .py-2\.5 { padding-top: 6px; padding-bottom: 6px; }
+
+.update-machine-list{display:flex;flex-direction:column;gap:.3rem;max-height:46vh;overflow:auto;margin-top:.5rem}
+.update-row{display:grid;grid-template-columns:5rem 9rem 11rem 1fr;gap:.6rem;align-items:center;padding:.35rem .55rem;border:1px solid #d7e6ec;border-radius:.55rem;background:#f8fbfc;font-size:.86rem}
+.update-row-msg{color:#526b76}

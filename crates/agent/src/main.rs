@@ -19,6 +19,7 @@ pub mod net_client;
 pub mod remote_input;
 pub mod safeguard;
 pub mod screen_lock;
+pub mod self_update;
 pub mod tray;
 pub mod usb_lock;
 pub mod win_os;

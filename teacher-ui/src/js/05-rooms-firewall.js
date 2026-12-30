@@ -767,6 +767,11 @@
             : (prev ? prev.usb_locked : null),
           usb_lock_error: hasField(st, "usb_lock_error") ? String(st.usb_lock_error || "")
             : (prev ? String(prev.usb_lock_error || "") : ""),
+          agent_version: hasField(st, "agent_version") ? String(st.agent_version || "") : (prev ? prev.agent_version || "" : ""),
+          update_supported: hasField(st, "update_supported") ? !!st.update_supported : (prev ? !!prev.update_supported : false),
+          update_state: hasField(st, "update_state") ? String(st.update_state || "") : (prev ? prev.update_state || "" : ""),
+          update_percent: hasField(st, "update_percent") ? Number(st.update_percent || 0) : (prev ? prev.update_percent || 0 : 0),
+          update_message: hasField(st, "update_message") ? String(st.update_message || "") : (prev ? prev.update_message || "" : ""),
           collected_dir: String(st.collected_dir || ""),
           last_collect_summary: ("last_collect_summary" in st ? st.last_collect_summary : null),
           alert: hasViolations,

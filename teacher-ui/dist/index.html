@@ -707,6 +707,10 @@
     .broadcast-body .space-y-1\.5 > :not([hidden]) ~ :not([hidden]) { margin-top: 5px; }
     .broadcast-body select, .broadcast-body button { min-height: 32px; }
     .broadcast-body .py-2\.5 { padding-top: 6px; padding-bottom: 6px; }
+
+.update-machine-list{display:flex;flex-direction:column;gap:.3rem;max-height:46vh;overflow:auto;margin-top:.5rem}
+.update-row{display:grid;grid-template-columns:5rem 9rem 11rem 1fr;gap:.6rem;align-items:center;padding:.35rem .55rem;border:1px solid #d7e6ec;border-radius:.55rem;background:#f8fbfc;font-size:.86rem}
+.update-row-msg{color:#526b76}
     /* ===== Mobile Wi-Fi LAN pairing modal, PIN overlay & <=768px layout ===== */
     #btn-mobile-drawer, #btn-mobile-cols, #mobile-bottom-bar, #mobile-drawer, #mobile-drawer-backdrop, .remote-mobile-actions {
       display: none;
@@ -923,6 +927,7 @@
         <div id="settings-menu" class="menu-panel menu-right hidden" role="menu" aria-label="Cài đặt">
           <button id="btn-room-secret" onclick="copyRoomSecret()" class="menu-item" title="Tên phòng và mã phòng do thầy tự chọn"><svg class="ic " aria-hidden="true"><use href="#i-key"></use></svg>Mã phòng</button>
           <button id="btn-pairing" onclick="togglePairingPanel()" class="menu-item" title="Đặt mật khẩu giáo viên một lần trên máy này và tạo mã ghép nối 6 số để cài máy học sinh không cần gõ mật khẩu"><svg class="ic " aria-hidden="true"><use href="#i-key"></use></svg>Mật khẩu GV &amp; cài máy HS</button>
+          <button id="btn-student-update" onclick="toggleUpdatePanel()" class="menu-item" title="Cập nhật chương trình máy học sinh từ máy giáo viên, không đi từng máy"><svg class="ic" aria-hidden="true"><use href="#i-refresh"></use></svg>Cập nhật máy HS</button>
           <button id="btn-firewall-repair" onclick="repairFirewall()" class="menu-item" title="Mở cổng điều khiển trên tường lửa Windows của máy giáo viên (có thể hiện hộp thoại quyền UAC, hãy bấm Yes)"><svg class="ic " aria-hidden="true"><use href="#i-shield"></use></svg>Sửa tường lửa</button>
           <div class="menu-sep"></div>
           <button id="btn-focus" onclick="toggleFocusMode()" class="menu-item" title="Ẩn các bảng phụ để mở rộng tối đa lưới giám sát"><svg class="ic " aria-hidden="true"><use href="#i-eye"></use></svg>Tập trung giám sát</button>
@@ -1041,6 +1046,38 @@
       <p id="pairing-status" role="status" aria-live="polite"></p>
     </section>
 
+
+
+    <!-- Cập nhật máy học sinh từ máy giáo viên -->
+    <section id="update-panel" class="teacher-panel overlay-panel hidden" aria-label="Cập nhật máy học sinh">
+      <div class="overlay-head">
+        <strong><svg class="ic" aria-hidden="true"><use href="#i-refresh"></use></svg>Cập nhật máy HS từ máy giáo viên</strong>
+        <span id="update-scope" class="panel-note"></span>
+        <span style="flex:1"></span>
+        <button class="overlay-close" onclick="toggleUpdatePanel()" title="Đóng bảng cập nhật"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-x"></use></svg>Đóng</button>
+      </div>
+      <p class="panel-note">Thầy chỉ cập nhật bản mới trên máy giáo viên rồi bấm cập nhật tại đây. Gói phát theo đợt 5 máy trong mạng phòng học, kiểm tra mã SHA-256 và chữ ký khóa phòng, giữ nguyên cấu hình, số máy và mật khẩu gỡ cài đặt. Máy ngoại tuyến tự cập nhật khi kết nối lại. Máy còn bản cũ chưa có bộ tự cập nhật cần cài thủ công lần cuối.</p>
+      <div class="panel-actions">
+        <label>Khi áp dụng
+          <select id="update-mode" title="Chọn thời điểm máy học sinh áp dụng bản mới">
+            <option value="now">Ngay khi tải xong</option>
+            <option value="after-lesson">Sau giờ học (hẹn phút)</option>
+            <option value="on-restart">Khi máy khởi động lại</option>
+          </select>
+        </label>
+        <label>Hẹn sau (phút)
+          <input id="update-delay" type="number" min="1" max="600" value="45" title="Số phút chờ trước khi áp dụng khi chọn sau giờ học" />
+        </label>
+        <button class="panel-btn panel-btn-primary" onclick="startStudentUpdate()" title="Phát gói cập nhật cho phạm vi máy hiện tại">Bắt đầu cập nhật</button>
+        <button class="panel-btn" onclick="studentUpdateAction('pause','Đã tạm dừng')" title="Tạm dừng phát gói">Tạm dừng</button>
+        <button class="panel-btn" onclick="studentUpdateAction('resume','Đã tiếp tục')" title="Tiếp tục đợt cập nhật">Tiếp tục</button>
+        <button class="panel-btn" onclick="studentUpdateAction('retry','Đã thử lại máy lỗi')" title="Thử lại các máy cập nhật lỗi">Thử lại máy lỗi</button>
+        <button class="panel-btn" onclick="studentUpdateAction('cancel','Đã hủy')" title="Hủy đợt cập nhật đang chờ">Hủy đợt</button>
+        <button class="panel-btn" onclick="loadUpdateStatus()" title="Làm mới trạng thái cập nhật">Làm mới</button>
+      </div>
+      <div id="update-status" class="panel-status" role="status" aria-live="polite"></div>
+      <div id="update-machine-list" class="update-machine-list">Chưa tải trạng thái.</div>
+    </section>
 
     <!-- Lịch phòng máy (Mốc 3): T2-T7, sáng/chiều 5 tiết, lặp học kỳ -->
     <section id="schedule-panel" class="teacher-panel overlay-panel hidden" aria-label="Lịch phòng máy">
@@ -2080,7 +2117,7 @@
     // the Rules panel stayed open under the Power menu). Every opener
     // routes through closeAllPopups(exceptId) before showing its own.
     const POPUP_PANEL_IDS = ["communication-panel", "rules-panel",
-      "attendance-panel", "apps-panel", "rooms-panel", "pairing-panel", "schedule-panel", "right-drawer", "left-sidebar",
+      "attendance-panel", "apps-panel", "rooms-panel", "pairing-panel", "schedule-panel", "update-panel", "right-drawer", "left-sidebar",
       "layout-editor", "server-detail"];
     function closeAllPopups(exceptId = "", options = {}) {
       closeAllMenus(exceptId);
@@ -4247,6 +4284,11 @@
             : (prev ? prev.usb_locked : null),
           usb_lock_error: hasField(st, "usb_lock_error") ? String(st.usb_lock_error || "")
             : (prev ? String(prev.usb_lock_error || "") : ""),
+          agent_version: hasField(st, "agent_version") ? String(st.agent_version || "") : (prev ? prev.agent_version || "" : ""),
+          update_supported: hasField(st, "update_supported") ? !!st.update_supported : (prev ? !!prev.update_supported : false),
+          update_state: hasField(st, "update_state") ? String(st.update_state || "") : (prev ? prev.update_state || "" : ""),
+          update_percent: hasField(st, "update_percent") ? Number(st.update_percent || 0) : (prev ? prev.update_percent || 0 : 0),
+          update_message: hasField(st, "update_message") ? String(st.update_message || "") : (prev ? prev.update_message || "" : ""),
           collected_dir: String(st.collected_dir || ""),
           last_collect_summary: ("last_collect_summary" in st ? st.last_collect_summary : null),
           alert: hasViolations,
@@ -9791,6 +9833,114 @@
       } finally {
         pairingBusy = false;
       }
+    }
+
+    // --- 10g-update.js ---
+    // === CẬP NHẬT MÁY HỌC SINH TỪ MÁY GIÁO VIÊN ===
+    let updatePollTimer = null;
+    const UPDATE_STATE_LABELS = {
+      queued: "Chờ", downloading: "Đang tải", staged: "Đã tải, chờ áp dụng",
+      applying: "Đang áp dụng", done: "Xong", failed: "Lỗi",
+      paused: "Tạm dừng", cancelled: "Đã hủy", rolled_back: "Đã quay về bản cũ"
+    };
+
+    function updatePanelIsOpen() {
+      const panel = document.getElementById("update-panel");
+      return !!panel && !panel.classList.contains("hidden");
+    }
+
+    async function toggleUpdatePanel() {
+      const panel = document.getElementById("update-panel");
+      if (!panel) return;
+      if (updatePanelIsOpen()) {
+        panel.classList.add("hidden");
+        if (updatePollTimer) { clearInterval(updatePollTimer); updatePollTimer = null; }
+        return;
+      }
+      closeAllPopups("update-panel");
+      panel.classList.remove("hidden");
+      await loadUpdateStatus();
+      if (updatePollTimer) clearInterval(updatePollTimer);
+      updatePollTimer = setInterval(() => {
+        if (!updatePanelIsOpen()) { clearInterval(updatePollTimer); updatePollTimer = null; return; }
+        loadUpdateStatus();
+      }, 2000);
+    }
+
+    async function loadUpdateStatus() {
+      const statusEl = document.getElementById("update-status");
+      const listEl = document.getElementById("update-machine-list");
+      const scopeEl = document.getElementById("update-scope");
+      if (scopeEl) scopeEl.textContent = `Phạm vi hiện tại: ${commandScopeText()} (chưa chọn máy = cả phòng)`;
+      if (!liveMode || forceDemoPreview) {
+        if (statusEl) statusEl.textContent = "Chế độ xem thử: cập nhật chỉ chạy khi kết nối máy giáo viên thật.";
+        return;
+      }
+      try {
+        const res = await fetch(`${API_BASE}/api/update/status`, { cache: "no-store", headers: authHeaders() });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        if (statusEl) {
+          statusEl.textContent = `Máy giáo viên phiên bản ${data.teacher_version}. ${data.package_message}` +
+            (data.active ? ` Đang cập nhật lên ${data.version}${data.paused ? " (tạm dừng)" : ""}.` : "");
+        }
+        if (listEl) {
+          const jobById = {};
+          (data.machines || []).forEach(m => { jobById[m.machine_id] = m; });
+          const rows = stations.map(s => {
+            const job = jobById[s.machineId];
+            const state = job ? (UPDATE_STATE_LABELS[job.state] || job.state) : (s.update_state ? (UPDATE_STATE_LABELS[s.update_state] || s.update_state) : "—");
+            const percent = job ? job.percent : (s.update_percent || 0);
+            const message = job ? job.message : (s.update_message || "");
+            const version = s.agent_version || "bản cũ";
+            const supported = s.update_supported ? "" : " · chưa có bộ tự cập nhật";
+            return `<div class="update-row"><strong>${escapeHtml(s.machine_number || s.machineId || "")}</strong>` +
+              `<span>${escapeHtml(version)}${supported}</span><span>${escapeHtml(state)}${percent ? ` ${percent}%` : ""}</span>` +
+              `<span class="update-row-msg">${escapeHtml(message)}</span></div>`;
+          });
+          listEl.innerHTML = rows.length ? rows.join("") : "Chưa có máy học sinh nào kết nối.";
+        }
+      } catch (err) {
+        if (statusEl) statusEl.textContent = `Không đọc được trạng thái cập nhật: ${err.message}`;
+      }
+    }
+
+    async function startStudentUpdate() {
+      if (!liveMode || forceDemoPreview) { addLog("alert", " Cập nhật máy HS chỉ chạy ở chế độ thật."); return; }
+      const targets = getTargetStations();
+      const tq = targetQueryParam(targets);
+      if (!tq) { addLog("alert", " Máy đã chọn đang ngoại tuyến hết, chưa cập nhật được."); return; }
+      const mode = document.getElementById("update-mode").value;
+      const delay = document.getElementById("update-delay").value || "45";
+      const modeText = mode === "now" ? "áp dụng ngay khi tải xong (máy tự khởi động lại chương trình học sinh)"
+        : mode === "after-lesson" ? `áp dụng sau ${delay} phút` : "áp dụng khi máy khởi động lại";
+      const ok = await showConfirmModal({
+        title: "Cập nhật máy học sinh",
+        message: `Cập nhật ${commandScopeText()} lên phiên bản máy giáo viên, ${modeText}. ` +
+          "Phát theo đợt 5 máy, giữ nguyên cấu hình và số máy. Máy còn bản cũ chưa có bộ tự cập nhật sẽ được báo riêng. " +
+          "Không cập nhật khi đang chiếu hoặc thu bài.",
+        confirmText: "Bắt đầu cập nhật",
+        cancelText: "Hủy"
+      });
+      if (!ok) return;
+      try {
+        const res = await postApi(`/api/update/start?${tq}&mode=${encodeURIComponent(mode)}&delay_minutes=${encodeURIComponent(delay)}`);
+        addLog("info", ` Đã bắt đầu cập nhật máy HS (${res.sent ?? 0} máy vào đợt, ${commandScopeText()})`);
+        await loadUpdateStatus();
+      } catch (err) {
+        addLog("alert", ` Không bắt đầu được cập nhật: ${err.message}`);
+        await loadUpdateStatus();
+      }
+    }
+
+    async function studentUpdateAction(action, label) {
+      try {
+        await postApi(`/api/update/${action}`);
+        addLog("info", ` ${label} cập nhật máy HS`);
+      } catch (err) {
+        addLog("alert", ` ${label} cập nhật lỗi: ${err.message}`);
+      }
+      await loadUpdateStatus();
     }
 
     // --- 11-boot.js ---

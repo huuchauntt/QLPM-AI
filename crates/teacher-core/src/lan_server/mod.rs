@@ -21,7 +21,7 @@ use qlpm_common::protocol::{
     SafetyViolationEvent, ViolationCategory, MAX_COLLECT_BYTES, MAX_FRAME_BYTES,
 };
 use qlpm_common::wire::{
-    agent_proof, hello_capabilities, hello_device_token, teacher_proof, AgentPacket, SecureSession, TeacherPacket,
+    agent_proof, hello_agent_version, hello_capabilities, hello_device_token, teacher_proof, AgentPacket, SecureSession, TeacherPacket,
     AEAD_TAG_BYTES, AGENT_CAP_DELETE_COLLECTED_CHECKS, STUDENT_EVENT_CLEAR, STUDENT_EVENT_DONE,
     STUDENT_EVENT_MESSAGE, STUDENT_EVENT_NEED_HELP, STUDENT_EVENT_RAISE_HAND,
 };
@@ -60,6 +60,7 @@ mod pairing;
 mod persistence;
 mod session;
 mod state;
+mod update;
 #[cfg(test)]
 mod tests;
 
@@ -68,6 +69,7 @@ pub use self::pairing::{PairingCodeInfo, SetTeacherPasswordOutcome, TeacherPassw
 pub use self::collect::{sanitize_basename, sanitize_machine_dir};
 pub use self::persistence::validate_machine_number;
 pub use self::state::{ConnectedStationSnapshot, ConnectionEvent};
+pub use self::update::UpdateStatusSnapshot;
 
 use self::activity::*;
 use self::broadcast::*;
@@ -169,8 +171,10 @@ impl TeacherServer {
             teacher_password: Mutex::new(TeacherPasswordState::load(&data_dir)),
             device_registry: Mutex::new(DeviceRegistry::load(&data_dir)),
             join_rate_limiter: Mutex::new(JoinRateLimiter::default()),
+            update_job: Mutex::new(None),
         });
 
+        update::load_persisted_queue(&shared);
         // Optional UDP discovery: periodic signed beacon broadcast plus a
         // probe responder that answers student discovery probes unicast.
         if udp_port > 0 {
@@ -252,6 +256,7 @@ impl TeacherServerHandle {
             .pairing_clear();
         // Stop any active broadcast while old-room stations are still listed so they get BroadcastStop.
         let _ = stop_broadcast_internal(&self.shared, 0);
+        update::cancel_job_on_room_switch(&self.shared);
         // Disconnect old-room stations. The active room was swapped
         // first, so a reconnect attempt racing this switch already has
         // to authenticate against the new room.

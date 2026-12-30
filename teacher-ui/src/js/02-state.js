@@ -98,7 +98,7 @@
     // the Rules panel stayed open under the Power menu). Every opener
     // routes through closeAllPopups(exceptId) before showing its own.
     const POPUP_PANEL_IDS = ["communication-panel", "rules-panel",
-      "attendance-panel", "apps-panel", "rooms-panel", "pairing-panel", "schedule-panel", "right-drawer", "left-sidebar",
+      "attendance-panel", "apps-panel", "rooms-panel", "pairing-panel", "schedule-panel", "update-panel", "right-drawer", "left-sidebar",
       "layout-editor", "server-detail"];
     function closeAllPopups(exceptId = "", options = {}) {
       closeAllMenus(exceptId);

@@ -2809,3 +2809,49 @@ fn h264_profile_student_source_reports_jpeg_fallback_and_relays() {
     server.shutdown();
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn student_update_sends_package_and_skips_old_agent() {
+    let dir = temp_data_dir("update");
+    std::fs::create_dir_all(&dir).unwrap();
+    let pkg = dir.join("MayTram.exe");
+    std::fs::write(&pkg, b"MZ fake student agent package").unwrap();
+    std::env::set_var("QLPM_STUDENT_EXE", &pkg);
+    let handle = TeacherServer::start("127.0.0.1", 0, 0, TEST_SECRET.to_string(), dir.clone()).unwrap();
+    let port = handle.bound_tcp_port();
+    let (mut stream, mut session) = connect_agent(port, TEST_SECRET, "MAY01", "hs");
+    let (old_stream, _old_session) = connect_agent_with_capabilities(port, TEST_SECRET, "MAY02", "hs2", 0);
+    assert!(wait_until(2000, || handle.connected_stations().len() == 2));
+    let sent = handle.start_update(42, Some(&["MAY01".into(), "MAY02".into()]), qlpm_common::update::UPDATE_MODE_NOW, 45).unwrap();
+    assert_eq!(sent, 1);
+    match recv_teacher(&mut stream, &mut session) {
+        TeacherPacket::UpdateBegin { version, total_size, .. } => {
+            assert_eq!(version, env!("CARGO_PKG_VERSION"));
+            assert_eq!(total_size, 29);
+        }
+        other => panic!("Expected UpdateBegin, got {other:?}"),
+    }
+    match recv_teacher(&mut stream, &mut session) {
+        TeacherPacket::UpdateChunk { offset, data, .. } => {
+            assert_eq!(offset, 0);
+            assert_eq!(data, b"MZ fake student agent package");
+        }
+        other => panic!("Expected UpdateChunk, got {other:?}"),
+    }
+    match recv_teacher(&mut stream, &mut session) {
+        TeacherPacket::UpdateCommit { request_id } => assert_eq!(request_id, 42),
+        other => panic!("Expected UpdateCommit, got {other:?}"),
+    }
+    let status = handle.update_status();
+    assert!(status.machines.iter().any(|(id, state, _, msg)| id == "MAY02" && state == "failed" && msg.contains("bản cũ")));
+    // Agent báo đã tải xong -> trạng thái staged.
+    send_agent(&mut stream, &mut session, &AgentPacket::UpdateStatus {
+        request_id: 42, state: qlpm_common::update::UPDATE_STATE_STAGED, percent: 100,
+        version: env!("CARGO_PKG_VERSION").into(), message: "Đã tải".into(),
+    });
+    assert!(wait_until(2000, || handle.update_status().machines.iter()
+        .any(|(id, state, _, _)| id == "MAY01" && state == "staged")));
+    drop(old_stream); drop(stream);
+    handle.shutdown();
+    std::env::remove_var("QLPM_STUDENT_EXE");
+}

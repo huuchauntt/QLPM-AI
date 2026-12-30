@@ -57,6 +57,11 @@ pub struct ConnectedStationSnapshot {
     pub usb_locked: bool,
     /// Lý do khóa/mở USB chưa đạt hoặc cảnh báo USBSTOR ("" khi sạch).
     pub usb_lock_error: String,
+    pub agent_version: String,
+    pub update_supported: bool,
+    pub update_state: String,
+    pub update_percent: u8,
+    pub update_message: String,
 }
 
 /// One in-flight homework collection, grouped by (station, request_id) so
@@ -147,6 +152,10 @@ pub(super) struct StationState {
     pub(super) coccoc_lock: bool,
     pub(super) usb_locked: bool,
     pub(super) usb_lock_error: String,
+    pub(super) agent_version: String,
+    pub(super) update_state: String,
+    pub(super) update_percent: u8,
+    pub(super) update_message: String,
     /// In-flight collections by request_id (dir created on first file).
     pub(super) collect_sessions: BTreeMap<u64, CollectSession>,
     pub(super) ready: bool,
@@ -205,6 +214,11 @@ impl StationState {
             coccoc_lock: self.coccoc_lock,
             usb_locked: self.usb_locked,
             usb_lock_error: self.usb_lock_error.clone(),
+            agent_version: self.agent_version.clone(),
+            update_supported: self.agent_capabilities & qlpm_common::wire::AGENT_CAP_SELF_UPDATE != 0,
+            update_state: self.update_state.clone(),
+            update_percent: self.update_percent,
+            update_message: self.update_message.clone(),
         }
     }
 }
@@ -299,6 +313,7 @@ pub(super) struct ServerShared {
     pub(super) teacher_password: Mutex<super::pairing::TeacherPasswordState>,
     pub(super) device_registry: Mutex<super::device_registry::DeviceRegistry>,
     pub(super) join_rate_limiter: Mutex<super::device_registry::JoinRateLimiter>,
+    pub(super) update_job: Mutex<Option<super::update::UpdateJob>>,
 }
 
 #[derive(Debug, Clone)]

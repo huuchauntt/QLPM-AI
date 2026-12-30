@@ -189,6 +189,7 @@ fn is_desktop_only_route(method: &str, path: &str) -> bool {
     // Mật khẩu giáo viên + mã ghép nối: chỉ thao tác trên máy giáo viên,
     // điện thoại LAN không đặt lại mật khẩu/tạo mã được kể cả đã đăng nhập PIN.
     if path == "/api/stations/revoke" { return true; }
+    if method == "POST" && path.starts_with("/api/update/") { return true; }
     if path == "/api/settings/teacher-password" || path.starts_with("/api/settings/pairing-code") {
         return true;
     }
@@ -2333,6 +2334,47 @@ fn handle_http_connection(
                 "application/json; charset=utf-8",
                 json.as_bytes(),
             );
+        }
+
+        ("GET", "/api/update/status") => {
+            let json = serialize_update_status_json(&server.update_status());
+            let _ = write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", json.as_bytes());
+        }
+        ("POST", "/api/update/start") => {
+            let req_id = next_req_id.fetch_add(1, Ordering::SeqCst);
+            let mode = match query.and_then(|q| query_param(q, "mode")).unwrap_or_else(|| "now".into()).as_str() {
+                "now" | "1" => qlpm_common::update::UPDATE_MODE_NOW,
+                "after-lesson" | "2" => qlpm_common::update::UPDATE_MODE_AFTER_LESSON,
+                "on-restart" | "3" => qlpm_common::update::UPDATE_MODE_ON_RESTART,
+                _ => { respond_bad_request(&mut stream, "Chế độ cập nhật phải là now, after-lesson hoặc on-restart."); return; }
+            };
+            let delay: u64 = query.and_then(|q| query_param(q, "delay_minutes")).and_then(|v| v.parse().ok()).unwrap_or(45);
+            match parse_targets(query) {
+                Ok(targets) => {
+                    let res = server.start_update(req_id, targets.as_option(), mode, delay)
+                        .map_err(|e| if e.contains("Đang trình chiếu") || e.contains("đang thu bài") || e.contains("đang điểm danh") {
+                            ActionError { status: "409 Conflict", message: e }
+                        } else { ActionError::bad_request(e) });
+                    respond_action_result(&mut stream, req_id, res);
+                }
+                Err(e) => respond_action_result(&mut stream, req_id, Err(e)),
+            }
+        }
+        ("POST", "/api/update/pause") => {
+            let req_id = next_req_id.fetch_add(1, Ordering::SeqCst);
+            respond_action_result(&mut stream, req_id, server.pause_update(true).map(|_| 1).map_err(ActionError::bad_request));
+        }
+        ("POST", "/api/update/resume") => {
+            let req_id = next_req_id.fetch_add(1, Ordering::SeqCst);
+            respond_action_result(&mut stream, req_id, server.pause_update(false).map(|_| 1).map_err(ActionError::bad_request));
+        }
+        ("POST", "/api/update/cancel") => {
+            let req_id = next_req_id.fetch_add(1, Ordering::SeqCst);
+            respond_action_result(&mut stream, req_id, server.cancel_update().map(|_| 1).map_err(ActionError::bad_request));
+        }
+        ("POST", "/api/update/retry") => {
+            let req_id = next_req_id.fetch_add(1, Ordering::SeqCst);
+            respond_action_result(&mut stream, req_id, server.retry_update(req_id).map_err(ActionError::bad_request));
         }
         ("GET", "/api/broadcast/status") => {
             let json = server.broadcast_status().to_json();

@@ -510,6 +510,10 @@ fn setup_commands(spec: &StudentInstallSpec, plan_paths: &PlanPaths) -> Vec<OsCo
         // Fallback auto-start: group-principal tasks did not fire after
         // reboot/logon in real testing. HKLM Run launches the watchdog in
         // every interactive logon; the per-session mutex dedupes.
+        OsCommand::new("Đăng ký bộ cập nhật máy học sinh từ máy giáo viên (SYSTEM, mỗi phút)", "schtasks.exe",
+            &["/Create", "/TN", crate::updater::UPDATE_TASK_NAME, "/SC", "MINUTE", "/MO", "1",
+              "/RU", "SYSTEM", "/RL", "HIGHEST",
+              "/TR", &format!("\"{dir}\\CaiDat_QLPM_AI.exe\" --apply-student-update --dir \"{dir}\""), "/F"], false),
         OsCommand::new("Đăng ký HKLM Run tự khởi động dự phòng khi đăng nhập", "reg.exe",
             &["add", r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
               "/v", "QLPM_MayTram", "/t", "REG_SZ",
@@ -588,6 +592,8 @@ fn uninstall_commands() -> Vec<OsCommand> {
             &["/F", "/T", "/IM", "MayTram.exe"], false),
         OsCommand::new("Xóa Scheduled Task tự khởi động", "schtasks.exe",
             &["/Delete", "/TN", TASK_NAME, "/F"], false),
+        OsCommand::new("Xóa tác vụ cập nhật máy học sinh", "schtasks.exe",
+            &["/Delete", "/TN", crate::updater::UPDATE_TASK_NAME, "/F"], false),
         OsCommand::new("Xóa HKLM Run key (nếu còn)", "reg.exe",
             &["delete", r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
               "/v", "QLPM_MayTram", "/f"], false),
@@ -1801,6 +1807,8 @@ pub fn execute_setup_plan(
         let _ = fs::remove_file(spec.install_dir.join("logs").join(stale));
     }
     write_student_config(spec, plan)?;
+    let _ = fs::write(spec.install_dir.join("update_state.conf"),
+        format!("installed_version={}\npending_version=\npending_since_unix=0\n", env!("CARGO_PKG_VERSION")));
     logs.push(format!(
         "Đã ghi {} (không bí mật) và {} (secret + hash mật khẩu).",
         plan.config_path.display(),
@@ -2172,9 +2180,10 @@ mod tests {
             .iter()
             .map(|c| c.display_line())
             .collect();
-        // Exactly one Scheduled Task creation, with XML definition.
-        assert_eq!(lines.iter().filter(|l| l.contains("/Create")).count(), 1);
+        // Two Scheduled Tasks: autostart (XML) + SYSTEM updater (mỗi phút).
+        assert_eq!(lines.iter().filter(|l| l.contains("/Create")).count(), 2);
         assert!(lines.iter().any(|l| l.contains(TASK_NAME) && l.contains("/XML")));
+        assert!(lines.iter().any(|l| l.contains(crate::updater::UPDATE_TASK_NAME) && l.contains("--apply-student-update") && l.contains("SYSTEM")));
         // HKLM Run fallback added with quoted watchdog command.
         assert!(lines.iter().any(|l| l.contains("add") && l.contains("CurrentVersion\\Run") && l.contains("--watchdog --config")));
         // No inbound TCP rule is created; UDP is LocalSubnet-only.

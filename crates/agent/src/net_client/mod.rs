@@ -64,7 +64,7 @@ use qlpm_common::protocol::{
     ViolationCategory, MAX_FRAME_BYTES,
 };
 use qlpm_common::wire::{
-    agent_proof, encode_hello_with_capabilities, teacher_proof, AgentPacket, SecureSession,
+    agent_proof, teacher_proof, AgentPacket, SecureSession,
     TeacherPacket, AGENT_CAPABILITIES_CURRENT, AGENT_CAP_BROADCAST_H264, PUSH_OPEN_FILE,
     PUSH_OPEN_FOLDER, PUSH_OPEN_NONE,
 };

@@ -52,6 +52,8 @@ pub const AGENT_CAP_TEACHER_PASSWORD_HASH: u32 = 1 << 3;
 /// giải mã thật lúc kết nối; máy không có cờ nhận khung JPEG dự phòng
 /// trong cùng phiên chiếu H.264, không bao giờ nhận tag lạ.
 pub const AGENT_CAP_BROADCAST_H264: u32 = 1 << 4;
+/// Agent nhận cập nhật MayTram từ máy giáo viên (tags 131-134).
+pub const AGENT_CAP_SELF_UPDATE: u32 = 1 << 5;
 /// Mọi khả năng bản agent hiện tại có thể quảng bá trong Hello. Cờ
 /// H.264 chỉ được bật khi `qlpm_common::h264::h264_decoder_available`
 /// đúng trên máy đó (xem phía agent), nên hằng này là trần khả năng.
@@ -59,7 +61,8 @@ pub const AGENT_CAPABILITIES_CURRENT: u32 = AGENT_CAP_DELETE_COLLECTED_CHECKS
     | AGENT_CAP_BROADCAST_VIEWER
     | AGENT_CAP_BROADCAST_AUDIO
     | AGENT_CAP_TEACHER_PASSWORD_HASH
-    | AGENT_CAP_BROADCAST_H264;
+    | AGENT_CAP_BROADCAST_H264
+    | AGENT_CAP_SELF_UPDATE;
 
 /// BroadcastStart.mode: 1 = toàn màn hình & khóa chuột/phím, 2 = cửa sổ thu phóng không tự đóng.
 pub const BROADCAST_MODE_LOCKED: u8 = 1;
@@ -190,6 +193,14 @@ pub enum AgentPacket {
         claim_id: String,
         client_nonce: String,
         proof: String,
+    },
+    /// Trạng thái cập nhật agent (tag 11).
+    UpdateStatus {
+        request_id: u64,
+        state: u8,
+        percent: u8,
+        version: String,
+        message: String,
     },
 }
 
@@ -448,6 +459,23 @@ pub enum TeacherPacket {
         keyframe: bool,
         data: Vec<u8>,
     },
+    /// Bắt đầu cập nhật MayTram (tag 131, chỉ agent quảng bá SELF_UPDATE).
+    UpdateBegin {
+        request_id: u64,
+        version: String,
+        total_size: u64,
+        sha256_hex: String,
+        signature: String,
+        mode: u8,
+        apply_after_unix: u64,
+    },
+    UpdateChunk {
+        request_id: u64,
+        offset: u64,
+        data: Vec<u8>,
+    },
+    UpdateCommit { request_id: u64 },
+    UpdateCancel { request_id: u64 },
 }
 
 struct Enc(Vec<u8>);
@@ -573,6 +601,10 @@ impl<'a> Dec<'a> {
     }
 }
 
+fn packet_percent_invalid(p: &AgentPacket) -> bool {
+    matches!(p, AgentPacket::UpdateStatus { percent, .. } if *percent > 100)
+}
+
 impl AgentPacket {
     pub fn encode(&self) -> Vec<u8> {
         match self {
@@ -690,6 +722,11 @@ impl AgentPacket {
                 e.str(proof);
                 e.finish()
             }
+            Self::UpdateStatus { request_id, state, percent, version, message } => {
+                let mut e = Enc::new(11);
+                e.u64(*request_id); e.u8(*state); e.u8(*percent); e.str(version); e.str(message);
+                e.finish()
+            }
         }
     }
 
@@ -765,6 +802,18 @@ impl AgentPacket {
                 d.finish("PairingClaim")?;
                 Ok(packet)
             }
+            11 => {
+                let packet = Self::UpdateStatus {
+                    request_id: d.u64()?,
+                    state: d.u8()?,
+                    percent: d.u8()?,
+                    version: d.str_limit("UpdateStatus.version", 32)?,
+                    message: d.str_limit("UpdateStatus.message", 512)?,
+                };
+                if packet_percent_invalid(&packet) { return Err("UpdateStatus.percent > 100".into()); }
+                d.finish("UpdateStatus")?;
+                Ok(packet)
+            }
             tag => Err(format!("Mã gói AgentPacket không hợp lệ: {tag}")),
         }
     }
@@ -832,6 +881,35 @@ pub fn hello_device_token(frame: &[u8]) -> String {
     if len != 64 || rest.len() < 2 + len { return String::new() }
     let token = String::from_utf8_lossy(&rest[2..2 + len]).into_owned();
     if token.bytes().all(|b| b.is_ascii_hexdigit()) { token.to_ascii_lowercase() } else { String::new() }
+}
+
+/// Hello kèm phiên bản agent sau khóa thiết bị: `[len u16][version]`.
+/// Teacher cũ bỏ qua byte thừa.
+pub fn encode_hello_with_device_version(packet: &AgentPacket, capabilities: u32, device_token: &str, version: &str) -> Option<Vec<u8>> {
+    let mut frame = encode_hello_with_device(packet, capabilities, device_token)?;
+    let v = version.trim();
+    if !v.is_empty() && v.len() <= 32 {
+        // Chỉ nối khi đã có khóa thiết bị để vị trí đọc xác định.
+        if device_token.trim().len() == 64 {
+            frame.extend_from_slice(&(v.len() as u16).to_be_bytes());
+            frame.extend_from_slice(v.as_bytes());
+        }
+    }
+    Some(frame)
+}
+
+pub fn hello_agent_version(frame: &[u8]) -> String {
+    let Ok(packet @ AgentPacket::Hello { .. }) = AgentPacket::decode(frame) else { return String::new() };
+    let base = packet.encode().len();
+    let Some(rest) = frame.get(base + 4..) else { return String::new() };
+    if rest.len() < 2 { return String::new() }
+    let tlen = u16::from_be_bytes([rest[0], rest[1]]) as usize;
+    if tlen != 64 || rest.len() < 2 + tlen + 2 { return String::new() }
+    let vrest = &rest[2 + tlen..];
+    let vlen = u16::from_be_bytes([vrest[0], vrest[1]]) as usize;
+    if vlen == 0 || vlen > 32 || vrest.len() < 2 + vlen { return String::new() }
+    let v = String::from_utf8_lossy(&vrest[2..2 + vlen]).into_owned();
+    if crate::update::parse_version(&v).is_some() { v } else { String::new() }
 }
 
 impl TeacherPacket {
@@ -1212,6 +1290,18 @@ impl TeacherPacket {
                 e.bytes(data);
                 e.finish()
             }
+            Self::UpdateBegin { request_id, version, total_size, sha256_hex, signature, mode, apply_after_unix } => {
+                let mut e = Enc::new(131);
+                e.u64(*request_id); e.str(version); e.u64(*total_size); e.str(sha256_hex); e.str(signature); e.u8(*mode); e.u64(*apply_after_unix);
+                e.finish()
+            }
+            Self::UpdateChunk { request_id, offset, data } => {
+                let mut e = Enc::new(132);
+                e.u64(*request_id); e.u64(*offset); e.bytes(data);
+                e.finish()
+            }
+            Self::UpdateCommit { request_id } => { let mut e = Enc::new(133); e.u64(*request_id); e.finish() }
+            Self::UpdateCancel { request_id } => { let mut e = Enc::new(134); e.u64(*request_id); e.finish() }
         }
     }
 
@@ -1670,6 +1760,36 @@ impl TeacherPacket {
                     data,
                 })
             }
+            131 => {
+                let packet = Self::UpdateBegin {
+                    request_id: d.u64()?,
+                    version: d.str_limit("UpdateBegin.version", 32)?,
+                    total_size: d.u64()?,
+                    sha256_hex: d.str_limit("UpdateBegin.sha256", 64)?,
+                    signature: d.str_limit("UpdateBegin.signature", 64)?,
+                    mode: d.u8()?,
+                    apply_after_unix: d.u64()?,
+                };
+                if let Self::UpdateBegin { total_size, mode, .. } = &packet {
+                    if *total_size == 0 || *total_size > crate::update::MAX_UPDATE_BYTES || !(1..=3).contains(mode) {
+                        return Err("UpdateBegin không hợp lệ (dung lượng/chế độ)".into());
+                    }
+                }
+                d.finish("UpdateBegin")?;
+                Ok(packet)
+            }
+            132 => {
+                let packet = Self::UpdateChunk { request_id: d.u64()?, offset: d.u64()?, data: d.bytes()? };
+                if let Self::UpdateChunk { data, .. } = &packet {
+                    if data.is_empty() || data.len() > crate::update::UPDATE_CHUNK_BYTES {
+                        return Err("UpdateChunk.data vượt giới hạn".into());
+                    }
+                }
+                d.finish("UpdateChunk")?;
+                Ok(packet)
+            }
+            133 => { let id = d.u64()?; d.finish("UpdateCommit")?; Ok(Self::UpdateCommit { request_id: id }) }
+            134 => { let id = d.u64()?; d.finish("UpdateCancel")?; Ok(Self::UpdateCancel { request_id: id }) }
             tag => Err(format!("Mã gói TeacherPacket không hợp lệ: {tag}")),
         }
     }

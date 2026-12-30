@@ -953,6 +953,9 @@ pub(super) fn start_broadcast_internal(
                 .to_string(),
         );
     }
+    if super::update::update_running(shared) {
+        return Err("Đang cập nhật máy học sinh, chưa chiếu được. Thầy chờ cập nhật xong hoặc hủy đợt cập nhật.".into());
+    }
     let fps = profile.clamp_fps(fps);
     let room = active_room_snapshot(shared);
 

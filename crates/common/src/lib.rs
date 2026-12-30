@@ -9,5 +9,6 @@ pub mod pairing;
 pub mod password;
 pub mod protocol;
 pub mod qr;
+pub mod update;
 pub mod wire;
 pub mod wol;

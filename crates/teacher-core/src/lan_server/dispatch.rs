@@ -439,6 +439,9 @@ impl TeacherServerHandle {
             } => (*request_id, source_dir.clone()),
             _ => return Err("send_collect chỉ nhận gói CollectFiles".to_string()),
         };
+        if super::update::update_running(&self.shared) {
+            return Err("Đang cập nhật máy học sinh, chưa thu bài được. Thầy chờ cập nhật xong hoặc hủy đợt cập nhật.".into());
+        }
         let room = active_room_snapshot(&self.shared);
         let (targets, missing): (Vec<(String, Arc<Mutex<StationWriter>>, u32)>, Vec<String>) = {
             let mut guard = self
