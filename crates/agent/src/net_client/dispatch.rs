@@ -357,10 +357,7 @@ pub(super) fn run_command_loop(
                 }
                 commands_handled += 1;
             }
-            TeacherPacket::ExamProbe {
-                probe_id,
-                ..
-            } => {
+            TeacherPacket::ExamProbe { probe_id, .. } => {
                 // Dò sẵn sàng đợt 2: báo phiên bản, đề/ảnh đang giữ,
                 // WebView2, đồng hồ máy, danh tính và trạng thái khóa.
                 let (exam_active, session_id, payload_images, payload_image_bytes, webview_ok) =
@@ -386,6 +383,219 @@ pub(super) fn run_command_loop(
                         internet_locked: shared_rules.desired_rules().internet_lock,
                         usb_locked,
                         screen_locked: screen_lock.is_locked(),
+                    },
+                )?;
+                commands_handled += 1;
+            }
+            TeacherPacket::ExamPracticalStart {
+                request_id,
+                session_id,
+                config_text,
+                folder_name,
+                ..
+            } => {
+                let send_writer = Arc::clone(&writer);
+                let send: crate::exam_practical::PacketFn =
+                    Arc::new(move |packet| write_packet_blocking(&send_writer, &packet));
+                let violation_writer = Arc::clone(&writer);
+                let violation_session = session_id.clone();
+                let violation_shared = Arc::clone(shared);
+                let violation: crate::exam_practical::ViolationFn =
+                    Arc::new(move |kind_code: u8, detail: String| {
+                        let (active_app, window_title) = violation_shared
+                            .lock()
+                            .map(|st| (st.active_app.clone(), st.window_title.clone()))
+                            .unwrap_or_default();
+                        let _ = write_packet(
+                            &violation_writer,
+                            &AgentPacket::ExamViolation {
+                                session_id: violation_session.clone(),
+                                kind_code,
+                                detail,
+                                active_app,
+                                window_title,
+                            },
+                        );
+                    });
+                let state_path = paths.archive.join("exam-practical-state.txt");
+                let (ok, summary) = match crate::exam_practical::start(
+                    &paths.desktop,
+                    state_path,
+                    session_id,
+                    config_text,
+                    folder_name,
+                    options.execute_os_actions,
+                    send,
+                    violation,
+                ) {
+                    Ok(summary) => {
+                        // Áp dụng khóa Internet/USB theo cấu hình ca ngay
+                        // trên máy học sinh, không chỉ chờ gói khóa riêng.
+                        let mut notes = vec![summary];
+                        if let Some(config) = crate::exam_practical::config() {
+                            if config.lock_internet {
+                                shared_rules.set_desired_internet_lock(true);
+                                let (lock_ok, detail) = shared_rules
+                                    .reconcile_desired_browser_lock(
+                                        &browser_lock_subnet,
+                                        options.execute_os_actions,
+                                        true,
+                                    );
+                                notes.push(format!(
+                                    "Khóa Internet: {} ({detail})",
+                                    if lock_ok {
+                                        "đã áp dụng"
+                                    } else {
+                                        "chưa đạt"
+                                    }
+                                ));
+                            }
+                            if config.lock_usb {
+                                let outcome = usb_lock::apply_usb_lock(
+                                    &usb_state_path,
+                                    true,
+                                    options.execute_os_actions,
+                                );
+                                let _ = write_packet(
+                                    &writer,
+                                    &AgentPacket::UsbLockStatus {
+                                        locked: outcome.locked,
+                                        error: outcome.error.clone(),
+                                    },
+                                );
+                                notes.push(format!(
+                                    "Khóa USB: {} ({})",
+                                    if outcome.ok {
+                                        "đã áp dụng"
+                                    } else {
+                                        "chưa đạt"
+                                    },
+                                    outcome.summary
+                                ));
+                            }
+                        }
+                        (true, notes.join("; "))
+                    }
+                    Err(e) => (false, e),
+                };
+                write_packet(
+                    &writer,
+                    &AgentPacket::ActionAck {
+                        request_id,
+                        ok,
+                        summary,
+                    },
+                )?;
+                commands_handled += 1;
+            }
+            TeacherPacket::ExamPracticalFileChunk {
+                request_id,
+                session_id,
+                transfer_id,
+                relative_path,
+                offset,
+                total_size,
+                sha256_hex,
+                data,
+            } => {
+                match crate::exam_practical::receive_chunk(
+                    &session_id,
+                    &transfer_id,
+                    &relative_path,
+                    offset,
+                    total_size,
+                    &sha256_hex,
+                    &data,
+                ) {
+                    Ok(Some(summary)) => {
+                        write_packet(
+                            &writer,
+                            &AgentPacket::ActionAck {
+                                request_id,
+                                ok: true,
+                                summary,
+                            },
+                        )?;
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        write_packet(
+                            &writer,
+                            &AgentPacket::ActionAck {
+                                request_id,
+                                ok: false,
+                                summary: e,
+                            },
+                        )?;
+                    }
+                }
+                commands_handled += 1;
+            }
+            TeacherPacket::ExamPracticalControl {
+                request_id,
+                action,
+                payload,
+                ..
+            } => {
+                let config_before = crate::exam_practical::config();
+                let result = crate::exam_practical::control(action, &payload);
+                let (mut ok, mut summary) = match result {
+                    Ok(summary) => (true, summary),
+                    Err(e) => (false, e),
+                };
+                // Kết thúc ca: mở khóa Internet/USB mà ca thực hành đã
+                // khóa. Giáo viên vẫn khóa lại được bằng lệnh riêng sau đó.
+                if action == 2 {
+                    if let Some(config) = config_before {
+                        if config.lock_internet {
+                            shared_rules.set_desired_internet_lock(false);
+                            let (lock_ok, detail) = shared_rules.reconcile_desired_browser_lock(
+                                &browser_lock_subnet,
+                                options.execute_os_actions,
+                                false,
+                            );
+                            summary.push_str(&format!(
+                                "; mở khóa Internet: {} ({detail})",
+                                if lock_ok {
+                                    "đã áp dụng"
+                                } else {
+                                    "chưa đạt"
+                                }
+                            ));
+                            ok = ok && lock_ok;
+                        }
+                        if config.lock_usb {
+                            let outcome = usb_lock::apply_usb_lock(
+                                &usb_state_path,
+                                false,
+                                options.execute_os_actions,
+                            );
+                            let _ = write_packet(
+                                &writer,
+                                &AgentPacket::UsbLockStatus {
+                                    locked: outcome.locked,
+                                    error: outcome.error.clone(),
+                                },
+                            );
+                            summary.push_str(&format!(
+                                "; mở khóa USB: {} ({})",
+                                if outcome.ok {
+                                    "đã áp dụng"
+                                } else {
+                                    "chưa đạt"
+                                },
+                                outcome.summary
+                            ));
+                            ok = ok && outcome.ok;
+                        }
+                    }
+                }
+                write_packet(
+                    &writer,
+                    &AgentPacket::ActionAck {
+                        request_id,
+                        ok,
+                        summary,
                     },
                 )?;
                 commands_handled += 1;

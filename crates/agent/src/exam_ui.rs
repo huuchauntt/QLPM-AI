@@ -131,6 +131,7 @@ struct ExamState {
     class_name: String,
     show_score: bool,
     payload_json: String,
+    practical_enabled: bool,
     send: Option<SendFn>,
     violation_send: Option<ViolationFn>,
     /// Số ảnh/dung lượng base64 trong payload đang giữ (dò sẵn sàng).
@@ -164,6 +165,7 @@ fn state() -> &'static Mutex<ExamState> {
 enum UiCmd {
     Eval(String),
     BringFront,
+    Minimize,
     Close,
 }
 
@@ -283,8 +285,7 @@ fn webview2_ready() -> bool {
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
-    const CLIENT: &str =
-        "Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
+    const CLIENT: &str = "Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
     let roots: [(isize, String); 3] = [
         (
             0x8000_0002u32 as i32 as isize,
@@ -343,6 +344,7 @@ pub fn start_exam(
     violation_send: ViolationFn,
 ) {
     let (payload_images, payload_image_bytes) = payload_image_stats(&payload_json);
+    let practical_enabled = payload_json.contains("\"practical\":{\"enabled\":true");
     let (generation, same_session, prev_generation) = {
         let mut st = state().lock().unwrap_or_else(|e| e.into_inner());
         let prev_generation = if st.active { Some(st.generation) } else { None };
@@ -352,6 +354,7 @@ pub fn start_exam(
             st.violation_send = Some(violation_send);
             st.payload_images = payload_images;
             st.payload_image_bytes = payload_image_bytes;
+            st.practical_enabled = practical_enabled;
             st.remaining_secs = remaining_secs;
             st.remaining_at = Some(Instant::now());
             (st.generation, true, prev_generation)
@@ -363,6 +366,7 @@ pub fn start_exam(
             st.class_name = class_name;
             st.show_score = show_score;
             st.payload_json = payload_json;
+            st.practical_enabled = practical_enabled;
             st.send = Some(send);
             st.violation_send = Some(violation_send);
             st.payload_images = payload_images;
@@ -583,6 +587,30 @@ fn on_answers_from_ui(answers_encoded: String, submitted: bool, focus_warnings: 
     if let Some(send) = send {
         enqueue_send(send, answers, submitted, focus);
     }
+    if submitted {
+        let practical = state()
+            .lock()
+            .map(|st| st.practical_enabled)
+            .unwrap_or(false);
+        if practical {
+            let _ = std::thread::Builder::new()
+                .name("qlpm-exam-practical-submit".to_string())
+                .spawn(|| {
+                    let message = match crate::exam_practical::send_transfer(2) {
+                        Ok(message) => format!(
+                            "Phần thực hành: {message}. Máy giáo viên kiểm tra đủ file rồi mới xóa bản trên máy này."
+                        ),
+                        Err(e) => format!(
+                            "Phần thực hành chưa gửi được: {e}. Bản trên máy học sinh vẫn được giữ, em báo thầy cô nhé."
+                        ),
+                    };
+                    queue_ui(UiCmd::Eval(format!(
+                        "window.__examPracticalStatus&&window.__examPracticalStatus({})",
+                        js_string(&message)
+                    )));
+                });
+        }
+    }
     queue_ui(UiCmd::Eval(format!(
         "window.__examSaveState&&window.__examSaveState({})",
         js_string(if sealed_ok { "sent" } else { "seal-error" })
@@ -621,9 +649,7 @@ fn on_violation_from_ui(kind: u8, detail: String) {
     };
     if let Some(send) = send {
         let detail: String = detail.chars().take(400).collect();
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            send(kind, detail)
-        }));
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| send(kind, detail)));
     }
 }
 
@@ -666,13 +692,42 @@ fn handle_ipc(body: &str) {
             }
         }
         Some("violation") => {
-            let kind = parts
-                .next()
-                .and_then(|v| v.parse::<u8>().ok())
-                .unwrap_or(9);
+            let kind = parts.next().and_then(|v| v.parse::<u8>().ok()).unwrap_or(9);
             let detail = parts.collect::<Vec<_>>().join(" ");
             on_violation_from_ui(kind, detail);
         }
+        Some("practical-open-app") => {
+            let app = parts.next().unwrap_or("").to_string();
+            let _ = std::thread::Builder::new()
+                .name("qlpm-exam-practical-open".to_string())
+                .spawn(move || {
+                    let message = match crate::exam_practical::open_app(&app) {
+                        Ok(message) => message,
+                        Err(e) => e,
+                    };
+                    queue_ui(UiCmd::Eval(format!(
+                        "window.__examPracticalStatus&&window.__examPracticalStatus({})",
+                        js_string(&message)
+                    )));
+                    queue_ui(UiCmd::Minimize);
+                });
+        }
+        Some("practical-open-folder") => {
+            let _ = std::thread::Builder::new()
+                .name("qlpm-exam-practical-folder".to_string())
+                .spawn(|| {
+                    let message = match crate::exam_practical::open_folder() {
+                        Ok(message) => message,
+                        Err(e) => e,
+                    };
+                    queue_ui(UiCmd::Eval(format!(
+                        "window.__examPracticalStatus&&window.__examPracticalStatus({})",
+                        js_string(&message)
+                    )));
+                    queue_ui(UiCmd::Minimize);
+                });
+        }
+        Some("practical-minimize") => queue_ui(UiCmd::Minimize),
         Some("close") => on_close_from_ui(),
         // "ready" và lệnh lạ: không cần làm gì phía Rust, giao diện
         // tự gửi bản tự lưu đầu tiên ngay sau khi sẵn sàng.
@@ -907,6 +962,11 @@ const EXAM_HTML: &str = r##"<!DOCTYPE html>
   button:disabled { opacity: .45; cursor: default; }
   button.primary { background: #f2b33d; border-color: #d99a22; font-weight: 800; color: #3a2a05; }
   button.primary:hover:not(:disabled) { background: #ffc95e; }
+  #practicalPanel { background: #fff8e6; border-bottom: 2px solid #e8c96a; padding: 14px 18px; }
+  #practicalPanel[hidden] { display: none; }
+  #practicalPanel h2 { margin: 0 0 8px; color: #7a5b00; font-size: 20px; }
+  #practicalPanel .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+  #practicalStatus { margin-top: 10px; font-weight: 700; color: #0e4d64; }
   #warnBanner { background: #fdecea; color: #7a1610; border-bottom: 2px solid #b3261e; padding: 10px 18px; font-weight: 600; }
   #toast { position: fixed; left: 50%; top: 74px; transform: translateX(-50%); background: #17323c; color: #fff; padding: 12px 20px; border-radius: 10px; z-index: 60; max-width: 86vw; box-shadow: 0 8px 28px rgba(0,0,0,.3); }
   main { display: flex; gap: 16px; padding: 16px; align-items: flex-start; max-width: 1500px; margin: 0 auto; }
@@ -981,6 +1041,7 @@ const EXAM_HTML: &str = r##"<!DOCTYPE html>
   <div id="clock">--:--</div>
   <button class="primary" id="submitTop" type="button">Nộp bài</button>
 </header>
+<section id="practicalPanel" hidden></section>
 <div id="warnBanner" hidden></div>
 <div id="toast" hidden></div>
 <main>
@@ -1118,7 +1179,8 @@ function normalizePayload() {
       images[str(img.id)] = "data:" + str(img.mime || "image/png") + ";base64," + str(img.data_b64);
     }
   });
-  return { title: str(p.title || p.name), questions: questions, prior: prior, groups: groups, images: images };
+  return { title: str(p.title || p.name), questions: questions, prior: prior, groups: groups, images: images,
+    practical: (p.practical && typeof p.practical === "object") ? p.practical : null };
 }
 
 const EXAM = normalizePayload();
@@ -1373,6 +1435,37 @@ window.__examControl = function (action, remainingSecs, message) {
   }
 };
 
+window.__examPracticalStatus = function (message) {
+  const el = document.getElementById("practicalStatus");
+  if (el) el.textContent = message || "";
+  toast(message || "");
+};
+function renderPractical() {
+  const panel = document.getElementById("practicalPanel");
+  const p = EXAM.practical;
+  if (!p || !p.enabled) { panel.hidden = true; return; }
+  const apps = asArray(p.allowed_apps).map(function (app) {
+    return "<button type='button' data-practical-app='" + esc(app.code) + "' title='Mở " + esc(app.label) + " để làm phần thực hành'>" + esc(app.label) + "</button>";
+  }).join("");
+  panel.innerHTML = "<h2>Phần thực hành</h2>"
+    + "<div>" + rich(p.instructions || "Em làm bài thực hành trong thư mục ca thi.") + "</div>"
+    + "<div><b>Thư mục ca thi:</b> Desktop\\" + esc(p.folder || "") + "</div>"
+    + "<div><b>Điểm:</b> lý thuyết " + fmtPoints((p.theory_points_milli || 0) / 1000)
+    + " • thực hành " + fmtPoints((p.practical_points_milli || 0) / 1000) + "</div>"
+    + (asArray(p.starter_files).length ? "<div><b>File dữ liệu ban đầu:</b> " + asArray(p.starter_files).map(esc).join(", ") + "</div>" : "")
+    + (asArray(p.required_files).length ? "<div><b>File bắt buộc nộp đúng tên:</b> " + asArray(p.required_files).map(esc).join(", ") + "</div>" : "")
+    + "<div>Tự sao lưu file đang làm về máy giáo viên mỗi " + esc(p.autosave_secs || 60) + " giây. Khi nộp, cả lý thuyết và thực hành được thu; máy giáo viên kiểm tra đủ file rồi mới xóa bản trên máy này.</div>"
+    + "<div class='actions'><button type='button' id='practicalFolder' title='Mở thư mục riêng của ca thi trên Desktop'>Mở thư mục ca thi</button>"
+    + apps
+    + "<button type='button' id='practicalMinimize' title='Thu nhỏ cửa sổ lý thuyết để chuyển sang ứng dụng thực hành được phép'>Thu nhỏ để làm thực hành</button></div>"
+    + "<div id='practicalStatus'></div>";
+  panel.hidden = false;
+  document.getElementById("practicalFolder").addEventListener("click", function () { ipc("practical-open-folder"); });
+  document.getElementById("practicalMinimize").addEventListener("click", function () { ipc("practical-minimize"); });
+  panel.querySelectorAll("[data-practical-app]").forEach(function (btn) {
+    btn.addEventListener("click", function () { ipc("practical-open-app\t" + btn.getAttribute("data-practical-app")); });
+  });
+}
 function toast(message) {
   if (!message) return;
   const el = document.getElementById("toast");
@@ -1572,6 +1665,11 @@ function askSubmit() {
   if (flagged.size) body += "\nCâu đang phân vân: " + EXAM.questions
     .map(function (q, i) { return flagged.has(q.id) ? i + 1 : null; })
     .filter(function (v) { return v != null; }).join(", ") + ".";
+  if (EXAM.practical && EXAM.practical.enabled) {
+    body += "\n\nPhần thực hành trong thư mục Desktop\\" + str(EXAM.practical.folder)
+      + " cũng được thu ngay. File bắt buộc: " + asArray(EXAM.practical.required_files).join(", ")
+      + ". Máy giáo viên kiểm tra đủ file rồi mới xóa bản trên máy này; thiếu file thì bản trên máy được giữ.";
+  }
   body += "\n\nNộp rồi sẽ không sửa được nữa. Em chắc chắn nộp chứ?";
   const bodyEl = document.getElementById("modalBody");
   bodyEl.textContent = body;
@@ -1610,6 +1708,13 @@ function reportViolation(kind, detail) {
 }
 function noteFocusLost() {
   if (submitted || paused || away) return;
+  if (EXAM.practical && EXAM.practical.enabled) {
+    away = true;
+    const badge = document.getElementById("focusBadge");
+    badge.textContent = "Đang chuyển sang phần thực hành được phép";
+    badge.className = "";
+    return;
+  }
   if (Date.now() - readyAt < 1000) return;
   away = true;
   focusWarnings++;
@@ -1721,6 +1826,7 @@ document.getElementById("overlayClose").addEventListener("click", function () { 
 document.getElementById("examTitle").textContent = EXAM.title || "Bài kiểm tra";
 document.getElementById("who").textContent =
   [META.studentName, META.className ? "Lớp " + META.className : ""].filter(Boolean).join(" • ");
+renderPractical();
 renderAll();
 tickClock();
 setInterval(tickClock, 250);
@@ -1858,6 +1964,7 @@ mod win {
         ) -> Hwnd;
         fn DefWindowProcW(hwnd: Hwnd, msg: u32, wp: usize, lp: isize) -> isize;
         fn ShowWindow(hwnd: Hwnd, cmd: i32) -> i32;
+        fn IsIconic(hwnd: Hwnd) -> i32;
         fn UpdateWindow(hwnd: Hwnd) -> i32;
         fn DestroyWindow(hwnd: Hwnd) -> i32;
         fn GetMessageW(msg: *mut Msg, hwnd: Hwnd, min: u32, max: u32) -> i32;
@@ -1969,11 +2076,27 @@ mod win {
     /// Phủ kín mọi màn hình + giữ topmost; đồng bộ kích thước
     /// WebView con khi màn hình đổi. Không giành tiêu điểm (tránh
     /// chống lại hộp thoại mật khẩu khóa màn hình của giáo viên).
+    fn practical_enabled() -> bool {
+        state()
+            .lock()
+            .map(|st| st.practical_enabled)
+            .unwrap_or(false)
+    }
+
     unsafe fn cover_screen(hwnd: Hwnd) {
+        // Thi hỗn hợp: học sinh được thu nhỏ/chuyển sang ứng dụng được
+        // phép; không kéo cửa sổ lý thuyết lên topmost mỗi 2 giây.
+        if practical_enabled() && IsIconic(hwnd) != 0 {
+            return;
+        }
         let (x, y, w, h) = virtual_screen();
         SetWindowPos(
             hwnd,
-            (-1isize) as Hwnd, // HWND_TOPMOST
+            if practical_enabled() {
+                (-2isize) as Hwnd // HWND_NOTOPMOST
+            } else {
+                (-1isize) as Hwnd // HWND_TOPMOST
+            },
             x,
             y,
             w,
@@ -1999,7 +2122,11 @@ mod win {
     unsafe fn bring_front(hwnd: Hwnd) {
         SetWindowPos(
             hwnd,
-            (-1isize) as Hwnd,
+            if practical_enabled() {
+                (-2isize) as Hwnd
+            } else {
+                (-1isize) as Hwnd
+            },
             0,
             0,
             0,
@@ -2063,6 +2190,9 @@ mod win {
                     });
                 }
                 UiCmd::BringFront => bring_front(hwnd),
+                UiCmd::Minimize => {
+                    ShowWindow(hwnd, 6); // SW_MINIMIZE
+                }
                 UiCmd::Close => {
                     ALLOW_CLOSE.with(|allow| allow.set(true));
                     DestroyWindow(hwnd);

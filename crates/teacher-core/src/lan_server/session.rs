@@ -629,6 +629,8 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
     if agent_capabilities & qlpm_common::wire::AGENT_CAP_EXAM != 0
         && (!shared.exam.session_needs_v2()
             || agent_capabilities & qlpm_common::wire::AGENT_CAP_EXAM_V2 != 0)
+        && (!shared.exam.session_needs_v3()
+            || agent_capabilities & qlpm_common::wire::AGENT_CAP_EXAM_V3 != 0)
     {
         if let Some((_, session_id, student_name, class_name, remaining, show_score, payload)) =
             shared.exam.start_payload_for(&machine_id)
@@ -643,6 +645,48 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                 payload,
             };
             let _ = write_teacher_packet(&writer, &packet);
+            if agent_capabilities & qlpm_common::wire::AGENT_CAP_EXAM_V3 != 0 {
+                for (_, practical_session, config_text, folder_name, practical_remaining, files) in
+                    shared.exam.practical_start_payloads(Some(&machine_id))
+                {
+                    let transfer_id = format!("restore-{}", practical_session);
+                    let _ = write_teacher_packet(
+                        &writer,
+                        &TeacherPacket::ExamPracticalStart {
+                            request_id: 0,
+                            session_id: practical_session.clone(),
+                            config_text,
+                            folder_name,
+                            remaining_secs: practical_remaining.max(0) as u32,
+                        },
+                    );
+                    for file in files {
+                        let sha = file.sha256_hex();
+                        let total = file.data.len() as u64;
+                        let mut offset = 0usize;
+                        loop {
+                            let end = (offset + 1024 * 1024).min(file.data.len());
+                            let _ = write_teacher_packet(
+                                &writer,
+                                &TeacherPacket::ExamPracticalFileChunk {
+                                    request_id: 0,
+                                    session_id: practical_session.clone(),
+                                    transfer_id: transfer_id.clone(),
+                                    relative_path: file.relative_path.clone(),
+                                    offset: offset as u64,
+                                    total_size: total,
+                                    sha256_hex: sha.clone(),
+                                    data: file.data[offset..end].to_vec(),
+                                },
+                            );
+                            if end >= file.data.len() {
+                                break;
+                            }
+                            offset = end;
+                        }
+                    }
+                }
+            }
             // Ca đang tạm dừng: máy kết nối lại cũng phải khóa nhập liệu
             // và đóng băng đồng hồ như cả lớp.
             if let Some(remaining) = shared.exam.paused_remaining() {
@@ -651,8 +695,7 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                     session_id,
                     action: 4,
                     remaining_secs: remaining.max(0) as u32,
-                    message: "Ca kiểm tra đang tạm dừng. Em chờ thầy cô tiếp tục nhé."
-                        .to_string(),
+                    message: "Ca kiểm tra đang tạm dừng. Em chờ thầy cô tiếp tục nhé.".to_string(),
                 };
                 let _ = write_teacher_packet(&writer, &pause);
             }
@@ -898,6 +941,13 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                 shared
                     .broadcast
                     .note_h264_ack(&machine_id, request_id, ok, &summary);
+                if summary.starts_with("Đã xóa ")
+                    && summary.contains("file thực hành")
+                {
+                    shared
+                        .exam
+                        .mark_practical_deleted(&machine_id, ok, &summary);
+                }
                 // A CollectFiles ack gets an enriched summary (file count,
                 // bytes, destination folder; a clear warning on 0 files).
                 let mut log_entry: Option<(bool, String)> = None;
@@ -1454,6 +1504,105 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                             }
                         ),
                     );
+                }
+            }
+            AgentPacket::ExamPracticalFileChunk {
+                session_id,
+                transfer_id,
+                relative_path,
+                offset,
+                total_size,
+                sha256_hex,
+                data,
+            } => {
+                if let Err(err) = shared.exam.record_practical_chunk(
+                    &machine_id,
+                    &session_id,
+                    &transfer_id,
+                    &relative_path,
+                    offset,
+                    total_size,
+                    &sha256_hex,
+                    &data,
+                ) {
+                    push_classroom_log(
+                        &shared,
+                        room.generation,
+                        &machine_id,
+                        0,
+                        false,
+                        format!("Nhận file thực hành lỗi ({relative_path}): {err}"),
+                    );
+                }
+            }
+            AgentPacket::ExamPracticalManifest {
+                session_id,
+                transfer_id,
+                kind,
+                complete,
+                files_text,
+                message,
+            } => {
+                match shared.exam.record_practical_manifest(
+                    &machine_id,
+                    &session_id,
+                    &transfer_id,
+                    kind,
+                    complete,
+                    &files_text,
+                    &message,
+                ) {
+                    Ok(outcome) => {
+                        push_classroom_log(
+                            &shared,
+                            room.generation,
+                            &machine_id,
+                            0,
+                            outcome.accepted && (kind == 1 || outcome.complete),
+                            outcome.message.clone(),
+                        );
+                        let (number, name) = station_log_identity(&shared, &room.name, &machine_id);
+                        log_activity(
+                            &shared,
+                            &room.name,
+                            &machine_id,
+                            &number,
+                            &name,
+                            "exam-practical",
+                            outcome.message.clone(),
+                        );
+                        if let Some(delete_manifest) = outcome.delete_manifest {
+                            let packet = TeacherPacket::ExamPracticalControl {
+                                request_id: 0,
+                                session_id: session_id.clone(),
+                                action: 6,
+                                remaining_secs: 0,
+                                message: "Máy giáo viên đã kiểm chứng đủ file thực hành."
+                                    .to_string(),
+                                payload: delete_manifest,
+                            };
+                            if write_teacher_packet(&writer, &packet).is_err() {
+                                push_classroom_log(
+                                    &shared,
+                                    room.generation,
+                                    &machine_id,
+                                    0,
+                                    false,
+                                    "Đã kiểm chứng đủ file thực hành nhưng chưa gửi được lệnh xóa bản học sinh; bản học sinh vẫn được giữ.".to_string(),
+                                );
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        push_classroom_log(
+                            &shared,
+                            room.generation,
+                            &machine_id,
+                            0,
+                            false,
+                            format!("Thu thực hành lỗi, không xóa bản học sinh: {err}"),
+                        );
+                    }
                 }
             }
             AgentPacket::StudentCheckIn {

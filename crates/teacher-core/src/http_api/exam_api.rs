@@ -216,6 +216,7 @@ fn stations_info(server: &TeacherServerHandle) -> Vec<crate::exam::StationInfo> 
             online: true,
             exam_cap: st.exam_supported,
             exam_v2_cap: st.exam_v2_supported,
+            exam_v3_cap: st.exam_v3_supported,
             version: st.agent_version.clone(),
             locked: st.locked,
             internet_lock: st.internet_lock,
@@ -263,6 +264,7 @@ fn send_start_payloads(
 ) -> (usize, Vec<String>) {
     let manager = server.exam_manager();
     let needs_v2 = manager.session_needs_v2();
+    let needs_v3 = manager.session_needs_v3();
     let stations = server.connected_stations();
     let mut sent = 0usize;
     let mut not_ready = Vec::new();
@@ -275,7 +277,11 @@ fn send_start_payloads(
         let supported = stations
             .iter()
             .find(|st| st.machine_id == machine_id)
-            .map(|st| st.exam_supported && (!needs_v2 || st.exam_v2_supported))
+            .map(|st| {
+                st.exam_supported
+                    && (!needs_v2 || st.exam_v2_supported)
+                    && (!needs_v3 || st.exam_v3_supported)
+            })
             .unwrap_or(false);
         if !supported {
             not_ready.push(machine_id);
@@ -319,9 +325,7 @@ fn send_control(
         let supported = stations
             .iter()
             .find(|st| st.machine_id == machine_id)
-            .map(|st| {
-                st.exam_supported && (action <= 3 || st.exam_v2_supported)
-            })
+            .map(|st| st.exam_supported && (action <= 3 || st.exam_v2_supported))
             .unwrap_or(false);
         if !supported {
             continue;
@@ -382,6 +386,244 @@ fn probe_machines(
             return received;
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+fn practical_from_json(
+    v: &Json,
+) -> Result<
+    (
+        qlpm_common::practical::PracticalConfig,
+        Vec<qlpm_common::practical::PracticalFileData>,
+    ),
+    String,
+> {
+    use qlpm_common::practical::*;
+    let Some(p) = v.get("practical") else {
+        return Ok((PracticalConfig::default(), Vec::new()));
+    };
+    if !p.b("enabled", false) {
+        return Ok((PracticalConfig::default(), Vec::new()));
+    }
+    let strings = |key: &str| -> Vec<String> {
+        match p.get(key) {
+            Some(Json::Arr(items)) => items
+                .iter()
+                .filter_map(|item| match item {
+                    Json::Str(s) => Some(s.clone()),
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
+    };
+    let mut criteria = Vec::new();
+    if let Some(Json::Arr(items)) = p.get("criteria") {
+        for item in items {
+            criteria.push(PracticalCriterion {
+                id: item.s("id"),
+                label: item.s("label"),
+                max_milli: item.n("max_milli") as i64,
+            });
+        }
+    }
+    let mut checks = Vec::new();
+    if let Some(Json::Arr(items)) = p.get("checks") {
+        for item in items {
+            checks.push(PracticalCheck {
+                id: item.s("id"),
+                criterion_id: item.s("criterion_id"),
+                kind: item.s("kind"),
+                relative_path: item.s("relative_path"),
+                sheet: item.s("sheet"),
+                cell: item.s("cell"),
+                expected: item.s("expected"),
+                points_milli: item.n("points_milli") as i64,
+                label: item.s("label"),
+            });
+        }
+    }
+    let mut required_files = Vec::new();
+    if let Some(Json::Arr(items)) = p.get("required_files") {
+        for item in items {
+            match item {
+                Json::Str(path) => required_files.push(RequiredFile {
+                    relative_path: path.clone(),
+                    min_bytes: 1,
+                }),
+                _ => required_files.push(RequiredFile {
+                    relative_path: item.s("relative_path"),
+                    min_bytes: item.n("min_bytes") as u64,
+                }),
+            }
+        }
+    }
+    let mut starter_data = Vec::new();
+    if let Some(Json::Arr(items)) = p.get("starter_files") {
+        for item in items {
+            let data = qlpm_common::exam::base64_decode(&item.s("data_b64")).ok_or_else(|| {
+                format!("File dữ liệu '{}' không đọc được.", item.s("relative_path"))
+            })?;
+            starter_data.push(PracticalFileData {
+                relative_path: item.s("relative_path"),
+                data,
+            });
+        }
+    }
+    let config = PracticalConfig {
+        enabled: true,
+        instructions: p.s("instructions"),
+        theory_points_milli: p.n("theory_points_milli") as i64,
+        practical_points_milli: p.n("practical_points_milli") as i64,
+        allowed_apps: strings("allowed_apps"),
+        lock_internet: p.b("lock_internet", true),
+        lock_usb: p.b("lock_usb", true),
+        block_other_apps: p.b("block_other_apps", true),
+        autosave_secs: p.n("autosave_secs") as u32,
+        required_files,
+        starter_files: Vec::new(),
+        criteria,
+        checks,
+    };
+    Ok((config, starter_data))
+}
+
+fn send_practical_start(
+    server: &TeacherServerHandle,
+    next_req_id: &AtomicU64,
+    only_machine: Option<&str>,
+) -> usize {
+    let manager = server.exam_manager();
+    let stations = server.connected_stations();
+    let mut sent = 0usize;
+    for (machine_id, session_id, config_text, folder_name, remaining, files) in
+        manager.practical_start_payloads(only_machine)
+    {
+        let supported = stations
+            .iter()
+            .find(|st| st.machine_id == machine_id)
+            .map(|st| st.exam_v3_supported)
+            .unwrap_or(false);
+        if !supported {
+            continue;
+        }
+        let start = TeacherPacket::ExamPracticalStart {
+            request_id: next_req_id.fetch_add(1, Ordering::SeqCst),
+            session_id: session_id.clone(),
+            config_text,
+            folder_name,
+            remaining_secs: remaining.max(0) as u32,
+        };
+        if server.send_to_station(&machine_id, &start).is_err() {
+            continue;
+        }
+        let transfer_id = format!("starter-{session_id}");
+        let mut ok = true;
+        for file in files {
+            let sha = file.sha256_hex();
+            let total = file.data.len() as u64;
+            let mut offset = 0usize;
+            loop {
+                let end = (offset + 1024 * 1024).min(file.data.len());
+                let packet = TeacherPacket::ExamPracticalFileChunk {
+                    request_id: next_req_id.fetch_add(1, Ordering::SeqCst),
+                    session_id: session_id.clone(),
+                    transfer_id: transfer_id.clone(),
+                    relative_path: file.relative_path.clone(),
+                    offset: offset as u64,
+                    total_size: total,
+                    sha256_hex: sha.clone(),
+                    data: file.data[offset..end].to_vec(),
+                };
+                if server.send_to_station(&machine_id, &packet).is_err() {
+                    ok = false;
+                    break;
+                }
+                if end >= file.data.len() {
+                    break;
+                }
+                offset = end;
+            }
+            if !ok {
+                break;
+            }
+        }
+        if ok {
+            sent += 1;
+        }
+    }
+    sent
+}
+
+fn send_practical_control(
+    server: &TeacherServerHandle,
+    next_req_id: &AtomicU64,
+    action: u8,
+    only_machine: Option<&str>,
+    message: &str,
+) -> usize {
+    let manager = server.exam_manager();
+    if !manager.session_needs_v3() {
+        return 0;
+    }
+    let stations = server.connected_stations();
+    let mut sent = 0usize;
+    // Dùng payload lý thuyết để lấy danh sách máy/session/remaining của ca,
+    // kể cả khi ca đã kết thúc (start_payloads rỗng khi finished nên
+    // finish phải gọi hàm này trước manager.finish ở route).
+    for (machine_id, session_id, _, _, remaining, _, _) in manager.start_payloads() {
+        if only_machine.map(|m| m != machine_id).unwrap_or(false) {
+            continue;
+        }
+        let supported = stations
+            .iter()
+            .find(|st| st.machine_id == machine_id)
+            .map(|st| st.exam_v3_supported)
+            .unwrap_or(false);
+        if !supported {
+            continue;
+        }
+        let packet = TeacherPacket::ExamPracticalControl {
+            request_id: next_req_id.fetch_add(1, Ordering::SeqCst),
+            session_id,
+            action,
+            remaining_secs: remaining.max(0) as u32,
+            message: message.to_string(),
+            payload: String::new(),
+        };
+        if server.send_to_station(&machine_id, &packet).is_ok() {
+            sent += 1;
+        }
+    }
+    sent
+}
+
+fn send_practical_locks(server: &TeacherServerHandle, next_req_id: &AtomicU64, targets: &[String]) {
+    let manager = server.exam_manager();
+    let Some(config) = manager.practical_config() else {
+        return;
+    };
+    if !config.enabled {
+        return;
+    }
+    if config.lock_internet {
+        let _ = server.send_rules(
+            Some(targets),
+            next_req_id.fetch_add(1, Ordering::SeqCst),
+            Some(true),
+            None,
+            None,
+            None,
+        );
+    }
+    if config.lock_usb {
+        for machine_id in targets {
+            let packet = TeacherPacket::SetUsbLock {
+                request_id: next_req_id.fetch_add(1, Ordering::SeqCst),
+                locked: true,
+            };
+            let _ = server.send_to_station(machine_id, &packet);
+        }
     }
 }
 
@@ -454,6 +696,13 @@ pub(super) fn handle_exam_api(
         ("GET", "/api/exam/status") => {
             let expired = manager.expire_if_needed();
             if expired {
+                send_practical_control(
+                    server,
+                    next_req_id,
+                    1,
+                    None,
+                    "Hết giờ, thu cả phần thực hành.",
+                );
                 send_control(
                     server,
                     next_req_id,
@@ -472,13 +721,22 @@ pub(super) fn handle_exam_api(
             if let Some(v) = json_body(stream) {
                 let roster = roster_from_json(&v);
                 let lock_internet = v.b("lock_internet", true);
-                match manager.create_session(
+                let practical = match practical_from_json(&v) {
+                    Ok(value) => value,
+                    Err(e) => {
+                        respond_err(stream, &e);
+                        return true;
+                    }
+                };
+                match manager.create_session_with_practical(
                     &v.s("exam_id"),
                     &v.s("class_name"),
                     v.n("duration_mins") as u32,
                     v.b("show_score", false),
-                    lock_internet,
+                    lock_internet || practical.0.lock_internet,
                     roster.clone(),
+                    practical.0,
+                    practical.1,
                 ) {
                     Ok(session_id) => {
                         if lock_internet {
@@ -492,7 +750,10 @@ pub(super) fn handle_exam_api(
                                 None,
                             );
                         }
+                        let ids: Vec<String> = roster.iter().map(|r| r.2.clone()).collect();
+                        send_practical_locks(server, next_req_id, &ids);
                         let (sent, not_ready) = send_start_payloads(server, next_req_id);
+                        send_practical_start(server, next_req_id, None);
                         let not_ready_json = not_ready
                             .iter()
                             .map(|m| format!("\"{}\"", json_escape(m)))
@@ -540,6 +801,17 @@ pub(super) fn handle_exam_api(
                 };
                 match result {
                     Ok(()) => {
+                        send_practical_control(
+                            server,
+                            next_req_id,
+                            1,
+                            if machine.is_empty() {
+                                None
+                            } else {
+                                Some(&machine)
+                            },
+                            "Giáo viên thu cả phần thực hành.",
+                        );
                         send_control(
                             server,
                             next_req_id,
@@ -557,13 +829,26 @@ pub(super) fn handle_exam_api(
                 }
             }
         }
-        ("POST", "/api/exam/finish") => match manager.finish() {
-            Ok(()) => {
-                send_control(server, next_req_id, 3, None, "Ca kiểm tra đã kết thúc.");
-                respond_ok(stream);
+        ("POST", "/api/exam/finish") => {
+            // Thu thực hành trước khi đánh dấu finished (sau đó không còn
+            // payload để biết danh sách máy); lệnh kết thúc thực hành gửi
+            // ngay sau để mở khóa ứng dụng/Internet/USB theo cấu hình ca.
+            send_practical_control(
+                server,
+                next_req_id,
+                1,
+                None,
+                "Kết thúc ca, thu phần thực hành.",
+            );
+            send_practical_control(server, next_req_id, 2, None, "Ca kiểm tra đã kết thúc.");
+            match manager.finish() {
+                Ok(()) => {
+                    send_control(server, next_req_id, 3, None, "Ca kiểm tra đã kết thúc.");
+                    respond_ok(stream);
+                }
+                Err(e) => respond_err(stream, &e),
             }
-            Err(e) => respond_err(stream, &e),
-        },
+        }
         ("POST", "/api/exam/reopen") => {
             if let Some(v) = json_body(stream) {
                 let machine = v.s("machine_id");
@@ -579,6 +864,14 @@ pub(super) fn handle_exam_api(
                             7,
                             Some(&machine),
                             "Thầy cô đã mở lại bài. Em sửa và nộp lại nhé!",
+                        );
+                        send_practical_start(server, next_req_id, Some(&machine));
+                        send_practical_control(
+                            server,
+                            next_req_id,
+                            5,
+                            Some(&machine),
+                            "Thầy cô đã mở lại phần thực hành.",
                         );
                         if manager.paused_remaining().is_some() {
                             send_control(
@@ -602,15 +895,24 @@ pub(super) fn handle_exam_api(
                 // Dò thật từng máy đợt 2 (đồng hồ/WebView2/khóa/danh tính)
                 // rồi mới kết luận sẵn sàng chi tiết.
                 probe_machines(server, next_req_id, &v.s("exam_id"), &machines);
-                respond_json(
-                    stream,
-                    "200 OK",
-                    &manager.readiness_json(&v.s("exam_id"), &roster, &stations_info(server)),
-                );
+                match practical_from_json(&v) {
+                    Ok((config, _)) => respond_json(
+                        stream,
+                        "200 OK",
+                        &manager.readiness_json_with_practical(
+                            &v.s("exam_id"),
+                            &roster,
+                            &stations_info(server),
+                            if config.enabled { Some(config) } else { None },
+                        ),
+                    ),
+                    Err(e) => respond_err(stream, &e),
+                }
             }
         }
         ("POST", "/api/exam/pause") => match manager.pause() {
             Ok(remaining) => {
+                send_practical_control(server, next_req_id, 3, None, "Tạm dừng phần thực hành.");
                 send_control(
                     server,
                     next_req_id,
@@ -628,13 +930,8 @@ pub(super) fn handle_exam_api(
         },
         ("POST", "/api/exam/resume") => match manager.resume() {
             Ok(remaining) => {
-                send_control(
-                    server,
-                    next_req_id,
-                    5,
-                    None,
-                    "Tiếp tục làm bài nhé!",
-                );
+                send_practical_control(server, next_req_id, 4, None, "Tiếp tục phần thực hành.");
+                send_control(server, next_req_id, 5, None, "Tiếp tục làm bài nhé!");
                 let _ = remaining;
                 respond_ok(stream);
             }
@@ -657,10 +954,8 @@ pub(super) fn handle_exam_api(
                             .map(|st| st.exam_v2_supported)
                             .unwrap_or(false)
                         {
-                            if let Some((_, session_id, _, _, remaining, _, _)) = manager
-                                .start_payloads()
-                                .into_iter()
-                                .find(|p| p.0 == to)
+                            if let Some((_, session_id, _, _, remaining, _, _)) =
+                                manager.start_payloads().into_iter().find(|p| p.0 == to)
                             {
                                 let packet = TeacherPacket::ExamControl {
                                     request_id: next_req_id.fetch_add(1, Ordering::SeqCst),
@@ -672,6 +967,35 @@ pub(super) fn handle_exam_api(
                                 let _ = server.send_to_station(&from, &packet);
                             }
                         }
+                        // Máy cũ: thu/kết thúc thực hành để không còn khóa
+                        // ứng dụng; máy mới nhận bản sao lưu mới nhất.
+                        {
+                            let stations = server.connected_stations();
+                            if stations
+                                .iter()
+                                .find(|st| st.machine_id == from)
+                                .map(|st| st.exam_v3_supported)
+                                .unwrap_or(false)
+                            {
+                                if let Some((_, session_id, _, _, remaining, _, _)) =
+                                    manager.start_payloads().into_iter().find(|p| p.0 == to)
+                                {
+                                    for action in [1u8, 2u8] {
+                                        let packet = TeacherPacket::ExamPracticalControl {
+                                            request_id: next_req_id.fetch_add(1, Ordering::SeqCst),
+                                            session_id: session_id.clone(),
+                                            action,
+                                            remaining_secs: remaining.max(0) as u32,
+                                            message: "Bài thực hành đã chuyển sang máy khác."
+                                                .to_string(),
+                                            payload: String::new(),
+                                        };
+                                        let _ = server.send_to_station(&from, &packet);
+                                    }
+                                }
+                            }
+                        }
+                        send_practical_locks(server, next_req_id, &[to.clone()]);
                         if manager.active_lock_internet() {
                             let _ = server.send_rules(
                                 Some(&[to.clone()]),
@@ -684,7 +1008,15 @@ pub(super) fn handle_exam_api(
                         }
                         let (sent, not_ready) = send_start_payloads(server, next_req_id);
                         let _ = sent;
+                        send_practical_start(server, next_req_id, Some(&to));
                         if manager.paused_remaining().is_some() {
+                            send_practical_control(
+                                server,
+                                next_req_id,
+                                3,
+                                Some(&to),
+                                "Ca kiểm tra đang tạm dừng.",
+                            );
                             send_control(
                                 server,
                                 next_req_id,
@@ -783,6 +1115,47 @@ pub(super) fn handle_exam_api(
                     Ok(()) => respond_ok(stream),
                     Err(e) => respond_err(stream, &e),
                 }
+            }
+        }
+        ("GET", "/api/exam/practical-queue") => {
+            respond_json(stream, "200 OK", &manager.practical_queue_json());
+        }
+        ("POST", "/api/exam/practical-score") => {
+            if let Some(v) = json_body(stream) {
+                match manager.set_practical_score(
+                    &v.s("machine_id"),
+                    &v.s("criterion_id"),
+                    v.n("points_milli") as i64,
+                    &v.s("comment"),
+                ) {
+                    Ok(()) => respond_ok(stream),
+                    Err(e) => respond_err(stream, &e),
+                }
+            }
+        }
+        ("POST", "/api/exam/practical-accept-auto") => {
+            if let Some(v) = json_body(stream) {
+                match manager.accept_practical_auto(&v.s("machine_id")) {
+                    Ok(()) => respond_ok(stream),
+                    Err(e) => respond_err(stream, &e),
+                }
+            }
+        }
+        ("POST", "/api/exam/practical-autosave") => {
+            if let Some(v) = json_body(stream) {
+                let machine = v.s("machine_id");
+                let sent = send_practical_control(
+                    server,
+                    next_req_id,
+                    7,
+                    if machine.is_empty() {
+                        None
+                    } else {
+                        Some(&machine)
+                    },
+                    "Giáo viên yêu cầu tự sao lưu thực hành ngay.",
+                );
+                respond_json(stream, "200 OK", &format!(r#"{{"ok":true,"sent":{sent}}}"#));
             }
         }
         ("GET", "/api/exam/export.csv") => {

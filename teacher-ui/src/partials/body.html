@@ -318,6 +318,58 @@
         <button class="panel-btn" onclick="examCheckReadiness()" title="Kiểm tra bộ đề, danh sách lớp, máy được gán có trực tuyến và đủ khả năng kiểm tra không">Kiểm tra sẵn sàng</button>
         <button class="panel-btn panel-btn-primary" onclick="examStart()" title="Khóa danh sách lớp, bắt đầu tính giờ và phát đề xuống các máy đã gán">Phát đề</button>
       </div>
+
+      <h2 style="margin-top:.7rem">3A · Thi thực hành hỗn hợp (không bắt buộc)</h2>
+      <label style="flex-direction:row;align-items:center;gap:.4rem">
+        <input id="exam-practical-enabled" type="checkbox" onchange="examPracticalToggle()" />
+        Bật phần thực hành cùng ca lý thuyết (máy học sinh cần v1.6.0)
+      </label>
+      <div id="exam-practical-config" class="hidden">
+        <div class="teacher-panel-grid">
+          <label>Điểm lý thuyết quy đổi
+            <input id="exam-practical-theory-points" type="number" min="0" max="100" step="0.25" value="5" title="Điểm tối đa phần lý thuyết sau khi quy đổi từ thang đề gốc" />
+          </label>
+          <label>Điểm thực hành
+            <input id="exam-practical-points" type="number" min="0.25" max="100" step="0.25" value="5" title="Điểm tối đa phần thực hành; tổng điểm tiêu chí phải bằng số này" />
+          </label>
+          <label>Tự sao lưu mỗi (giây)
+            <input id="exam-practical-autosave" type="number" min="15" max="600" step="15" value="60" title="Chu kỳ gửi bản sao file đang làm về máy giáo viên; tự sao lưu không xóa file học sinh" />
+          </label>
+          <label>File dữ liệu ban đầu (tổng tối đa 8 MB)
+            <input id="exam-practical-starter" type="file" multiple onchange="examPracticalStarterFiles(this)" title="Chọn file dữ liệu gửi vào thư mục riêng của ca thi trên từng máy học sinh" />
+          </label>
+        </div>
+        <div id="exam-practical-starter-list" class="panel-note"></div>
+        <label style="margin-top:.4rem">Hướng dẫn thực hành cho học sinh
+          <textarea id="exam-practical-instructions" rows="3" placeholder="Ví dụ: Mở file dữ liệu, hoàn thành bài trong thư mục ca thi, lưu đúng tên BaiLam.docx và BangDiem.xlsx rồi nộp bài."></textarea>
+        </label>
+        <div class="panel-actions" style="align-items:center">
+          <strong>Ứng dụng được phép:</strong>
+          <label style="flex-direction:row;align-items:center;gap:.3rem"><input class="exam-practical-app" type="checkbox" value="word" checked /> Word</label>
+          <label style="flex-direction:row;align-items:center;gap:.3rem"><input class="exam-practical-app" type="checkbox" value="excel" checked /> Excel</label>
+          <label style="flex-direction:row;align-items:center;gap:.3rem"><input class="exam-practical-app" type="checkbox" value="powerpoint" /> PowerPoint</label>
+          <label style="flex-direction:row;align-items:center;gap:.3rem"><input class="exam-practical-app" type="checkbox" value="scratch" /> Scratch</label>
+          <label style="flex-direction:row;align-items:center;gap:.3rem"><input class="exam-practical-app" type="checkbox" value="libreoffice_writer" /> LibreOffice Writer</label>
+          <label style="flex-direction:row;align-items:center;gap:.3rem"><input class="exam-practical-app" type="checkbox" value="libreoffice_calc" /> LibreOffice Calc</label>
+          <label style="flex-direction:row;align-items:center;gap:.3rem"><input class="exam-practical-app" type="checkbox" value="libreoffice_impress" /> LibreOffice Impress</label>
+        </div>
+        <div class="panel-actions" style="align-items:center">
+          <label style="flex-direction:row;align-items:center;gap:.3rem"><input id="exam-practical-lock-internet" type="checkbox" checked /> Khóa Internet</label>
+          <label style="flex-direction:row;align-items:center;gap:.3rem"><input id="exam-practical-lock-usb" type="checkbox" checked /> Khóa USB lưu trữ</label>
+          <label style="flex-direction:row;align-items:center;gap:.3rem"><input id="exam-practical-block-apps" type="checkbox" checked /> Đóng ứng dụng ngoài danh sách</label>
+          <button class="panel-btn" onclick="examPracticalSample()" title="Điền mẫu Word + Excel để thầy sửa lại theo đề của mình">Điền mẫu Word + Excel</button>
+        </div>
+        <label style="margin-top:.4rem">File bài làm bắt buộc, mỗi dòng một đường dẫn đúng tên
+          <textarea id="exam-practical-required" rows="3" placeholder="BaiLam.docx&#10;BangDiem.xlsx"></textarea>
+        </label>
+        <label style="margin-top:.4rem">Tiêu chí chấm, mỗi dòng: Tên tiêu chí | điểm
+          <textarea id="exam-practical-criteria" rows="3" placeholder="Hoàn thành file Word | 2.5&#10;Hoàn thành bảng tính Excel | 2.5"></textarea>
+        </label>
+        <label style="margin-top:.4rem">Kiểm tra tự động gợi ý, mỗi dòng: số tiêu chí | loại | file | trang tính | ô | giá trị mong đợi | điểm | nhãn
+          <textarea id="exam-practical-checks" rows="6" placeholder="1 | doc_heading_contains | BaiLam.docx | | | BÀI LÀM | 1 | Có tiêu đề BÀI LÀM&#10;1 | doc_table_count | BaiLam.docx | | | 1 | 0.5 | Có ít nhất 1 bảng&#10;2 | sheet_exists | BangDiem.xlsx | Diem | | | 0.5 | Có trang tính Diem&#10;2 | cell_formula_contains | BangDiem.xlsx | Diem | D2 | SUM | 1 | Ô D2 dùng SUM&#10;2 | cell_value | BangDiem.xlsx | Diem | D2 | 30 | 1 | Ô D2 bằng 30"></textarea>
+        </label>
+        <p class="panel-note">Loại kiểm tra: <strong>file_exists</strong>, <strong>file_min_bytes</strong>, <strong>sheet_exists</strong>, <strong>cell_value</strong>, <strong>cell_formula_contains</strong>, <strong>cell_format_contains</strong>, <strong>doc_contains</strong>, <strong>doc_heading_contains</strong>, <strong>doc_table_count</strong>, <strong>doc_image_count</strong>, <strong>doc_list_count</strong>, <strong>ppt_slide_count</strong>, <strong>ppt_contains</strong>, <strong>scratch_contains</strong>, <strong>text_contains</strong>. Kiểm tra tự động chỉ gợi ý điểm; thầy chấm tiêu chí ở mục 6A mới là điểm thực hành cuối. Hết giờ/thu bài sẽ thu cả thư mục, máy giáo viên lưu và kiểm chứng đủ file bắt buộc rồi mới xóa bản học sinh; thiếu file hoặc lỗi thì giữ nguyên bản học sinh.</p>
+      </div>
       <div id="exam-readiness" style="margin-top:.4rem"></div>
       <div id="exam-roster" style="margin-top:.4rem;overflow-x:auto"></div>
 
@@ -333,6 +385,7 @@
         <button class="panel-btn" onclick="examProbeSession()" title="Dò lại từng máy: kết nối, phiên bản, nhận đề/ảnh, khóa, danh tính, đồng hồ">Dò sẵn sàng chi tiết</button>
         <button class="panel-btn panel-btn-warn" onclick="examCollectAll()" title="Yêu cầu mọi máy chưa nộp niêm phong và gửi bài về ngay">Thu cả lớp</button>
         <button class="panel-btn panel-btn-danger" onclick="examFinish()" title="Kết thúc ca kiểm tra: ngừng phát đề và gia hạn, bài niêm phong gửi chậm vẫn được nhận">Kết thúc ca</button>
+        <button class="panel-btn" onclick="examPracticalAutosave()" title="Yêu cầu mọi máy gửi ngay bản sao lưu file thực hành; không xóa file học sinh">Tự sao lưu thực hành</button>
         <button class="panel-btn" onclick="loadExamStatus()" title="Làm mới trạng thái ca kiểm tra">Làm mới</button>
         <button class="panel-btn panel-btn-primary" onclick="examExport('xlsx')" title="Tải bảng điểm Excel: điểm tự động, tự luận, thang 10, vắng/chưa nộp/chờ chấm">Xuất Excel</button>
         <button class="panel-btn" onclick="examExport('csv')" title="Tải bảng điểm CSV">Xuất CSV</button>
@@ -353,6 +406,14 @@
       </div>
       <div id="exam-essay" style="margin-top:.4rem"></div>
 
+
+      <h2 style="margin-top:.7rem">6A · Chấm thực hành theo tiêu chí</h2>
+      <div class="panel-actions" style="margin-top:0">
+        <button class="panel-btn" onclick="loadExamPractical()" title="Tải file đã thu, kết quả kiểm tra tự động và tiêu chí chấm thực hành">Tải bài thực hành</button>
+        <button class="panel-btn" onclick="examPracticalAutosave()" title="Yêu cầu mọi máy gửi ngay bản sao lưu file thực hành về máy giáo viên; không xóa file học sinh">Tự sao lưu ngay cả lớp</button>
+        <span class="panel-note" style="margin-top:0">Điểm tự động chỉ là gợi ý. Điểm thầy nhập theo tiêu chí mới là điểm thực hành cuối; chưa chấm đủ thì tổng hiện tại là tạm tính.</span>
+      </div>
+      <div id="exam-practical" style="margin-top:.4rem"></div>
       <h2 style="margin-top:.7rem">7 · Sửa đáp án, chấm lại và thống kê</h2>
       <div class="panel-actions" style="margin-top:0">
         <button class="panel-btn" onclick="loadExamSessionQuestions()" title="Tải câu hỏi của ca kèm đáp án hiện tại để sửa đáp án sau thi">Tải câu hỏi của ca</button>

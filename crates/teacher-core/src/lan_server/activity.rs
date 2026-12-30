@@ -204,6 +204,15 @@ pub(super) fn teacher_command_activity(packet: &TeacherPacket) -> Option<(&'stat
             "exam-control",
             format!("Giáo viên điều khiển ca kiểm tra (lệnh {action})"),
         )),
+        TeacherPacket::ExamPracticalStart { folder_name, .. } => Some((
+            "exam-practical-start",
+            format!("Giáo viên phát phần thực hành, thư mục ca thi {folder_name}"),
+        )),
+        TeacherPacket::ExamPracticalControl { action, .. } => Some((
+            "exam-practical-control",
+            format!("Giáo viên điều khiển phần thực hành (lệnh {action})"),
+        )),
+        TeacherPacket::ExamPracticalFileChunk { .. } => None,
         TeacherPacket::ExamReceipt { .. } | TeacherPacket::ExamProbe { .. } => None,
         TeacherPacket::UpdateChunk { .. } | TeacherPacket::UpdateCommit { .. } => None,
         TeacherPacket::Challenge { .. }

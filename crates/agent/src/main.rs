@@ -14,6 +14,7 @@ pub mod capture;
 pub mod classroom_ui;
 pub mod coccoc_lock;
 pub mod config;
+pub mod exam_practical;
 pub mod exam_ui;
 pub mod jpeg;
 pub mod net_client;

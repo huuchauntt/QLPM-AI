@@ -312,9 +312,11 @@ fn parse_tag(line: &str) -> Option<(Kind, Option<i64>, &str, Option<String>)> {
         if let Some(value) = folded.strip_prefix("diem=") {
             match parse_points_milli(value) {
                 Some(p) => *points = Some(p),
-                None => *error = Some(format!(
+                None => {
+                    *error = Some(format!(
                     "Điểm ghi trong thẻ [{name}] không hợp lệ: \"{spec}\" (ví dụ đúng: |diem=0.5)."
-                )),
+                ))
+                }
             }
         }
     };
@@ -658,18 +660,20 @@ fn finalize_builder(index: usize, builder: Builder) -> Question {
         .first()
         .is_some_and(|(letter, _, _)| letter.is_ascii_uppercase());
     let marked_count = builder.options.iter().filter(|(_, _, m)| *m).count();
-    let kind = builder.kind.unwrap_or(if has_options && first_uppercase && marked_count > 1 {
-        // Không gắn thẻ mà đánh dấu * nhiều phương án: câu nhiều đáp án.
-        Kind::Multi
-    } else if has_options && first_uppercase {
-        Kind::Mcq
-    } else if has_options {
-        Kind::TrueFalse
-    } else if !blanks.is_empty() {
-        Kind::Fill
-    } else {
-        Kind::Essay
-    });
+    let kind = builder
+        .kind
+        .unwrap_or(if has_options && first_uppercase && marked_count > 1 {
+            // Không gắn thẻ mà đánh dấu * nhiều phương án: câu nhiều đáp án.
+            Kind::Multi
+        } else if has_options && first_uppercase {
+            Kind::Mcq
+        } else if has_options {
+            Kind::TrueFalse
+        } else if !blanks.is_empty() {
+            Kind::Fill
+        } else {
+            Kind::Essay
+        });
 
     // Chuẩn hóa mã phương án theo loại câu: trắc nghiệm A/B/C…, Đúng/Sai a/b/c…
     let mut options: Vec<(String, String)> = builder
@@ -893,9 +897,7 @@ pub fn parse_exam_text_with_images(
         let folded_line = fold_vi(line).to_ascii_uppercase();
         if folded_line.starts_with("[GROUP]") || folded_line.starts_with("[NHOM]") {
             if current_group.is_some() {
-                errors.push(
-                    "Nhóm câu trước chưa đóng bằng [/GROUP] đã mở nhóm mới.".to_string(),
-                );
+                errors.push("Nhóm câu trước chưa đóng bằng [/GROUP] đã mở nhóm mới.".to_string());
             }
             let rest = line[line.find(']').map(|i| i + 1).unwrap_or(line.len())..].trim();
             let gid = format!("g{}", groups.len() + 1);
@@ -919,18 +921,16 @@ pub fn parse_exam_text_with_images(
                         text: text_lines.join("\n"),
                     });
                 }
-                None => errors.push(
-                    "Có dòng [/GROUP] nhưng chưa mở nhóm bằng [GROUP].".to_string(),
-                ),
+                None => {
+                    errors.push("Có dòng [/GROUP] nhưng chưa mở nhóm bằng [GROUP].".to_string())
+                }
             }
             continue;
         }
         // Trong nhóm mà chưa tới câu đầu tiên: dòng chữ là đoạn văn dùng
         // chung (trừ thẻ loại câu / mốc Câu mở câu đầu của nhóm).
         if let Some((_, text_lines, has_question)) = &mut current_group {
-            if !*has_question
-                && parse_tag(line).is_none()
-                && parse_question_marker(line).is_none()
+            if !*has_question && parse_tag(line).is_none() && parse_question_marker(line).is_none()
             {
                 text_lines.push(line.to_string());
                 continue;
@@ -995,9 +995,7 @@ pub fn parse_exam_text_with_images(
     if let Some((gid, text_lines, has_question)) = current_group.take() {
         // Thiếu [/GROUP] ở cuối đề: vẫn nhận nhóm nhưng báo lỗi để thầy
         // biết phạm vi nhóm có thể chưa đúng ý.
-        errors.push(format!(
-            "Nhóm {gid} chưa đóng bằng [/GROUP] ở cuối đề."
-        ));
+        errors.push(format!("Nhóm {gid} chưa đóng bằng [/GROUP] ở cuối đề."));
         if !has_question {
             errors.push(format!("Nhóm {gid} chưa có câu hỏi nào."));
         }
@@ -1338,9 +1336,7 @@ pub fn validate_exam(exam: &Exam) -> Vec<String> {
                     }
                     seen_correct.push(c.as_str());
                     if !q.options.iter().any(|(id, _)| id == c) {
-                        errors.push(format!(
-                            "{label}: đáp án \"{c}\" không khớp phương án nào."
-                        ));
+                        errors.push(format!("{label}: đáp án \"{c}\" không khớp phương án nào."));
                     }
                 }
             }
@@ -1460,7 +1456,10 @@ pub fn validate_exam(exam: &Exam) -> Vec<String> {
             ));
         }
         if !exam.questions.iter().any(|q| q.group_id == group.id) {
-            errors.push(format!("Nhóm {}: chưa có câu hỏi nào thuộc nhóm.", group.id));
+            errors.push(format!(
+                "Nhóm {}: chưa có câu hỏi nào thuộc nhóm.",
+                group.id
+            ));
         }
     }
     // Ảnh nhúng: giới hạn số lượng/kích thước, mime thật, mốc tham chiếu.
@@ -1653,9 +1652,7 @@ pub fn deserialize_exam(s: &str) -> Result<Exam, String> {
         Some("QLPM-EXAM\t1") => 1,
         Some("QLPM-EXAM\t2") => 2,
         _ => {
-            return Err(
-                "Dữ liệu đề không đúng định dạng QLPM-EXAM phiên bản 1 hoặc 2".to_string(),
-            )
+            return Err("Dữ liệu đề không đúng định dạng QLPM-EXAM phiên bản 1 hoặc 2".to_string())
         }
     };
     let header = lines
@@ -2623,17 +2620,13 @@ pub fn grade(exam: &Exam, answers: &[Answer]) -> Grade {
                     let given = matching_given(q, answer);
                     let mut right = 0i64;
                     for i in 0..n {
-                        if given.get(i).map(|g| g.as_str())
-                            == q.correct.get(i).map(|c| c.as_str())
+                        if given.get(i).map(|g| g.as_str()) == q.correct.get(i).map(|c| c.as_str())
                             && q.correct.get(i).is_some_and(|c| !c.is_empty())
                         {
                             right += 1;
                         }
                     }
-                    (
-                        q.points_milli * right / n as i64,
-                        Some(right == n as i64),
-                    )
+                    (q.points_milli * right / n as i64, Some(right == n as i64))
                 }
             }
             Kind::Mcq => {
@@ -3219,7 +3212,10 @@ Câu 3: Không thẻ, đánh dấu hai đáp án.
         assert!(payload.contains("\"images\":[{"), "{payload}");
         assert!(payload.contains("[[IMG:img1]]"), "{payload}");
         // Mã phải gốc a/b/c không xuất hiện làm id cột phải.
-        assert!(!payload.contains("\"right_options\":[{\"id\":\"a\""), "{payload}");
+        assert!(
+            !payload.contains("\"right_options\":[{\"id\":\"a\""),
+            "{payload}"
+        );
         let token_a = matching_token(7, "q2", "a");
         assert!(payload.contains(&token_a), "{payload}");
         assert!(!payload.contains("correct"), "{payload}");
@@ -3262,11 +3258,17 @@ Câu 3: Không thẻ, đánh dấu hai đáp án.
         let mut exam = sample2();
         exam.images[0].mime = "image/jpeg".into();
         let errors = validate_exam(&exam);
-        assert!(errors.iter().any(|e| e.contains("dữ liệu thật")), "{errors:?}");
+        assert!(
+            errors.iter().any(|e| e.contains("dữ liệu thật")),
+            "{errors:?}"
+        );
         let mut exam = sample2();
         exam.images.clear();
         let errors = validate_exam(&exam);
-        assert!(errors.iter().any(|e| e.contains("[[IMG:img1]]")), "{errors:?}");
+        assert!(
+            errors.iter().any(|e| e.contains("[[IMG:img1]]")),
+            "{errors:?}"
+        );
         // Ảnh quá nặng.
         let mut exam = sample2();
         exam.images[0].data_b64 = base64_encode(&{
@@ -3275,7 +3277,10 @@ Câu 3: Không thẻ, đánh dấu hai đáp án.
             data
         });
         let errors = validate_exam(&exam);
-        assert!(errors.iter().any(|e| e.contains("vượt giới hạn")), "{errors:?}");
+        assert!(
+            errors.iter().any(|e| e.contains("vượt giới hạn")),
+            "{errors:?}"
+        );
         // Nhóm không đóng / không câu.
         let errors = parse_exam_text(
             "d",
@@ -3295,8 +3300,14 @@ Câu 3: Không thẻ, đánh dấu hai đáp án.
             "[MULTI] Câu 1: Hỏi?\n*A. x  B. y\n[MATCH] Câu 2: Ghép.\n1. CPU\n2. RAM\na. Tạm\nb. Xử lý\n",
         )
         .unwrap_err();
-        assert!(errors.iter().any(|e| e.contains("ít nhất 2 đáp án")), "{errors:?}");
-        assert!(errors.iter().any(|e| e.contains("chưa có đáp án ghép")), "{errors:?}");
+        assert!(
+            errors.iter().any(|e| e.contains("ít nhất 2 đáp án")),
+            "{errors:?}"
+        );
+        assert!(
+            errors.iter().any(|e| e.contains("chưa có đáp án ghép")),
+            "{errors:?}"
+        );
     }
 
     #[test]

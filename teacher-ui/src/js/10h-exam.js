@@ -27,7 +27,7 @@
     if (typeof POPUP_PANEL_IDS !== "undefined" && !POPUP_PANEL_IDS.includes("exam-panel")) {
       POPUP_PANEL_IDS.push("exam-panel");
     }
-    let examState = { exams: [], roster: [], session: null, essayItems: [], images: [], violations: [], sessionQuestions: [], keyHistory: [], stats: null };
+    let examState = { exams: [], roster: [], session: null, essayItems: [], practicalItems: [], practicalStarterFiles: [], practicalFolder: "", images: [], violations: [], sessionQuestions: [], keyHistory: [], stats: null };
     let examPollTimer = null;
     const EXAM_KIND_LABELS = { mcq: "Trắc nghiệm", multi: "Nhiều đáp án", matching: "Ghép nối", true_false: "Đúng/Sai", fill: "Điền khuyết", essay: "Tự luận" };
 
@@ -107,7 +107,7 @@
       if (!examRequireLive()) return;
       await loadExamList();
       await loadExamStatus();
-      if (examState.session) await loadExamEssay();
+      if (examState.session) { await loadExamEssay(); await loadExamPractical(); }
       if (examPollTimer) clearInterval(examPollTimer);
       examPollTimer = setInterval(() => {
         if (!examPanelIsOpen()) { clearInterval(examPollTimer); examPollTimer = null; return; }
@@ -668,6 +668,257 @@
         `</tbody></table>`;
     }
 
+
+    // ---------- Thi thực hành hỗn hợp (đợt 3) ----------
+    function examPracticalToggle() {
+      const enabled = document.getElementById("exam-practical-enabled").checked;
+      document.getElementById("exam-practical-config").classList.toggle("hidden", !enabled);
+    }
+
+    async function examPracticalStarterFiles(input) {
+      const files = Array.from(input.files || []);
+      const total = files.reduce((sum, file) => sum + file.size, 0);
+      if (total > 8 * 1024 * 1024) {
+        examSetStatus("Tổng file dữ liệu ban đầu vượt 8 MB. Thầy chọn file nhỏ hơn hoặc nén dữ liệu lại.", true);
+        input.value = "";
+        examState.practicalStarterFiles = [];
+        document.getElementById("exam-practical-starter-list").textContent = "";
+        return;
+      }
+      try {
+        examState.practicalStarterFiles = await Promise.all(files.map(file => new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve({
+            relative_path: file.name,
+            size: file.size,
+            data_b64: String(reader.result || "").split(",")[1] || "",
+          });
+          reader.onerror = () => reject(new Error(`Không đọc được file ${file.name}`));
+          reader.readAsDataURL(file);
+        })));
+        document.getElementById("exam-practical-starter-list").textContent =
+          examState.practicalStarterFiles.length
+            ? `File dữ liệu sẽ gửi: ${examState.practicalStarterFiles.map(f => `${f.relative_path} (${Math.ceil(f.size / 1024)} KB)`).join(", ")}`
+            : "";
+      } catch (err) {
+        examSetStatus(err.message, true);
+      }
+    }
+
+    function examPracticalSample() {
+      document.getElementById("exam-practical-enabled").checked = true;
+      examPracticalToggle();
+      document.getElementById("exam-practical-instructions").value =
+        "Mở thư mục ca thi, hoàn thành BaiLam.docx và BangDiem.xlsx đúng tên rồi nộp bài. File dữ liệu ban đầu nằm trong cùng thư mục.";
+      document.getElementById("exam-practical-required").value = "BaiLam.docx\nBangDiem.xlsx";
+      document.getElementById("exam-practical-criteria").value =
+        "Hoàn thành file Word | 2.5\nHoàn thành bảng tính Excel | 2.5";
+      document.getElementById("exam-practical-checks").value = [
+        "1 | doc_heading_contains | BaiLam.docx | | | BÀI LÀM | 1 | Có tiêu đề BÀI LÀM",
+        "1 | doc_table_count | BaiLam.docx | | | 1 | 0.5 | Có ít nhất 1 bảng",
+        "2 | sheet_exists | BangDiem.xlsx | Diem | | | 0.5 | Có trang tính Diem",
+        "2 | cell_formula_contains | BangDiem.xlsx | Diem | D2 | SUM | 1 | Ô D2 dùng SUM",
+        "2 | cell_value | BangDiem.xlsx | Diem | D2 | 30 | 1 | Ô D2 bằng 30",
+      ].join("\n");
+      examSetStatus("Đã điền mẫu Word + Excel. Thầy sửa tên file, tiêu chí và giá trị kiểm tra theo đề của mình trước khi phát.");
+    }
+
+    function examPracticalConfig() {
+      if (!document.getElementById("exam-practical-enabled").checked) return null;
+      const lines = id => document.getElementById(id).value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+      const criteria = lines("exam-practical-criteria").map((line, idx) => {
+        const parts = line.split("|").map(s => s.trim());
+        return {
+          id: `c${idx + 1}`,
+          label: parts[0] || "",
+          max_milli: Math.round(parseFloat(String(parts[1] || "").replace(",", ".")) * 1000),
+        };
+      });
+      const checks = lines("exam-practical-checks").map((line, idx) => {
+        const parts = line.split("|").map(s => s.trim());
+        const criterionIndex = parseInt(parts[0], 10) - 1;
+        return {
+          id: `k${idx + 1}`,
+          criterion_id: criteria[criterionIndex] ? criteria[criterionIndex].id : "",
+          kind: parts[1] || "",
+          relative_path: parts[2] || "",
+          sheet: parts[3] || "",
+          cell: parts[4] || "",
+          expected: parts[5] || "",
+          points_milli: Math.round(parseFloat(String(parts[6] || "").replace(",", ".")) * 1000),
+          label: parts[7] || parts[1] || `Kiểm tra ${idx + 1}`,
+        };
+      });
+      return {
+        enabled: true,
+        instructions: document.getElementById("exam-practical-instructions").value.trim(),
+        theory_points_milli: Math.round(parseFloat(document.getElementById("exam-practical-theory-points").value) * 1000),
+        practical_points_milli: Math.round(parseFloat(document.getElementById("exam-practical-points").value) * 1000),
+        allowed_apps: Array.from(document.querySelectorAll(".exam-practical-app:checked")).map(el => el.value),
+        lock_internet: document.getElementById("exam-practical-lock-internet").checked,
+        lock_usb: document.getElementById("exam-practical-lock-usb").checked,
+        block_other_apps: document.getElementById("exam-practical-block-apps").checked,
+        autosave_secs: parseInt(document.getElementById("exam-practical-autosave").value, 10),
+        required_files: lines("exam-practical-required").map(relative_path => ({ relative_path, min_bytes: 1 })),
+        starter_files: examState.practicalStarterFiles || [],
+        criteria,
+        checks,
+      };
+    }
+
+    function examPracticalProblems() {
+      const config = examPracticalConfig();
+      if (!config) return [];
+      const problems = [];
+      if (!(config.theory_points_milli >= 0)) problems.push("Điểm lý thuyết quy đổi chưa hợp lệ.");
+      if (!(config.practical_points_milli > 0)) problems.push("Điểm thực hành phải lớn hơn 0.");
+      if (!config.allowed_apps.length) problems.push("Thầy chọn ít nhất một ứng dụng thực hành được phép.");
+      if (!(config.autosave_secs >= 15 && config.autosave_secs <= 600)) problems.push("Chu kỳ tự sao lưu phải từ 15 đến 600 giây.");
+      if (!config.required_files.length) problems.push("Thầy nhập ít nhất một file bài làm bắt buộc đúng tên.");
+      if (!config.criteria.length) problems.push("Thầy nhập ít nhất một tiêu chí chấm thực hành.");
+      const criteriaTotal = config.criteria.reduce((sum, c) => sum + (c.max_milli || 0), 0);
+      if (criteriaTotal !== config.practical_points_milli) {
+        problems.push(`Tổng điểm tiêu chí (${criteriaTotal / 1000}) phải bằng điểm thực hành (${config.practical_points_milli / 1000}).`);
+      }
+      for (const criterion of config.criteria) {
+        if (!criterion.label || !(criterion.max_milli > 0)) problems.push("Mỗi tiêu chí cần tên và điểm lớn hơn 0.");
+        const checkTotal = config.checks.filter(c => c.criterion_id === criterion.id)
+          .reduce((sum, c) => sum + (c.points_milli || 0), 0);
+        if (checkTotal > criterion.max_milli) {
+          problems.push(`Tổng điểm kiểm tra tự động của tiêu chí “${criterion.label}” vượt điểm tối đa tiêu chí.`);
+        }
+      }
+      for (const check of config.checks) {
+        if (!check.criterion_id || !check.kind || !check.relative_path || !(check.points_milli > 0)) {
+          problems.push(`Dòng kiểm tra tự động “${check.label}” chưa đủ số tiêu chí/loại/file/điểm.`);
+        }
+      }
+      return problems;
+    }
+
+    async function loadExamPractical() {
+      if (!examRequireLive()) return;
+      try {
+        const data = await examApi("/api/exam/practical-queue");
+        examState.practicalItems = Array.isArray(data.items) ? data.items : [];
+        examState.practicalFolder = data.folder || "";
+        renderExamPractical();
+      } catch (err) {
+        examSetStatus(`Không tải được bài thực hành: ${err.message}`, true);
+      }
+    }
+
+    function examPracticalStatusLabel(status) {
+      return {
+        not_started: "Chưa bắt đầu", waiting: "Đang chờ", autosaved: "Đã tự sao lưu",
+        submitted: "Đã nộp, đang xóa bản học sinh", collected: "Đã thu, đang xóa bản học sinh",
+        deleted: "Đã thu đủ và xóa bản học sinh", incomplete: "Chưa đủ file — giữ bản học sinh",
+        error: "Lỗi — giữ bản học sinh", reopened: "Đã mở lại",
+      }[status] || status || "Chưa có";
+    }
+
+    function renderExamPractical() {
+      const box = document.getElementById("exam-practical");
+      if (!box) return;
+      if (!examState.session || !examState.session.practical_enabled) {
+        box.innerHTML = `<span class="panel-note">Ca hiện tại không có phần thực hành.</span>`;
+        return;
+      }
+      if (!examState.practicalItems || !examState.practicalItems.length) {
+        box.innerHTML = `<span class="panel-note">Chưa tải bài thực hành. Thầy bấm “Tải bài thực hành”.</span>`;
+        return;
+      }
+      box.innerHTML = examState.practicalItems.map((item, idx) => {
+        const files = (item.files || []).map(f =>
+          `<li>${escapeHtml(f.relative_path)} — ${f.size} byte<br><span class="panel-note">Đã lưu: ${escapeHtml(f.saved_relative)} · SHA-256 ${escapeHtml(f.sha256)}</span></li>`).join("");
+        const checks = (item.checks || []).map(c =>
+          `<li style="color:${c.passed ? "#15803d" : "#b91c1c"}"><strong>${c.passed ? "✓" : "✗"} ${escapeHtml(c.label)}</strong> — ${(c.points_milli || 0) / 1000}/${(c.max_milli || 0) / 1000} điểm · ${escapeHtml(c.detail || "")}</li>`).join("");
+        const criteria = (item.criteria || []).map((criterion, cidx) => {
+          const current = criterion.points_milli === null || criterion.points_milli === undefined
+            ? "" : criterion.points_milli / 1000;
+          return `<div class="panel-actions" style="margin-top:.25rem;align-items:center">
+            <span style="flex:1;min-width:220px"><strong>${escapeHtml(criterion.label)}</strong> · tối đa ${criterion.max_milli / 1000} · tự động gợi ý ${criterion.auto_milli / 1000}</span>
+            <label style="flex-direction:row;align-items:center;gap:.3rem">Điểm
+              <input id="exam-practical-points-${idx}-${cidx}" type="number" min="0" max="${criterion.max_milli / 1000}" step="0.25" value="${current}" style="width:80px" title="Điểm giáo viên quyết định cho tiêu chí này" />
+            </label>
+            <input id="exam-practical-comment-${idx}-${cidx}" type="text" maxlength="300" value="${escapeHtml(criterion.comment || "")}" placeholder="Nhận xét" style="flex:1;min-width:160px;border:1px solid #cde3e9;border-radius:.55rem;background:#f8fbfc;padding:.38rem .5rem" />
+            <button class="panel-btn panel-btn-primary" onclick="examSavePracticalScore(${idx},${cidx})" title="Lưu điểm tiêu chí này">Lưu tiêu chí</button>
+          </div>`;
+        }).join("");
+        return `<div style="border:1px solid #d9ebf0;border-radius:.7rem;padding:.55rem .7rem;margin-top:.45rem">
+          <strong>${escapeHtml(item.name)}</strong> (${escapeHtml(item.student_id)} · máy ${escapeHtml(item.machine_id)})
+          · ${escapeHtml(examPracticalStatusLabel(item.status))}
+          · tự động ${(item.auto_milli || 0) / 1000}
+          · giáo viên ${item.manual_milli === null || item.manual_milli === undefined ? "chưa chấm đủ" : item.manual_milli / 1000}
+          · tính vào tổng ${(item.final_milli || 0) / 1000}${item.pending ? " (tạm tính, chờ chấm)" : ""}
+          ${item.message ? `<div class="panel-note">${escapeHtml(item.message)}</div>` : ""}
+          ${item.missing && item.missing.length ? `<div style="color:#b91c1c;font-weight:800">Thiếu file bắt buộc: ${item.missing.map(escapeHtml).join(", ")} — không xóa bản học sinh.</div>` : ""}
+          ${files ? `<div><strong>File đã lưu trên máy giáo viên</strong><ul style="margin:.25rem 0 .25rem 1.1rem">${files}</ul></div>` : `<div class="panel-note">Chưa có file thực hành đã lưu.</div>`}
+          ${checks ? `<div><strong>Kiểm tra tự động gợi ý</strong><ul style="margin:.25rem 0 .25rem 1.1rem">${checks}</ul></div>` : ""}
+          ${criteria}
+          <div class="panel-actions">
+            <button class="panel-btn" onclick="examAcceptPracticalAuto(${idx})" title="Điền điểm tự động gợi ý vào các tiêu chí chưa chấm; thầy vẫn sửa từng tiêu chí sau đó">Chấp nhận điểm tự động cho tiêu chí chưa chấm</button>
+            <button class="panel-btn" onclick="examPracticalAutosaveOne(decodeURIComponent('${encodeURIComponent(item.machine_id)}'))" title="Yêu cầu máy này gửi ngay bản sao lưu file thực hành; không xóa file học sinh">Tự sao lưu ngay máy này</button>
+          </div>
+        </div>`;
+      }).join("");
+    }
+
+    async function examSavePracticalScore(idx, cidx) {
+      const item = examState.practicalItems[idx];
+      const criterion = item && item.criteria[cidx];
+      if (!item || !criterion) return;
+      const points = parseFloat(document.getElementById(`exam-practical-points-${idx}-${cidx}`).value);
+      if (Number.isNaN(points) || points < 0 || points * 1000 > criterion.max_milli) {
+        examSetStatus(`Điểm tiêu chí “${criterion.label}” của ${item.name} phải từ 0 đến ${criterion.max_milli / 1000}.`, true);
+        return;
+      }
+      try {
+        await examApi("/api/exam/practical-score", {
+          machine_id: item.machine_id,
+          criterion_id: criterion.id,
+          points_milli: Math.round(points * 1000),
+          comment: document.getElementById(`exam-practical-comment-${idx}-${cidx}`).value.trim(),
+        });
+        examSetStatus(`Đã lưu ${points} điểm tiêu chí “${criterion.label}” của ${item.name}.`);
+        await loadExamPractical();
+        await loadExamStatus(true);
+      } catch (err) {
+        examSetStatus(`Không lưu được điểm thực hành: ${err.message}`, true);
+      }
+    }
+
+    async function examAcceptPracticalAuto(idx) {
+      const item = examState.practicalItems[idx];
+      if (!item) return;
+      try {
+        await examApi("/api/exam/practical-accept-auto", { machine_id: item.machine_id });
+        examSetStatus(`Đã điền điểm tự động gợi ý cho các tiêu chí chưa chấm của ${item.name}; thầy kiểm tra và sửa nếu cần.`);
+        await loadExamPractical();
+        await loadExamStatus(true);
+      } catch (err) {
+        examSetStatus(`Không chấp nhận được điểm tự động: ${err.message}`, true);
+      }
+    }
+
+    async function examPracticalAutosave() {
+      try {
+        const data = await examApi("/api/exam/practical-autosave", {});
+        examSetStatus(`Đã yêu cầu tự sao lưu thực hành ngay (${data.sent || 0} máy nhận lệnh).`);
+      } catch (err) {
+        examSetStatus(`Không yêu cầu tự sao lưu được: ${err.message}`, true);
+      }
+    }
+
+    async function examPracticalAutosaveOne(machineId) {
+      try {
+        const data = await examApi("/api/exam/practical-autosave", { machine_id: machineId });
+        examSetStatus(`Đã yêu cầu máy ${machineId} tự sao lưu thực hành ngay (${data.sent || 0} máy nhận lệnh).`);
+      } catch (err) {
+        examSetStatus(`Không yêu cầu tự sao lưu được: ${err.message}`, true);
+      }
+    }
+
     // ---------- Sẵn sàng + phát đề ----------
     function examReadinessProblems() {
       const problems = [];
@@ -697,6 +948,7 @@
       if (examState.session && examState.session.state !== "finished") {
         problems.push("Đang có ca kiểm tra chưa kết thúc; thầy kết thúc ca hiện tại trước khi phát ca mới.");
       }
+      problems.push(...examPracticalProblems());
       return problems;
     }
 
@@ -725,6 +977,7 @@
           data = await examApi("/api/exam/readiness", {
             exam_id: sel.value,
             roster: roster.map(st => ({ student_id: st.student_id, name: st.name, machine_id: st.machine_id })),
+            practical: examPracticalConfig(),
           });
         } catch (err) {
           if (box) box.innerHTML = `<div style="color:#b91c1c;font-weight:700">Không dò được sẵn sàng: ${escapeHtml(err.message)}</div>`;
@@ -768,6 +1021,7 @@
       const ok = await showConfirmModal({
         title: "Phát đề kiểm tra",
         message: `Phát đề “${exam ? exam.title : ""}” cho lớp ${className}: ${examState.roster.length} học sinh, ${duration} phút, ` +
+          (examPracticalConfig() ? `thi hỗn hợp lý thuyết ${examPracticalConfig().theory_points_milli / 1000} điểm + thực hành ${examPracticalConfig().practical_points_milli / 1000} điểm, ` : "") +
           `${document.getElementById("exam-lock-internet").checked ? "khóa Internet, " : "không khóa Internet, "}` +
           `${document.getElementById("exam-show-score").checked ? "hiện điểm sau khi nộp" : "không hiện điểm cho học sinh"}. ` +
           `Danh sách lớp và gán máy bị khóa từ lúc phát.` +
@@ -783,6 +1037,7 @@
           duration_mins: duration,
           show_score: document.getElementById("exam-show-score").checked,
           lock_internet: document.getElementById("exam-lock-internet").checked,
+          practical: examPracticalConfig(),
           roster: examState.roster.map(s => ({
             student_id: s.student_id, name: s.name, machine_id: s.machine_id,
           })),
@@ -837,7 +1092,11 @@
           (sum.violations_new ? ` · <strong style="color:#b91c1c">${sum.violations_new} vi phạm chưa xử lí (mục 5)</strong>` : "") +
           (session.key_changes ? ` · Đã sửa đáp án ${session.key_changes} lần (mục 7)` : "") +
           (session.image_count ? ` · Đề có ${session.image_count} ảnh` : "") +
-          (session.lock_internet ? " · Khóa Internet" : "");
+          (session.lock_internet ? " · Khóa Internet" : "") +
+          (session.practical_enabled
+            ? ` · <strong>Thi hỗn hợp</strong> lý thuyết ${session.theory_points_milli / 1000} + thực hành ${session.practical_points_milli / 1000} · thư mục Desktop\\${escapeHtml(session.practical_folder || "")} · đã thu thực hành ${sum.practical_collected ?? 0}/${sum.total ?? 0}` +
+              (sum.practical_pending ? ` · chờ chấm ${sum.practical_pending} tiêu chí thực hành (tổng tạm tính)` : "")
+            : "");
       }
       if (!box) return;
       const readinessLabel = {
@@ -845,7 +1104,7 @@
       };
       box.innerHTML =
         `<table style="width:100%;border-collapse:collapse;font-size:.78rem"><thead><tr>` +
-        ["Học sinh", "Máy", "Sẵn sàng chi tiết", "Đã làm", "Nộp bài", "Mất tập trung / vi phạm", "Điểm tự động", "Tự luận", "Thang 10", "Thao tác"].map(h =>
+        ["Học sinh", "Máy", "Sẵn sàng chi tiết", "Đã làm", "Nộp bài", "Mất tập trung / vi phạm", "Điểm tự động", "Tự luận", "Thực hành", "Thang 10", "Thao tác"].map(h =>
           `<th style="text-align:left;border-bottom:1px solid #cde3e9;padding:.25rem .4rem;white-space:nowrap">${h}</th>`).join("") +
         `</tr></thead><tbody>` +
         (session.students || []).map(s => {
@@ -872,6 +1131,9 @@
             (s.violations_total ? `<br><span style="color:${s.violations_new ? "#b91c1c" : "#475569"};font-weight:${s.violations_new ? "800" : "400"}">${s.violations_new}/${s.violations_total} vi phạm chưa xử lí</span>` : "") + `</td>` +
           `<td style="padding:.2rem .4rem">${((s.auto_milli || 0) / 1000)}</td>` +
           `<td style="padding:.2rem .4rem">${((s.essay_milli || 0) / 1000)}${s.pending_essay ? `<br><span class="panel-note">chờ chấm ${s.pending_essay} câu</span>` : ""}</td>` +
+          `<td style="padding:.2rem .4rem">${session.practical_enabled
+            ? `${escapeHtml(examPracticalStatusLabel(s.practical_status))}<br>${s.practical_files || 0} file · tự động ${(s.practical_auto_milli || 0) / 1000} · giáo viên ${s.practical_manual_milli === null || s.practical_manual_milli === undefined ? "chưa đủ" : s.practical_manual_milli / 1000} · tính ${(s.practical_final_milli || 0) / 1000}${s.practical_pending ? `<br><span class="panel-note">chờ chấm ${s.practical_pending} tiêu chí, tổng tạm tính</span>` : ""}${s.practical_missing && s.practical_missing.length ? `<br><span style="color:#b91c1c;font-weight:800">Thiếu: ${s.practical_missing.map(escapeHtml).join(", ")}</span>` : ""}${s.practical_message ? `<br><span class="panel-note">${escapeHtml(s.practical_message)}</span>` : ""}`
+            : "—"}</td>` +
           `<td style="padding:.2rem .4rem;font-weight:800">${Number(s.score10 || 0).toFixed(2)}</td>` +
           `<td style="padding:.2rem .4rem">` +
           (s.submitted
@@ -926,6 +1188,7 @@
       if (ok && await examAction("/api/exam/finish", {}, "Đã kết thúc ca kiểm tra.")) {
         addLog("info", " Đã kết thúc ca kiểm tra");
         await loadExamEssay();
+        await loadExamPractical();
       }
     }
 

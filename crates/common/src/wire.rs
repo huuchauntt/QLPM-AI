@@ -75,6 +75,11 @@ pub const AGENT_CAP_EXAM: u32 = 1 << 7;
 /// bá cờ này; agent đợt 1 (chỉ `AGENT_CAP_EXAM`) vẫn nhận đề đợt 1 như cũ
 /// và được báo rõ chưa đủ khả năng khi đề có tính năng đợt 2.
 pub const AGENT_CAP_EXAM_V2: u32 = 1 << 8;
+/// Agent hỗ trợ thi thực hành hỗn hợp đợt 3 (tags 15/16/139/140/141):
+/// thư mục ca thi riêng, ứng dụng cho phép, tự sao lưu, thu nhiều file
+/// theo đoạn và xóa hai pha. Teacher chỉ gửi gói đợt 3 cho agent quảng
+/// bá cờ này; máy v1.5.0 vẫn thi lý thuyết đợt 1/2 như cũ.
+pub const AGENT_CAP_EXAM_V3: u32 = 1 << 9;
 /// Mọi khả năng bản agent hiện tại có thể quảng bá trong Hello. Cờ
 /// H.264 chỉ được bật khi `qlpm_common::h264::h264_decoder_available`
 /// đúng trên máy đó (xem phía agent), nên hằng này là trần khả năng.
@@ -86,7 +91,8 @@ pub const AGENT_CAPABILITIES_CURRENT: u32 = AGENT_CAP_DELETE_COLLECTED_CHECKS
     | AGENT_CAP_SELF_UPDATE
     | AGENT_CAP_SELF_UPDATE_ED25519
     | AGENT_CAP_EXAM
-    | AGENT_CAP_EXAM_V2;
+    | AGENT_CAP_EXAM_V2
+    | AGENT_CAP_EXAM_V3;
 
 /// Giới hạn gói kiểm tra lý thuyết: payload đề gửi học sinh (JSON không
 /// đáp án, xem `crate::exam::student_payload_json`) và bài làm gửi về
@@ -101,6 +107,11 @@ pub const MAX_EXAM_MESSAGE_CHARS: usize = 2000;
 /// Giới hạn gói sẵn sàng/vi phạm kiểm tra đợt 2.
 pub const MAX_EXAM_PROBE_CHARS: usize = 128;
 pub const MAX_EXAM_DETAIL_CHARS: usize = 512;
+/// Giới hạn gói thi thực hành đợt 3.
+pub const MAX_PRACTICAL_CONFIG_BYTES: usize = 256 * 1024;
+pub const MAX_PRACTICAL_MANIFEST_BYTES: usize = 512 * 1024;
+pub const MAX_PRACTICAL_CHUNK_BYTES: usize = 1024 * 1024;
+pub const MAX_PRACTICAL_PATH_CHARS: usize = 512;
 
 /// ExamViolation.kind_code (đợt 2).
 pub const EXAM_VIOLATION_FOCUS_LOST: u8 = 1;
@@ -112,6 +123,8 @@ pub const EXAM_VIOLATION_FORBIDDEN_KEY: u8 = 6;
 pub const EXAM_VIOLATION_DEVTOOLS_KEY: u8 = 7;
 pub const EXAM_VIOLATION_CLOSE_ATTEMPT: u8 = 8;
 pub const EXAM_VIOLATION_OTHER: u8 = 9;
+pub const EXAM_VIOLATION_DISALLOWED_APP: u8 = 10;
+pub const EXAM_VIOLATION_PRACTICAL_FILE: u8 = 11;
 
 /// BroadcastStart.mode: 1 = toàn màn hình & khóa chuột/phím, 2 = cửa sổ thu phóng không tự đóng.
 pub const BROADCAST_MODE_LOCKED: u8 = 1;
@@ -297,6 +310,29 @@ pub enum AgentPacket {
         detail: String,
         active_app: String,
         window_title: String,
+    },
+    /// Một đoạn file thực hành học sinh gửi về (tag 15, đợt 3). File lớn
+    /// chia đoạn 1 MiB; máy giáo viên chỉ coi file đủ khi nhận đủ offset
+    /// và SHA-256 khớp manifest gửi sau.
+    ExamPracticalFileChunk {
+        session_id: String,
+        transfer_id: String,
+        relative_path: String,
+        offset: u64,
+        total_size: u64,
+        sha256_hex: String,
+        data: Vec<u8>,
+    },
+    /// Manifest kết thúc một lượt tự sao lưu/nộp/thu thực hành (tag 16).
+    /// `kind`: 1 tự sao lưu, 2 học sinh nộp, 3 giáo viên/hết giờ thu.
+    /// `files_text`: mỗi dòng `đường_dẫn\tdung_lượng\tsha256`.
+    ExamPracticalManifest {
+        session_id: String,
+        transfer_id: String,
+        kind: u8,
+        complete: bool,
+        files_text: String,
+        message: String,
     },
 }
 
@@ -629,6 +665,39 @@ pub enum TeacherPacket {
         expected_images: u32,
         expected_image_bytes: u32,
     },
+    /// Bắt đầu/khôi phục phần thực hành (tag 139, chỉ agent đợt 3).
+    /// `config_text` là serialize_practical_config; file dữ liệu ban đầu
+    /// gửi riêng bằng ExamPracticalFileChunk vào thư mục ca thi.
+    ExamPracticalStart {
+        request_id: u64,
+        session_id: String,
+        config_text: String,
+        folder_name: String,
+        remaining_secs: u32,
+    },
+    /// Một đoạn file dữ liệu ban đầu gửi xuống (tag 140, đợt 3).
+    ExamPracticalFileChunk {
+        request_id: u64,
+        session_id: String,
+        transfer_id: String,
+        relative_path: String,
+        offset: u64,
+        total_size: u64,
+        sha256_hex: String,
+        data: Vec<u8>,
+    },
+    /// Điều khiển phần thực hành (tag 141, đợt 3). action: 1 thu ngay,
+    /// 2 kết thúc/mở khóa, 3 tạm dừng, 4 tiếp tục, 5 mở lại,
+    /// 6 xóa bản học sinh đã kiểm chứng (payload là manifest),
+    /// 7 tự sao lưu ngay.
+    ExamPracticalControl {
+        request_id: u64,
+        session_id: String,
+        action: u8,
+        remaining_secs: u32,
+        message: String,
+        payload: String,
+    },
 }
 
 struct Enc(Vec<u8>);
@@ -958,6 +1027,42 @@ impl AgentPacket {
                 e.str(window_title);
                 e.finish()
             }
+            Self::ExamPracticalFileChunk {
+                session_id,
+                transfer_id,
+                relative_path,
+                offset,
+                total_size,
+                sha256_hex,
+                data,
+            } => {
+                let mut e = Enc::new(15);
+                e.str(session_id);
+                e.str(transfer_id);
+                e.str(relative_path);
+                e.u64(*offset);
+                e.u64(*total_size);
+                e.str(sha256_hex);
+                e.bytes(data);
+                e.finish()
+            }
+            Self::ExamPracticalManifest {
+                session_id,
+                transfer_id,
+                kind,
+                complete,
+                files_text,
+                message,
+            } => {
+                let mut e = Enc::new(16);
+                e.str(session_id);
+                e.str(transfer_id);
+                e.u8(*kind);
+                e.bool(*complete);
+                e.str(files_text);
+                e.str(message);
+                e.finish()
+            }
         }
     }
 
@@ -1105,13 +1210,82 @@ impl AgentPacket {
                     if session_id.trim().is_empty() {
                         return Err("ExamViolation.session_id không được rỗng".to_string());
                     }
-                    if *kind_code == 0 || *kind_code > EXAM_VIOLATION_OTHER {
-                        return Err(format!(
-                            "ExamViolation.kind_code không hợp lệ: {kind_code}"
-                        ));
+                    if *kind_code == 0 || *kind_code > EXAM_VIOLATION_PRACTICAL_FILE {
+                        return Err(format!("ExamViolation.kind_code không hợp lệ: {kind_code}"));
                     }
                 }
                 d.finish("ExamViolation")?;
+                Ok(packet)
+            }
+            15 => {
+                let packet = Self::ExamPracticalFileChunk {
+                    session_id: d
+                        .str_limit("ExamPracticalFileChunk.session_id", MAX_EXAM_SESSION_CHARS)?,
+                    transfer_id: d
+                        .str_limit("ExamPracticalFileChunk.transfer_id", MAX_EXAM_SESSION_CHARS)?,
+                    relative_path: d.str_limit(
+                        "ExamPracticalFileChunk.relative_path",
+                        MAX_PRACTICAL_PATH_CHARS,
+                    )?,
+                    offset: d.u64()?,
+                    total_size: d.u64()?,
+                    sha256_hex: d.str_limit("ExamPracticalFileChunk.sha256_hex", 64)?,
+                    data: d.bytes()?,
+                };
+                if let Self::ExamPracticalFileChunk {
+                    session_id,
+                    transfer_id,
+                    relative_path,
+                    offset,
+                    total_size,
+                    sha256_hex,
+                    data,
+                } = &packet
+                {
+                    if session_id.trim().is_empty()
+                        || transfer_id.trim().is_empty()
+                        || relative_path.trim().is_empty()
+                        || sha256_hex.len() != 64
+                        || data.len() > MAX_PRACTICAL_CHUNK_BYTES
+                        || offset.saturating_add(data.len() as u64) > *total_size
+                        || *total_size > crate::practical::MAX_PRACTICAL_FILE_BYTES
+                    {
+                        return Err("ExamPracticalFileChunk không hợp lệ".to_string());
+                    }
+                }
+                d.finish("ExamPracticalFileChunk")?;
+                Ok(packet)
+            }
+            16 => {
+                let packet = Self::ExamPracticalManifest {
+                    session_id: d
+                        .str_limit("ExamPracticalManifest.session_id", MAX_EXAM_SESSION_CHARS)?,
+                    transfer_id: d
+                        .str_limit("ExamPracticalManifest.transfer_id", MAX_EXAM_SESSION_CHARS)?,
+                    kind: d.u8()?,
+                    complete: d.bool_strict("ExamPracticalManifest.complete")?,
+                    files_text: d.str_bytes_limit(
+                        "ExamPracticalManifest.files_text",
+                        MAX_PRACTICAL_MANIFEST_BYTES,
+                    )?,
+                    message: d
+                        .str_limit("ExamPracticalManifest.message", MAX_EXAM_MESSAGE_CHARS)?,
+                };
+                if let Self::ExamPracticalManifest {
+                    session_id,
+                    transfer_id,
+                    kind,
+                    ..
+                } = &packet
+                {
+                    if session_id.trim().is_empty()
+                        || transfer_id.trim().is_empty()
+                        || !(1..=3).contains(kind)
+                    {
+                        return Err("ExamPracticalManifest không hợp lệ".to_string());
+                    }
+                }
+                d.finish("ExamPracticalManifest")?;
                 Ok(packet)
             }
             tag => Err(format!("Mã gói AgentPacket không hợp lệ: {tag}")),
@@ -1723,6 +1897,59 @@ impl TeacherPacket {
                 e.u32(*expected_image_bytes);
                 e.finish()
             }
+            Self::ExamPracticalStart {
+                request_id,
+                session_id,
+                config_text,
+                folder_name,
+                remaining_secs,
+            } => {
+                let mut e = Enc::new(139);
+                e.u64(*request_id);
+                e.str(session_id);
+                e.str(config_text);
+                e.str(folder_name);
+                e.u32(*remaining_secs);
+                e.finish()
+            }
+            Self::ExamPracticalFileChunk {
+                request_id,
+                session_id,
+                transfer_id,
+                relative_path,
+                offset,
+                total_size,
+                sha256_hex,
+                data,
+            } => {
+                let mut e = Enc::new(140);
+                e.u64(*request_id);
+                e.str(session_id);
+                e.str(transfer_id);
+                e.str(relative_path);
+                e.u64(*offset);
+                e.u64(*total_size);
+                e.str(sha256_hex);
+                e.bytes(data);
+                e.finish()
+            }
+            Self::ExamPracticalControl {
+                request_id,
+                session_id,
+                action,
+                remaining_secs,
+                message,
+                payload,
+            } => {
+                let mut e = Enc::new(141);
+                e.u64(*request_id);
+                e.str(session_id);
+                e.u8(*action);
+                e.u32(*remaining_secs);
+                e.str(message);
+                e.str(payload);
+                e.finish()
+            }
         }
     }
 
@@ -2300,6 +2527,101 @@ impl TeacherPacket {
                     }
                 }
                 d.finish("ExamProbe")?;
+                Ok(packet)
+            }
+            139 => {
+                let packet = Self::ExamPracticalStart {
+                    request_id: d.u64()?,
+                    session_id: d
+                        .str_limit("ExamPracticalStart.session_id", MAX_EXAM_SESSION_CHARS)?,
+                    config_text: d.str_bytes_limit(
+                        "ExamPracticalStart.config_text",
+                        MAX_PRACTICAL_CONFIG_BYTES,
+                    )?,
+                    folder_name: d
+                        .str_limit("ExamPracticalStart.folder_name", MAX_PRACTICAL_PATH_CHARS)?,
+                    remaining_secs: d.u32()?,
+                };
+                if let Self::ExamPracticalStart {
+                    session_id,
+                    config_text,
+                    folder_name,
+                    ..
+                } = &packet
+                {
+                    if session_id.trim().is_empty()
+                        || config_text.is_empty()
+                        || folder_name.trim().is_empty()
+                    {
+                        return Err("ExamPracticalStart không hợp lệ".to_string());
+                    }
+                }
+                d.finish("ExamPracticalStart")?;
+                Ok(packet)
+            }
+            140 => {
+                let packet = Self::ExamPracticalFileChunk {
+                    request_id: d.u64()?,
+                    session_id: d
+                        .str_limit("ExamPracticalFileChunk.session_id", MAX_EXAM_SESSION_CHARS)?,
+                    transfer_id: d
+                        .str_limit("ExamPracticalFileChunk.transfer_id", MAX_EXAM_SESSION_CHARS)?,
+                    relative_path: d.str_limit(
+                        "ExamPracticalFileChunk.relative_path",
+                        MAX_PRACTICAL_PATH_CHARS,
+                    )?,
+                    offset: d.u64()?,
+                    total_size: d.u64()?,
+                    sha256_hex: d.str_limit("ExamPracticalFileChunk.sha256_hex", 64)?,
+                    data: d.bytes()?,
+                };
+                if let Self::ExamPracticalFileChunk {
+                    session_id,
+                    transfer_id,
+                    relative_path,
+                    offset,
+                    total_size,
+                    sha256_hex,
+                    data,
+                    ..
+                } = &packet
+                {
+                    if session_id.trim().is_empty()
+                        || transfer_id.trim().is_empty()
+                        || relative_path.trim().is_empty()
+                        || sha256_hex.len() != 64
+                        || data.len() > MAX_PRACTICAL_CHUNK_BYTES
+                        || offset.saturating_add(data.len() as u64) > *total_size
+                        || *total_size > crate::practical::MAX_STARTER_TOTAL_BYTES
+                    {
+                        return Err("ExamPracticalFileChunk không hợp lệ".to_string());
+                    }
+                }
+                d.finish("ExamPracticalFileChunk")?;
+                Ok(packet)
+            }
+            141 => {
+                let packet = Self::ExamPracticalControl {
+                    request_id: d.u64()?,
+                    session_id: d
+                        .str_limit("ExamPracticalControl.session_id", MAX_EXAM_SESSION_CHARS)?,
+                    action: d.u8()?,
+                    remaining_secs: d.u32()?,
+                    message: d.str_limit("ExamPracticalControl.message", MAX_EXAM_MESSAGE_CHARS)?,
+                    payload: d.str_bytes_limit(
+                        "ExamPracticalControl.payload",
+                        MAX_PRACTICAL_MANIFEST_BYTES,
+                    )?,
+                };
+                if let Self::ExamPracticalControl {
+                    session_id, action, ..
+                } = &packet
+                {
+                    if session_id.trim().is_empty() || !(1..=7).contains(action) {
+                        return Err("ExamPracticalControl không hợp lệ".to_string());
+                    }
+                }
+                d.finish("ExamPracticalControl")?;
                 Ok(packet)
             }
             tag => Err(format!("Mã gói TeacherPacket không hợp lệ: {tag}")),
@@ -3412,10 +3734,7 @@ mod tests {
             screen_locked: false,
         };
         assert_eq!(readiness.encode()[0], 13);
-        assert_eq!(
-            AgentPacket::decode(&readiness.encode()).unwrap(),
-            readiness
-        );
+        assert_eq!(AgentPacket::decode(&readiness.encode()).unwrap(), readiness);
 
         let violation = AgentPacket::ExamViolation {
             session_id: "phien-7a9-001".into(),
@@ -3425,10 +3744,7 @@ mod tests {
             window_title: "Trang web".into(),
         };
         assert_eq!(violation.encode()[0], 14);
-        assert_eq!(
-            AgentPacket::decode(&violation.encode()).unwrap(),
-            violation
-        );
+        assert_eq!(AgentPacket::decode(&violation.encode()).unwrap(), violation);
         let bad_violation = AgentPacket::ExamViolation {
             session_id: "phien-7a9-001".into(),
             kind_code: 99,

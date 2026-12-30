@@ -1,8 +1,8 @@
-# Phiếu thử kiểm tra lý thuyết trên 1 máy cô lập (v1.5.0, đợt 2)
+# Phiếu thử kiểm tra lý thuyết + thực hành hỗn hợp trên 1 máy cô lập (v1.6.0, đợt 3)
 
 Chuẩn bị: cập nhật máy giáo viên và 1 máy học sinh cô lập lên cùng
-bản v1.5.0 (giải nén thư mục mới, Chrome chặn thì Edge > Keep).
-Tiêu đề cửa sổ máy giáo viên hiện **QLPM-AI v1.5.0**. Che mã
+bản v1.6.0 (giải nén thư mục mới, Chrome chặn thì Edge > Keep).
+Tiêu đề cửa sổ máy giáo viên hiện **QLPM-AI v1.6.0**. Che mã
 phòng/mật khẩu khi chụp ảnh gửi lại.
 
 Đề mẫu đợt 2 nên có đủ: 1 câu `[MULTI]`, 1 câu `[MATCH]`, 1 nhóm
@@ -35,3 +35,31 @@ phòng/mật khẩu khi chụp ảnh gửi lại.
 loạt, một máy mất mạng, một máy chuyển chỗ, một máy cũ v1.4.0 với đề
 đợt 1), rồi cả phòng bằng bài kiểm tra không lấy điểm/điểm thấp
 trước khi dùng lấy điểm thật.
+
+
+## Phần B — Thi thực hành hỗn hợp v1.6.0
+
+Chuẩn bị mẫu: lý thuyết 5 điểm + thực hành 5 điểm; cho phép Word và Excel;
+khóa Internet, khóa USB, đóng ứng dụng ngoài danh sách; tự sao lưu 15 giây;
+file bắt buộc `BaiLam.docx`, `BangDiem.xlsx`; tiêu chí Word 2,5 và Excel 2,5;
+kiểm tra tự động dùng nút **Điền mẫu Word + Excel** rồi sửa giá trị ô D2 theo
+dữ liệu thật của thầy. Che mã phòng/mật khẩu khi chụp màn hình.
+
+| # | Thao tác nhấp chuột | Dấu hiệu đạt | ✓ |
+|---|---|---|---|
+| B1 | Cập nhật máy giáo viên và 1 máy học sinh lên v1.6.0, mở panel Kiểm tra, bật mục 3A, điền mẫu, chọn file dữ liệu nhỏ, kiểm tra sẵn sàng | Máy báo sẵn sàng; không báo cần v1.6.0; cấu hình mẫu không lỗi | ☐ |
+| B2 | Phát ca hỗn hợp | Học sinh thấy panel Phần thực hành, thư mục `Desktop\ThiThucHanh_...`, file dữ liệu đã nằm trong thư mục | ☐ |
+| B3 | Học sinh bấm mở Word, tạo tiêu đề BÀI LÀM và 1 bảng, lưu `BaiLam.docx`; bấm mở Excel, tạo trang `Diem`, nhập công thức SUM ở D2, lưu `BangDiem.xlsx` | Word/Excel mở được; chuyển cửa sổ không báo vi phạm; file nằm đúng thư mục ca thi | ☐ |
+| B4 | Học sinh thử mở trình duyệt/ứng dụng ngoài danh sách, thử Internet và cắm USB lưu trữ | Ứng dụng ngoài danh sách bị đóng/ghi vi phạm; Internet ngoài LAN bị chặn; USB lưu trữ không dùng được theo policy. Ghi rõ nếu mục nào chưa đạt trên Windows thật | ☐ |
+| B5 | Chờ qua chu kỳ tự sao lưu hoặc bấm Tự sao lưu thực hành ở máy giáo viên, rồi mở mục 6A | Thấy file đã lưu, trạng thái đã tự sao lưu; file trên máy học sinh vẫn còn | ☐ |
+| B6 | Ngắt mạng/khởi động lại agent hoặc máy học sinh, kết nối lại | Nhận lại đề, bài lý thuyết, thư mục/file thực hành; file đang làm không bị ghi đè mất | ☐ |
+| B7 | Xóa hoặc đổi tên một file bắt buộc rồi nộp/thu bài | Máy giáo viên báo thiếu file, không xóa bản học sinh; file còn lại vẫn trên máy học sinh | ☐ |
+| B8 | Khôi phục đúng tên file, sửa cho đủ yêu cầu rồi giáo viên mở lại/thu lại hoặc nộp lại | Máy giáo viên lưu/kiểm chứng đủ file rồi mới xóa đúng file đã thu; file sửa sau thu được giữ nếu có | ☐ |
+| B9 | Mở mục 6A, xem kiểm tra tự động, nhập điểm từng tiêu chí khác điểm gợi ý, lưu | Điểm thực hành cuối theo điểm thầy nhập; tổng = lý thuyết quy đổi + thực hành; hết trạng thái chờ chấm | ☐ |
+| B10 | Xuất Excel và mở phiếu phúc khảo | Có cột lý thuyết quy đổi, thực hành tự động/giáo viên/tính vào tổng, trạng thái; phiếu có file, SHA-256, kiểm tra và tiêu chí | ☐ |
+| B11 | Thử hết giờ với ca ngắn và thử chuyển máy/mở lại nếu có máy thứ hai | Hết giờ thu cả hai phần; chuyển máy khôi phục bản sao lưu mới nhất; mở lại sửa/nộp lại được | ☐ |
+
+Nếu một mục không đạt, chụp màn hình trạng thái ở panel Kiểm tra và thư mục ca
+thi trên máy học sinh, che mã phòng/mật khẩu, ghi số bước B1-B11 và bản v1.6.0
+đang thử. Không kết luận khóa Internet/USB/ứng dụng đạt tuyệt đối chỉ từ một
+máy; thử tiếp 5-10 máy rồi mới dùng cả lớp.
