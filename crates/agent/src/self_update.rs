@@ -201,6 +201,12 @@ pub fn promote_pending_on_start(workdir_override: Option<&Path>) {
     }
 }
 
+/// Dấu phiên bản liền mạch nhúng trong MayTram.exe để máy giáo viên
+/// nhận diện đúng file cập nhật kể cả khi file đã đổi tên.
+#[used]
+static MAYTRAM_VERSION_MARKER_BYTES: &[u8] =
+    concat!("QLPM-AI-MAYTRAM-VERSION=", env!("CARGO_PKG_VERSION")).as_bytes();
+
 /// Sau khi xác thực được máy giáo viên: báo bản đang chạy khỏe để bộ
 /// cập nhật chốt bản mới, không quay lui.
 pub fn write_health(workdir_override: Option<&Path>) {

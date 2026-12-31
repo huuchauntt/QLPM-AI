@@ -788,7 +788,7 @@ fn main() {
             };
         let bmp = capture::capture_screen_thumbnail(160, 90, "Desktop sạch", false);
         let jpg = capture::capture_screen_jpeg(320, 180, "Desktop sạch", false, 60);
-        println!("[QLPM-AI v1.1 · MayTram SelfTest OK]");
+        println!("[QLPM-AI v{} · MayTram SelfTest OK]", env!("CARGO_PKG_VERSION"));
         println!(
             "- Always-On SafeGuard: {} từ khóa nhạy cảm, {} giả lập, {} game",
             sg.sensitive_keywords.len(),

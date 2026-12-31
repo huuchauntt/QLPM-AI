@@ -1,10 +1,10 @@
-# Build & Triển khai QLPM-AI trên Windows 10/11 (bản hiện tại)
+# Build & Triển khai QLPM-AI v1.12.4 trên Windows 10/11
 
 ## Cách 1 — Tải bản build tự động (`.exe` + `.msi`, không cần cài gì)
 1. Vào kho → tab **Actions** → workflow **Windows build (.exe + .msi)**.
 2. Chọn lần chạy mới nhất (xanh ✓) → mục **Artifacts** → tải gói **`QLPM-AI-v<phiên bản>-windows-x64.zip`** của đúng lần chạy đó.
 
-Gói phát hành gồm: `QLPM_AI_Server.exe`, `MayTram.exe`, `CaiDat_QLPM_AI.exe`, **`QLPM-AI-Student-v<phiên bản>.msi`** (tên mang đúng phiên bản gói), thư mục `teacher-ui\`, `docs\`, `BUILD_WINDOWS.md`, `README.md`.
+Gói phát hành gồm: `QLPM_AI_Server.exe`, `MayTram.exe`, `CaiDat_QLPM_AI.exe`, **`QLPM-AI-Student-v<phiên bản>.msi`** (tên mang đúng phiên bản gói), `docs\`, `BUILD_WINDOWS.md`, `README.md`.
 
 ## Cách 2 — Tự build trên máy Windows
 1. Cài **Visual Studio Build Tools 2022** (chọn *"Desktop development with C++"*).
@@ -27,12 +27,12 @@ Gói phát hành gồm: `QLPM_AI_Server.exe`, `MayTram.exe`, `CaiDat_QLPM_AI.exe
 | File | Cài ở | Vai trò |
 |---|---|---|
 | `QLPM_AI_Server.exe` | Máy giáo viên | Server LAN (TCP/UDP) + HTTP API (`--serve`) |
-| `teacher-ui\index.html` | Máy giáo viên | Giao diện giám sát 100% offline (0 CDN) |
+| Giao diện giám sát | Máy giáo viên | Nhúng trong `QLPM_AI_Server.exe`, 100% offline (0 CDN), không có thư mục giao diện rời trong gói |
 | `QLPM-AI-Student-v<phiên bản>.msi` | Máy học sinh | Gói cài đặt im lặng (WiX v5) tự chạy `CaiDat_QLPM_AI.exe` |
 | `CaiDat_QLPM_AI.exe` | Máy học sinh | Bộ cài đặt thật: mật khẩu gỡ, Scheduled Task, Firewall, WOL (`--quiet`/`--dry-run`/`--params-file`) |
 | `MayTram.exe` | Máy học sinh | Agent chạy ngầm: GDI JPEG/HD, SafeGuard, khóa Win32, khóa Cốc Cốc |
 
-## Chuẩn bị trước khi cài (bản hiện tại: mã phòng 4 ký tự)
+## Chuẩn bị trước khi cài (v1.12.4: mã phòng 4 ký tự)
 - **Tên phòng + mã phòng đúng 4 ký tự** do thầy tự đặt trên máy giáo viên (lần đầu mở chương trình giáo viên, hoặc **Hồ sơ phòng**). Không còn mã phòng mặc định công khai. Chuỗi secret dài >= 24 ký tự chỉ là đường cài cũ còn được nhận để tương thích, không dùng cho cài mới.
 - **Mật khẩu giáo viên**: giáo viên tự chọn, **ít nhất 10 ký tự**, đặt một lần tại máy giáo viên (nút **Cài máy HS**, cạnh **Cập nhật máy HS**), dùng để gỡ cài đặt/mở khóa khẩn cấp. Không gõ mật khẩu này tại máy học sinh khi cài bằng mã phòng; máy học sinh chỉ nhận bản băm đã niêm phong. Không có mật khẩu mặc định.
 - **Cách truyền khuyến nghị — file tham số** (bí mật không nằm trên dòng lệnh `msiexec`/bộ cài): script triển khai ghi file `params.txt` vào thư mục chỉ quản trị viên đọc được, bộ cài đọc rồi **xóa file ngay**:
@@ -45,7 +45,7 @@ Gói phát hành gồm: `QLPM_AI_Server.exe`, `MayTram.exe`, `CaiDat_QLPM_AI.exe
 - **MSI (`QLPM-AI-Student-v<phiên bản>.msi`) chỉ chấp nhận `PARAMSFILE`** (truyền thẳng `ROOM=`/`PASSWORD=` trên dòng lệnh `msiexec` bị `<Launch>` chặn để tránh lộ mật khẩu và lỗi dấu `"`/`\`).
 
 ## Chạy nhanh trên máy giáo viên & máy học sinh
-1. **Máy giáo viên** (giữ `QLPM_AI_Server.exe` và thư mục `teacher-ui` nằm cạnh nhau): nhấp đúp `QLPM_AI_Server.exe` để mở **cửa sổ chương trình QLPM-AI** (không mở trình duyệt; đóng cửa sổ vẫn chạy nền ở khay hệ thống, nhấp biểu tượng khay để mở lại, **Thoát** trong menu khay mới dừng hẳn). Cửa sổ chương trình cần Microsoft Edge WebView2 Runtime (có sẵn trên Windows 11 và hầu hết Windows 10 đã cập nhật); máy chưa có, chương trình báo rõ và tạm mở giao diện bằng trình duyệt. `--serve --open` là cách dòng lệnh cho kỹ thuật viên.
+1. **Máy giáo viên** (giao diện đã nhúng trong chương trình, không cần thư mục giao diện rời): nhấp đúp `QLPM_AI_Server.exe` để mở **cửa sổ chương trình QLPM-AI** (không mở trình duyệt; đóng cửa sổ vẫn chạy nền ở khay hệ thống, nhấp biểu tượng khay để mở lại, **Thoát** trong menu khay mới dừng hẳn). Cửa sổ chương trình cần Microsoft Edge WebView2 Runtime (có sẵn trên Windows 11 và hầu hết Windows 10 đã cập nhật); máy chưa có, chương trình báo rõ và tạm mở giao diện bằng trình duyệt. `--serve --open` là cách dòng lệnh cho kỹ thuật viên.
 
 2. **Máy học sinh — Cài im lặng bằng `.msi` (khuyến nghị cho 30–50 máy):**
    Mở PowerShell / CMD bằng **Run as administrator**:

@@ -1,8 +1,6 @@
-# Phiếu thử kiểm tra lý thuyết + thực hành hỗn hợp + ngân hàng đề trên 1 máy cô lập (v1.7.5, đợt 4 + 2 lưu ý biên)
+# Phiếu thử kiểm tra lý thuyết + thực hành hỗn hợp + ngân hàng đề trên 1 máy cô lập (QLPM-AI v1.12.4)
 
-Chuẩn bị: cập nhật máy giáo viên và 1 máy học sinh cô lập lên cùng
-bản v1.7.5 (giải nén thư mục mới, Chrome chặn thì Edge > Keep). Phần E chỉ cần cập nhật máy giáo viên.
-Tiêu đề cửa sổ máy giáo viên hiện **QLPM-AI v1.7.5**. Che mã
+Chuẩn bị: cập nhật máy giáo viên và 1 máy học sinh cô lập lên cùng bản v1.12.4 (giải nén thư mục mới, Chrome chặn thì Edge > Keep). Các phần ghi phiên bản cũ là mốc lịch sử của tính năng đó; khi thử bản hiện tại, tiêu đề phải hiện **QLPM-AI v1.12.4** và làm Phần P sau các phần liên quan. Che mã
 phòng/mật khẩu khi chụp ảnh gửi lại.
 
 Đề mẫu đợt 2 nên có đủ: 1 câu `[MULTI]`, 1 câu `[MATCH]`, 1 nhóm

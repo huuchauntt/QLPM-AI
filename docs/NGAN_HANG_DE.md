@@ -1,21 +1,19 @@
-# Ngân hàng đề (v1.7.0, đợt 4): nhãn, nhân bản, chia sẻ, lịch sử, sao lưu
+# Ngân hàng đề (QLPM-AI v1.12.4): nhãn, nhân bản, chia sẻ, lịch sử, sao lưu
 
-Mục **2A · Ngân hàng đề** và **8 · Lịch sử sử dụng** trong panel
-**Kiểm tra** (chỉ máy giáo viên; điện thoại LAN không truy cập được).
-Đợt 4 chỉ sửa phía máy giáo viên: máy học sinh v1.4.0–v1.6.x vẫn làm
-bài như cũ, đề cũ (đợt 1/2/3) vẫn đọc, phát và chấm như cũ.
+Mục **Ngân hàng đề** và **Lịch sử sử dụng** trong tab **Ra đề & Ngân hàng** của panel **Kiểm tra** (chỉ máy giáo viên; điện thoại LAN không truy cập được).
+Ngân hàng đề nằm phía máy giáo viên; đề cũ vẫn đọc, phát và chấm như cũ.
 
 ## Mức độ, nhãn, tìm kiếm/lọc
 
-- Khi lưu đề ở mục 1, thầy chọn **Mức độ** (Nhận biết / Thông hiểu /
+- Khi lưu đề ở tab Ra đề & Ngân hàng, thầy chọn **Mức độ** (Nhận biết / Thông hiểu /
   Vận dụng / Vận dụng cao / Hỗn hợp) và ghi **Nhãn** cách nhau dấu phẩy
   (ví dụ `giữa kì, bộ nhớ, 15 phút`).
-- Đề đã lưu: chọn đề ở mục 2, sửa mức độ/nhãn ở mục 2A rồi bấm
+- Đề đã lưu: chọn đề đã lưu, sửa mức độ/nhãn ở mục Ngân hàng đề rồi bấm
   **Lưu mức độ + nhãn cho đề đang chọn**.
 - **Tìm / Lọc ngân hàng đề**: từ khóa không cần gõ dấu (`bo nho` khớp
   “bộ nhớ”), tìm trong tên đề, môn, khối, mức độ, nhãn, nội dung câu
   hỏi và phương án; lọc thêm theo môn/khối/mức độ/nhãn/loại câu.
-  Danh sách mục 2 chỉ còn đề khớp, câu khớp được liệt kê ngay dưới.
+  Danh sách đề đã lưu chỉ còn đề khớp, câu khớp được liệt kê ngay dưới.
   Bấm **Bỏ lọc** để hiện lại tất cả.
 - Nhãn/mức độ lưu ở file phụ `server_data/exams/<mã đề>.meta`, không
   sửa file đề `.exam`: bản QLPM-AI cũ vẫn đọc được bộ đề (chỉ không
@@ -23,12 +21,12 @@ bài như cũ, đề cũ (đợt 1/2/3) vẫn đọc, phát và chấm như cũ.
 
 ## Nhân bản đề theo khối/môn/mức độ
 
-Chọn đề ở mục 2, sửa **Tên đề nhân bản / Môn / Khối-Lớp / Mức độ /
-Nhãn** ở mục 2A rồi bấm **Nhân bản đề đang chọn**. Câu hỏi, nhóm, ảnh,
+Chọn đề đã lưu, sửa **Tên đề nhân bản / Môn / Khối-Lớp / Mức độ /
+Nhãn** ở mục Ngân hàng đề rồi bấm **Nhân bản đề đang chọn**. Câu hỏi, nhóm, ảnh,
 điểm và đáp án giữ nguyên; bản mới có mã riêng và ghi nguồn gốc
 “Nhân bản từ …”. Đề gốc không bị sửa.
 
-**Đưa vào ô soạn** đưa nội dung đề về mục 1 để sửa rồi lưu thành bộ đề
+**Đưa vào ô soạn** đưa nội dung đề về ô soạn để sửa rồi lưu thành bộ đề
 mới: bản *không đáp án* để bổ sung đáp án cho đề nháp, bản *kèm đáp án*
 chỉ dùng trên máy giáo viên.
 
@@ -39,7 +37,7 @@ chỉ dùng trên máy giáo viên.
    nhận file `.qlpmde`.
 3. Gửi file cho đồng nghiệp; **mật khẩu gửi qua kênh riêng** (không gửi
    cùng file).
-4. Máy nhận: mục 2A → chọn file gói → nhập mật khẩu →
+4. Máy nhận: mục Ngân hàng đề → chọn file gói → nhập mật khẩu →
    **Kiểm tra gói trước khi nhập** (hiện từng bộ đề, kèm/không kèm đáp
    án, đề trùng) → **Nhập / Khôi phục gói** với cách *Nhập thêm*.
 

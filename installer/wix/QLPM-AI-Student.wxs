@@ -38,7 +38,7 @@
       Cách khuyến nghị (bí mật không nằm trên dòng lệnh msiexec hay bộ cài):
         1) Script triển khai ghi file tham số key=value (room_name/room/server)
            vào thư mục chỉ quản trị viên đọc được.
-        2) msiexec /i QLPM-AI-Student-<phien-ban>.msi /qn PARAMSFILE=C:\DuongDan\params.txt
+        2) msiexec /i QLPM-AI-Student-v<phien-ban>.msi /qn PARAMSFILE=C:\DuongDan\params.txt
         Bộ cài đọc rồi xóa file tham số ngay.
       KHÔNG còn cách truyền thẳng ROOM=/PASSWORD= trên dòng lệnh msiexec:
       giá trị được nội suy vào ExeCommand của CustomAction nên mật khẩu
@@ -49,7 +49,7 @@
       Hai Property ROOM/PASSWORD vẫn khai Hidden+Secure để giá trị lỡ
       truyền không lọt vào log MSI trước khi bị chặn.
       Gỡ cài đặt:
-        msiexec /x QLPM-AI-Student-<phien-ban>.msi /qn PARAMSFILE=<file chứa password>
+        msiexec /x QLPM-AI-Student-v<phien-ban>.msi /qn PARAMSFILE=<file chứa password>
         hoặc chạy CaiDat_QLPM_AI.exe -uninstall (hỏi mật khẩu) trước.
       Gỡ không mật khẩu bị chặn, trừ cờ quản trị tường minh
       QLPM_ADMIN_FORCE_UNINSTALL=1. PURGEARCHIVE=1 xóa cả thư mục Archive.

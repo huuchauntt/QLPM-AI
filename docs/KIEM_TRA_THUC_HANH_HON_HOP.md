@@ -1,10 +1,10 @@
-# Thi thực hành hỗn hợp lý thuyết + thực hành (v1.6.3, đợt 3)
+# Thi thực hành hỗn hợp lý thuyết + thực hành (QLPM-AI v1.12.4)
 
 ## 1. Chuẩn bị
 
-1. Cập nhật cả máy giáo viên và máy học sinh lên v1.6.3. Tiêu đề máy giáo viên hiện **QLPM-AI v1.6.3**.
+1. Cập nhật cả máy giáo viên và máy học sinh lên v1.12.4. Tiêu đề máy giáo viên hiện **QLPM-AI v1.12.4**.
 2. Soạn/lưu bộ đề lý thuyết như trước.
-3. Trong panel **Kiểm tra**, mục **3A · Thi thực hành hỗn hợp**, bật phần thực hành.
+3. Trong panel **Kiểm tra**, tab **Ca thi**, mục **Thi thực hành hỗn hợp**, bật phần thực hành.
 4. Nhập điểm lý thuyết quy đổi và điểm thực hành. Ví dụ 5 + 5.
 5. Chọn ứng dụng học sinh được mở. Chỉ chọn ứng dụng thật sự cần cho đề.
 6. Chọn khóa Internet, khóa USB lưu trữ, đóng ứng dụng ngoài danh sách và chu kỳ tự sao lưu.
@@ -67,7 +67,7 @@ Chưa chấm đủ tiêu chí thì tổng là **tạm tính**: tiêu chí đã c
 - File dữ liệu ban đầu tối đa 8 MB; bài thực hành thu về tối đa 64 MB/file và 128 MB/học sinh/ca.
 
 
-## An toàn thu bài và chuyển máy (v1.6.3)
+## An toàn thu bài và chuyển máy
 
 - Bấm kết thúc ca khi còn bài chưa thu đủ: ca ở trạng thái **Đang thu và kiểm chứng bài**, máy học sinh vẫn giữ khóa. Chỉ máy đã niêm phong lý thuyết và thực hành kiểm chứng đủ mới được mở khóa. Ép kết thúc dành cho máy hỏng/mất kết nối; bản chưa thu vẫn nằm trên máy học sinh.
 - Tạm dừng đóng băng ứng dụng thực hành đang mở; tiếp tục ca sẽ chạy tiếp đúng ứng dụng đó. Không tắt máy/đóng ứng dụng trong lúc tạm dừng nếu chưa lưu bài.
