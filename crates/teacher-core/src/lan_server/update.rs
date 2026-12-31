@@ -107,7 +107,22 @@ pub struct UpdateStatusSnapshot {
     pub teacher_version: String,
     pub package_ready: bool,
     pub package_message: String,
+    pub package_source: String,
+    pub package_path: String,
+    pub package_version: String,
+    pub package_size: u64,
+    pub package_sha256: String,
+    pub data_dir: String,
     pub machines: Vec<(String, String, u8, String)>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct UpdatePackage {
+    pub(super) data: Vec<u8>,
+    pub(super) version: String,
+    pub(super) source_path: PathBuf,
+    pub(super) source_label: String,
+    pub(super) sha256: String,
 }
 
 fn state_label(state: u8) -> &'static str {
@@ -146,21 +161,186 @@ pub(super) fn package_path() -> PathBuf {
     PathBuf::from("MayTram.exe")
 }
 
-pub(super) fn load_package() -> Result<Vec<u8>, String> {
-    let path = package_path();
-    let data = fs::read(&path).map_err(|_| format!(
-        "Chưa thấy gói máy học sinh MayTram.exe cạnh chương trình giáo viên ({}). Thầy giải nén trọn gói mới rồi mở lại máy giáo viên.",
-        path.display()))?;
-    if data.len() as u64 > MAX_UPDATE_BYTES {
-        return Err("Gói MayTram.exe cạnh máy giáo viên vượt dung lượng tối đa cho phép".into());
+const UPDATE_PACKAGE_CONF: &str = "update_package.conf";
+const MAX_UPDATE_ZIP_BYTES: u64 = 72 * 1024 * 1024;
+
+fn selected_package_path(data_dir: &Path) -> Option<PathBuf> {
+    let text = fs::read_to_string(data_dir.join(UPDATE_PACKAGE_CONF)).ok()?;
+    text.lines().find_map(|line| {
+        let (key, value) = line.split_once('=')?;
+        (key.trim() == "source_path" && !value.trim().is_empty())
+            .then(|| PathBuf::from(value.trim()))
+    })
+}
+
+fn validate_update_package(
+    data: Vec<u8>,
+    source_path: &Path,
+    source_label: String,
+    require_detected_version: bool,
+) -> Result<UpdatePackage, String> {
+    if data.is_empty() || data.len() as u64 > MAX_UPDATE_BYTES {
+        return Err(format!(
+            "File MayTram.exe trong gói cập nhật rỗng hoặc vượt dung lượng tối đa {} MB.",
+            MAX_UPDATE_BYTES / 1024 / 1024
+        ));
     }
-    // Không ký phát hành file không phải PE thật: kiểm tra cấu trúc
-    // ngay tại máy giáo viên, cùng tiêu chuẩn agent/bộ cập nhật SYSTEM
-    // sẽ kiểm tra ở máy học sinh.
     validate_pe_executable(&data).map_err(|e| {
-        format!("Gói MayTram.exe cạnh máy giáo viên không hợp lệ: {e}. Thầy giải nén trọn gói mới rồi mở lại máy giáo viên.")
+        format!("File cập nhật đã chọn không hợp lệ: {e}. Thầy chọn đúng MayTram.exe hoặc gói ZIP QLPM-AI cùng phiên bản máy giáo viên.")
     })?;
-    Ok(data)
+    let source_name = source_path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let detected = detect_package_version(&data, &source_name);
+    let teacher_version = env!("CARGO_PKG_VERSION");
+    let version = match detected {
+        Some(version) if version == teacher_version => version,
+        Some(version) => {
+            return Err(format!(
+                "Gói cập nhật đã chọn là phiên bản {version}, không khớp máy giáo viên {teacher_version}. Thầy chọn MayTram.exe hoặc gói ZIP của đúng bản {teacher_version} để tránh lệch giao thức/cấu hình."
+            ));
+        }
+        None if require_detected_version => {
+            return Err(format!(
+                "Không nhận diện được phiên bản của file cập nhật đã chọn ({}). Thầy chọn gói ZIP có tên chứa v{teacher_version} hoặc MayTram.exe của bản {teacher_version} trở đi.",
+                source_path.display()
+            ));
+        }
+        None => teacher_version.to_string(),
+    };
+    let sha256 = sha256_hex(&data);
+    Ok(UpdatePackage {
+        data,
+        version,
+        source_path: source_path.to_path_buf(),
+        source_label,
+        sha256,
+    })
+}
+
+fn load_package_from_path(
+    path: &Path,
+    require_detected_version: bool,
+) -> Result<UpdatePackage, String> {
+    let metadata = fs::metadata(path).map_err(|_| {
+        format!(
+            "Không thấy file cập nhật đã chọn ({}). Thầy bấm Chọn file cập nhật để chọn lại MayTram.exe hoặc gói ZIP, hoặc dùng file cạnh máy giáo viên.",
+            path.display()
+        )
+    })?;
+    if !metadata.is_file() {
+        return Err(format!(
+            "Đường dẫn cập nhật đã chọn không phải file: {}",
+            path.display()
+        ));
+    }
+    // Panel hỏi trạng thái mỗi 2 giây: nhớ gói đã kiểm tra theo
+    // đường dẫn + dung lượng + thời điểm sửa để không giải nén/băm lại
+    // ZIP liên tục. File bị thay tại cùng đường dẫn làm đổi khóa nhớ.
+    {
+        use std::sync::{Mutex, OnceLock};
+        static CACHE: OnceLock<
+            Mutex<Option<(PathBuf, u64, std::time::SystemTime, bool, UpdatePackage)>>,
+        > = OnceLock::new();
+        let modified = metadata.modified().unwrap_or(std::time::UNIX_EPOCH);
+        let cache = CACHE.get_or_init(|| Mutex::new(None));
+        if let Ok(guard) = cache.lock() {
+            if let Some((cached_path, cached_len, cached_modified, cached_require, package)) =
+                guard.as_ref()
+            {
+                if cached_path == path
+                    && *cached_len == metadata.len()
+                    && *cached_modified == modified
+                    && *cached_require == require_detected_version
+                {
+                    return Ok(package.clone());
+                }
+            }
+        }
+        let package = load_package_from_path_uncached(path, &metadata, require_detected_version)?;
+        if let Ok(mut guard) = cache.lock() {
+            *guard = Some((
+                path.to_path_buf(),
+                metadata.len(),
+                modified,
+                require_detected_version,
+                package.clone(),
+            ));
+        }
+        return Ok(package);
+    }
+}
+
+fn load_package_from_path_uncached(
+    path: &Path,
+    metadata: &fs::Metadata,
+    require_detected_version: bool,
+) -> Result<UpdatePackage, String> {
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    if ext == "zip" {
+        if metadata.len() > MAX_UPDATE_ZIP_BYTES {
+            return Err("Gói ZIP cập nhật vượt dung lượng tối đa 72 MB.".into());
+        }
+        let zip = fs::read(path)
+            .map_err(|e| format!("Không đọc được gói ZIP cập nhật {}: {e}", path.display()))?;
+        let (entry, data) =
+            qlpm_common::practical::extract_zip_entry_by_basename(&zip, "MayTram.exe")
+                .map_err(|e| format!("Gói ZIP cập nhật không dùng được: {e}"))?;
+        return validate_update_package(
+            data,
+            path,
+            format!("Gói ZIP {} ({entry})", path.display()),
+            require_detected_version,
+        );
+    }
+    let is_maytram = path
+        .file_name()
+        .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("MayTram.exe"));
+    if !is_maytram {
+        return Err(
+            "Thầy chọn đúng file MayTram.exe hoặc gói ZIP QLPM-AI chứa MayTram.exe.".into(),
+        );
+    }
+    if metadata.len() > MAX_UPDATE_BYTES {
+        return Err("File MayTram.exe đã chọn vượt dung lượng tối đa cho phép.".into());
+    }
+    let data = fs::read(path)
+        .map_err(|e| format!("Không đọc được file cập nhật {}: {e}", path.display()))?;
+    validate_update_package(
+        data,
+        path,
+        format!("File đã chọn {}", path.display()),
+        require_detected_version,
+    )
+}
+
+pub(super) fn load_package(shared: &ServerShared) -> Result<UpdatePackage, String> {
+    let package = match selected_package_path(&shared.data_dir) {
+        Some(path) => load_package_from_path(&path, true)?,
+        None => {
+            let path = package_path();
+            load_package_from_path(&path, false).map_err(|e| {
+                format!("{e} Thầy giải nén trọn gói mới cạnh máy giáo viên hoặc bấm Chọn file cập nhật để chọn MayTram.exe/gói ZIP ở thư mục khác.")
+            })?
+        }
+    };
+    let signature = shared.update_signing_key.sign_manifest(
+        &package.version,
+        package.data.len() as u64,
+        &package.sha256,
+    );
+    verify_package(
+        Some(&shared.update_signing_key.public_key_hex()),
+        &package.version,
+        &package.data,
+        &package.sha256,
+        &signature,
+    )?;
+    Ok(package)
 }
 
 fn queue_file(shared: &ServerShared) -> PathBuf {
@@ -359,50 +539,147 @@ fn blockers(shared: &ServerShared, targets: &[String]) -> Result<(), String> {
 
 impl TeacherServerHandle {
     pub fn update_status(&self) -> UpdateStatusSnapshot {
-        let (ready, msg) = match load_package() {
-            Ok(data) => (true, format!(
-                "Gói MayTram.exe {} sẵn sàng ({} KB), ký Ed25519 khóa máy giáo viên này (dấu vân tay khóa công khai {}). Máy chưa ghim khóa này cần cài thủ công một lần cuối.",
-                env!("CARGO_PKG_VERSION"),
-                data.len() / 1024,
-                self.shared.update_signing_key.public_key_fingerprint()
-            )),
-            Err(e) => (false, e),
+        let package = load_package(&self.shared);
+        let (ready, msg, source, path, package_version, size, sha) = match &package {
+            Ok(package) => (
+                true,
+                format!(
+                    "Gói MayTram.exe {} sẵn sàng ({} KB), ký Ed25519 khóa máy giáo viên này (dấu vân tay khóa công khai {}). Nguồn: {}. Dữ liệu phòng/cấu hình giáo viên: {}. Cập nhật chỉ thay chương trình học sinh, giữ nguyên phòng, số máy, khóa thiết bị, cấu hình và mật khẩu gỡ cài đặt. Máy chưa ghim khóa này cần cài thủ công một lần cuối.",
+                    package.version,
+                    package.data.len() / 1024,
+                    self.shared.update_signing_key.public_key_fingerprint(),
+                    package.source_label,
+                    self.shared.data_dir.display()
+                ),
+                package.source_label.clone(),
+                package.source_path.display().to_string(),
+                package.version.clone(),
+                package.data.len() as u64,
+                package.sha256.clone(),
+            ),
+            Err(e) => (
+                false,
+                e.clone(),
+                String::new(),
+                selected_package_path(&self.shared.data_dir)
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| package_path().display().to_string()),
+                String::new(),
+                0,
+                String::new(),
+            ),
         };
         let job = self
             .shared
             .update_job
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        match job.as_ref() {
-            Some(job) => UpdateStatusSnapshot {
-                active: job.running
+        let (active, paused, version, machines) = match job.as_ref() {
+            Some(job) => (
+                job.running
                     || job.targets.values().any(|t| {
                         matches!(
                             t.state.as_str(),
                             "queued" | "downloading" | "staged" | "applying"
                         )
                     }),
-                paused: job.paused,
-                version: job.version.clone(),
-                teacher_version: env!("CARGO_PKG_VERSION").to_string(),
-                package_ready: ready,
-                package_message: msg,
-                machines: job
-                    .targets
+                job.paused,
+                job.version.clone(),
+                job.targets
                     .iter()
                     .map(|(id, t)| (id.clone(), t.state.clone(), t.percent, t.message.clone()))
                     .collect(),
-            },
-            None => UpdateStatusSnapshot {
-                active: false,
-                paused: false,
-                version: String::new(),
-                teacher_version: env!("CARGO_PKG_VERSION").to_string(),
-                package_ready: ready,
-                package_message: msg,
-                machines: Vec::new(),
-            },
+            ),
+            None => (false, false, String::new(), Vec::new()),
+        };
+        UpdateStatusSnapshot {
+            active,
+            paused,
+            version,
+            teacher_version: env!("CARGO_PKG_VERSION").to_string(),
+            package_ready: ready,
+            package_message: msg,
+            package_source: source,
+            package_path: path,
+            package_version,
+            package_size: size,
+            package_sha256: sha,
+            data_dir: self.shared.data_dir.display().to_string(),
+            machines,
         }
+    }
+
+    /// Chọn file cập nhật ở thư mục bất kỳ, kiểm tra trọn gói rồi mới
+    /// nhớ đường dẫn trong `server_data/update_package.conf`. Chọn sai
+    /// bản/file hỏng không ghi đè lựa chọn cũ và không chạm dữ liệu
+    /// phòng, cấu hình giáo viên hay máy học sinh.
+    pub fn select_update_package(&self, path: &Path) -> Result<UpdateStatusSnapshot, String> {
+        if update_running(&self.shared) {
+            return Err(
+                "Đang phát gói cập nhật, thầy chờ đợt này xong hoặc hủy đợt rồi chọn file khác."
+                    .into(),
+            );
+        }
+        let package = load_package_from_path(path, true)?;
+        let signature = self.shared.update_signing_key.sign_manifest(
+            &package.version,
+            package.data.len() as u64,
+            &package.sha256,
+        );
+        verify_package(
+            Some(&self.shared.update_signing_key.public_key_hex()),
+            &package.version,
+            &package.data,
+            &package.sha256,
+            &signature,
+        )?;
+        fs::create_dir_all(&self.shared.data_dir)
+            .map_err(|e| format!("Không tạo được thư mục dữ liệu giáo viên: {e}"))?;
+        let conf = self.shared.data_dir.join(UPDATE_PACKAGE_CONF);
+        let tmp = self
+            .shared
+            .data_dir
+            .join(format!("{UPDATE_PACKAGE_CONF}.tmp"));
+        let body = format!(
+            "# QLPM-AI: file cap nhat may hoc sinh da chon. Chi thay MayTram.exe, giu nguyen cau hinh.\nsource_path={}\nversion={}\nsha256={}\nsize={}\n",
+            package.source_path.display(),
+            package.version,
+            package.sha256,
+            package.data.len()
+        );
+        fs::write(&tmp, body).map_err(|e| format!("Không nhớ được file cập nhật đã chọn: {e}"))?;
+        fs::rename(&tmp, &conf)
+            .map_err(|e| format!("Không lưu được lựa chọn file cập nhật: {e}"))?;
+        Ok(self.update_status())
+    }
+
+    pub fn pick_update_package(&self) -> Result<Option<UpdateStatusSnapshot>, String> {
+        let initial = selected_package_path(&self.shared.data_dir)
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+            .filter(|d| d.is_dir())
+            .or_else(|| package_path().parent().map(|d| d.to_path_buf()));
+        match crate::folder_picker::pick_update_package(initial.as_deref())? {
+            Some(path) => Ok(Some(self.select_update_package(&path)?)),
+            None => Ok(None),
+        }
+    }
+
+    pub fn use_adjacent_update_package(&self) -> Result<UpdateStatusSnapshot, String> {
+        if update_running(&self.shared) {
+            return Err(
+                "Đang phát gói cập nhật, thầy chờ đợt này xong hoặc hủy đợt rồi đổi nguồn gói."
+                    .into(),
+            );
+        }
+        // Kiểm tra file cạnh máy giáo viên trước khi bỏ lựa chọn cũ.
+        let _ = load_package_from_path(&package_path(), false)?;
+        let conf = self.shared.data_dir.join(UPDATE_PACKAGE_CONF);
+        match fs::remove_file(&conf) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("Không bỏ được lựa chọn file cập nhật cũ: {e}")),
+        }
+        Ok(self.update_status())
     }
 
     pub fn start_update(
@@ -412,9 +689,8 @@ impl TeacherServerHandle {
         mode: u8,
         delay_minutes: u64,
     ) -> Result<usize, String> {
-        let data = load_package()?;
-        let _ = data;
-        let version = env!("CARGO_PKG_VERSION").to_string();
+        let package = load_package(&self.shared)?;
+        let version = package.version.clone();
         let generation = active_room_snapshot(&self.shared).generation;
         let (mut ids, mut target_map) = {
             let stations = self
@@ -719,8 +995,25 @@ fn spawn_update_worker(shared: Arc<ServerShared>) {
                 persist_queue(&shared);
                 return;
             }
-            let data = match load_package() {
-                Ok(d) => Arc::new(d),
+            let package = match load_package(&shared) {
+                Ok(package) if package.version == version => package,
+                Ok(package) => {
+                    let e = format!(
+                        "File cập nhật đã đổi sang phiên bản {} trong lúc đợt {} đang chờ; thầy kiểm tra lại nguồn gói rồi bắt đầu đợt mới.",
+                        package.version, version
+                    );
+                    let mut job = shared.update_job.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(job) = job.as_mut() {
+                        job.running = false;
+                        for id in &batch {
+                            if let Some(t) = job.targets.get_mut(id) {
+                                t.state = "failed".into();
+                                t.message = e.clone();
+                            }
+                        }
+                    }
+                    return;
+                }
                 Err(e) => {
                     let mut job = shared.update_job.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(job) = job.as_mut() {
@@ -735,7 +1028,8 @@ fn spawn_update_worker(shared: Arc<ServerShared>) {
                     return;
                 }
             };
-            let sha = sha256_hex(&data);
+            let sha = package.sha256.clone();
+            let data = Arc::new(package.data);
             // Ký bằng khóa riêng Ed25519 của máy giáo viên, không dùng
             // khóa phòng: học sinh biết khóa phòng không tự ký được.
             let signature =

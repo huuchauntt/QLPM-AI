@@ -155,7 +155,14 @@
         <span style="flex:1"></span>
         <button class="overlay-close" onclick="toggleUpdatePanel()" title="Đóng bảng cập nhật"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-x"></use></svg>Đóng</button>
       </div>
-      <p class="panel-note">Thầy chỉ cập nhật bản mới trên máy giáo viên rồi bấm cập nhật tại đây. Gói phát theo đợt 5 máy trong mạng phòng học, kiểm tra mã SHA-256 và chữ ký Ed25519 bằng khóa công khai đã ghim lúc cài đặt, giữ nguyên cấu hình, số máy và mật khẩu gỡ cài đặt. Máy ngoại tuyến tự cập nhật khi kết nối lại. Máy còn bản cũ/chưa ghim khóa cần cài thủ công một lần cuối (chọn đúng phòng/mã phòng khi máy giáo viên đang mở) để ghim khóa.</p>
+      <p class="panel-note">Thầy cài bản mới trên máy giáo viên, chọn đúng <strong>MayTram.exe</strong> hoặc gói <strong>ZIP QLPM-AI cùng phiên bản</strong> ở thư mục bất kỳ rồi bấm cập nhật. Mặc định dùng file cạnh máy giáo viên; lựa chọn khác được nhớ cho lần sau. Gói phát theo đợt 5 máy, kiểm tra phiên bản, SHA-256 và chữ ký Ed25519 trước khi gửi.</p>
+      <div id="update-package-card" class="update-package-card" role="status" aria-live="polite">Đang kiểm tra nguồn gói cập nhật…</div>
+      <div class="panel-actions">
+        <button id="update-pick-package" class="panel-btn" onclick="pickUpdatePackage()" title="Mở hộp thoại Windows chọn MayTram.exe hoặc gói ZIP QLPM-AI ở thư mục bất kỳ">Chọn file cập nhật…</button>
+        <button id="update-adjacent-package" class="panel-btn" onclick="useAdjacentUpdatePackage()" title="Bỏ file đã chọn riêng và dùng MayTram.exe cạnh chương trình giáo viên">Dùng file cạnh máy giáo viên</button>
+        <button class="panel-btn" onclick="loadUpdateStatus()" title="Kiểm tra lại file cập nhật và trạng thái từng máy">Kiểm tra lại gói</button>
+      </div>
+      <p class="panel-note update-config-note"><strong>Giữ nguyên cấu hình:</strong> cập nhật chỉ thay chương trình MayTram trên máy học sinh; giữ nguyên phòng, số máy, khóa thiết bị, cấu hình máy giáo viên/học sinh và mật khẩu gỡ cài đặt, không phải nhập lại mã phòng. Khi cài bản giáo viên mới ở thư mục khác, chương trình tự nhận lại <strong>server_data</strong> cũ nếu còn; thầy vẫn nên sao lưu server_data trước khi đổi bản.</p>
       <div class="panel-actions">
         <label>Khi áp dụng
           <select id="update-mode" title="Chọn thời điểm máy học sinh áp dụng bản mới">
@@ -167,7 +174,7 @@
         <label>Hẹn sau (phút)
           <input id="update-delay" type="number" min="1" max="600" value="45" title="Số phút chờ trước khi áp dụng khi chọn sau giờ học" />
         </label>
-        <button class="panel-btn panel-btn-primary" onclick="startStudentUpdate()" title="Phát gói cập nhật cho phạm vi máy hiện tại">Bắt đầu cập nhật</button>
+        <button id="update-start" class="panel-btn panel-btn-primary" onclick="startStudentUpdate()" title="Phát gói cập nhật đã kiểm tra cho phạm vi máy hiện tại">Bắt đầu cập nhật</button>
         <button class="panel-btn" onclick="studentUpdateAction('pause','Đã tạm dừng')" title="Tạm dừng phát gói">Tạm dừng</button>
         <button class="panel-btn" onclick="studentUpdateAction('resume','Đã tiếp tục')" title="Tiếp tục đợt cập nhật">Tiếp tục</button>
         <button class="panel-btn" onclick="studentUpdateAction('retry','Đã thử lại máy lỗi')" title="Thử lại các máy cập nhật lỗi">Thử lại máy lỗi</button>

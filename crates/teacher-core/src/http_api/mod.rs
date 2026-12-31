@@ -63,6 +63,9 @@
 //! - `POST /api/room-schedule` JSON -> tạo chuỗi lặp (chặn trùng lịch cùng phòng/tiết)
 //! - `POST /api/room-schedule/<id>/delete-occurrence` JSON `{date,confirm:true}` -> xóa một buổi trong chuỗi
 //! - `POST /api/room-schedule/<id>/delete` JSON `{confirm:true}` -> xóa cả chuỗi
+//! - `GET /api/update/status` -> nguồn/phiên bản/dung lượng/SHA gói học sinh + thư mục dữ liệu giáo viên
+//! - `POST /api/update/package/pick` -> hộp thoại Windows chọn MayTram.exe/ZIP ở thư mục bất kỳ, kiểm tra rồi nhớ lựa chọn (chỉ máy giáo viên)
+//! - `POST /api/update/package/adjacent` -> bỏ lựa chọn riêng, dùng MayTram.exe cạnh máy giáo viên
 
 use crate::firewall::{mobile_firewall_status, repair_mobile_firewall};
 use crate::lan_server::{
@@ -198,7 +201,9 @@ fn is_desktop_only_route(method: &str, path: &str) -> bool {
     if path.starts_with("/api/exam/") {
         return true;
     }
-    if method == "POST" && path.starts_with("/api/update/") {
+    if path.starts_with("/api/update/") {
+        // Trạng thái cập nhật chứa đường dẫn file/thư mục dữ liệu trên
+        // máy giáo viên; điện thoại LAN không cần và không được xem.
         return true;
     }
     if path == "/api/settings/teacher-password" || path.starts_with("/api/settings/pairing-code") {
@@ -2412,6 +2417,42 @@ fn handle_http_connection(
                 json.as_bytes(),
             );
         }
+        ("POST", "/api/update/package/pick") => match server.pick_update_package() {
+            Ok(Some(_)) => {
+                let json = serialize_update_status_json(&server.update_status());
+                let _ = write_http_response(
+                    &mut stream,
+                    "200 OK",
+                    "application/json; charset=utf-8",
+                    json.as_bytes(),
+                );
+            }
+            Ok(None) => {
+                let json = format!(
+                    r#"{{"ok":true,"cancelled":true,"status":{}}}"#,
+                    serialize_update_status_json(&server.update_status())
+                );
+                let _ = write_http_response(
+                    &mut stream,
+                    "200 OK",
+                    "application/json; charset=utf-8",
+                    json.as_bytes(),
+                );
+            }
+            Err(e) => respond_bad_request(&mut stream, &e),
+        },
+        ("POST", "/api/update/package/adjacent") => match server.use_adjacent_update_package() {
+            Ok(_) => {
+                let json = serialize_update_status_json(&server.update_status());
+                let _ = write_http_response(
+                    &mut stream,
+                    "200 OK",
+                    "application/json; charset=utf-8",
+                    json.as_bytes(),
+                );
+            }
+            Err(e) => respond_bad_request(&mut stream, &e),
+        },
         ("POST", "/api/update/start") => {
             let req_id = next_req_id.fetch_add(1, Ordering::SeqCst);
             let mode = match query

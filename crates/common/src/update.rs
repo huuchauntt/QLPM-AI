@@ -77,6 +77,50 @@ pub fn version_newer(candidate: &str, current: &str) -> bool {
     }
 }
 
+/// Dấu phiên bản nhúng trong `MayTram.exe` để máy giáo viên nhận diện
+/// đúng bản của file thầy chọn ở thư mục bất kỳ, kể cả khi file đã đổi
+/// tên. Agent ghi dấu này vào `health.txt` sau xác thực nên chuỗi luôn
+/// có mặt trong chương trình thật; gói cũ chưa có dấu chỉ nhận diện
+/// được qua phiên bản ghi trong tên file ZIP/file chọn.
+pub const MAYTRAM_VERSION_MARKER_PREFIX: &str = "QLPM-AI-MAYTRAM-VERSION=";
+
+pub fn maytram_version_marker(version: &str) -> String {
+    format!("{MAYTRAM_VERSION_MARKER_PREFIX}{version}")
+}
+
+fn version_at(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            let start = i;
+            while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
+                i += 1;
+            }
+            let candidate = text[start..i].trim_end_matches('.');
+            if candidate.matches('.').count() == 2 && parse_version(candidate).is_some() {
+                return Some(candidate.to_string());
+            }
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+/// Nhận diện phiên bản gói học sinh: ưu tiên dấu nhúng trong file,
+/// sau đó phiên bản trong tên nguồn (ví dụ gói tải
+/// `QLPM-AI-v1.12.0-windows-x64.zip`). Không đoán khi không có dấu.
+pub fn detect_package_version(data: &[u8], source_name: &str) -> Option<String> {
+    let text = String::from_utf8_lossy(data);
+    if let Some(at) = text.find(MAYTRAM_VERSION_MARKER_PREFIX) {
+        if let Some(version) = version_at(&text[at + MAYTRAM_VERSION_MARKER_PREFIX.len()..]) {
+            return Some(version);
+        }
+    }
+    version_at(source_name)
+}
+
 pub fn sha256_hex(data: &[u8]) -> String {
     hex_encode(&sha256(data))
 }
@@ -402,6 +446,21 @@ mod tests {
         assert!(!version_newer("1.2.0", "1.2.0"));
         assert!(!version_newer("1.1.9", "1.2.0"));
         assert!(!version_newer("abc", "1.2.0"));
+    }
+
+    #[test]
+    fn package_version_detected_from_marker_then_source_name() {
+        let marker = maytram_version_marker("1.12.0");
+        let data = minimal_pe_fixture(marker.as_bytes());
+        assert_eq!(
+            detect_package_version(&data, "MayTram.exe").as_deref(),
+            Some("1.12.0")
+        );
+        assert_eq!(
+            detect_package_version(b"old", "QLPM-AI-v1.11.0-windows-x64.zip").as_deref(),
+            Some("1.11.0")
+        );
+        assert_eq!(detect_package_version(b"old", "MayTram.exe"), None);
     }
 
     #[test]

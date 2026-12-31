@@ -259,13 +259,19 @@ pub fn serialize_update_status_json(snap: &crate::lan_server::UpdateStatusSnapsh
         })
         .collect();
     format!(
-        r#"{{"active":{},"paused":{},"version":"{}","teacher_version":"{}","package_ready":{},"package_message":"{}","machines":[{}]}}"#,
+        r#"{{"active":{},"paused":{},"version":"{}","teacher_version":"{}","package_ready":{},"package_message":"{}","package_source":"{}","package_path":"{}","package_version":"{}","package_size":{},"package_sha256":"{}","data_dir":"{}","machines":[{}]}}"#,
         snap.active,
         snap.paused,
         json_escape(&snap.version),
         json_escape(&snap.teacher_version),
         snap.package_ready,
         json_escape(&snap.package_message),
+        json_escape(&snap.package_source),
+        json_escape(&snap.package_path),
+        json_escape(&snap.package_version),
+        snap.package_size,
+        json_escape(&snap.package_sha256),
+        json_escape(&snap.data_dir),
         machines.join(",")
     )
 }

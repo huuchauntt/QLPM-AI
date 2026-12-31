@@ -209,8 +209,9 @@ pub fn write_health(workdir_override: Option<&Path>) {
     let _ = fs::write(
         dir.join("health.txt"),
         format!(
-            "version={}\nat_unix={}\n",
+            "version={}\n{}\nat_unix={}\n",
             env!("CARGO_PKG_VERSION"),
+            maytram_version_marker(env!("CARGO_PKG_VERSION")),
             now_unix()
         ),
     );

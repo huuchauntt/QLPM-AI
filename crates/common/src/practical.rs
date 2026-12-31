@@ -1237,6 +1237,46 @@ fn unzip_limited(data: &[u8]) -> Result<ZipEntries, String> {
     Ok(ZipEntries { map, names })
 }
 
+/// Trích đúng một thành phần theo tên file cuối đường dẫn trong ZIP
+/// (dùng cho gói cập nhật chứa `MayTram.exe` ở gốc hoặc trong thư mục
+/// con). Bộ đọc ZIP dùng chung đã chống zip bomb, CRC sai, trùng tên,
+/// tên trỏ ra ngoài và thành phần mã hóa; có hai file cùng tên ở hai
+/// thư mục thì từ chối thay vì đoán file nào là bản đúng.
+pub fn extract_zip_entry_by_basename(
+    data: &[u8],
+    basename: &str,
+) -> Result<(String, Vec<u8>), String> {
+    let zip = unzip_limited(data)?;
+    let wanted = basename.to_ascii_lowercase();
+    let matches: Vec<&String> = zip
+        .names
+        .iter()
+        .filter(|name| {
+            name.rsplit('/')
+                .next()
+                .is_some_and(|last| last.to_ascii_lowercase() == wanted)
+        })
+        .collect();
+    match matches.as_slice() {
+        [] => Err(format!(
+            "Gói ZIP không chứa {basename}. Thầy chọn đúng gói QLPM-AI hoặc file {basename}."
+        )),
+        [name] => {
+            let content = zip
+                .map
+                .get(&name.to_ascii_lowercase())
+                .cloned()
+                .ok_or_else(|| format!("Không đọc được {name} trong gói ZIP."))?;
+            Ok(((*name).clone(), content))
+        }
+        many => Err(format!(
+            "Gói ZIP chứa {} file {basename} ở các thư mục khác nhau ({}); thầy giải nén rồi chọn đúng một file {basename}.",
+            many.len(),
+            many.iter().map(|n| n.as_str()).collect::<Vec<_>>().join(", ")
+        )),
+    }
+}
+
 impl ZipEntries {
     fn text(&self, name: &str) -> Option<String> {
         self.map

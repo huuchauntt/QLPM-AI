@@ -68,6 +68,7 @@ struct ServeConfig {
     /// Run with tray icon + application window (double-click / logon
     /// autostart) instead of the foreground console loop.
     tray_mode: bool,
+    data_dir_explicit: bool,
 }
 
 impl Default for ServeConfig {
@@ -81,6 +82,7 @@ impl Default for ServeConfig {
             open_browser: false,
             show_window: false,
             tray_mode: false,
+            data_dir_explicit: false,
         }
     }
 }
@@ -165,6 +167,7 @@ fn parse_serve_args(args: &[String]) -> Result<Option<ServeConfig>, String> {
                     .get(i + 1)
                     .ok_or_else(|| "Thiếu giá trị cho --data-dir".to_string())?;
                 cfg.data_dir = PathBuf::from(val);
+                cfg.data_dir_explicit = true;
                 i += 2;
             }
             "--ui-html" => {
@@ -183,6 +186,132 @@ fn parse_serve_args(args: &[String]) -> Result<Option<ServeConfig>, String> {
     }
 
     Ok(Some(cfg))
+}
+
+fn teacher_state_pointer_path() -> Option<PathBuf> {
+    if let Ok(path) = std::env::var("QLPM_TEACHER_STATE_POINTER") {
+        if !path.trim().is_empty() {
+            return Some(PathBuf::from(path));
+        }
+    }
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        if !local.trim().is_empty() {
+            return Some(
+                PathBuf::from(local)
+                    .join("QLPM-AI")
+                    .join("teacher_state.conf"),
+            );
+        }
+    }
+    std::env::var("HOME")
+        .ok()
+        .filter(|h| !h.trim().is_empty())
+        .map(|home| {
+            PathBuf::from(home)
+                .join(".local")
+                .join("share")
+                .join("QLPM-AI")
+                .join("teacher_state.conf")
+        })
+}
+
+fn read_teacher_state_pointer(path: &Path) -> Option<(PathBuf, PathBuf)> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let mut install_dir = None;
+    let mut data_dir = None;
+    for line in text.lines() {
+        if let Some((key, value)) = line.split_once('=') {
+            match key.trim() {
+                "install_dir" if !value.trim().is_empty() => {
+                    install_dir = Some(PathBuf::from(value.trim()))
+                }
+                "data_dir" if !value.trim().is_empty() => {
+                    data_dir = Some(PathBuf::from(value.trim()))
+                }
+                _ => {}
+            }
+        }
+    }
+    Some((install_dir?, data_dir?))
+}
+
+fn remember_teacher_state(pointer: &Path, install_dir: &Path, data_dir: &Path) {
+    if let Some(parent) = pointer.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let tmp = pointer.with_extension("conf.tmp");
+    let body = format!(
+        "# QLPM-AI: noi luu cau hinh/phong/server_data gan nhat de ban moi o thu muc khac tu nhan lai.\ninstall_dir={}\ndata_dir={}\n",
+        install_dir.display(),
+        data_dir.display()
+    );
+    if std::fs::write(&tmp, body).is_ok() {
+        let _ = std::fs::rename(&tmp, pointer);
+    }
+}
+
+fn dir_has_entries(path: &Path) -> bool {
+    std::fs::read_dir(path)
+        .map(|mut entries| entries.next().is_some())
+        .unwrap_or(false)
+}
+
+fn dir_has_meaningful_entries(path: &Path) -> bool {
+    std::fs::read_dir(path)
+        .map(|entries| {
+            entries.flatten().any(|entry| {
+                !matches!(
+                    entry.file_name().to_string_lossy().as_ref(),
+                    "update_signing_key.conf" | "update_package.conf"
+                )
+            })
+        })
+        .unwrap_or(false)
+}
+
+/// Khi thầy giải nén bản mới vào thư mục khác, thư mục mới chưa có
+/// `teacher_rooms.conf`/`teacher_config.conf`/`server_data`. Nếu lần
+/// chạy trước đã ghi nhớ vị trí cũ, tự dùng lại đúng `server_data` cũ
+/// (phòng, cấu hình, khóa ký cập nhật, lựa chọn file cập nhật) và chép
+/// hai file cấu hình phòng còn thiếu sang thư mục mới; không ghi đè
+/// file nào đã có ở thư mục mới. Thầy đã thiết lập phòng ở thư mục mới
+/// hoặc chỉ định `--data-dir` thì giữ nguyên lựa chọn đó.
+fn resolve_teacher_state(cfg: &mut ServeConfig, exe_dir: &Path, pointer: Option<&Path>) {
+    if cfg.data_dir_explicit || !cfg.tray_mode {
+        return;
+    }
+    let adjacent_data = exe_dir.join("server_data");
+    let has_local_config =
+        exe_dir.join("teacher_rooms.conf").exists() || exe_dir.join("teacher_config.conf").exists();
+    if has_local_config || dir_has_meaningful_entries(&adjacent_data) {
+        cfg.data_dir = adjacent_data;
+        if let Some(pointer) = pointer {
+            remember_teacher_state(pointer, exe_dir, &cfg.data_dir);
+        }
+        return;
+    }
+    if let Some(pointer) = pointer {
+        if let Some((old_install, old_data)) = read_teacher_state_pointer(pointer) {
+            if old_data.is_dir() && dir_has_entries(&old_data) {
+                for name in ["teacher_rooms.conf", "teacher_config.conf"] {
+                    let from = old_install.join(name);
+                    let to = exe_dir.join(name);
+                    if from.is_file() && !to.exists() {
+                        let _ = std::fs::copy(&from, &to);
+                    }
+                }
+                cfg.data_dir = old_data;
+                println!(
+                    "[QLPM-AI] Đã tự nhận lại cấu hình/phòng/server_data cũ tại {} (giữ nguyên phòng, cấu hình và khóa ký cập nhật).",
+                    cfg.data_dir.display()
+                );
+                remember_teacher_state(pointer, exe_dir, &cfg.data_dir);
+                return;
+            }
+        }
+        cfg.data_dir = adjacent_data;
+        remember_teacher_state(pointer, exe_dir, &cfg.data_dir);
+    }
 }
 
 fn validate_room_secret(secret: &str) -> Result<String, String> {
@@ -440,7 +569,12 @@ fn open_browser(url: &str) {
     }
 }
 
-fn run_serve(cfg: ServeConfig) -> Result<(), String> {
+fn run_serve(mut cfg: ServeConfig) -> Result<(), String> {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            resolve_teacher_state(&mut cfg, dir, teacher_state_pointer_path().as_deref());
+        }
+    }
     if cfg.tray_mode {
         // Double-click / autostart: no black console window to keep
         // open. Setup/app windows and message boxes still show.
@@ -743,6 +877,60 @@ mod tests {
             .map(|s| (*s).to_string())
             .collect();
         assert!(parse_serve_args(&room_args).is_err());
+    }
+
+    #[test]
+    fn new_install_dir_reuses_old_server_data_and_room_config() {
+        let base = std::env::temp_dir().join(format!(
+            "qlpm-teacher-state-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let old_install = base.join("old");
+        let old_data = old_install.join("server_data");
+        let new_install = base.join("new");
+        std::fs::create_dir_all(&old_data).unwrap();
+        std::fs::create_dir_all(&new_install).unwrap();
+        std::fs::write(old_install.join("teacher_rooms.conf"), "rooms").unwrap();
+        std::fs::write(old_install.join("teacher_config.conf"), "config").unwrap();
+        std::fs::write(old_data.join("update_signing_key.conf"), "key").unwrap();
+        std::fs::write(old_data.join("machine_numbers.tsv"), "07").unwrap();
+        let pointer = base.join("state").join("teacher_state.conf");
+        remember_teacher_state(&pointer, &old_install, &old_data);
+
+        let mut cfg = ServeConfig {
+            tray_mode: true,
+            data_dir: new_install.join("server_data"),
+            ..ServeConfig::default()
+        };
+        resolve_teacher_state(&mut cfg, &new_install, Some(&pointer));
+        assert_eq!(cfg.data_dir, old_data);
+        assert_eq!(
+            std::fs::read_to_string(new_install.join("teacher_rooms.conf")).unwrap(),
+            "rooms"
+        );
+        assert_eq!(
+            std::fs::read_to_string(old_data.join("machine_numbers.tsv")).unwrap(),
+            "07"
+        );
+
+        // Thư mục mới đã có cấu hình riêng thì không bị dữ liệu cũ ghi đè.
+        std::fs::write(new_install.join("teacher_rooms.conf"), "new-rooms").unwrap();
+        let mut cfg2 = ServeConfig {
+            tray_mode: true,
+            data_dir: new_install.join("server_data"),
+            ..ServeConfig::default()
+        };
+        resolve_teacher_state(&mut cfg2, &new_install, Some(&pointer));
+        assert_eq!(cfg2.data_dir, new_install.join("server_data"));
+        assert_eq!(
+            std::fs::read_to_string(new_install.join("teacher_rooms.conf")).unwrap(),
+            "new-rooms"
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     fn temp_config_path(tag: &str) -> PathBuf {

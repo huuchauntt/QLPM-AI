@@ -1,5 +1,6 @@
     // === CẬP NHẬT MÁY HỌC SINH TỪ MÁY GIÁO VIÊN ===
     let updatePollTimer = null;
+    let updatePackageState = null;
     const UPDATE_STATE_LABELS = {
       queued: "Chờ", downloading: "Đang tải", staged: "Đã tải, chờ áp dụng",
       applying: "Đang áp dụng", done: "Xong", failed: "Lỗi",
@@ -29,6 +30,66 @@
       }, 2000);
     }
 
+    function renderUpdatePackage(data) {
+      updatePackageState = data || null;
+      const card = document.getElementById("update-package-card");
+      const startBtn = document.getElementById("update-start");
+      const pickBtn = document.getElementById("update-pick-package");
+      const adjacentBtn = document.getElementById("update-adjacent-package");
+      const ready = !!(data && data.package_ready);
+      const active = !!(data && data.active);
+      if (startBtn) startBtn.disabled = !ready || active;
+      if (pickBtn) pickBtn.disabled = active;
+      if (adjacentBtn) adjacentBtn.disabled = active;
+      if (!card) return;
+      if (!data) {
+        card.className = "update-package-card is-error";
+        card.textContent = "Chưa đọc được nguồn gói cập nhật.";
+        return;
+      }
+      card.className = `update-package-card${ready ? "" : " is-error"}`;
+      const sha = String(data.package_sha256 || "");
+      const shaShort = sha ? `${sha.slice(0, 12)}…${sha.slice(-8)}` : "chưa có";
+      card.innerHTML =
+        `<strong>${ready ? "Gói cập nhật sẵn sàng" : "Gói cập nhật chưa dùng được"}</strong>` +
+        `<br>Nguồn: <code>${escapeHtml(data.package_source || data.package_path || "chưa chọn")}</code>` +
+        `<br>Phiên bản gói: <strong>${escapeHtml(data.package_version || "chưa nhận diện")}</strong> · Máy giáo viên: ${escapeHtml(data.teacher_version || "")}` +
+        (data.package_size ? ` · Dung lượng MayTram.exe: ${escapeHtml(formatBytes(data.package_size))}` : "") +
+        `<br>SHA-256: <code title="${escapeHtml(sha)}">${escapeHtml(shaShort)}</code>` +
+        (data.data_dir ? `<br>server_data đang dùng: <code>${escapeHtml(data.data_dir)}</code>` : "") +
+        (!ready && data.package_message ? `<br>${escapeHtml(data.package_message)}` : "");
+    }
+
+    async function pickUpdatePackage() {
+      if (!liveMode || forceDemoPreview) { addLog("alert", " Chọn file cập nhật chỉ chạy ở chế độ thật."); return; }
+      try {
+        const res = await postApi("/api/update/package/pick");
+        if (res.cancelled) {
+          addLog("info", " Thầy đã hủy chọn file cập nhật, giữ nguyên nguồn gói cũ.");
+          if (res.status) renderUpdatePackage(res.status);
+          return;
+        }
+        addLog("info", " Đã kiểm tra và nhớ file cập nhật máy học sinh đã chọn.");
+        await loadUpdateStatus();
+      } catch (err) {
+        addLog("alert", ` Không chọn được file cập nhật: ${err.message}`);
+        await loadUpdateStatus();
+      }
+    }
+
+    async function useAdjacentUpdatePackage() {
+      if (!liveMode || forceDemoPreview) { addLog("alert", " Đổi nguồn gói cập nhật chỉ chạy ở chế độ thật."); return; }
+      try {
+        await postApi("/api/update/package/adjacent");
+        addLog("info", " Đã chuyển sang MayTram.exe cạnh máy giáo viên.");
+        await loadUpdateStatus();
+      } catch (err) {
+        addLog("alert", ` Không dùng được file cạnh máy giáo viên: ${err.message}`);
+        await loadUpdateStatus();
+      }
+    }
+
+
     async function loadUpdateStatus() {
       const statusEl = document.getElementById("update-status");
       const listEl = document.getElementById("update-machine-list");
@@ -36,15 +97,18 @@
       if (scopeEl) scopeEl.textContent = `Phạm vi hiện tại: ${commandScopeText()} (chưa chọn máy = cả phòng)`;
       if (!liveMode || forceDemoPreview) {
         if (statusEl) statusEl.textContent = "Chế độ xem thử: cập nhật chỉ chạy khi kết nối máy giáo viên thật.";
+        renderUpdatePackage(null);
         return;
       }
       try {
         const res = await fetch(`${API_BASE}/api/update/status`, { cache: "no-store", headers: authHeaders() });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        renderUpdatePackage(data);
         if (statusEl) {
-          statusEl.textContent = `Máy giáo viên phiên bản ${data.teacher_version}. ${data.package_message}` +
-            (data.active ? ` Đang cập nhật lên ${data.version}${data.paused ? " (tạm dừng)" : ""}.` : "");
+          statusEl.textContent = data.active
+            ? `Đang cập nhật lên ${data.version}${data.paused ? " (tạm dừng)" : ""}.`
+            : (data.package_ready ? "Gói đã kiểm tra phiên bản, SHA-256 và chữ ký; sẵn sàng phát theo đợt 5 máy." : data.package_message);
         }
         if (listEl) {
           const jobById = {};
@@ -69,6 +133,7 @@
 
     async function startStudentUpdate() {
       if (!liveMode || forceDemoPreview) { addLog("alert", " Cập nhật máy HS chỉ chạy ở chế độ thật."); return; }
+      if (!updatePackageState?.package_ready) { addLog("alert", " Gói cập nhật chưa sẵn sàng, thầy chọn đúng MayTram.exe/ZIP cùng phiên bản rồi kiểm tra lại."); return; }
       const targets = getTargetStations();
       const tq = targetQueryParam(targets);
       if (!tq) { addLog("alert", " Máy đã chọn đang ngoại tuyến hết, chưa cập nhật được."); return; }
@@ -78,9 +143,11 @@
         : mode === "after-lesson" ? `áp dụng sau ${delay} phút` : "áp dụng khi máy khởi động lại";
       const ok = await showConfirmModal({
         title: "Cập nhật máy học sinh",
-        message: `Cập nhật ${commandScopeText()} lên phiên bản máy giáo viên, ${modeText}. ` +
-          "Phát theo đợt 5 máy, giữ nguyên cấu hình và số máy. Máy còn bản cũ chưa có bộ tự cập nhật sẽ được báo riêng. " +
-          "Không cập nhật khi đang chiếu hoặc thu bài.",
+        message: `Cập nhật ${commandScopeText()} lên phiên bản ${updatePackageState?.package_version || "đã chọn"}, ${modeText}. ` +
+          `Nguồn gói: ${updatePackageState?.package_source || updatePackageState?.package_path || "file cạnh máy giáo viên"}. ` +
+          `SHA-256: ${String(updatePackageState?.package_sha256 || "").slice(0, 12)}… ` +
+          "Phát theo đợt 5 máy, chỉ thay MayTram.exe, giữ nguyên phòng, số máy, khóa thiết bị, cấu hình và mật khẩu gỡ cài đặt. " +
+          "Máy còn bản cũ chưa có bộ tự cập nhật sẽ được báo riêng. Không cập nhật khi đang chiếu, thu bài hoặc kiểm tra.",
         confirmText: "Bắt đầu cập nhật",
         cancelText: "Hủy"
       });

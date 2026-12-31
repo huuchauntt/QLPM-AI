@@ -193,3 +193,16 @@ Dùng đề mẫu không chứa đáp án thật của kì thi sắp tới khi t
 | K6 | Bấm Xuất bảng điểm Excel và CSV ở tab Tổng hợp | File đúng thứ tự lớp, có Vắng/Miễn thi, điểm thang 10 khớp bảng trên màn hình; tab Tổ chức không còn nút Xuất trùng | ☐ |
 | K7 | Bấm Tải gói phúc khảo cả lớp (.zip), giải nén, mở 00_MucLucPhucKhao.html | Mục lục bấm mở được phiếu từng em đúng thứ tự; có phổ điểm, bảng điểm Excel/CSV; em Vắng có phiếu trạng thái | ☐ |
 | K8 | Mở một phiếu phúc khảo trong gói, bấm In phiếu | Phiếu hiện đề, bài làm, đáp án, điểm, lịch sử sửa đáp án/vi phạm; in/lưu PDF được | ☐ |
+
+
+## Phần L — v1.12.0 chọn file cập nhật học sinh, giữ cấu hình (cập nhật cả máy giáo viên và máy học sinh)
+
+| Bước | Thao tác | Dấu hiệu đạt | Kết quả |
+|---|---|---|---|
+| L1 | Sao lưu server_data, mở bản giáo viên v1.12.0 ở thư mục mới chưa chép server_data/cấu hình phòng | Tiêu đề v1.12.0; phòng/cấu hình cũ còn nguyên; panel Cập nhật hiện đúng server_data cũ đang dùng | ☐ |
+| L2 | Cài đặt > Cập nhật máy HS > Chọn file cập nhật, chọn gói ZIP v1.12.0 ở thư mục khác | Hiện nguồn ZIP, phiên bản 1.12.0, dung lượng, SHA-256; nút Bắt đầu mở được | ☐ |
+| L3 | Đóng/mở lại chương trình giáo viên, mở lại panel Cập nhật | Nguồn gói ZIP đã chọn còn được nhớ, không phải chọn lại | ☐ |
+| L4 | Chọn MayTram.exe/ZIP bản cũ hoặc file chương trình giáo viên | Bị chặn nêu rõ sai phiên bản/sai file; nguồn gói đúng trước đó không bị ghi đè | ☐ |
+| L5 | Bấm Dùng file cạnh máy giáo viên | Nguồn chuyển về MayTram.exe cạnh chương trình giáo viên, phiên bản/dung lượng/SHA cập nhật đúng | ☐ |
+| L6 | Chọn lại gói ZIP đúng, cập nhật 1 máy học sinh cô lập | Máy tự kết nối lại đúng phòng/số máy, cấu hình và mật khẩu gỡ cài đặt giữ nguyên, không nhập lại mã phòng | ☐ |
+| L7 | Khởi động lại máy học sinh sau cập nhật | Tự kết nối lại, hiện phiên bản 1.12.0, số máy/cấu hình không đổi | ☐ |

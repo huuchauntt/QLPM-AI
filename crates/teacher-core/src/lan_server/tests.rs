@@ -3001,6 +3001,121 @@ fn student_update_sends_package_and_skips_old_agent() {
 }
 
 #[test]
+fn selected_update_package_zip_remembered_and_old_package_rejected() {
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc = 0xffff_ffffu32;
+        for &b in data {
+            crc ^= b as u32;
+            for _ in 0..8 {
+                crc = (crc >> 1) ^ (0xedb8_8320 & (crc & 1).wrapping_neg());
+            }
+        }
+        !crc
+    }
+    fn zip_stored(name: &str, data: &[u8]) -> Vec<u8> {
+        let crc = crc32(data);
+        let mut out = Vec::new();
+        out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(name.as_bytes());
+        out.extend_from_slice(data);
+        let central = out.len();
+        out.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(name.as_bytes());
+        let central_size = out.len() - central;
+        out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&(central_size as u32).to_le_bytes());
+        out.extend_from_slice(&(central as u32).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    let dir = temp_data_dir("update-selected");
+    let other = temp_data_dir("update-selected-other");
+    fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(&other).unwrap();
+    fs::write(dir.join("teacher_config_marker.txt"), "giu-nguyen").unwrap();
+    let marker = qlpm_common::update::maytram_version_marker(env!("CARGO_PKG_VERSION"));
+    let package = qlpm_common::update::minimal_pe_fixture(marker.as_bytes());
+    let zip_path = other.join(format!(
+        "QLPM-AI-v{}-windows-x64.zip",
+        env!("CARGO_PKG_VERSION")
+    ));
+    fs::write(&zip_path, zip_stored("QLPM-AI/MayTram.exe", &package)).unwrap();
+
+    let handle =
+        TeacherServer::start("127.0.0.1", 0, 0, TEST_SECRET.to_string(), dir.clone()).unwrap();
+    let status = handle.select_update_package(&zip_path).unwrap();
+    assert!(status.package_ready, "{}", status.package_message);
+    assert_eq!(status.package_version, env!("CARGO_PKG_VERSION"));
+    assert_eq!(status.package_path, zip_path.display().to_string());
+    assert_eq!(status.package_size, package.len() as u64);
+    assert_eq!(
+        fs::read_to_string(dir.join("teacher_config_marker.txt")).unwrap(),
+        "giu-nguyen"
+    );
+    assert!(fs::read_to_string(dir.join("update_package.conf"))
+        .unwrap()
+        .contains(&zip_path.display().to_string()));
+
+    // Gói cũ/sai phiên bản bị chặn và không ghi đè lựa chọn đang đúng.
+    let old_marker = qlpm_common::update::maytram_version_marker("1.11.0");
+    let old_package = qlpm_common::update::minimal_pe_fixture(old_marker.as_bytes());
+    let old_path = other.join("MayTram.exe");
+    fs::write(&old_path, old_package).unwrap();
+    let err = handle.select_update_package(&old_path).unwrap_err();
+    assert!(err.contains("không khớp máy giáo viên"), "{err}");
+    assert_eq!(
+        handle.update_status().package_path,
+        zip_path.display().to_string()
+    );
+
+    // File không phải MayTram/ZIP và ZIP thiếu MayTram đều bị chặn rõ.
+    let wrong = other.join("QLPM_AI_Server.exe");
+    fs::write(&wrong, &package).unwrap();
+    assert!(handle.select_update_package(&wrong).is_err());
+    let empty_zip = other.join(format!("QLPM-AI-v{}-empty.zip", env!("CARGO_PKG_VERSION")));
+    fs::write(&empty_zip, zip_stored("README.txt", b"hello")).unwrap();
+    assert!(handle
+        .select_update_package(&empty_zip)
+        .unwrap_err()
+        .contains("không chứa MayTram.exe"));
+
+    handle.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&other);
+}
+
+#[test]
 fn manual_locks_survive_reconnect_and_exam_lease_restore() {
     // Khóa giáo viên đặt tay trước ca không bị mở oan khi máy ngắt
     // kết nối, ca bắt đầu lúc máy ngoại tuyến, máy kết nối lại giữa

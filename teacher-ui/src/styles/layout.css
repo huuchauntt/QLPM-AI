@@ -391,3 +391,8 @@
 .update-machine-list{display:flex;flex-direction:column;gap:.3rem;max-height:46vh;overflow:auto;margin-top:.5rem}
 .update-row{display:grid;grid-template-columns:5rem 9rem 11rem 1fr;gap:.6rem;align-items:center;padding:.35rem .55rem;border:1px solid #d7e6ec;border-radius:.55rem;background:#f8fbfc;font-size:.86rem}
 .update-row-msg{color:#526b76}
+
+.update-package-card{border:1px solid #b9d6e2;border-radius:.7rem;background:#f4fafc;padding:.65rem .75rem;margin:.45rem 0;font-size:.9rem;line-height:1.45}
+.update-package-card code{font-family:Consolas,monospace;word-break:break-all}
+.update-package-card.is-error{border-color:#e5a3a3;background:#fff5f5}
+.update-config-note{border-left:4px solid #2e9e62;background:#f3fbf5;padding:.5rem .65rem;border-radius:.35rem}
