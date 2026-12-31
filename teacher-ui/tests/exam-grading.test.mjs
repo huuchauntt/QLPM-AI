@@ -22,6 +22,8 @@ for (const needle of [
   "Lưu tất cả điểm tự luận",
   "submissions.zip",
   "grading-sheet.xlsx",
+  "để trống cột Điểm chấm là giữ nguyên điểm cũ",
+  "nhập dấu - là xóa điểm đã chấm",
 ]) {
   assert(body.includes(needle), `body.html thiếu: ${needle}`);
   assert(dist.includes(needle), `dist/index.html chưa build lại, thiếu: ${needle}`);
@@ -30,6 +32,12 @@ for (const needle of [
   "/api/exam/grading-import-preview",
   "/api/exam/grading-import",
   "/api/exam/essay-scores-bulk",
+  "/api/exam/practical-file-download",
+  "Tải / xem file này",
+  "exam-grading-confirm-clear",
+  "confirm_clear",
+  "Giữ nguyên",
+  "Xóa điểm",
   "Hướng dẫn chấm:",
   "của cả lớp",
   "Thang 10 sau tổng hợp",

@@ -108,7 +108,7 @@ fn grading_sheet_rows(session: &Session) -> Vec<Vec<XlsxCell>> {
         XlsxCell::Text(session.exam.title.clone()),
         XlsxCell::Text(session.room_name.clone()),
         XlsxCell::Text(
-            "Chỉ sửa cột Điểm chấm và Nhận xét. Không đổi Mã học sinh, Mã mục hay dòng đầu."
+            "Chỉ sửa cột Điểm chấm và Nhận xét. Để trống Điểm chấm = giữ nguyên điểm cũ; nhập - = xóa điểm đã chấm (về chờ chấm). Không đổi Mã học sinh, Mã mục hay dòng đầu."
                 .to_string(),
         ),
     ]);
@@ -250,11 +250,22 @@ fn safe_zip_segment(raw: &str) -> String {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GradingImportAction {
+    /// Ô điểm để trống: giữ nguyên điểm/nhận xét cũ trong app.
+    Keep,
+    /// Nhập số: đặt điểm mới.
+    Set,
+    /// Nhập "-": xóa điểm đã chấm, mục trở lại chờ chấm.
+    Clear,
+}
+
 struct GradingImportItem {
     student_id: String,
     kind: String,
     item_id: String,
-    points_milli: i64,
+    action: GradingImportAction,
+    points_milli: Option<i64>,
     comment: String,
 }
 
@@ -360,33 +371,41 @@ fn parse_grading_import(
                 "Dòng {line}: mục chấm '{kind} / {item_id}' không có trong đề/ca này."
             ));
         };
-        if score_raw.is_empty() {
-            continue; // chưa chấm mục này: giữ nguyên điểm cũ trong app
-        }
-        let Some(points_milli) = parse_score_milli(&score_raw) else {
-            return Err(format!(
-                "Dòng {line}: điểm '{score_raw}' của {} không phải số hợp lệ.",
-                student.name
-            ));
-        };
-        if points_milli > max_milli {
-            return Err(format!(
-                "Dòng {line}: điểm {} của {} vượt điểm tối đa {} của mục {item_id}.",
-                milli_json(points_milli),
-                student.name,
-                milli_json(max_milli)
-            ));
-        }
         if !seen.insert((student_id.clone(), kind.clone(), item_id.clone())) {
             return Err(format!(
                 "Dòng {line}: mục {item_id} của {} bị lặp trong phiếu.",
                 student.name
             ));
         }
+        // Quy tắc cột Điểm chấm, ghi ngay trên phiếu và bảng xem trước:
+        // để trống = giữ nguyên điểm cũ; "-" = xóa điểm đã chấm;
+        // số = đặt điểm mới. Nhận xét ở dòng giữ nguyên không ghi đè.
+        let (action, points_milli) = if score_raw.is_empty() {
+            (GradingImportAction::Keep, None)
+        } else if matches!(score_raw.as_str(), "-" | "–" | "—") {
+            (GradingImportAction::Clear, None)
+        } else {
+            let Some(points_milli) = parse_score_milli(&score_raw) else {
+                return Err(format!(
+                    "Dòng {line}: điểm '{score_raw}' của {} không phải số hợp lệ. Để trống để giữ điểm cũ, nhập - để xóa điểm đã chấm.",
+                    student.name
+                ));
+            };
+            if points_milli > max_milli {
+                return Err(format!(
+                    "Dòng {line}: điểm {} của {} vượt điểm tối đa {} của mục {item_id}.",
+                    milli_json(points_milli),
+                    student.name,
+                    milli_json(max_milli)
+                ));
+            }
+            (GradingImportAction::Set, Some(points_milli))
+        };
         items.push(GradingImportItem {
             student_id,
             kind,
             item_id,
+            action,
             points_milli,
             comment: comment.chars().take(500).collect(),
         });
@@ -396,6 +415,9 @@ fn parse_grading_import(
 
 fn apply_grading_items(session: &mut Session, items: &[GradingImportItem], source: &str) {
     for item in items {
+        if item.action == GradingImportAction::Keep {
+            continue;
+        }
         let Some(student) = session
             .roster
             .iter_mut()
@@ -412,27 +434,39 @@ fn apply_grading_items(session: &mut Session, items: &[GradingImportItem], sourc
             .iter()
             .find(|(id, _, _)| id == &item.item_id)
             .map(|(_, p, _)| *p);
-        match slot_list.iter_mut().find(|(id, _, _)| id == &item.item_id) {
-            Some(slot) => {
-                slot.1 = item.points_milli;
-                slot.2 = item.comment.clone();
+        let new_label = match item.action {
+            GradingImportAction::Set => {
+                let points = item.points_milli.unwrap_or(0);
+                match slot_list.iter_mut().find(|(id, _, _)| id == &item.item_id) {
+                    Some(slot) => {
+                        slot.1 = points;
+                        slot.2 = item.comment.clone();
+                    }
+                    None => slot_list.push((
+                        item.item_id.clone(),
+                        points,
+                        item.comment.clone(),
+                    )),
+                }
+                format!("{} điểm", milli_json(points))
             }
-            None => slot_list.push((
-                item.item_id.clone(),
-                item.points_milli,
-                item.comment.clone(),
-            )),
-        }
+            GradingImportAction::Clear => {
+                slot_list.retain(|(id, _, _)| id != &item.item_id);
+                "đã xóa điểm (chờ chấm lại)".to_string()
+            }
+            GradingImportAction::Keep => unreachable!("đã bỏ qua ở trên"),
+        };
         student.events.push((
             now_unix(),
             "grading_import".to_string(),
             format!(
-                "{} {} {}: {} -> {} điểm ({})",
+                "{} {} {}: {} -> {} ({})",
                 item.kind,
                 item.item_id,
                 source,
-                old.map(milli_json).unwrap_or_else(|| "chưa chấm".into()),
-                milli_json(item.points_milli),
+                old.map(|p| format!("{} điểm", milli_json(p)))
+                    .unwrap_or_else(|| "chưa chấm".into()),
+                new_label,
                 item.comment
             ),
         ));
@@ -468,7 +502,7 @@ impl ExamManager {
                 "Gói bài làm QLPM-AI\nCa: {} - {}\nLớp: {}\nPhòng: {}\n\n\
                  - Phieu_Cham.xlsx: chấm điểm vào cột Điểm chấm + Nhận xét rồi tải lên app ở mục Tải phiếu chấm lên để tổng hợp.\n\
                  - Mỗi thư mục STT_MaHS_HoTen chứa bài tự luận, tổng hợp điểm và file thực hành đã thu của học sinh đó.\n\
-                 - Không đổi Mã học sinh, Mã mục hay dòng đầu của phiếu chấm.\n",
+                 - Để trống Điểm chấm = giữ nguyên điểm cũ; nhập - vào Điểm chấm = xóa điểm đã chấm (về chờ chấm), app sẽ hiện bảng xem trước và yêu cầu xác nhận riêng trước khi xóa. Không đổi Mã học sinh, Mã mục hay dòng đầu của phiếu chấm.\n",
                 session.exam.title, session.id, session.class_name, session.room_name
             )
             .into_bytes(),
@@ -760,6 +794,90 @@ impl ExamManager {
         Ok(zip_stored(&refs))
     }
 
+
+    /// Tải lẻ một file thực hành đã thu của một học sinh (Tab Chấm
+    /// bài): chỉ tra đúng học sinh + đúng đường dẫn tương đối đã ghi
+    /// trong ca, file trên đĩa phải còn khớp dung lượng/SHA-256 và
+    /// nằm thật dưới thư mục dữ liệu máy giáo viên. Không nhận đường
+    /// dẫn tuyệt đối/`..` từ giao diện, không lộ đường dẫn nội bộ.
+    pub fn practical_file_download(
+        &self,
+        machine_id: &str,
+        relative_path: &str,
+    ) -> Result<(String, Vec<u8>), String> {
+        let (student_id, file, data_dir) = {
+            let inner = self.lock();
+            let Some(session) = &inner.session else {
+                return Err("Chưa chọn ca kiểm tra nào để tải file thực hành.".into());
+            };
+            let student = session
+                .roster
+                .iter()
+                .find(|s| s.machine_id == machine_id)
+                .ok_or_else(|| "Máy học sinh này không nằm trong ca đang chọn.".to_string())?;
+            let wanted = relative_path.replace('\\', "/");
+            let file = student
+                .practical_files
+                .iter()
+                .find(|f| f.relative_path.replace('\\', "/") == wanted)
+                .cloned()
+                .ok_or_else(|| {
+                    "File thực hành này không có trong bài đã thu của học sinh.".to_string()
+                })?;
+            (student.student_id.clone(), file, inner.data_dir.clone())
+        };
+        let saved = Path::new(&file.saved_relative);
+        if saved.is_absolute()
+            || saved.components().any(|c| {
+                matches!(
+                    c,
+                    std::path::Component::ParentDir
+                        | std::path::Component::RootDir
+                        | std::path::Component::Prefix(_)
+                )
+            })
+        {
+            return Err("Đường dẫn file đã lưu không an toàn, không tải file này.".into());
+        }
+        let root = data_dir
+            .canonicalize()
+            .map_err(|e| format!("Không mở được thư mục dữ liệu máy giáo viên: {e}"))?;
+        let path = root
+            .join(saved)
+            .canonicalize()
+            .map_err(|_| "File thực hành đã lưu không còn trên máy giáo viên.".to_string())?;
+        if !path.starts_with(&root) {
+            return Err("File thực hành nằm ngoài thư mục dữ liệu, không tải file này.".into());
+        }
+        let (len, digest) = hash_file(&path)?;
+        if len != file.size || digest != file.sha256_hex {
+            return Err(
+                "Bản file đã lưu không còn khớp kiểm chứng dung lượng/SHA-256, không tải để tránh chấm nhầm bản."
+                    .into(),
+            );
+        }
+        let data = std::fs::read(&path)
+            .map_err(|e| format!("Không đọc được file thực hành đã lưu: {e}"))?;
+        if data.len() as u64 != file.size {
+            return Err("File thực hành thay đổi trong lúc đọc, thầy tải lại giúp em.".into());
+        }
+        let base = file
+            .relative_path
+            .replace('\\', "/")
+            .rsplit('/')
+            .next()
+            .unwrap_or("bai-thuc-hanh")
+            .to_string();
+        Ok((
+            format!(
+                "{}_{}",
+                safe_zip_segment(&student_id),
+                safe_zip_segment(&base)
+            ),
+            data,
+        ))
+    }
+
     /// Xem trước đối chiếu phiếu chấm tải lên, chưa áp dụng.
     pub fn preview_grading_import_json(&self, bytes: &[u8]) -> Result<String, String> {
         let inner = self.lock();
@@ -770,6 +888,7 @@ impl ExamManager {
         let mut simulated = session.clone();
         apply_grading_items(&mut simulated, &items, "xem trước");
         let mut changed = 0usize;
+        let (mut set_count, mut clear_count, mut keep_count) = (0usize, 0usize, 0usize);
         let rows: Vec<String> = items
             .iter()
             .map(|item| {
@@ -783,9 +902,26 @@ impl ExamManager {
                 } else {
                     student.practical_score(&item.item_id).map(|(p, _)| p)
                 };
-                if old != Some(item.points_milli) {
-                    changed += 1;
-                }
+                let (action, new_milli) = match item.action {
+                    GradingImportAction::Keep => {
+                        keep_count += 1;
+                        ("keep", old)
+                    }
+                    GradingImportAction::Set => {
+                        set_count += 1;
+                        if old != item.points_milli {
+                            changed += 1;
+                        }
+                        ("set", item.points_milli)
+                    }
+                    GradingImportAction::Clear => {
+                        clear_count += 1;
+                        if old.is_some() {
+                            changed += 1;
+                        }
+                        ("clear", None)
+                    }
+                };
                 let after = simulated
                     .roster
                     .iter()
@@ -793,13 +929,14 @@ impl ExamManager {
                     .map(|s| grade_student(&simulated, s));
                 format!(
                     "{{\"student_id\":{},\"name\":{},\"kind\":{},\"item_id\":{},\
-                     \"old_milli\":{},\"new_milli\":{},\"comment\":{},\"score10_after\":{}}}",
+                     \"action\":{},\"old_milli\":{},\"new_milli\":{},\"comment\":{},\"score10_after\":{}}}",
                     jstr(&item.student_id),
                     jstr(&student.name),
                     jstr(&item.kind),
                     jstr(&item.item_id),
+                    jstr(action),
                     jopt_i64(old),
-                    item.points_milli,
+                    jopt_i64(new_milli),
                     jstr(&item.comment),
                     after
                         .map(|g| format!("{:.2}", score10(g.total_milli, g.max_milli)))
@@ -808,26 +945,46 @@ impl ExamManager {
             })
             .collect();
         Ok(format!(
-            "{{\"ok\":true,\"count\":{},\"changed\":{},\"rows\":[{}]}}",
+            "{{\"ok\":true,\"count\":{},\"changed\":{},\"set_count\":{},\"clear_count\":{},\"keep_count\":{},\"rows\":[{}]}}",
             items.len(),
             changed,
+            set_count,
+            clear_count,
+            keep_count,
             rows.join(",")
         ))
     }
 
     /// Áp dụng phiếu chấm đã chấm: kiểm tra lại trọn phiếu trong cùng
     /// lần sửa ca, cập nhật hàng loạt, giữ lịch sử cũ -> mới.
-    pub fn apply_grading_import_json(&self, bytes: &[u8]) -> Result<String, String> {
+    pub fn apply_grading_import_json(&self, bytes: &[u8], confirm_clear: bool) -> Result<String, String> {
         let bytes = bytes.to_vec();
-        let mut count = 0usize;
+        let (mut set_count, mut clear_count, mut keep_count) = (0usize, 0usize, 0usize);
         self.mutate_session(|session| {
             let items = parse_grading_import(session, &bytes)?;
-            count = items.len();
+            clear_count = items
+                .iter()
+                .filter(|i| i.action == GradingImportAction::Clear)
+                .count();
+            if clear_count > 0 && !confirm_clear {
+                return Err(format!(
+                    "Phiếu có {clear_count} mục nhập - để xóa điểm đã chấm. Thầy xem bảng đối chiếu và tích xác nhận xóa điểm rồi mới tải lên tổng hợp; chưa áp dụng dòng nào."
+                ));
+            }
+            set_count = items
+                .iter()
+                .filter(|i| i.action == GradingImportAction::Set)
+                .count();
+            keep_count = items
+                .iter()
+                .filter(|i| i.action == GradingImportAction::Keep)
+                .count();
             apply_grading_items(session, &items, "phiếu Excel tải lên");
             Ok(())
         })?;
+        let count = set_count + clear_count;
         Ok(format!(
-            "{{\"ok\":true,\"count\":{count},\"message\":\"Đã tổng hợp {count} mục điểm từ phiếu chấm Excel; điểm thang 10 và bảng điểm đã cập nhật, lịch sử cũ/mới được giữ trong nhật ký bài làm.\"}}"
+            "{{\"ok\":true,\"count\":{count},\"set_count\":{set_count},\"clear_count\":{clear_count},\"keep_count\":{keep_count},\"message\":\"Đã tổng hợp {set_count} mục điểm mới, xóa {clear_count} mục điểm, giữ nguyên {keep_count} mục để trống từ phiếu chấm Excel; điểm thang 10 và bảng điểm đã cập nhật, lịch sử cũ/mới được giữ trong nhật ký bài làm.\"}}"
         ))
     }
 

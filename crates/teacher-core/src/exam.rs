@@ -9142,6 +9142,20 @@ A. Huế  *B. Hà Nội
         assert!(restored
             .export_csv()
             .contains("Điểm thực hành giáo viên chấm"));
+        // Tải lẻ đúng file của đúng học sinh; đường dẫn thoát/không có
+        // trong ca bị chặn, không lộ đường dẫn nội bộ.
+        let (filename, downloaded) = manager
+            .practical_file_download("MAY01", "BaiLam.txt")
+            .unwrap();
+        assert_eq!(filename, "HS01_BaiLam.txt");
+        assert_eq!(downloaded, data);
+        assert!(manager
+            .practical_file_download("MAY01", "../BaiLam.txt")
+            .is_err());
+        assert!(manager
+            .practical_file_download("MAY02", "BaiLam.txt")
+            .is_err());
+
         // Mở lại nộp mới xóa điểm chấm tay và đánh giá tự động cũ;
         // chưa thu đủ bản mới thì không chấp nhận điểm tự động.
         manager.reopen("MAY01").unwrap();
@@ -10001,7 +10015,9 @@ A. Huế  *B. Hà Nội
         assert!(preview.contains("9.50"), "{preview}");
         // Chưa áp dụng thì điểm chưa đổi.
         assert!(manager.export_csv().contains("Chờ chấm 1 câu tự luận"));
-        let applied = manager.apply_grading_import_json(&graded_xlsx).unwrap();
+        let applied = manager
+            .apply_grading_import_json(&graded_xlsx, false)
+            .unwrap();
         assert!(applied.contains("\"count\":1"), "{applied}");
         let csv = manager.export_csv();
         assert!(csv.contains("9.50"), "{csv}");
@@ -10038,7 +10054,7 @@ A. Huế  *B. Hà Nội
                 .collect::<Vec<_>>(),
         );
         assert!(manager
-            .apply_grading_import_json(&over_xlsx)
+            .apply_grading_import_json(&over_xlsx, false)
             .unwrap_err()
             .contains("vượt điểm tối đa"));
         assert!(manager.export_csv().contains("9.50"));
@@ -10058,6 +10074,75 @@ A. Huế  *B. Hà Nội
             .preview_grading_import_json(&wrong_xlsx)
             .unwrap_err()
             .contains("ca/lớp khác"));
+
+        // Để trống = giữ nguyên; "-" = xóa điểm nhưng phải xác nhận riêng.
+        let mut keep = graded.clone();
+        for row in keep.iter_mut().skip(2) {
+            if row.get(1).map(|s| s.as_str()) == Some("HS01")
+                && row.get(5).map(|s| s.as_str()) == Some("Tự luận")
+            {
+                row[11] = String::new();
+                row[12] = "Nhận xét này không ghi đè khi giữ điểm".into();
+            }
+        }
+        let keep_xlsx = build_xlsx_generic(
+            "Phieu cham",
+            &keep
+                .iter()
+                .map(|row| row.iter().map(|c| XlsxCell::Text(c.clone())).collect())
+                .collect::<Vec<_>>(),
+        );
+        let keep_preview = manager.preview_grading_import_json(&keep_xlsx).unwrap();
+        assert!(keep_preview.contains("\"keep_count\":1"), "{keep_preview}");
+        assert!(
+            keep_preview.contains("\"action\":\"keep\""),
+            "{keep_preview}"
+        );
+        manager
+            .apply_grading_import_json(&keep_xlsx, false)
+            .unwrap();
+        assert!(manager.export_csv().contains("9.50"));
+
+        let mut clear = graded.clone();
+        for row in clear.iter_mut().skip(2) {
+            if row.get(1).map(|s| s.as_str()) == Some("HS01")
+                && row.get(5).map(|s| s.as_str()) == Some("Tự luận")
+            {
+                row[11] = "-".into();
+                row[12] = "Chấm nhầm, xóa để chấm lại".into();
+            }
+        }
+        let clear_xlsx = build_xlsx_generic(
+            "Phieu cham",
+            &clear
+                .iter()
+                .map(|row| row.iter().map(|c| XlsxCell::Text(c.clone())).collect())
+                .collect::<Vec<_>>(),
+        );
+        let clear_preview = manager.preview_grading_import_json(&clear_xlsx).unwrap();
+        assert!(
+            clear_preview.contains("\"clear_count\":1"),
+            "{clear_preview}"
+        );
+        assert!(
+            clear_preview.contains("\"action\":\"clear\""),
+            "{clear_preview}"
+        );
+        assert!(manager
+            .apply_grading_import_json(&clear_xlsx, false)
+            .unwrap_err()
+            .contains("xác nhận xóa điểm"));
+        assert!(manager.export_csv().contains("9.50"));
+        let cleared = manager
+            .apply_grading_import_json(&clear_xlsx, true)
+            .unwrap();
+        assert!(cleared.contains("\"clear_count\":1"), "{cleared}");
+        assert!(manager.export_csv().contains("Chờ chấm 1 câu tự luận"));
+        // Chấm lại để các kiểm tra hàng loạt phía dưới giữ nguyên kỳ vọng.
+        manager
+            .apply_grading_import_json(&graded_xlsx, false)
+            .unwrap();
+        assert!(manager.export_csv().contains("9.50"));
 
         // Chấm hàng loạt trên app: sai một dòng không lưu dòng nào.
         assert!(manager

@@ -1999,11 +1999,31 @@ pub(super) fn handle_exam_api(
         ("POST", "/api/exam/grading-import") => {
             if let Some(v) = json_body(stream) {
                 match qlpm_common::exam::base64_decode(&v.s("file_b64")) {
-                    Some(bytes) => match manager.apply_grading_import_json(&bytes) {
+                    Some(bytes) => match manager
+                        .apply_grading_import_json(&bytes, v.b("confirm_clear", false))
+                    {
                         Ok(out) => respond_json(stream, "200 OK", &out),
                         Err(e) => respond_err(stream, &e),
                     },
                     None => respond_err(stream, "File phiếu chấm không đọc được (dữ liệu hỏng)."),
+                }
+            }
+        }
+        ("POST", "/api/exam/practical-file-download") => {
+            if let Some(v) = json_body(stream) {
+                match manager.practical_file_download(&v.s("machine_id"), &v.s("relative_path")) {
+                    Ok((filename, bytes)) => {
+                        let disposition =
+                            format!("attachment; filename=\"{}\"", filename.replace('"', "_"));
+                        let _ = write_http_response_with_headers(
+                            stream,
+                            "200 OK",
+                            "application/octet-stream",
+                            &bytes,
+                            &[("Content-Disposition", &disposition)],
+                        );
+                    }
+                    Err(e) => respond_err(stream, &e),
                 }
             }
         }

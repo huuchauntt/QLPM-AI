@@ -2,7 +2,7 @@
   <Package
     Name="QLPM-AI Student Agent"
     Manufacturer="QLPM-AI"
-    Version="1.12.1.0"
+    Version="1.12.2.0"
     UpgradeCode="B7C2A9E4-4D1F-4B8E-9C3A-2E7F5A1C8D01"
     Scope="perMachine"
     Language="1033">

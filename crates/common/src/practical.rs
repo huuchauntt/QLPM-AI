@@ -676,6 +676,45 @@ fn xml_text(xml: &str) -> String {
     ] {
         marked = marked.replace(boundary, " ");
     }
+    // Bỏ thẻ phiên âm Excel <rPh>...</rPh> (kể cả có tiền tố không
+    // gian tên): nội dung phiên âm không phải giá trị ô, để lại sẽ
+    // dính vào mã học sinh/chuỗi kiểm tra khi Excel lưu lại phiếu.
+    loop {
+        let mut found = None;
+        let mut search = 0usize;
+        while let Some(rel) = marked[search..].find('<') {
+            let start = search + rel;
+            let tail = &marked[start + 1..];
+            let name_len = tail
+                .find(|c: char| c.is_whitespace() || c == '>' || c == '/')
+                .unwrap_or(tail.len());
+            let name = &tail[..name_len];
+            let local = name.rsplit(':').next().unwrap_or(name);
+            if local == "rPh" {
+                found = Some((start, name.to_string()));
+                break;
+            }
+            search = start + 1;
+        }
+        let Some((start, name)) = found else { break };
+        let Some(open_end_rel) = marked[start..].find('>') else {
+            break;
+        };
+        let open_end = start + open_end_rel;
+        if marked[..open_end].ends_with('/') {
+            marked.replace_range(start..=open_end, " ");
+            continue;
+        }
+        let close = format!("</{name}>");
+        let Some(end_rel) = marked[open_end..].find(&close) else {
+            // Thẻ phiên âm không đóng: bỏ từ thẻ mở tới hết để không
+            // lọt phiên âm vào giá trị ô.
+            marked.truncate(start);
+            break;
+        };
+        let end = open_end + end_rel + close.len();
+        marked.replace_range(start..end, " ");
+    }
     // Bỏ nội dung xóa theo dõi thay đổi và chú thích ẩn khỏi text chấm.
     for (open, close) in [
         ("<w:del", "</w:del>"),
@@ -3777,6 +3816,23 @@ mod tests {
         out.extend_from_slice(&central_offset.to_le_bytes());
         out.extend_from_slice(&0u16.to_le_bytes());
         out
+    }
+
+    #[test]
+    fn xlsx_shared_and_inline_strings_strip_phonetic_rph() {
+        let workbook = r#"<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Phieu cham" sheetId="1" r:id="rId1"/></sheets></workbook>"#;
+        let rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#;
+        let shared = r#"<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><r><t>HS01</t></r><rPh sb="0" eb="4"><t>PHIENAM</t></rPh><phoneticPr fontId="1"/></si></sst>"#;
+        let sheet = r#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="inlineStr"><is><r><t>HS02</t></r><x:rPh sb="0" eb="4"><t>PHIENAM2</t></x:rPh></is></c></row></sheetData></worksheet>"#;
+        let xlsx = zip_stored(&[
+            ("xl/workbook.xml", workbook.as_bytes()),
+            ("xl/_rels/workbook.xml.rels", rels.as_bytes()),
+            ("xl/sharedStrings.xml", shared.as_bytes()),
+            ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
+        ]);
+        let rows = read_xlsx_first_sheet_rows(&xlsx).unwrap();
+        assert_eq!(rows[0][0], "HS01");
+        assert_eq!(rows[0][1], "HS02");
     }
 
     fn config() -> PracticalConfig {

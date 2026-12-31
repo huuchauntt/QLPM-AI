@@ -1294,7 +1294,9 @@
       }
       box.innerHTML = examState.practicalItems.map((item, idx) => {
         const files = (item.files || []).map(f =>
-          `<li>${escapeHtml(f.relative_path)} — ${f.size} byte<br><span class="panel-note">Đã lưu: ${escapeHtml(f.saved_relative)} · SHA-256 ${escapeHtml(f.sha256)}</span></li>`).join("");
+          `<li>${escapeHtml(f.relative_path)} — ${f.size} byte ` +
+          `<button class="panel-btn" onclick="examDownloadPracticalFile(decodeURIComponent('${encodeURIComponent(item.machine_id)}'), decodeURIComponent('${encodeURIComponent(f.relative_path)}'))" title="Tải riêng file này của học sinh để mở chấm; app kiểm chứng dung lượng và SHA-256 trước khi tải">Tải / xem file này</button>` +
+          `<br><span class="panel-note">SHA-256 ${escapeHtml(f.sha256)}</span></li>`).join("");
         const checks = (item.checks || []).map(c => {
           // status phân biệt đạt / chưa đạt / không kết luận được;
           // bản cũ chỉ có passed thì suy ra đạt/chưa đạt như trước.
@@ -1337,6 +1339,36 @@
           </div>
         </div>`;
       }).join("");
+    }
+
+    async function examDownloadPracticalFile(machineId, relativePath) {
+      if (!examRequireLive()) return;
+      try {
+        const res = await fetch(`${API_BASE}/api/exam/practical-file-download`, {
+          method: "POST", cache: "no-store",
+          headers: authHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({ machine_id: machineId, relative_path: relativePath }),
+        });
+        if (!res.ok) {
+          let detail = `HTTP ${res.status}`;
+          try { detail = (await res.json()).error || detail; } catch (e) {}
+          throw new Error(detail);
+        }
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        const disposition = res.headers.get("Content-Disposition") || "";
+        const named = disposition.match(/filename="([^"]+)"/);
+        a.download = named ? named[1] : (relativePath.split(/[\\/]/).pop() || "bai-thuc-hanh");
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 4000);
+        examSetStatus(`Đã tải riêng file ${relativePath}. Thầy mở file vừa tải để chấm.`);
+      } catch (err) {
+        examSetStatus(`Không tải được file thực hành: ${err.message}`, true);
+      }
     }
 
     async function examSavePracticalScore(idx, cidx) {
@@ -2350,8 +2382,15 @@
         if (preview) {
           preview.innerHTML =
             `<div class="panel-note" style="margin-top:0">Đối chiếu phiếu <strong>${escapeHtml(file.name)}</strong>: ` +
-            `${data.count || 0} mục điểm, ${data.changed || 0} mục thay đổi so với app. ` +
+            `${data.set_count || 0} mục đặt điểm mới, ${data.clear_count || 0} mục xóa điểm, ` +
+            `${data.keep_count || 0} mục để trống giữ nguyên điểm cũ; ${data.changed || 0} mục thay đổi so với app. ` +
+            `Quy tắc: <strong>để trống = giữ nguyên</strong>, <strong>nhập - = xóa điểm đã chấm</strong>. ` +
             `Kiểm tra bảng dưới rồi bấm <strong>Tải phiếu lên tổng hợp</strong>.</div>` +
+            ((data.clear_count || 0) > 0
+              ? `<label style="display:flex;gap:.45rem;align-items:flex-start;margin:.45rem 0;color:#b91c1c;font-weight:700">` +
+                `<input id="exam-grading-confirm-clear" type="checkbox" onchange="examGradingClearConfirmChanged()" />` +
+                `<span>Thầy xác nhận xóa ${data.clear_count} mục điểm đã chấm ghi dấu - trong phiếu; các mục này trở lại chờ chấm.</span></label>`
+              : "") +
             (rows.length
               ? `<div style="overflow-x:auto"><table style="border-collapse:collapse;width:100%;font-size:.86rem">` +
                 `<thead><tr><th style="text-align:left;padding:.25rem .4rem">Học sinh</th><th style="text-align:left;padding:.25rem .4rem">Mục</th>` +
@@ -2360,18 +2399,30 @@
                 rows.map(r => `<tr><td style="padding:.25rem .4rem">${escapeHtml(r.name)} (${escapeHtml(r.student_id)})</td>` +
                   `<td style="padding:.25rem .4rem">${escapeHtml(r.kind)} ${escapeHtml(r.item_id)}</td>` +
                   `<td style="padding:.25rem .4rem;text-align:center">${r.old_milli === null || r.old_milli === undefined ? "chưa chấm" : r.old_milli / 1000}</td>` +
-                  `<td style="padding:.25rem .4rem;text-align:center"><strong>${(r.new_milli || 0) / 1000}</strong></td>` +
+                  `<td style="padding:.25rem .4rem;text-align:center"><strong>${r.action === "clear" ? "Xóa điểm" : (r.action === "keep" ? "Giữ nguyên" : (r.new_milli || 0) / 1000)}</strong></td>` +
                   `<td style="padding:.25rem .4rem;text-align:center">${r.score10_after ?? "—"}</td>` +
                   `<td style="padding:.25rem .4rem">${escapeHtml(r.comment || "")}</td></tr>`).join("") +
                 `</tbody></table></div>`
-              : `<div class="panel-note">Phiếu chưa có mục điểm nào được nhập.</div>`);
+              : `<div class="panel-note">Phiếu chưa có mục chấm tay nào.</div>`);
         }
-        if (applyBtn && rows.length) applyBtn.classList.remove("hidden");
+        if (applyBtn && ((data.set_count || 0) + (data.clear_count || 0) > 0)) {
+          applyBtn.classList.remove("hidden");
+          applyBtn.disabled = (data.clear_count || 0) > 0;
+          applyBtn.title = (data.clear_count || 0) > 0
+            ? "Tích xác nhận xóa điểm ở bảng đối chiếu trước khi tổng hợp"
+            : "Tổng hợp điểm tự luận/thực hành từ phiếu đã xem trước vào bảng điểm thang 10";
+        }
         examSetStatus("Đã đối chiếu phiếu chấm, chưa áp dụng. Thầy kiểm tra rồi bấm Tải phiếu lên tổng hợp.");
       } catch (err) {
         if (preview) preview.innerHTML = "";
         examSetStatus(`Phiếu chấm chưa tổng hợp được: ${err.message}`, true);
       }
+    }
+
+    function examGradingClearConfirmChanged() {
+      const box = document.getElementById("exam-grading-confirm-clear");
+      const applyBtn = document.getElementById("exam-grading-apply");
+      if (applyBtn) applyBtn.disabled = !(box && box.checked);
     }
 
     async function examGradingApply() {
@@ -2380,8 +2431,10 @@
         return;
       }
       try {
+        const confirmBox = document.getElementById("exam-grading-confirm-clear");
         const data = await examApi("/api/exam/grading-import", {
           file_b64: examState.gradingFileB64,
+          confirm_clear: !!(confirmBox && confirmBox.checked),
         });
         examClearDraftsForSession();
         examSetStatus(data.message || `Đã tổng hợp ${data.count || 0} mục điểm từ phiếu chấm.`);

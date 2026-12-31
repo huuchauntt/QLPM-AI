@@ -218,3 +218,14 @@ Dùng đề mẫu không chứa đáp án thật của kì thi sắp tới khi t
 | M5 | Tạo ca chờ chưa mở phòng chờ rồi cập nhật máy học sinh | Cập nhật không bị chặn; mở phòng chờ/đang thi thì chặn | ☐ |
 | M6 | Mở phòng chờ, máy chưa chọn tên, thử chiếu/khóa/điểm danh | Lệnh bị chặn/bỏ qua máy phòng chờ | ☐ |
 | M7 | Đang thi tạo ca chờ nối tiết cùng phòng; xóa ca chờ/đã kết thúc | Ca đang thi giữ nguyên; ca chờ lưu riêng; xóa được, ca đang chạy không xóa được | ☐ |
+
+
+## Phần N — v1.12.2 mục 11 và 12 (chỉ máy giáo viên cần cập nhật)
+
+| Mục | Thao tác | Dấu hiệu đạt | ☐ |
+|---|---|---|---|
+| N1 | Chấm một mục tự luận/thực hành, tải phiếu Excel, để trống Điểm chấm rồi tải lên | Bảng xem trước ghi Giữ nguyên; điểm và nhận xét cũ không đổi | ☐ |
+| N2 | Nhập `-` vào Điểm chấm của mục đã chấm, chọn phiếu | Bảng xem trước ghi Xóa điểm; chưa tích xác nhận thì nút tổng hợp bị khóa | ☐ |
+| N3 | Tích xác nhận xóa điểm rồi tải phiếu lên | Mục trở lại chờ chấm, thang 10/bảng điểm cập nhật, lịch sử ghi xóa điểm | ☐ |
+| N4 | Lưu phiếu bằng Microsoft Excel thật rồi tải lên lại | Mã học sinh/mục chấm vẫn khớp, không lỗi do thẻ phiên âm | ☐ |
+| N5 | Ở Chấm thực hành, bấm Tải / xem file này của một học sinh | Tải đúng một file của học sinh đó, mở được, không cần giải nén gói cả lớp | ☐ |
