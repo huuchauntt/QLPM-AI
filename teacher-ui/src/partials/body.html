@@ -633,16 +633,37 @@
       <div class="menu-wrap">
         <button class="menu-btn" data-menu-btn="menu-lock" aria-haspopup="true" aria-expanded="false" title="Khóa/Chặn: khóa màn hình, Internet, USB, phần mềm cấm và nội dung nhạy cảm — một vị trí duy nhất cho mọi lệnh khóa"><svg class="ic " aria-hidden="true"><use href="#i-lock"></use></svg>Khóa/Chặn<svg class="ic ic-sm" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
         <div id="menu-lock" class="menu-panel menu-rules-panel hidden" role="menu" aria-label="Khóa và chặn">
+          <section id="lock-status-board" class="lock-board" aria-label="Bảng trạng thái khóa">
+            <div class="lock-board-head">
+              <strong><svg class="ic ic-sm" aria-hidden="true"><use href="#i-shield"></use></svg>Bảng trạng thái khóa</strong>
+              <span id="lock-board-scope">Cả phòng</span>
+            </div>
+            <div class="lock-board-grid">
+              <div class="lock-board-cell" title="Khóa tạm thời do giáo viên đặt trong tiết: khóa màn hình/phím/chuột (kể cả che màn hình)">
+                <span>Màn hình</span><strong id="lock-board-screen">0/0 máy</strong>
+              </div>
+              <div class="lock-board-cell" title="Khóa tạm thời do giáo viên đặt trong tiết: khóa Internet. Máy chưa báo trạng thái được ghi riêng, không coi là đang mở">
+                <span>Internet</span><strong id="lock-board-internet">0/0 máy</strong>
+              </div>
+              <div class="lock-board-cell" title="Khóa tạm thời do giáo viên đặt trong tiết: khóa cổng USB lưu trữ. Máy chưa báo trạng thái hoặc báo lỗi được ghi riêng">
+                <span>USB lưu trữ</span><strong id="lock-board-usb">0/0 máy</strong>
+              </div>
+              <div class="lock-board-cell lock-board-default" title="Khóa mặc định an toàn, luôn khóa: SafeGuard chặn phần mềm cấm/game, chặn nội dung 18+/bạo lực và khóa Cốc Cốc chạy nền. Nút mở khóa tạm thời không mở các mục này">
+                <span>Phần mềm/nội dung · mặc định khóa</span><strong id="lock-board-software">Chưa rõ</strong>
+              </div>
+            </div>
+            <div id="lock-board-note" class="lock-board-note" role="status" aria-live="polite">Đang đọc trạng thái khóa…</div>
+            <button id="btn-unlock-temporary" data-exam-guard="1" data-keep-open="1" type="button" onclick="unlockTemporaryLocks()" class="menu-item primary lock-board-unlock" disabled aria-disabled="true" title="Mở các khóa tạm thời do giáo viên đặt trong tiết (màn hình, Internet, USB) cho máy đã chọn (chưa chọn: cả phòng). Không mở SafeGuard và các khóa mặc định an toàn"><svg class="ic " aria-hidden="true"><use href="#i-unlock"></use></svg><span id="btn-unlock-temporary-label">Mở khóa tạm thời</span></button>
+          </section>
+          <div class="menu-sep"></div>
           <button id="btn-lock-screen" data-exam-guard="1" onclick="applyAction('lock')" class="menu-item primary" title="Khóa màn hình, phím và chuột của máy đã chọn (chưa chọn: cả phòng)"><svg class="ic " aria-hidden="true"><use href="#i-lock"></use></svg>Khóa màn hình</button>
           <button id="btn-unlock-screen" onclick="applyAction('unlock')" class="menu-item" title="Mở khóa màn hình máy đã chọn (chưa chọn: cả phòng); mở khóa vẫn dùng được khi đang kiểm tra"><svg class="ic " aria-hidden="true"><use href="#i-unlock"></use></svg>Mở khóa màn hình</button>
           <div class="menu-sep"></div>
           <button id="btn-internet-lock" data-exam-guard="1" onclick="setClassroomRule('internet_lock', true)" class="menu-item primary" title="Khóa Internet trên máy đã chọn (chưa chọn: cả phòng), áp dụng ngay không hỏi lại"><svg class="ic " aria-hidden="true"><use href="#i-globe"></use></svg>Khóa Internet</button>
           <button id="btn-internet-unlock" data-exam-guard="1" onclick="setClassroomRule('internet_lock', false)" class="menu-item" title="Mở Internet trên máy đã chọn (chưa chọn: cả phòng), áp dụng ngay không hỏi lại"><svg class="ic " aria-hidden="true"><use href="#i-wifi"></use></svg>Mở Internet</button>
-          <div id="internet-lock-status" class="menu-note" role="status">Internet: chưa rõ</div>
           <div class="menu-sep"></div>
           <button id="btn-usb-lock" data-exam-guard="1" onclick="setUsbLock(true)" class="menu-item" aria-pressed="false" title="Khóa cổng USB lưu trữ trên máy đã chọn (chưa chọn: cả phòng)"><svg class="ic " aria-hidden="true"><use href="#i-plug"></use></svg>Khóa USB</button>
           <button id="btn-usb-unlock" data-exam-guard="1" onclick="setUsbLock(false)" class="menu-item" aria-pressed="false" title="Mở cổng USB lưu trữ trên máy đã chọn (chưa chọn: cả phòng)"><svg class="ic " aria-hidden="true"><use href="#i-plug"></use></svg>Mở USB</button>
-          <div id="usb-lock-status" class="menu-note" role="status">USB: chưa rõ</div>
           <div class="menu-sep"></div>
           <div class="menu-note" style="padding-top:4px"><strong>Mặc định đang khóa</strong>; chỉ mở khi bài bị chặn nhầm. Máy đã chọn, chưa chọn: cả phòng.</div>
           <div class="rules-menu-row" title="SafeGuard chạy nền: tự đóng/chặn game, phần mềm giả lập (Android...) và phần mềm cấm ngoài bài học ngay khi học sinh mở">
@@ -668,7 +689,6 @@
           </div>
           <div class="menu-sep"></div>
           <button onclick="focusRulesPanel()" class="menu-item primary" title="Mở bảng Khóa phần mềm &amp; nội dung để khóa lại hoặc mở từng mục cho máy đã chọn (chưa chọn: cả phòng)"><svg class="ic " aria-hidden="true"><use href="#i-shield"></use></svg>Khóa / mở từng mục…</button>
-          <div id="rules-ribbon-status" class="menu-note">Chưa rõ</div>
         </div>
       </div>
       <div class="menu-wrap">
@@ -745,7 +765,9 @@
           <button onclick="clearHandScope()" class="menu-item" title="Hạ tay cho máy đã chọn; chưa chọn máy nào thì hạ tay cả phòng"><svg class="ic " aria-hidden="true"><use href="#i-hand"></use></svg>Hạ tay</button>
           <div class="menu-sep"></div>
           <button onclick="applyAction('wol_on')" class="menu-item" title="Gửi gói Magic Packet bật các máy đang tắt"><svg class="ic " aria-hidden="true"><use href="#i-zap"></use></svg>Bật máy (WOL)</button>
-          <button data-exam-guard="1" onclick="applyAction('power_off')" class="menu-item danger" title="Tắt máy học sinh từ xa (cảnh báo 10s)"><svg class="ic " aria-hidden="true"><use href="#i-power"></use></svg>Tắt máy</button>
+          <button id="btn-power-restart" data-exam-guard="1" data-power-action="restart" type="button" disabled aria-disabled="true" onclick="applyAction('power_restart')" class="menu-item danger" title="Chọn ít nhất 1 máy trên lưới (hoặc Chọn tất cả) trước khi khởi động lại — lệnh nguồn không áp dụng mặc định cho cả phòng"><svg class="ic " aria-hidden="true"><use href="#i-refresh"></use></svg>Khởi động lại</button>
+          <button id="btn-power-off" data-exam-guard="1" data-power-action="shutdown" type="button" disabled aria-disabled="true" onclick="applyAction('power_off')" class="menu-item danger" title="Chọn ít nhất 1 máy trên lưới (hoặc Chọn tất cả) trước khi tắt máy — lệnh nguồn không áp dụng mặc định cho cả phòng"><svg class="ic " aria-hidden="true"><use href="#i-power"></use></svg>Tắt máy</button>
+          <div id="power-selection-hint" class="menu-note" role="status">Chọn ít nhất 1 máy trên lưới (hoặc Chọn tất cả) trước khi tắt/khởi động lại — lệnh nguồn không áp dụng mặc định cho cả phòng.</div>
         </div>
       </div>
       <span class="cmd-sep cmd-sep-strong"></span>
@@ -1176,6 +1198,7 @@
         <div id="qlpm-dialog-message"></div>
         <div class="flex items-center justify-end gap-2">
           <button id="qlpm-dialog-cancel" type="button" onclick="resolveDialogModal(false)" class="px-3.5 py-2 rounded-lg border border-[#cde3e9] bg-[#f8fbfc] text-[#334155] font-semibold cursor-pointer">Hủy</button>
+          <button id="qlpm-dialog-extra" type="button" onclick="resolveDialogModal('extra')" class="hidden px-3.5 py-2 rounded-lg border border-[#157a94] bg-[#e9f2f6] text-[#0f4c5c] font-bold cursor-pointer">Lựa chọn khác</button>
           <button id="qlpm-dialog-ok" type="button" onclick="resolveDialogModal(true)" class="px-3.5 py-2 rounded-lg font-bold cursor-pointer">Xác nhận</button>
         </div>
       </div>
@@ -1430,7 +1453,9 @@
           <button type="button" data-exam-guard="1" class="mobile-action-btn" onclick="applyAction('checkin'); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-clipboard-check"></use></svg>Điểm danh</button>
           <button type="button" data-exam-guard="1" class="mobile-action-btn" onclick="applyAction('clear_desktop'); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-monitor-off"></use></svg>Clear Desk</button>
           <button type="button" class="mobile-action-btn" onclick="applyAction('wol_on'); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-zap"></use></svg>Bật (WOL)</button>
-          <button type="button" data-exam-guard="1" class="mobile-action-btn danger" onclick="applyAction('power_off'); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-power"></use></svg>Tắt máy</button>
+          <button id="mobile-btn-power-restart" type="button" data-exam-guard="1" data-power-action="restart" disabled aria-disabled="true" class="mobile-action-btn danger" title="Chọn ít nhất 1 máy trên lưới (hoặc Chọn tất cả) trước khi khởi động lại — lệnh nguồn không áp dụng mặc định cho cả phòng" onclick="applyAction('power_restart'); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-refresh"></use></svg>Khởi động lại</button>
+          <button id="mobile-btn-power-off" type="button" data-exam-guard="1" data-power-action="shutdown" disabled aria-disabled="true" class="mobile-action-btn danger" title="Chọn ít nhất 1 máy trên lưới (hoặc Chọn tất cả) trước khi tắt máy — lệnh nguồn không áp dụng mặc định cho cả phòng" onclick="applyAction('power_off'); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-power"></use></svg>Tắt máy</button>
+          <div id="mobile-power-selection-hint" class="menu-note" role="status" style="grid-column:1/-1">Chọn ít nhất 1 máy trên lưới (hoặc Chọn tất cả) trước khi tắt/khởi động lại — lệnh nguồn không áp dụng mặc định cho cả phòng.</div>
         </div>
       </div>
 

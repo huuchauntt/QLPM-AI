@@ -70,7 +70,9 @@ mod update;
 
 pub use self::broadcast::{BroadcastProfile, BroadcastSource, BroadcastStatusSnapshot};
 pub use self::collect::{sanitize_basename, sanitize_machine_dir};
-pub use self::dispatch::{DispatchError, DispatchReport, ExamBlockerInfo};
+pub use self::dispatch::{
+    DispatchError, DispatchReport, ExamBlockerInfo, LockStatusSummary, UnlockTemporaryReport,
+};
 pub use self::pairing::{PairingCodeInfo, SetTeacherPasswordOutcome, TeacherPasswordStatus};
 pub use self::persistence::validate_machine_number;
 pub use self::state::{ConnectedStationSnapshot, ConnectionEvent};

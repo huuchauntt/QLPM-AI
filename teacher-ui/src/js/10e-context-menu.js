@@ -366,10 +366,17 @@
               ? `Gửi gói Magic Packet bật ${label} từ xa`
               : `${label} đang trực tuyến rồi`,
             run: ctxCardRun(uid, () => applyAction("wol_on")) },
-          { label: "Tắt máy", icon: "power", danger: true, disabled: offline || examProtected,
-            title: examTitle || `Tắt ${label} từ xa sau 10 giây (có hỏi xác nhận)`,
-            run: ctxCardRun(uid, () => applyAction("power_off")) },
+          { label: "Khởi động lại", icon: "refresh", danger: true, disabled: offline || examProtected,
+            title: examTitle || (offline
+              ? `${label} đang ngoại tuyến nên chưa khởi động lại từ xa được`
+              : `Khởi động lại ${label} từ xa sau 10 giây (có hỏi xác nhận; bài chưa lưu có thể mất)`),
+            run: ctxCardRun(uid, () => applyAction("power_restart")) },
         ] },
+        { label: "Tắt máy", icon: "power", danger: true, disabled: offline || examProtected,
+          title: examTitle || (offline
+            ? `${label} đang ngoại tuyến nên chưa tắt từ xa được`
+            : `Tắt ${label} từ xa sau 10 giây (có hỏi xác nhận; bài chưa lưu có thể mất)`),
+          run: ctxCardRun(uid, () => applyAction("power_off")) },
       ]);
     }
 

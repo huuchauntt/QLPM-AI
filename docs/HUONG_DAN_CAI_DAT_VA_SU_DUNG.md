@@ -5,6 +5,8 @@ Tài liệu dành cho **giáo viên Tin học** và **kỹ thuật viên quản 
 > [!NOTE]
 > Phiên bản **v1.1.1** siết bảo mật cài đặt (không bí mật mặc định, secret phòng >= 24 ký tự từ server giáo viên, mật khẩu >= 10 ký tự, PBKDF2 600.000 vòng, gỡ có xác thực + hoàn nguyên, MSI chỉ nhận `PARAMSFILE`), mã hóa LAN **ChaCha20-Poly1305 AEAD**, cửa sổ chương trình Windows nhúng **WebView2** (`wry`), lõi Windows thật (chụp màn hình GDI → JPEG 320×180 & HD 1280×720 kèm điều khiển chuột/phím từ xa, thực thi lệnh OS ẩn console, khóa màn hình Win32 `WH_KEYBOARD_LL` scale DPI, Watchdog + cảnh báo `TamperAttempt`, thư mục thật `Desktop\BaiTap`/`Desktop\NopBai`/`Archive`, điểm danh theo tiết, giơ tay, lưu sơ đồ riêng từng phòng, gửi bài 3 chế độ + gửi cả thư mục, thu bài kiểm tra kiểm chứng SHA-256, khóa USB thật, giao diện **100% offline không CDN**, và bộ cài im lặng **`.msi`**). Bắt buộc **thử trọn vòng cài → đăng nhập lại → nâng cấp/repair → gỡ sai mật khẩu → gỡ đúng mật khẩu → cài lại trên 1 máy HS cô lập** trước khi triển khai toàn phòng. **v1.2.0** bổ sung chiếu màn hình giáo viên, chiếu bài bạn, điều khiển từ điện thoại qua QR/PIN trong LAN và **Lịch phòng máy** (thứ 2–thứ 7, sáng/chiều 5 tiết, lặp theo học kỳ, chặn trùng lịch, xóa một buổi trong chuỗi). Xem ghi chú phát hành tại `docs/RELEASE_NOTES_v1.2.md`.
 
+> Tổ chức một ca kiểm tra theo luồng ngắn: [Thi trong 7 bước](THI_TRONG_7_BUOC.md). Thử trước trên 1 máy cô lập: [Phiếu thử kiểm tra 1 máy](PHIEU_THU_KIEM_TRA_1_MAY.md).
+
 ---
 
 ## 1. Yêu cầu hệ thống & Chuẩn bị

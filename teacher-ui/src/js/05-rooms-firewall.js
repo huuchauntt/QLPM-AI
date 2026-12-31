@@ -323,14 +323,27 @@
     async function selectRoomProfile(room) {
       if (roomsBusy || room.active) return;
       const current = roomsState.find(r => r.active);
-      const ok = await showConfirmModal({
-        title: `Chuyển sang phòng "${room.name}"`,
-        message: `Chuyển sang phòng "${room.name}" ngay bây giờ?\n\n` +
-          `Máy học sinh của phòng hiện tại${current ? ` "${current.name}"` : ""} sẽ ngắt kết nối. ` +
-          `Máy học sinh của phòng "${room.name}" (đã cài đúng tên phòng + mã phòng này) sẽ tự dò và kết nối, không cần khởi động lại chương trình.`,
-        confirmText: "Chuyển phòng",
-      });
-      if (!ok) return;
+      const switchNote = `Máy học sinh của phòng hiện tại${current ? ` "${current.name}"` : ""} sẽ ngắt kết nối. `
+        + `Máy học sinh của phòng "${room.name}" (đã cài đúng tên phòng + mã phòng này) sẽ tự dò và kết nối, không cần khởi động lại chương trình.`;
+      // Còn khóa tạm thời/khóa mặc định đang mở tạm thời thì nhắc
+      // trước với đủ lựa chọn mở rồi chuyển / giữ nguyên / ở lại;
+      // không còn gì thì hỏi xác nhận chuyển phòng như cũ.
+      const leave = typeof confirmLeaveRoomWithLocks === "function"
+        ? await confirmLeaveRoomWithLocks({
+            title: `Chuyển sang phòng "${room.name}"`,
+            verb: "chuyển phòng",
+            extraMessage: switchNote,
+          })
+        : "none";
+      if (leave === "stay") return;
+      if (leave === "none") {
+        const ok = await showConfirmModal({
+          title: `Chuyển sang phòng "${room.name}"`,
+          message: `Chuyển sang phòng "${room.name}" ngay bây giờ?\n\n${switchNote}`,
+          confirmText: "Chuyển phòng",
+        });
+        if (!ok) return;
+      }
       roomsBusy = true;
       setRoomsStatus(`Đang chuyển sang phòng "${room.name}"…`);
       try {
@@ -409,6 +422,18 @@
           return;
         }
       }
+      // Sửa tên/mã phòng đang dùng sẽ ngắt máy của phòng cũ như
+      // chuyển phòng: nhắc khóa trước, không chặn cứng.
+      if (editing && editing.active && (name !== editing.name || code)
+          && typeof confirmLeaveRoomWithLocks === "function") {
+        const leave = await confirmLeaveRoomWithLocks({
+          title: `Sửa phòng đang dùng "${editing.name}"`,
+          verb: "lưu sửa phòng",
+          stayText: "Chưa lưu, ở lại phòng này",
+          extraMessage: "Lưu sửa tên/mã phòng đang dùng sẽ áp dụng ngay và máy học sinh của phòng cũ sẽ ngắt; các máy cần chọn đúng tên phòng mới và nhập mã phòng mới nếu thầy vừa đổi mã.",
+        });
+        if (leave === "stay") return;
+      }
       roomsBusy = true;
       const saveBtn = document.getElementById("btn-room-save");
       saveBtn.disabled = true;
@@ -433,6 +458,37 @@
 
     async function deleteRoomProfile(room) {
       if (roomsBusy) return;
+      // Xóa phòng đang dùng = rời phòng này sang phòng còn lại: nhắc
+      // khóa trước như chuyển phòng (lựa chọn trong hộp nhắc đã gồm
+      // đồng ý xóa, không hỏi hai lần).
+      if (room.active && typeof confirmLeaveRoomWithLocks === "function") {
+        const leave = await confirmLeaveRoomWithLocks({
+          title: `Xóa hồ sơ phòng "${room.name}"`,
+          verb: "xóa phòng",
+          extraMessage: "Đây là phòng đang dùng: chương trình sẽ chuyển sang phòng còn lại, máy học sinh của phòng này sẽ ngắt và không kết nối được nữa cho đến khi thầy tạo lại đúng tên phòng + mã phòng.",
+        });
+        if (leave === "stay") return;
+        if (leave !== "none") {
+          // Đã chọn mở/giữ nguyên và xóa trong hộp nhắc khóa.
+          roomsBusy = true;
+          try {
+            const data = await roomsRequest(
+              `/api/rooms/${encodeURIComponent(room.id)}/delete`,
+              { confirm: true }
+            );
+            if (editingRoomId === room.id) cancelRoomEdit();
+            applyRoomsData(data);
+            setRoomsStatus(data.message || `Đã xóa phòng "${room.name}".`);
+            addLog("info", ` ${data.message || `Đã xóa phòng "${room.name}"`}`);
+            pollLiveServer(true);
+          } catch (err) {
+            setRoomsStatus(String(err && err.message ? err.message : err), true);
+          } finally {
+            roomsBusy = false;
+          }
+          return;
+        }
+      }
       const ok = await showConfirmModal({
         title: `Xóa hồ sơ phòng "${room.name}"`,
         message: `Xóa hồ sơ phòng "${room.name}"?\n\n` +

@@ -729,6 +729,68 @@ fn run_serve(mut cfg: ServeConfig) -> Result<(), String> {
         // it to the tray; only Thoát in the tray menu stops the server.
         // Without WebView2 Runtime this falls back to tray + browser
         // with a clear notice (see win_ui).
+        // Nhắc khóa khi Thoát hẳn ở khay hệ thống (đóng cửa sổ chỉ ẩn
+        // xuống khay, máy chủ vẫn chạy nên không nhắc ở đường đó).
+        let quit_guard = {
+            let warn_server = server.clone();
+            let unlock_server = server.clone();
+            win_ui::QuitLockGuard {
+                warning: Arc::new(move || {
+                    let summary = warn_server.lock_status_summary();
+                    if !summary.has_deviation() {
+                        return None;
+                    }
+                    let mut lines = Vec::new();
+                    if summary.has_temporary() {
+                        let mut parts = Vec::new();
+                        if summary.screen_locked > 0 {
+                            parts.push(format!("khóa màn hình {} máy", summary.screen_locked));
+                        }
+                        if summary.internet_locked > 0 {
+                            parts.push(format!("khóa Internet {} máy", summary.internet_locked));
+                        }
+                        if summary.usb_locked > 0 {
+                            parts.push(format!("khóa USB {} máy", summary.usb_locked));
+                        }
+                        lines.push(format!(
+                            "Phòng hiện tại còn khóa tạm thời do thầy đặt trong tiết: {} (tổng {} máy).",
+                            parts.join(", "),
+                            summary.temporary_machines
+                        ));
+                    }
+                    if summary.has_default_opened() {
+                        lines.push(format!(
+                            "Khóa mặc định an toàn (SafeGuard/chặn nội dung/Cốc Cốc) đang mở tạm thời ở {} máy.",
+                            summary.default_opened_machines
+                        ));
+                    }
+                    lines.push(
+                        "Bấm Yes: mở khóa tạm thời và khóa lại mặc định rồi Thoát.\nBấm No: giữ nguyên trạng thái khóa và Thoát.\nBấm Cancel: ở lại chương trình để xử lí trước.\n\nSafeGuard và khóa mặc định không tự bị mở."
+                            .to_string(),
+                    );
+                    Some(lines.join("\n\n"))
+                }),
+                unlock_and_restore: Arc::new(move || {
+                    let base = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis() as u64)
+                        .unwrap_or(1);
+                    let report = unlock_server.unlock_temporary_locks(base, true);
+                    if report.is_complete() {
+                        Ok(())
+                    } else {
+                        let mut parts = report.errors.clone();
+                        if !report.skipped_exam_machine_ids.is_empty() {
+                            parts.push(format!(
+                                "Máy thuộc ca kiểm tra bị bỏ qua: {}",
+                                report.skipped_exam_machine_ids.join(", ")
+                            ));
+                        }
+                        Err(parts.join("\n"))
+                    }
+                }),
+            }
+        };
         win_ui::run_app_window(
             shared_room_name,
             bound_http,
@@ -736,6 +798,7 @@ fn run_serve(mut cfg: ServeConfig) -> Result<(), String> {
             cfg.udp_port,
             cfg.data_dir.clone(),
             cfg.show_window || cfg.open_browser,
+            Some(quit_guard),
         );
     } else {
         if cfg.open_browser {

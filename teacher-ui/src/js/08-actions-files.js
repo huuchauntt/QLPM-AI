@@ -94,6 +94,46 @@
       return result;
     }
 
+    // Tắt máy/Khởi động lại bắt buộc chọn máy trước (Chọn tất cả cũng
+    // tính là đã chọn): chưa chọn thì nút mờ kèm lí do ở tooltip và
+    // dòng gợi ý dưới hai nút, thay vì bấm rồi mới báo. Máy đã chọn
+    // đều ngoại tuyến hoặc thuộc ca kiểm tra chưa thu đủ cũng mờ kèm
+    // lí do; máy chủ vẫn chặn thật theo bảng quy tắc ca (mode tắt và
+    // khởi động lại đều bị chặn với máy thuộc ca).
+    function updatePowerButtons() {
+      const buttons = document.querySelectorAll("[data-power-action]");
+      if (!buttons.length) return;
+      const selectedOnline = stations
+        .filter(s => selectedUids.has(s.uid) && s.status !== "offline").length;
+      const examScope = typeof examGuardScope === "function"
+        ? examGuardScope() : { mode: "none" };
+      let reason = "";
+      if (selectedUids.size === 0) {
+        reason = "Chọn ít nhất 1 máy trên lưới (hoặc Chọn tất cả) trước khi tắt/khởi động lại — lệnh nguồn không áp dụng mặc định cho cả phòng.";
+      } else if (!selectedOnline) {
+        reason = "Máy đã chọn đang ngoại tuyến nên chưa tắt/khởi động lại từ xa được. Thầy chọn máy đang trực tuyến, hoặc dùng Bật máy (WOL) cho máy đang tắt.";
+      } else if (examScope.mode === "blocked") {
+        reason = `Ca kiểm tra: ${examScope.reason} Tắt/khởi động lại tạm khóa với máy đã chọn thuộc ca.`;
+      }
+      buttons.forEach(btn => {
+        const restart = btn.dataset.powerAction === "restart";
+        const verb = restart ? "Khởi động lại" : "Tắt máy";
+        btn.disabled = !!reason;
+        btn.setAttribute("aria-disabled", reason ? "true" : "false");
+        if (reason) delete btn.dataset.examGuardDisabled;
+        btn.title = reason || (`${verb} từ xa ${selectedOnline} máy đã chọn sau 10 giây (có hỏi xác nhận; bài chưa lưu có thể mất).`
+          + (examScope.mode === "caution"
+            ? ` Ca kiểm tra: đang có ca ${examScope.label}; máy thuộc ca sẽ bị máy chủ bỏ qua.`
+            : ""));
+      });
+      const hintText = reason
+        || `Sẽ áp dụng cho ${selectedOnline} máy đã chọn; bấm nút sẽ hỏi xác nhận và nhắc bài chưa lưu có thể mất.`;
+      ["power-selection-hint", "mobile-power-selection-hint"].forEach(id => {
+        const hint = document.getElementById(id);
+        if (hint) hint.textContent = hintText;
+      });
+    }
+
     async function applyAction(action) {
       const targets = getTargetStations();
       const scope = commandScopeText();
@@ -112,14 +152,17 @@
       }
       // Destructive / hard-to-undo actions ask first, naming the exact
       // scope so a stray click cannot wipe work on the whole room.
-      if (action === "power_off" && selectedUids.size > 0
-          && !(await showConfirmModal({
-            title: "Tắt máy từ xa",
-            message: `Tắt máy từ xa ${scope} sau 10 giây?\n\nBài làm chưa lưu trên các máy này có thể bị mất. Thầy chắc chắn muốn tắt không?`,
-            confirmText: "Tắt máy",
-            danger: true,
-          }))) {
-        return;
+      if ((action === "power_off" || action === "power_restart")
+          && selectedUids.size > 0) {
+        const restart = action === "power_restart";
+        if (!(await showConfirmModal({
+          title: restart ? "Khởi động lại máy từ xa" : "Tắt máy từ xa",
+          message: `${restart ? "Khởi động lại" : "Tắt máy"} từ xa ${scope} sau 10 giây?\n\nBài làm chưa lưu trên các máy này có thể bị mất. Thầy chắc chắn muốn ${restart ? "khởi động lại" : "tắt"} không?`,
+          confirmText: restart ? "Khởi động lại" : "Tắt máy",
+          danger: true,
+        }))) {
+          return;
+        }
       }
       if (action === "clear_desktop"
           && !(await showConfirmModal({
@@ -247,28 +290,36 @@
             addLog("info", ` Đã phát gói Wake-on-LAN (Magic Packet 102 byte) bật ${offStations.length} máy từ xa!`);
           }
         }
-      } else if (action === "power_off") {
+      } else if (action === "power_off" || action === "power_restart") {
+        const restart = action === "power_restart";
+        const verb = restart ? "Khởi động lại" : "Tắt máy";
         if (selectedUids.size === 0) {
-          addLog("alert", "An toàn: Hãy tích chọn ít nhất 1 máy (hoặc bấm Chọn tất cả) trước khi gửi lệnh Tắt máy từ xa!");
+          // Nút đã mờ kèm lí do khi chưa chọn; đường này chỉ còn khi
+          // gọi từ menu chuột phải/phím tắt sau khi lựa chọn vừa mất.
+          addLog("alert", `An toàn: Hãy tích chọn ít nhất 1 máy (hoặc bấm Chọn tất cả) trước khi gửi lệnh ${verb} từ xa!`);
         } else if (isLive) {
           try {
-            const res = await postApi(`/api/action/power?mode=shutdown&delay=10&${tq}`);
+            const res = await postApi(
+              `/api/action/power?mode=${restart ? "restart" : "shutdown"}&delay=10&${tq}`);
             selectedUids.clear();
             selectAllExplicit = false;
-            addLog("alert", ` Đã gửi lệnh Tắt máy từ xa (10 giây) tới ${res.sent} máy`);
+            addLog("alert", ` Đã gửi lệnh ${verb} từ xa (10 giây) tới ${res.sent} máy`);
+            if (Number(res.skipped_exam || 0) > 0 && res.message) {
+              addLog("alert", ` ${res.message}`);
+            }
           } catch (err) {
-            addLog("alert", `Lỗi tắt máy từ xa: ${err.message}`);
+            addLog("alert", `Lỗi ${verb.toLowerCase()} từ xa: ${err.message}`);
           }
         } else {
           targets.forEach(s => {
             s.status = "offline";
             s.locked = false; s.blank = false; s.hand = false; s.alert = false;
-            s.appName = "Ngoại tuyến";
+            s.appName = restart ? "Đang khởi động lại" : "Ngoại tuyến";
             s.cpu = 0; s.ram = 0;
           });
           selectedUids.clear();
           selectAllExplicit = false;
-          addLog("alert", ` Đã gửi lệnh Tắt máy từ xa (shutdown /s /t 10) tới ${scope}`);
+          addLog("alert", ` [Demo] Đã gửi lệnh ${verb} từ xa (${restart ? "shutdown /r /t 10" : "shutdown /s /t 10"}) tới ${scope}${restart ? "; máy thật sẽ tự kết nối lại sau khi khởi động xong" : ""}`);
         }
       } else if (action === "checkin") {
         if (isLive) {
@@ -422,10 +473,9 @@
 
     // === USB storage lock (real per-station state from /api/stations) ===
     function updateUsbStatus() {
-      const note = document.getElementById("usb-lock-status");
       const lockBtn = document.getElementById("btn-usb-lock");
       const unlockBtn = document.getElementById("btn-usb-unlock");
-      if (!note && !lockBtn && !unlockBtn) return;
+      if (!lockBtn && !unlockBtn && !document.getElementById("lock-status-board")) return;
       const targets = getTargetStations();
       const scopeLabel = selectedUids.size > 0 && !selectAllExplicit ? "máy đã chọn" : "cả phòng";
       targets.forEach(ensureStationSignals);
@@ -447,7 +497,10 @@
       } else {
         text = `USB: chưa rõ trạng thái (${scopeLabel}) — máy học sinh chưa báo về`;
       }
-      if (note) note.textContent = text;
+      // Số máy hiện ở bảng trạng thái khóa; chi tiết lỗi từng máy
+      // nằm ở tooltip ô USB của bảng, không thêm dòng trùng.
+      const boardUsb = document.getElementById("lock-board-usb");
+      if (boardUsb) boardUsb.title = text;
       if (lockBtn) {
         lockBtn.disabled = usbBusy || !targets.length;
         lockBtn.setAttribute("aria-pressed",
@@ -458,6 +511,7 @@
         unlockBtn.setAttribute("aria-pressed",
           reported.length && lockedCount === 0 ? "true" : "false");
       }
+      if (typeof renderLockStatusBoard === "function") renderLockStatusBoard();
       if (typeof applyExamGuardUI === "function") applyExamGuardUI();
     }
 

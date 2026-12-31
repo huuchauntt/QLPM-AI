@@ -240,3 +240,37 @@ Dùng đề mẫu không chứa đáp án thật của kì thi sắp tới khi t
 5. Đặt file giả tên công cụ hệ thống cạnh chương trình giáo viên trong thư mục thử cô lập, bấm sửa tường lửa/mở thư mục: chương trình chỉ dùng công cụ thật trong System32.
 6. Kiểm tra thanh công cụ 5 nhóm, không trùng Khóa, Cập nhật máy HS cạnh Cài máy HS.
 7. Thu một file thực hành tên chứa dấu nháy đơn, khoảng trắng và tiếng Việt (ví dụ `Bài làm của O'Brien.docx`), bấm **Tải / xem file này**: tải đúng file đó, không báo lỗi cú pháp và không tải nhầm file khác.
+
+
+## Phần P — v1.12.4: rút mạng khi khóa màn hình, trạng thái khóa cuối tiết, mở khóa tạm thời, Khởi động lại/Tắt máy
+
+Chuẩn bị: cập nhật máy giáo viên và **chỉ 1 máy học sinh cô lập** lên
+cùng bản đang thử, máy không chứa dữ liệu thật, dây mạng tháo/cắm lại
+được bằng tay. Ghi giờ bắt đầu từng bước rút/cắm mạng để đối chiếu
+nhật ký. Giáo viên tự nhớ mật khẩu giáo viên, **không ghi mật khẩu vào
+phiếu**; che mã phòng/mật khẩu khi chụp màn hình gửi lại. Đạt trọn
+Phần P trên 1 máy mới thử 5–10 máy, rồi cả phòng.
+
+| Bước | Thao tác | Dấu hiệu đạt | Kết quả |
+|---|---|---|---|
+| P1 | Chưa chọn máy nào trên lưới, mở nhóm **Máy** và xem **bảng trạng thái khóa** của máy thử | **Khởi động lại** và **Tắt máy** mờ, không bấm được khi chưa chọn máy; bảng trạng thái khóa hiện đúng từng mục màn hình/Internet/USB/phần mềm so với máy thật (khóa phần mềm cấm mặc định hiện đang khóa) | ☐ |
+| P2 | Chọn đúng máy thử, bấm **Khóa/Chặn** → **Khóa màn hình**, chờ màn hình khóa hiện hẳn | Máy học sinh bị khóa màn hình/phím/chuột; bảng trạng thái khóa báo máy đang khóa màn hình, khớp màn hình thật | ☐ |
+| P3 | Rút dây mạng máy học sinh, chờ ít nhất 2 phút, thử gõ phím, di chuột, Alt+Tab trên máy đó | Màn hình vẫn khóa suốt thời gian mất mạng, không tự mở; máy giáo viên thấy máy mất kết nối/ngoại tuyến; nhật ký (**Máy** → **Bảng & nhật ký tiết**) ghi sự kiện ngắt kết nối kèm máy và thời điểm | ☐ |
+| P4 | Cắm lại dây mạng, chờ máy kết nối lại trong lưới máy giáo viên | Máy tự kết nối lại đúng phòng/số máy và **vẫn còn khóa màn hình**, không tự mở khi nối lại; nhật ký ghi sự kiện nối lại; bảng trạng thái khóa khớp màn hình thật | ☐ |
+| P5 | Mở khóa thường: chọn máy thử, bấm **Khóa/Chặn** → **Mở khóa màn hình** | Chỉ máy thử được mở, dùng bình thường; bảng trạng thái khóa cập nhật hết khóa màn hình | ☐ |
+| P6 | Khóa màn hình lại, rút dây mạng, trên máy học sinh nhấn **Ctrl+Alt+Shift+U**, giáo viên gõ sai mật khẩu 1 lần rồi gõ đúng; cắm lại dây mạng | Gõ sai không mở được; gõ đúng mở khóa khẩn cấp ngay cả khi mất mạng; cắm lại máy kết nối lại, bảng trạng thái khóa/nhật ký đồng bộ trạng thái đã mở, không khóa lại oan. Không chụp/ghi mật khẩu | ☐ |
+| P7 | Khóa lại màn hình, Internet và USB cho máy thử; mở **bảng trạng thái khóa** và thử thật từng mục trên máy học sinh | Bảng báo đúng cả ba mục đang khóa và khớp thử thật: màn hình khóa, Internet ngoài LAN không vào được, USB lưu trữ không dùng được; mục phần mềm hiện đúng trạng thái mặc định | ☐ |
+| P8 | Khi máy thử còn khóa ở P7, thử chuyển **Hồ sơ phòng** sang phòng khác rồi hủy; thử đóng/thoát chương trình giáo viên rồi hủy | Chương trình nhắc còn máy đang khóa trước khi chuyển phòng/đóng; hủy thì ở lại phòng cũ, trạng thái khóa và bảng trạng thái khóa giữ nguyên, máy học sinh không bị mở khóa lặng lẽ | ☐ |
+| P9 | Từ **bảng trạng thái khóa**, bấm **mở khóa tạm thời** cho máy thử; dùng thử máy trong lúc tạm mở, rồi chờ hết thời gian/điều kiện tạm mở hiện trên giao diện | Máy dùng được trong lúc tạm mở; bảng hiện rõ đang **mở khóa tạm thời**, không báo như đã mở hẳn; hết tạm mở thì khóa lại đúng mục đã mở tạm thời, các mục khóa khác không đổi | ☐ |
+| P10 | Bỏ chọn mọi máy, mở nhóm **Máy**; chọn lại đúng máy thử rồi bấm **Khởi động lại** | Chưa chọn: **Khởi động lại**/**Tắt máy** mờ, không bấm được. Đã chọn: hai nút sáng; máy thử khởi động lại, tự kết nối lại đúng phòng/số máy, bảng trạng thái khóa sau khởi động khớp máy thật, không treo màn hình khóa cũ | ☐ |
+| P11 | (Chỉ khi sẵn sàng tắt hẳn máy thử) Chọn máy thử, bấm **Tắt máy** | Máy thử tắt đúng máy đã chọn sau cảnh báo; máy giáo viên thấy máy ngoại tuyến; bật lại máy thì tự kết nối lại đúng phòng/số máy | ☐ |
+| P12 | Mở ca thi ngắn trên máy thử, chọn riêng máy đang thi, mở nhóm **Máy** và **Khóa/Chặn**; gửi thêm một lệnh cả phòng | **Khởi động lại**, **Tắt máy**, khóa màn hình và mở Internet/USB lệch trạng thái ca bị mờ/chặn kèm giải thích; lệnh cả phòng tự bỏ qua máy đang thi và báo số máy bị bỏ qua; thu bài/kết thúc ca xong các lệnh dùng lại được | ☐ |
+
+**Không đạt** nếu có bất kỳ dấu hiệu nào sau: rút hoặc cắm lại mạng
+làm màn hình tự mở; nhật ký thiếu sự kiện ngắt/nối lại hoặc sai thời
+điểm; bảng trạng thái khóa lệch màn hình thật; mở khóa khẩn cấp không
+được khi mất mạng; chuyển phòng/đóng chương trình không nhắc máy còn
+khóa; mở khóa tạm thời không hiện rõ trạng thái hoặc không khóa lại;
+**Khởi động lại**/**Tắt máy** bấm được khi chưa chọn máy hoặc khi máy
+đang thi. Ghi số bước P1–P12, phiên bản đang thử, giờ rút/cắm mạng và
+ảnh đã che mã phòng/mật khẩu khi báo lỗi.

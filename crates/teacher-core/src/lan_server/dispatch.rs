@@ -1621,7 +1621,175 @@ pub(super) fn broadcast_exam_lobby_except(
     (sent, unsupported)
 }
 
+/// Tóm tắt khóa của các máy đang kết nối phòng hiện tại, phân biệt:
+/// - khóa tạm thời giáo viên đặt trong tiết (mặc định mở): màn hình,
+///   Internet, USB;
+/// - khóa mặc định an toàn luôn khóa: SafeGuard ứng dụng, từ khóa
+///   nhạy cảm, Cốc Cốc chạy nền (mặc định bật ở agent, xem
+///   `StationLockState::default`).
+/// Dùng cho nhắc khi Thoát chương trình giáo viên; bảng trạng thái
+/// khóa trong giao diện đếm cùng định nghĩa từ dữ liệu máy trạm.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LockStatusSummary {
+    pub total: usize,
+    pub screen_locked: usize,
+    pub internet_locked: usize,
+    pub usb_locked: usize,
+    pub app_locked: usize,
+    pub sensitive_locked: usize,
+    pub coccoc_locked: usize,
+    /// Số máy còn ít nhất một khóa tạm thời.
+    pub temporary_machines: usize,
+    /// Số máy có ít nhất một khóa mặc định đang mở tạm thời.
+    pub default_opened_machines: usize,
+}
+
+impl LockStatusSummary {
+    pub fn has_temporary(&self) -> bool {
+        self.temporary_machines > 0
+    }
+
+    pub fn has_default_opened(&self) -> bool {
+        self.default_opened_machines > 0
+    }
+
+    pub fn has_deviation(&self) -> bool {
+        self.has_temporary() || self.has_default_opened()
+    }
+}
+
+/// Đếm thuần từ `(màn hình, Internet, USB, ứng dụng, từ khóa, Cốc Cốc)`
+/// từng máy để kiểm thử được không cần dựng máy trạm thật.
+pub(super) fn summarize_lock_states(
+    states: impl IntoIterator<Item = (bool, bool, bool, bool, bool, bool)>,
+) -> LockStatusSummary {
+    let mut summary = LockStatusSummary::default();
+    for (screen, internet, usb, app, sensitive, coccoc) in states {
+        summary.total += 1;
+        summary.screen_locked += usize::from(screen);
+        summary.internet_locked += usize::from(internet);
+        summary.usb_locked += usize::from(usb);
+        summary.app_locked += usize::from(app);
+        summary.sensitive_locked += usize::from(sensitive);
+        summary.coccoc_locked += usize::from(coccoc);
+        if screen || internet || usb {
+            summary.temporary_machines += 1;
+        }
+        if !app || !sensitive || !coccoc {
+            summary.default_opened_machines += 1;
+        }
+    }
+    summary
+}
+
+/// Kết quả mở khóa tạm thời cả phòng (đường Thoát chương trình).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UnlockTemporaryReport {
+    pub errors: Vec<String>,
+    /// Máy thuộc ca kiểm tra bị bỏ qua: trạng thái ca giữ nguyên.
+    pub skipped_exam_machine_ids: Vec<String>,
+}
+
+impl UnlockTemporaryReport {
+    pub fn is_complete(&self) -> bool {
+        self.errors.is_empty() && self.skipped_exam_machine_ids.is_empty()
+    }
+}
+
 impl TeacherServerHandle {
+    /// Tóm tắt khóa hiện tại của máy đang kết nối phòng đang phục vụ.
+    pub fn lock_status_summary(&self) -> LockStatusSummary {
+        summarize_lock_states(self.connected_stations().iter().map(|st| {
+            (
+                st.locked,
+                st.internet_lock,
+                st.usb_locked,
+                st.app_lock,
+                st.sensitive_keywords,
+                st.coccoc_lock,
+            )
+        }))
+    }
+
+    /// Mở CHỈ khóa tạm thời cả phòng (màn hình/Internet/USB) và, khi
+    /// `restore_defaults`, khóa lại ba mục mặc định đang mở tạm thời.
+    /// Internet/mặc định đi qua cập nhật từng phần của `send_rules`:
+    /// phần không nêu giữ đúng trạng thái hiện tại của từng máy, nên
+    /// mở Internet không bao giờ mở SafeGuard/từ khóa/Cốc Cốc. Máy
+    /// thuộc ca kiểm tra bị bảng quy tắc ca bỏ qua và báo trong
+    /// `skipped_exam_machine_ids` thay vì mở lệch trạng thái ca.
+    pub fn unlock_temporary_locks(
+        &self,
+        request_id_base: u64,
+        restore_defaults: bool,
+    ) -> UnlockTemporaryReport {
+        let summary = self.lock_status_summary();
+        let mut report = UnlockTemporaryReport::default();
+        let mut note = |result: Result<DispatchReport, DispatchError>, label: &str| match result {
+            Ok(done) => {
+                for id in done.skipped_exam_machine_ids {
+                    if !report.skipped_exam_machine_ids.contains(&id) {
+                        report.skipped_exam_machine_ids.push(id);
+                    }
+                }
+            }
+            Err(err) => {
+                for id in err.skipped_exam_machine_ids {
+                    if !report.skipped_exam_machine_ids.contains(&id) {
+                        report.skipped_exam_machine_ids.push(id);
+                    }
+                }
+                report.errors.push(format!("{label}: {}", err.message));
+            }
+        };
+        if summary.screen_locked > 0 {
+            note(
+                self.send_to_all_report(&TeacherPacket::SetScreenLock {
+                    request_id: request_id_base,
+                    locked: false,
+                    message: "Giáo viên đã mở khóa màn hình.".to_string(),
+                }),
+                "mở khóa màn hình",
+            );
+        }
+        if summary.internet_locked > 0 {
+            note(
+                self.send_rules_report(
+                    None,
+                    request_id_base.wrapping_add(1),
+                    Some(false),
+                    None,
+                    None,
+                    None,
+                ),
+                "mở Internet",
+            );
+        }
+        if summary.usb_locked > 0 {
+            note(
+                self.send_to_all_report(&TeacherPacket::SetUsbLock {
+                    request_id: request_id_base.wrapping_add(2),
+                    locked: false,
+                }),
+                "mở USB",
+            );
+        }
+        if restore_defaults && summary.has_default_opened() {
+            note(
+                self.send_rules_report(
+                    None,
+                    request_id_base.wrapping_add(3),
+                    None,
+                    Some(true),
+                    Some(true),
+                    Some(true),
+                ),
+                "khóa lại mặc định",
+            );
+        }
+        report
+    }
+
     /// Chụp lease khóa trước ca cho các máy (gọi trước mọi lệnh khóa
     /// của ca). `applied` = (Internet, USB, ứng dụng) ca thi sẽ khóa.
     pub fn capture_exam_lock_leases(

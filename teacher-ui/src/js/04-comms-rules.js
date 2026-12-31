@@ -382,6 +382,10 @@
           : "Chọn đúng 1 máy đang trực tuyến trên lưới trước, rồi bấm Điều khiển HD";
       }
       if (typeof applyExamGuardUI === "function") applyExamGuardUI();
+      // Sau guard ca thi để tiêu đề/lí do mờ của bảng khóa + nút nguồn
+      // gộp đúng cả lí do chưa chọn máy lẫn lí do ca kiểm tra.
+      if (typeof renderLockStatusBoard === "function") renderLockStatusBoard();
+      if (typeof updatePowerButtons === "function") updatePowerButtons();
       const selectBtn = document.getElementById("btn-select-all");
       if (selectBtn) {
         setBtnLabel(selectBtn, "check", selectAllExplicit || (selectedUids.size === online.length && online.length > 0)
@@ -711,7 +715,7 @@
 
     function renderRulesPanel() {
       const scopeEl = document.getElementById("rules-scope");
-      if (!scopeEl && !document.getElementById("rules-ribbon-status")) return;
+      if (!scopeEl && !document.getElementById("lock-status-board")) return;
       syncClassroomRulesFromStations();
       const targets = getTargetStations();
       if (scopeEl) scopeEl.textContent = `Phạm vi hiện tại: ${commandScopeText()}`;
@@ -759,33 +763,18 @@
           btn.disabled = classroomRulesBusy;
         });
       });
-      const ribbon = document.getElementById("rules-ribbon-status");
-      if (ribbon) {
-        const onLabels = CLASS_RULE_KEYS.filter(k => classroomRulesState[k]).map(k => CLASS_RULE_LABELS[k]);
-        ribbon.textContent = onLabels.length
-          ? `Đang khóa: ${onLabels.join("; ")}`
-          : "Đang mở tất cả (không mục nào đang khóa)";
-      }
-      // Internet lock/unlock lives in menu Khoa; show scope status there.
-      const netStatus = document.getElementById("internet-lock-status");
-      if (netStatus) {
-        const scopeLabel = selectedUids.size > 0 && !selectAllExplicit ? "máy đã chọn" : "cả phòng";
+      // Số máy khóa Internet/USB/phần mềm-nội dung hiện một chỗ duy
+      // nhất ở bảng trạng thái khóa đầu menu; ở đây chỉ giữ trạng thái
+      // bấm của hai nút Internet.
+      {
         const reported = targets.map(st => ruleValueOf(st, "internet_lock")).filter(v => v !== null);
         const onCount = reported.filter(Boolean).length;
-        let netText;
-        if (!targets.length) netText = "Internet: chưa có máy trực tuyến";
-        else if (reported.length === targets.length && onCount === targets.length) netText = `Internet: đang khóa tất cả (${onCount}/${targets.length} ${scopeLabel})`;
-        else if (reported.length === targets.length && onCount === 0) netText = `Internet: đang mở tất cả (0/${targets.length} ${scopeLabel} bị khóa)`;
-        else if (reported.length > 0) netText = `Internet: hỗn hợp — khóa ở ${onCount}/${reported.length} máy đã báo (${scopeLabel})`;
-        else netText = classroomRulesState.internet_lock
-          ? `Internet: đang khóa theo lần áp dụng gần nhất (${scopeLabel})`
-          : `Internet: đang mở (${scopeLabel})`;
-        netStatus.textContent = netText;
         const lockBtn = document.getElementById("btn-internet-lock");
         const unlockBtn = document.getElementById("btn-internet-unlock");
         if (lockBtn) { lockBtn.disabled = classroomRulesBusy; lockBtn.setAttribute("aria-pressed", reported.length && onCount === reported.length ? "true" : "false"); }
         if (unlockBtn) { unlockBtn.disabled = classroomRulesBusy; unlockBtn.setAttribute("aria-pressed", reported.length && onCount === 0 ? "true" : "false"); }
       }
+      if (typeof renderLockStatusBoard === "function") renderLockStatusBoard();
       if (typeof applyExamGuardUI === "function") applyExamGuardUI();
     }
 
@@ -799,8 +788,6 @@
         addLog("alert", msg);
         return false;
       }
-      syncClassroomRulesFromStations();
-      const next = { ...classroomRulesState, [key]: !!enabled };
       const scope = commandScopeText();
       classroomRulesBusy = true;
       renderRulesPanel();
@@ -809,9 +796,12 @@
         if (liveMode && !forceDemoPreview) {
           const tq = targetQueryParam(targets);
           if (!tq) throw new Error("Không còn máy đích trực tuyến");
+          // Cập nhật từng phần đúng một mục: máy chủ trộn với trạng
+          // thái hiện tại của từng máy. Gửi kèm cả bốn mục theo trạng
+          // thái chung cũ có thể mở/khóa oan SafeGuard ở máy đang
+          // lệch trạng thái với phần còn lại của phòng.
           const res = await postApi(
-`/api/action/rules?internet_lock=${next.internet_lock}&app_lock=${next.app_lock}` +
-`&sensitive_keywords=${next.sensitive_keywords}&coccoc_lock=${next.coccoc_lock}&${tq}`);
+            `/api/action/rules?${key}=${!!enabled}&${tq}`);
           sent = res.sent ?? targets.length;
           // Máy thuộc ca bị máy chủ bỏ qua: không đánh dấu quy tắc mới
           // lên chúng ở giao diện, trạng thái thật của chúng giữ nguyên.
@@ -822,16 +812,14 @@
               ...targets.filter(s => !skippedIds.has(s.machineId)));
           }
         }
-        classroomRulesState = next;
+        classroomRulesState = { ...classroomRulesState, [key]: !!enabled };
         classroomRulesKnown = true;
         targets.forEach(s => {
           ensureStationSignals(s);
-          s.rules = { ...next };
-          CLASS_RULE_KEYS.forEach(k => { s[k] = next[k]; });
+          s.rules = { ...s.rules, [key]: !!enabled };
+          s[key] = !!enabled;
         });
-        const onLabels = CLASS_RULE_KEYS.filter(k => next[k]).map(k => CLASS_RULE_LABELS[k]);
-        const msg = `${liveMode && !forceDemoPreview ? "" : "[Demo] "}Đã ${enabled ? "khóa lại" : "mở khóa"} “${label}” cho ${sent} máy (${scope}). ` +
-          (onLabels.length ? `Đang khóa: ${onLabels.join("; ")}.` : "Không mục nào đang khóa.");
+        const msg = `${liveMode && !forceDemoPreview ? "" : "[Demo] "}Đã ${enabled ? "khóa lại" : "mở khóa"} “${label}” cho ${sent} máy (${scope}); các mục khóa còn lại của từng máy giữ nguyên.`;
         setPanelStatus("rules-status", msg, "ok");
         addLog(enabled ? "alert" : "info", ` ${msg}`);
         renderGrid();
@@ -846,5 +834,369 @@
         classroomRulesBusy = false;
         renderRulesPanel();
       }
+    }
+
+    // ---- Bảng trạng thái khóa: khóa tạm thời vs khóa mặc định ----
+    // Phân biệt đúng trạng thái hiện có trong code, không tự bịa:
+    // - Khóa TẠM THỜI do giáo viên đặt trong tiết (mặc định mở):
+    //   khóa màn hình/che màn (s.locked/s.blank), Khóa Internet
+    //   (internet_lock, mặc định false), Khóa USB (usb_locked, mặc
+    //   định mở). Đây là phần duy nhất nút "Mở khóa tạm thời" mở.
+    // - Khóa MẶC ĐỊNH an toàn luôn khóa (DEFAULT_LOCKED_RULE_KEYS):
+    //   SafeGuard app_lock, sensitive_keywords, coccoc_lock. Nút mở
+    //   khóa tạm thời KHÔNG BAO GIỜ mở các mục này; nếu giáo viên đã
+    //   mở tạm thời một mục mặc định (giá trị false) thì bảng báo rõ
+    //   và lúc rời phòng/chuyển phòng mới hỏi khóa lại.
+    // Máy chưa báo một trạng thái (null) được đếm "chưa rõ", không
+    // coi là đang mở. Chỉ máy trực tuyến mới đếm/mở được; máy ngoại
+    // tuyến giữ nguyên trạng thái phía học sinh, máy chủ đã nhớ trạng
+    // thái khóa của chúng cho lần kết nối lại.
+    let lockBoardBusy = false;
+
+    function lockScopeStations() {
+      const online = stations.filter(s => s.status !== "offline");
+      if (selectedUids.size > 0 && !selectAllExplicit) {
+        return online.filter(s => selectedUids.has(s.uid));
+      }
+      return online;
+    }
+
+    function summarizeLocks(list) {
+      const targets = (Array.isArray(list) ? list : [])
+        .filter(s => s && s.status !== "offline");
+      targets.forEach(ensureStationSignals);
+      const defaults = {};
+      DEFAULT_LOCKED_RULE_KEYS.forEach(key => {
+        const reported = targets.map(s => ruleValueOf(s, key))
+          .filter(v => v !== null);
+        defaults[key] = {
+          on: reported.filter(Boolean).length,
+          reported: reported.length,
+          opened: reported.filter(v => v === false).length,
+        };
+      });
+      const internetReported = targets
+        .map(s => ruleValueOf(s, "internet_lock")).filter(v => v !== null);
+      const usbReported = targets.filter(s => s.usb_locked !== null
+        && s.usb_locked !== undefined);
+      const hasTemporary = s => !!(s.locked || s.blank
+        || ruleValueOf(s, "internet_lock") === true
+        || s.usb_locked === true);
+      const hasDefaultOpened = s => DEFAULT_LOCKED_RULE_KEYS
+        .some(key => ruleValueOf(s, key) === false);
+      const summary = {
+        total: targets.length,
+        screen: targets.filter(s => s.locked || s.blank).length,
+        internetOn: internetReported.filter(Boolean).length,
+        internetReported: internetReported.length,
+        usbOn: usbReported.filter(s => s.usb_locked === true).length,
+        usbReported: usbReported.length,
+        usbErrors: targets.filter(s => s.usb_lock_error).length,
+        defaults,
+        temporaryMachines: targets.filter(hasTemporary).length,
+        defaultOpenedMachines: targets.filter(hasDefaultOpened).length,
+      };
+      summary.hasTemporary = summary.temporaryMachines > 0;
+      summary.hasDefaultOpened = summary.defaultOpenedMachines > 0;
+      summary.hasDeviation = summary.hasTemporary || summary.hasDefaultOpened;
+      return summary;
+    }
+
+    function lockDeviationText(summary) {
+      const parts = [];
+      if (summary.screen) parts.push(`khóa màn hình ${summary.screen} máy`);
+      if (summary.internetOn) parts.push(`khóa Internet ${summary.internetOn} máy`);
+      if (summary.usbOn) parts.push(`khóa USB ${summary.usbOn} máy`);
+      const opened = DEFAULT_LOCKED_RULE_KEYS
+        .filter(key => summary.defaults[key].opened > 0)
+        .map(key => `${CLASS_RULE_SHORT_LABELS[key]} đang mở ở ${summary.defaults[key].opened} máy`);
+      return { temporary: parts.join(", "), opened: opened.join(", ") };
+    }
+
+    function renderLockStatusBoard() {
+      const board = document.getElementById("lock-status-board");
+      if (!board) return;
+      const explicit = selectedUids.size > 0 && !selectAllExplicit;
+      const targets = lockScopeStations();
+      const summary = summarizeLocks(targets);
+      const roomSummary = explicit
+        ? summarizeLocks(stations.filter(s => s.status !== "offline"))
+        : summary;
+      const setText = (id, text) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = text;
+      };
+      setText("lock-board-scope", explicit
+        ? `Máy đã chọn · ${summary.total} máy trực tuyến`
+        : `Cả phòng · ${summary.total} máy trực tuyến`);
+      setText("lock-board-screen", `${summary.screen}/${summary.total} máy`);
+      setText("lock-board-internet", summary.internetReported < summary.total
+        ? `${summary.internetOn}/${summary.internetReported} máy đã báo · chưa rõ ${summary.total - summary.internetReported}`
+        : `${summary.internetOn}/${summary.total} máy`);
+      setText("lock-board-usb", (summary.usbReported < summary.total
+        ? `${summary.usbOn}/${summary.usbReported} máy đã báo · chưa rõ ${summary.total - summary.usbReported}`
+        : `${summary.usbOn}/${summary.total} máy`)
+        + (summary.usbErrors ? ` · lỗi ${summary.usbErrors} máy` : ""));
+      setText("lock-board-software", summary.total
+        ? DEFAULT_LOCKED_RULE_KEYS.map(key => {
+            const d = summary.defaults[key];
+            return `${CLASS_RULE_SHORT_LABELS[key]} ${d.on}/${d.reported}`;
+          }).join(" · ")
+        : "Chưa có máy trực tuyến");
+      const note = document.getElementById("lock-board-note");
+      if (note) {
+        const deviation = lockDeviationText(summary);
+        let text;
+        if (!summary.total) {
+          text = "Chưa có máy trực tuyến trong phạm vi hiện tại nên chưa đếm/mở khóa được. Máy ngoại tuyến giữ nguyên trạng thái khóa phía học sinh.";
+        } else if (summary.hasDefaultOpened) {
+          text = `Khóa mặc định an toàn đang mở tạm thời: ${deviation.opened}. `
+            + "Nút Mở khóa tạm thời không mở thêm các mục này; muốn khóa lại thì vào “Khóa / mở từng mục…”. "
+            + (summary.hasTemporary
+              ? `Ngoài ra còn khóa tạm thời: ${deviation.temporary}.`
+              : "Không còn khóa tạm thời màn hình/Internet/USB.");
+        } else if (summary.hasTemporary) {
+          text = `Còn ${summary.temporaryMachines} máy có khóa tạm thời (${deviation.temporary}). `
+            + "Mở khóa tạm thời chỉ mở màn hình/Internet/USB, giữ nguyên SafeGuard và khóa mặc định."
+            + (explicit && roomSummary.temporaryMachines > summary.temporaryMachines
+              ? ` Cả phòng còn ${roomSummary.temporaryMachines} máy có khóa tạm thời.`
+              : "");
+        } else {
+          text = "Không còn khóa tạm thời màn hình/Internet/USB trong phạm vi này. SafeGuard và khóa mặc định vẫn giữ nguyên.";
+        }
+        note.textContent = text;
+        note.className = `lock-board-note${summary.hasDefaultOpened ? " warn" : ""}`;
+      }
+      const btn = document.getElementById("btn-unlock-temporary");
+      if (!btn) return;
+      const examScope = typeof examGuardScope === "function"
+        ? examGuardScope() : { mode: "none" };
+      let reason = "";
+      if (lockBoardBusy) reason = "Đang gửi lệnh mở khóa tạm thời, thầy chờ ít giây…";
+      else if (classroomRulesBusy || usbBusy) reason = "Đang gửi một lệnh khóa/mở khác, thầy chờ lệnh đó xong rồi bấm lại.";
+      else if (!summary.total) reason = "Chưa có máy trực tuyến trong phạm vi hiện tại nên chưa mở khóa tạm thời được.";
+      else if (!summary.hasTemporary) reason = "Không còn khóa tạm thời màn hình/Internet/USB trong phạm vi này nên nút này tạm mờ. SafeGuard và khóa mặc định không bị nút này mở.";
+      else if (examScope.mode === "blocked") reason = `Ca kiểm tra: ${examScope.reason} Mở khóa tạm thời tạm khóa với máy đã chọn thuộc ca.`;
+      btn.disabled = !!reason;
+      btn.setAttribute("aria-disabled", reason ? "true" : "false");
+      if (reason) delete btn.dataset.examGuardDisabled;
+      const label = document.getElementById("btn-unlock-temporary-label");
+      if (label) {
+        label.textContent = lockBoardBusy
+          ? "Đang mở khóa tạm thời…"
+          : summary.hasTemporary
+            ? `Mở khóa tạm thời (${summary.temporaryMachines} máy${explicit ? " đã chọn" : " cả phòng"})`
+            : "Mở khóa tạm thời";
+      }
+      btn.title = reason || ("Mở khóa màn hình, Internet và USB do giáo viên đặt trong tiết cho "
+        + (explicit ? `${summary.temporaryMachines} máy đã chọn đang còn khóa tạm thời` : "cả phòng")
+        + ". Không mở SafeGuard, chặn nội dung 18+/bạo lực hay Cốc Cốc chạy nền (khóa mặc định an toàn)."
+        + (examScope.mode === "caution"
+          ? ` Ca kiểm tra: đang có ca ${examScope.label}; lệnh cả phòng sẽ tự bỏ qua máy thuộc ca, máy còn lại vẫn nhận lệnh.`
+          : ""));
+    }
+
+    // Mở CHỈ khóa tạm thời (màn hình/Internet/USB). Internet đi qua
+    // cập nhật từng phần internet_lock=false: máy chủ trộn với trạng
+    // thái hiện tại của từng máy nên app_lock/sensitive/coccoc giữ
+    // đúng nguyên trạng từng máy, kể cả khi các máy đang lệch nhau.
+    // restoreDefaults=true (chỉ dùng lúc rời phòng/thoát khi thầy chọn
+    // chuẩn hóa) mới khóa lại ba mục mặc định đang mở tạm thời.
+    async function unlockTemporaryLocks(options = {}) {
+      const wholeRoom = !!options.wholeRoom;
+      const restoreDefaults = !!options.restoreDefaults;
+      if (lockBoardBusy) {
+        return { ok: false, errors: ["Đang gửi lệnh mở khóa tạm thời khác."], skipped: [] };
+      }
+      const explicit = !wholeRoom && selectedUids.size > 0 && !selectAllExplicit;
+      const targets = wholeRoom
+        ? stations.filter(s => s.status !== "offline")
+        : lockScopeStations();
+      targets.forEach(ensureStationSignals);
+      const screenTargets = targets.filter(s => s.locked || s.blank);
+      const internetTargets = targets
+        .filter(s => ruleValueOf(s, "internet_lock") === true);
+      const usbTargets = targets.filter(s => s.usb_locked === true);
+      const defaultOpenedTargets = restoreDefaults
+        ? targets.filter(s => DEFAULT_LOCKED_RULE_KEYS
+            .some(key => ruleValueOf(s, key) === false))
+        : [];
+      const scopeLabel = explicit
+        ? `${targets.length} máy đã chọn` : `cả phòng (${targets.length} máy trực tuyến)`;
+      if (!screenTargets.length && !internetTargets.length
+          && !usbTargets.length && !defaultOpenedTargets.length) {
+        if (!options.quiet) {
+          addLog("info", ` Không còn khóa tạm thời nào để mở trong phạm vi ${scopeLabel}; SafeGuard và khóa mặc định giữ nguyên.`);
+        }
+        renderLockStatusBoard();
+        return { ok: true, nothing: true, errors: [], skipped: [] };
+      }
+      lockBoardBusy = true;
+      renderLockStatusBoard();
+      const errors = [];
+      const skipped = new Set();
+      const done = [];
+      const tqFor = list => {
+        if (!explicit) return "targets=all";
+        const ids = list.map(s => s.machineId).filter(Boolean);
+        return ids.length ? `targets=${encodeURIComponent(ids.join(","))}` : null;
+      };
+      const noteSkipped = res => {
+        (Array.isArray(res && res.skipped_machine_ids)
+          ? res.skipped_machine_ids : []).forEach(id => skipped.add(id));
+        if (res && Number(res.skipped_exam || 0) > 0 && res.message) {
+          addLog("alert", ` ${res.message}`);
+        }
+      };
+      try {
+        if (!liveMode || forceDemoPreview) {
+          screenTargets.forEach(s => { s.locked = false; s.blank = false; s.mode = "normal"; });
+          internetTargets.forEach(s => {
+            ensureStationSignals(s);
+            s.rules = { ...s.rules, internet_lock: false };
+            s.internet_lock = false;
+          });
+          usbTargets.forEach(s => { s.usb_locked = false; s.usb_lock_error = ""; });
+          defaultOpenedTargets.forEach(s => {
+            ensureStationSignals(s);
+            const next = { ...s.rules };
+            DEFAULT_LOCKED_RULE_KEYS.forEach(key => { next[key] = true; s[key] = true; });
+            s.rules = next;
+          });
+          if (screenTargets.length) done.push(`màn hình ${screenTargets.length} máy`);
+          if (internetTargets.length) done.push(`Internet ${internetTargets.length} máy`);
+          if (usbTargets.length) done.push(`USB ${usbTargets.length} máy`);
+          if (defaultOpenedTargets.length) done.push(`khóa lại mặc định ${defaultOpenedTargets.length} máy`);
+        } else {
+          if (screenTargets.length) {
+            try {
+              const tq = tqFor(screenTargets);
+              if (!tq) throw new Error("danh sách máy đích trống");
+              const res = await postApi(`/api/action/unlock?${tq}`);
+              noteSkipped(res);
+              screenTargets.forEach(s => {
+                if (!skipped.has(s.machineId)) { s.locked = false; s.blank = false; }
+              });
+              done.push(`màn hình ${res.sent ?? screenTargets.length} máy`);
+            } catch (err) { errors.push(`mở khóa màn hình: ${err.message}`); }
+          }
+          if (internetTargets.length) {
+            try {
+              const tq = tqFor(internetTargets);
+              if (!tq) throw new Error("danh sách máy đích trống");
+              // Chỉ internet_lock=false: không gửi kèm app_lock/
+              // sensitive/coccoc nên khóa mặc định từng máy giữ nguyên.
+              const res = await postApi(`/api/action/rules?internet_lock=false&${tq}`);
+              noteSkipped(res);
+              internetTargets.forEach(s => {
+                if (skipped.has(s.machineId)) return;
+                ensureStationSignals(s);
+                s.rules = { ...s.rules, internet_lock: false };
+                s.internet_lock = false;
+              });
+              done.push(`Internet ${res.sent ?? internetTargets.length} máy`);
+            } catch (err) { errors.push(`mở Internet: ${err.message}`); }
+          }
+          if (usbTargets.length) {
+            try {
+              const tq = tqFor(usbTargets);
+              if (!tq) throw new Error("danh sách máy đích trống");
+              const res = await postApi(`/api/action/usb-lock?locked=false&${tq}`);
+              noteSkipped(res);
+              // Trạng thái USB thật do máy học sinh báo về ở lần quét
+              // sau; không tự đánh dấu đã mở trước khi máy báo.
+              done.push(`USB ${res.sent ?? usbTargets.length} máy (chờ máy báo lại)`);
+            } catch (err) { errors.push(`mở USB: ${err.message}`); }
+          }
+          if (defaultOpenedTargets.length) {
+            try {
+              const tq = tqFor(defaultOpenedTargets);
+              if (!tq) throw new Error("danh sách máy đích trống");
+              const res = await postApi(
+                `/api/action/rules?app_lock=true&sensitive_keywords=true&coccoc_lock=true&${tq}`);
+              noteSkipped(res);
+              defaultOpenedTargets.forEach(s => {
+                if (skipped.has(s.machineId)) return;
+                ensureStationSignals(s);
+                const next = { ...s.rules };
+                DEFAULT_LOCKED_RULE_KEYS.forEach(key => { next[key] = true; s[key] = true; });
+                s.rules = next;
+              });
+              done.push(`khóa lại mặc định ${res.sent ?? defaultOpenedTargets.length} máy`);
+            } catch (err) { errors.push(`khóa lại mặc định: ${err.message}`); }
+          }
+        }
+      } finally {
+        lockBoardBusy = false;
+      }
+      const ok = !errors.length && !skipped.size;
+      if (!options.quiet || !ok) {
+        if (done.length) {
+          addLog(ok ? "info" : "alert",
+            ` ${liveMode && !forceDemoPreview ? "" : "[Demo] "}Đã mở khóa tạm thời (${scopeLabel}): ${done.join(", ")}. SafeGuard và khóa mặc định ${restoreDefaults ? "đã khóa lại nếu đang mở tạm thời" : "giữ nguyên"}.`);
+        }
+        if (skipped.size) {
+          addLog("alert", ` Chưa mở được khóa tạm thời ở máy thuộc ca kiểm tra: ${[...skipped].join(", ")}. Các máy đó giữ nguyên trạng thái ca đang giữ.`);
+        }
+        errors.forEach(message => addLog("alert", ` Lỗi ${message} (${scopeLabel}).`));
+      }
+      renderGrid();
+      return { ok, errors, skipped: [...skipped], done };
+    }
+
+    // Nhắc trước khi rời phòng hiện tại (chuyển/xóa/sửa phòng đang
+    // dùng) nếu còn khóa tạm thời hoặc khóa mặc định đang mở tạm
+    // thời. Không chặn cứng: thầy chọn mở/chuẩn hóa rồi rời, giữ
+    // nguyên mà rời, hoặc ở lại. Trả "none" khi không có gì để nhắc
+    // (nơi gọi tự hỏi xác nhận như cũ), "unlock" | "keep" | "stay".
+    async function confirmLeaveRoomWithLocks({
+      title, verb, stayText = "Ở lại phòng này", extraMessage = "",
+    }) {
+      const summary = summarizeLocks(
+        stations.filter(s => s.status !== "offline"));
+      if (!summary.hasDeviation) return "none";
+      const deviation = lockDeviationText(summary);
+      const lines = [];
+      if (summary.hasTemporary) {
+        lines.push(`Phòng hiện tại còn khóa tạm thời do thầy đặt trong tiết: ${deviation.temporary} (tổng ${summary.temporaryMachines} máy).`);
+      }
+      if (summary.hasDefaultOpened) {
+        lines.push(`Khóa mặc định an toàn đang mở tạm thời: ${deviation.opened}.`);
+      }
+      if (extraMessage) lines.push(extraMessage);
+      lines.push("Thầy chọn mở khóa tạm thời"
+        + (summary.hasDefaultOpened ? " và khóa lại mặc định" : "")
+        + ` rồi ${verb}, giữ nguyên trạng thái khóa mà ${verb}, hoặc ở lại để xử lí trước. SafeGuard và khóa mặc định không tự bị mở.`);
+      const choice = await showConfirmModal({
+        title,
+        message: lines.join("\n\n"),
+        extraText: summary.hasTemporary && summary.hasDefaultOpened
+          ? `Mở tạm thời + khóa lại mặc định rồi ${verb}`
+          : summary.hasTemporary
+            ? `Mở khóa tạm thời rồi ${verb}`
+            : `Khóa lại mặc định rồi ${verb}`,
+        confirmText: `Giữ nguyên và ${verb}`,
+        cancelText: stayText,
+        danger: true,
+      });
+      if (choice === true) return "keep";
+      if (choice !== "extra") return "stay";
+      const result = await unlockTemporaryLocks({
+        wholeRoom: true, restoreDefaults: true,
+      });
+      if (!result.ok) {
+        await showNoticeModal({
+          title: "Chưa rời phòng được theo lựa chọn mở khóa",
+          message: "Chưa mở/chuẩn hóa hết khóa nên em chưa "
+            + `${verb} để tránh máy còn khóa mà thầy không biết.\n\n`
+            + [...result.errors,
+               result.skipped.length
+                 ? `Máy thuộc ca kiểm tra bị bỏ qua: ${result.skipped.join(", ")}`
+                 : ""].filter(Boolean).join("\n")
+            + "\n\nThầy kiểm tra bảng trạng thái khóa ở menu Khóa/Chặn, hoặc bấm lại và chọn “Giữ nguyên” nếu vẫn muốn rời phòng.",
+        });
+        return "stay";
+      }
+      return "unlock";
     }
 

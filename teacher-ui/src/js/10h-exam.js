@@ -327,6 +327,11 @@
           if (typeof updateRemoteControlUI === "function") updateRemoteControlUI();
           addLog("alert", " Đang có ca kiểm tra chưa thu đủ trên máy đang điều khiển HD: đã chuyển về Chỉ xem, chuột/phím không gửi tới máy học sinh nữa.");
         }
+        // Bảng khóa + nút nguồn có lí do mờ riêng (chưa chọn máy,
+        // không còn khóa tạm thời...) phải gộp với lí do ca thi thay
+        // vì bị vòng data-exam-guard ở trên ghi đè tiêu đề.
+        if (typeof renderLockStatusBoard === "function") renderLockStatusBoard();
+        if (typeof updatePowerButtons === "function") updatePowerButtons();
       } finally {
         examGuardApplying = false;
       }

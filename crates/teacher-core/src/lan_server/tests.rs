@@ -4396,3 +4396,30 @@ fn expire_watchdog_collects_without_status_poll_after_submit_at_expiry() {
     server.shutdown();
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn lock_status_summary_separates_temporary_from_default_locks() {
+    // (màn hình, Internet, USB, ứng dụng, từ khóa, Cốc Cốc)
+    let summary = summarize_lock_states([
+        // Khóa tạm thời màn hình + Internet, mặc định nguyên vẹn.
+        (true, true, false, true, true, true),
+        // Khóa tạm thời USB, SafeGuard đang mở tạm thời.
+        (false, false, true, false, true, true),
+        // Sạch: không khóa tạm thời, mặc định đang khóa.
+        (false, false, false, true, true, true),
+    ]);
+    assert_eq!(summary.total, 3);
+    assert_eq!(summary.screen_locked, 1);
+    assert_eq!(summary.internet_locked, 1);
+    assert_eq!(summary.usb_locked, 1);
+    assert_eq!(summary.app_locked, 2);
+    assert_eq!(summary.temporary_machines, 2);
+    assert_eq!(summary.default_opened_machines, 1);
+    assert!(summary.has_temporary());
+    assert!(summary.has_default_opened());
+    assert!(summary.has_deviation());
+
+    // Mặc định đang khóa không phải "khóa tạm thời" để mở lúc Thoát.
+    let clean = summarize_lock_states([(false, false, false, true, true, true)]);
+    assert!(!clean.has_deviation());
+}
