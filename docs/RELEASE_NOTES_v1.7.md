@@ -142,3 +142,5 @@
 - Giao diện Cài máy HS, bộ cài và hướng dẫn đồng bộ quy tắc: chọn đúng
   tên phòng, nhập mã phòng 4 ký tự, để trống ô mã ghép nối là máy tự
   vào. Mã ghép nối 6 số chỉ còn là tùy chọn dự phòng, không bắt buộc.
+
+- Cài máy học sinh v1.7.5: chọn tên phòng, nhập mã phòng 4 ký tự, để trống mã ghép nối.
