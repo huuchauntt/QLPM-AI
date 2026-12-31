@@ -11,9 +11,9 @@ const exam = read("src/js/10h-exam.js");
 const body = read("src/partials/body.html");
 const dist = read("dist/index.html");
 
-// Mục 4A có đủ mở/bắt đầu đồng loạt/đóng + nhật ký danh tính.
+// Tab Tổ chức & Thu bài có đủ mở/bắt đầu đồng loạt/đóng + nhật ký danh tính.
 for (const needle of [
-  "4A · Phòng chờ học sinh tự chọn tên (kiểu B)",
+  "Phòng chờ học sinh tự chọn tên (kiểu B)",
   'id="exam-lobby-open"',
   'onclick="examLobbyOpen()"',
   'id="exam-lobby-start"',
@@ -45,4 +45,4 @@ for (const needle of [
   assert(dist.includes(needle), `dist/index.html chưa build lại, thiếu: ${needle}`);
 }
 
-console.log("exam-lobby.test.mjs: OK (mục 4A mở/bắt đầu/đóng phòng chờ, gán/chuyển/mở khóa/vắng-miễn, nhật ký danh tính, dist đồng bộ)");
+console.log("exam-lobby.test.mjs: OK (tab Tổ chức mở/bắt đầu/đóng phòng chờ, gán/chuyển/mở khóa/vắng-miễn, nhật ký danh tính, dist đồng bộ)");

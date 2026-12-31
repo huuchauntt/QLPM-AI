@@ -1965,6 +1965,12 @@ pub(super) fn handle_exam_api(
             }
             Err(e) => respond_err(stream, &e),
         },
+        ("GET", "/api/exam/appeal-all.zip") => match manager.appeal_all_zip() {
+            Ok(bytes) => {
+                let _ = write_http_response(stream, "200 OK", "application/zip", &bytes);
+            }
+            Err(e) => respond_err(stream, &e),
+        },
         ("GET", "/api/exam/submissions.zip") => match manager.submissions_zip() {
             Ok(bytes) => {
                 let _ = write_http_response(stream, "200 OK", "application/zip", &bytes);

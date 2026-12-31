@@ -29,7 +29,7 @@
     if (typeof POPUP_PANEL_IDS !== "undefined" && !POPUP_PANEL_IDS.includes("exam-panel")) {
       POPUP_PANEL_IDS.push("exam-panel");
     }
-    let examState = { exams: [], roster: [], session: null, essayItems: [], practicalItems: [], practicalStarterFiles: [], practicalFolder: "", images: [], violations: [], sessionQuestions: [], keyHistory: [], stats: null, bankFilterIds: null, bankPackageB64: "", gradingFileB64: "", bankPackageName: "", bankPreview: null, transferSelections: {}, lobbySelections: {}, drafts: {}, editingExamId: "", sessions: [] };
+    let examState = { exams: [], roster: [], session: null, essayItems: [], practicalItems: [], practicalStarterFiles: [], practicalFolder: "", images: [], violations: [], sessionQuestions: [], keyHistory: [], stats: null, bankFilterIds: null, bankPackageB64: "", gradingFileB64: "", bankPackageName: "", bankPreview: null, transferSelections: {}, lobbySelections: {}, drafts: {}, editingExamId: "", sessions: [], activeTab: "questions" };
     function examDraft(key, fallback) { return Object.prototype.hasOwnProperty.call(examState.drafts, key) ? examState.drafts[key] : fallback; }
     function examSaveDraft(key, value) { examState.drafts[key] = value; }
     let examPollTimer = null;
@@ -97,6 +97,140 @@
       return !!panel && !panel.classList.contains("hidden");
     }
 
+    const EXAM_TABS = ["questions", "sessions", "organize", "grading", "summary"];
+    function examSwitchTab(tab, focusButton = false) {
+      if (!EXAM_TABS.includes(tab)) tab = "questions";
+      examState.activeTab = tab;
+      for (const key of EXAM_TABS) {
+        const panel = document.getElementById(`exam-tab-${key}`);
+        const button = document.getElementById(`exam-tab-btn-${key}`);
+        if (panel) panel.classList.toggle("hidden", key !== tab);
+        if (button) {
+          button.classList.toggle("panel-btn-primary", key === tab);
+          button.setAttribute("aria-selected", key === tab ? "true" : "false");
+          button.tabIndex = key === tab ? 0 : -1;
+          if (focusButton && key === tab) button.focus();
+        }
+      }
+      if (tab === "summary") renderExamSummary();
+      if (tab === "grading" && examState.session && liveMode && !forceDemoPreview) {
+        loadExamEssay(); loadExamPractical();
+      }
+    }
+    function examTabKeydown(event, tab) {
+      const idx = EXAM_TABS.indexOf(tab);
+      let next = null;
+      if (event.key === "ArrowRight") next = EXAM_TABS[(idx + 1) % EXAM_TABS.length];
+      else if (event.key === "ArrowLeft") next = EXAM_TABS[(idx + EXAM_TABS.length - 1) % EXAM_TABS.length];
+      else if (event.key === "Home") next = EXAM_TABS[0];
+      else if (event.key === "End") next = EXAM_TABS[EXAM_TABS.length - 1];
+      if (next) { event.preventDefault(); examSwitchTab(next, true); }
+    }
+    function examSessionStateLabel(session) {
+      if (!session) return "Chưa chọn ca";
+      return {
+        waiting: session.lobby_open ? "Phòng chờ đang mở" : "Chờ mở ca",
+        running: "Đang làm bài", paused: "Đang tạm dừng", expired: "Hết giờ, đang thu bài",
+        closing: "Đang thu và kiểm chứng bài", finished: "Đã thu bài",
+      }[session.state] || session.state || "Chưa rõ trạng thái";
+    }
+    function renderExamSessionBanner() {
+      const banner = document.getElementById("exam-session-banner");
+      if (!banner) return;
+      const session = examState.session;
+      if (!session) {
+        banner.textContent = "Chưa chọn ca kiểm tra. Bắt đầu ở tab Ra đề & Ngân hàng, rồi tạo ca ở tab Ca thi.";
+        return;
+      }
+      const sum = session.summary || {};
+      const pending = (sum.pending_essay || 0) + (sum.practical_pending || 0);
+      banner.innerHTML = `<strong>Ca đang chọn:</strong> ${escapeHtml(session.title || "")} · Lớp ${escapeHtml(session.class_name || "")} · <strong>${escapeHtml(examSessionStateLabel(session))}</strong> · Đã nộp ${sum.submitted ?? 0}/${sum.total ?? 0}` +
+        (pending ? ` · Chờ chấm ${pending} mục` : " · Không còn mục chờ chấm") +
+        (session.state === "waiting" ? ` · Đã xác nhận danh tính ${sum.lobby_confirmed ?? 0}/${sum.lobby_present ?? 0} có mặt` : "") +
+        (["running", "paused", "expired", "closing"].includes(session.state) ? ` · Còn ${examClock(session.remaining_secs)}` : "");
+    }
+    function examSummaryRows() {
+      const session = examState.session;
+      if (!session) return [];
+      return (session.students || []).map((student, idx) => {
+        const absent = student.attendance_status === "absent";
+        const exempt = student.attendance_status === "exempt";
+        const pending = (student.pending_essay || 0) + (student.practical_pending || 0);
+        const graded = !absent && !exempt && student.submitted && pending === 0;
+        const score = Number(student.score10 || 0);
+        const band = !graded ? "" : score >= 8 ? "Giỏi" : score >= 6.5 ? "Khá" : score >= 5 ? "Đạt" : "Chưa đạt";
+        const status = exempt ? "Miễn thi" : absent ? "Vắng" : !student.submitted ? "Chưa nộp" : pending ? "Chờ chấm" : "Đã có điểm";
+        return { ...student, index: idx + 1, absent, exempt, pending, graded, score, band, status };
+      });
+    }
+    function renderExamSummary() {
+      const dist = document.getElementById("exam-summary-distribution");
+      const table = document.getElementById("exam-summary-table");
+      if (!dist || !table) return;
+      const session = examState.session;
+      if (!session) {
+        dist.innerHTML = `<div class="panel-note">Chưa chọn ca kiểm tra. Thầy chọn ca ở tab Ca thi rồi quay lại tab này.</div>`;
+        table.innerHTML = "";
+        return;
+      }
+      const rows = examSummaryRows();
+      const graded = rows.filter(r => r.graded);
+      const bands = ["Giỏi", "Khá", "Đạt", "Chưa đạt"].map(label => {
+        const count = graded.filter(r => r.band === label).length;
+        const pct = graded.length ? (count * 100 / graded.length).toFixed(1) : "0.0";
+        return { label, count, pct };
+      });
+      const average = graded.length ? graded.reduce((sum, r) => sum + r.score, 0) / graded.length : null;
+      const absent = rows.filter(r => r.absent).length;
+      const exempt = rows.filter(r => r.exempt).length;
+      const pending = rows.filter(r => r.status === "Chờ chấm").length;
+      const notSubmitted = rows.filter(r => r.status === "Chưa nộp").length;
+      dist.innerHTML =
+        `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:.45rem">` +
+        bands.map(b => `<div style="border:1px solid #cde3e9;border-radius:.7rem;background:#f8fbfc;padding:.5rem .6rem"><strong>${b.label}</strong><br><span style="font-size:1.15rem;font-weight:800">${b.count}</span> học sinh · ${b.pct}%</div>`).join("") +
+        `<div style="border:1px solid #86efac;border-radius:.7rem;background:#f0fdf4;padding:.5rem .6rem"><strong>Điểm trung bình</strong><br><span style="font-size:1.15rem;font-weight:800">${average === null ? "—" : average.toFixed(2)}</span> / 10<br><span class="panel-note">Tính trên ${graded.length} bài đã có điểm</span></div>` +
+        `</div><p class="panel-note">Ca ${escapeHtml(session.class_name || "")} · ${escapeHtml(examSessionStateLabel(session))} · Sĩ số ${rows.length} · Đã có điểm ${graded.length} · Chờ chấm ${pending} · Chưa nộp ${notSubmitted} · Vắng ${absent} · Miễn thi ${exempt}. Mốc phổ điểm: Giỏi từ 8,0; Khá từ 6,5; Đạt từ 5,0; Chưa đạt dưới 5,0.</p>`;
+      table.innerHTML =
+        `<table style="width:100%;border-collapse:collapse;font-size:.78rem"><thead><tr>` +
+        ["STT", "Mã học sinh", "Họ tên", "Trạng thái", "Điểm tự động", "Tự luận", "Thực hành", "Thang 10", "Xếp loại"].map(h => `<th style="text-align:left;border-bottom:1px solid #cde3e9;padding:.25rem .4rem;white-space:nowrap">${h}</th>`).join("") +
+        `</tr></thead><tbody>` +
+        rows.map(r => `<tr style="${r.graded ? "background:#f0fdf4" : (r.absent || r.exempt ? "background:#fff7ed" : "")}">` +
+          `<td style="padding:.2rem .4rem">${r.index}</td>` +
+          `<td style="padding:.2rem .4rem">${escapeHtml(r.student_id || "")}</td>` +
+          `<td style="padding:.2rem .4rem"><strong>${escapeHtml(r.name || "")}</strong></td>` +
+          `<td style="padding:.2rem .4rem">${escapeHtml(r.status)}${r.pending ? ` (${r.pending} mục)` : ""}</td>` +
+          `<td style="padding:.2rem .4rem">${r.absent || r.exempt ? "" : (r.auto_milli || 0) / 1000}</td>` +
+          `<td style="padding:.2rem .4rem">${r.absent || r.exempt ? "" : (r.essay_milli || 0) / 1000}</td>` +
+          `<td style="padding:.2rem .4rem">${session.practical_enabled && !r.absent && !r.exempt ? (r.practical_final_milli || 0) / 1000 : "—"}</td>` +
+          `<td style="padding:.2rem .4rem;font-weight:800">${r.absent || r.exempt ? "" : r.score.toFixed(2) + (r.pending ? " (tạm tính)" : "")}</td>` +
+          `<td style="padding:.2rem .4rem">${escapeHtml(r.band)}</td></tr>`).join("") +
+        `</tbody></table>`;
+    }
+    async function examAppealAll() {
+      if (!examRequireLive()) return;
+      if (!examState.session) { examSetStatus("Chưa chọn ca kiểm tra để tải gói phúc khảo cả lớp.", true); return; }
+      try {
+        const res = await fetch(`${API_BASE}/api/exam/appeal-all.zip`, { cache: "no-store", headers: authHeaders() });
+        if (!res.ok) {
+          let detail = `HTTP ${res.status}`;
+          try { detail = (await res.json()).error || detail; } catch (e) {}
+          throw new Error(detail);
+        }
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "goi-phuc-khao-ca-lop.zip";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 4000);
+        examSetStatus("Đã tải gói phúc khảo cả lớp: phiếu từng học sinh đúng thứ tự lớp, mục lục, bảng điểm và phổ điểm.");
+      } catch (err) {
+        examSetStatus(`Không tải được gói phúc khảo cả lớp: ${err.message}`, true);
+      }
+    }
+
     async function toggleExamPanel(ev) {
       // Nút Kiểm tra nằm ngoài panel: không chặn lan truyền thì trình
       // xử lý nhấp chuột toàn cục (11-boot.js) đóng panel ngay trong
@@ -111,6 +245,7 @@
       }
       closeAllPopups("exam-panel");
       panel.classList.remove("hidden");
+      examSwitchTab(examState.activeTab || "questions");
       renderExamRoster();
       if (!examRequireLive()) return;
       await loadExamList();
@@ -140,8 +275,8 @@
             ? visible.map(e =>
                 `<option value="${escapeHtml(e.id)}">${escapeHtml(e.title || "(chưa đặt tên)")} — ${escapeHtml(e.subject || "")} ${escapeHtml(e.grade || "")}${e.level ? ` · ${escapeHtml(e.level)}` : ""}${(e.tags || []).length ? ` · #${e.tags.map(t => escapeHtml(t)).join(" #")}` : ""} · ${e.question_count} câu${e.essay_count ? ` (${e.essay_count} tự luận)` : ""} · ${((e.total_milli || 0) / 1000)} điểm${e.uses ? ` · đã dùng ${e.uses} ca` : ""}${e.missing_answers ? ` · ⚠ thiếu đáp án ${e.missing_answers} câu` : ""}</option>`).join("")
             : (examState.exams.length
-                ? `<option value="">Không có bộ đề nào khớp điều kiện lọc — bấm Bỏ lọc ở mục 2A</option>`
-                : `<option value="">Chưa có bộ đề nào — nhập đề ở mục 1 rồi bấm Lưu bộ đề</option>`);
+                ? `<option value="">Không có bộ đề nào khớp điều kiện lọc — bấm Bỏ lọc ở phần Ngân hàng đề</option>`
+                : `<option value="">Chưa có bộ đề nào — nhập đề ở đầu tab này rồi bấm Lưu bộ đề mới</option>`);
           if (current && visible.some(e => e.id === current)) sel.value = current;
           examBankSelectedChanged();
         }
@@ -248,7 +383,7 @@
         if(update && !payload.id){examSetStatus("Chưa chọn bộ đề đang sửa để cập nhật.",true);return;}
         const data = await examApi("/api/exam/save", payload);
         examState.editingExamId=data.id||payload.id||"";
-        examSetStatus(update ? "Đã cập nhật đúng bộ đề đang sửa, không tạo bản trùng." : "Đã lưu bộ đề mới. Thầy chọn đề ở mục 2 rồi nhập danh sách lớp ở mục 3.");
+        examSetStatus(update ? "Đã cập nhật đúng bộ đề đang sửa, không tạo bản trùng." : "Đã lưu bộ đề mới. Thầy chọn đề ở phần Bộ đề đã lưu rồi sang tab Ca thi nhập danh sách lớp.");
         addLog("info", ` ${update?"Đã cập nhật":"Đã lưu"} bộ đề kiểm tra “${values.title}”`);
         await loadExamList(data.id || "");
       } catch (err) {
@@ -1261,11 +1396,11 @@
     function examReadinessProblems() {
       const problems = [];
       const sel = document.getElementById("exam-select");
-      if (!sel || !sel.value) problems.push("Chưa chọn bộ đề đã lưu (mục 2).");
+      if (!sel || !sel.value) problems.push("Chưa chọn bộ đề đã lưu ở tab Ra đề & Ngân hàng.");
       if (!document.getElementById("exam-class").value.trim()) problems.push("Chưa nhập tên lớp.");
       const duration = parseInt(document.getElementById("exam-duration").value, 10);
       if (!(duration >= 1 && duration <= 600)) problems.push("Thời gian làm bài phải từ 1 đến 600 phút.");
-      if (!examState.roster.length) problems.push("Chưa có danh sách lớp (mục 3).");
+      if (!examState.roster.length) problems.push("Chưa có danh sách lớp ở tab Ca thi.");
       const onlineById = new Map(examOnlineStations().map(s => [s.machineId, s]));
       const seenMachines = new Set(), seenStudents = new Set();
       for (const student of examState.roster) {
@@ -1388,11 +1523,11 @@
           })),
         });
         const notReady = Array.isArray(data.not_ready) ? data.not_ready : [];
-        examSetStatus(waiting ? `Đã tạo ca chờ mở cho lớp ${className}. Thầy mở ca ở mục 4 khi lớp vào phòng máy.` : `Đã phát đề cho lớp ${className}${data.sent !== undefined ? ` (${data.sent} máy nhận đề)` : ""}.` +
+        examSetStatus(waiting ? `Đã tạo ca chờ mở cho lớp ${className}. Thầy sang tab Tổ chức & Thu bài mở phòng chờ khi lớp vào phòng máy.` : `Đã phát đề cho lớp ${className}${data.sent !== undefined ? ` (${data.sent} máy nhận đề)` : ""}.` +
           (notReady.length ? ` Máy chưa nhận được: ${notReady.join(", ")} — máy kết nối lại sẽ tự nhận đề và bài làm cũ.` : ""),
           !!notReady.length);
-        addLog("info", ` Đã phát đề kiểm tra lớp ${className} (${examState.roster.length} học sinh, ${duration} phút)`);
-        await loadExamStatus(); await loadExamSessions();
+        addLog("info", ` Đã ${waiting ? "tạo ca chờ mở" : "phát đề"} kiểm tra lớp ${className} (${examState.roster.length} học sinh, ${duration} phút)`);
+        await loadExamStatus(); await loadExamSessions(); examSwitchTab("organize");
       } catch (err) {
         examSetStatus(`Không ${waiting?"tạo được ca chờ mở":"phát được đề"}: ${err.message}`, true);
       }
@@ -1412,8 +1547,8 @@
       const sel=document.getElementById("exam-session-select"); if(!sel||!sel.value){examSetStatus("Chưa chọn ca thi đã lưu.",true);return;}
       try{
         const data=await examApi("/api/exam/session-select",{session_id:sel.value,start_waiting:!!startWaiting});
-        examSetStatus(data.started?`Đã mở ca chờ và phát đề (${data.sent||0} máy nhận đề)${(data.not_ready||[]).length?`; máy chưa nhận: ${data.not_ready.join(", ")}`:""}.`:"Đã chọn ca thi để xem/chấm hoặc mở phòng chờ ở mục 4A. Ca khác vẫn được lưu riêng.");
-        await loadExamStatus(); await loadExamSessions(); await loadExamEssay(); await loadExamPractical();
+        examSetStatus(data.started?`Đã mở ca chờ và phát đề (${data.sent||0} máy nhận đề)${(data.not_ready||[]).length?`; máy chưa nhận: ${data.not_ready.join(", ")}`:""}.`:"Đã chọn ca thi để xem/chấm hoặc mở phòng chờ ở tab Tổ chức & Thu bài. Ca khác vẫn được lưu riêng.");
+        await loadExamStatus(); await loadExamSessions(); await loadExamEssay(); await loadExamPractical(); examSwitchTab(startWaiting ? "organize" : (examState.session && ["waiting","running","paused","expired","closing"].includes(examState.session.state) ? "organize" : "grading"));
       }catch(err){examSetStatus(`Không chọn/mở được ca thi: ${err.message}`,true);}
     }
     // ---------- Phòng chờ kiểu B ----------
@@ -1559,12 +1694,14 @@
         if (lobbySummary) lobbySummary.textContent = "Chưa có ca chờ nào.";
         const identityLog = document.getElementById("exam-identity-log");
         if (identityLog) identityLog.innerHTML = "";
+        renderExamSessionBanner(); renderExamSummary();
         ["exam-lobby-open", "exam-lobby-start", "exam-lobby-close"].forEach(id => {
           const btn = document.getElementById(id);
           if (btn) btn.disabled = true;
         });
         return;
       }
+      renderExamSessionBanner(); renderExamSummary();
       const stateLabel = { waiting: session.lobby_open ? "PHÒNG CHỜ ĐANG MỞ — học sinh chọn tên/xác nhận danh tính" : "Chờ mở ca", running: "Đang làm bài", paused: "ĐANG TẠM DỪNG (ứng dụng thực hành đóng băng)", expired: "Hết giờ - đang thu bài", closing: "ĐANG THU VÀ KIỂM CHỨNG BÀI - máy vẫn giữ khóa", finished: "Đã kết thúc" }[session.state] || session.state;
       const sum = session.summary || {};
       if (summaryEl) {
@@ -1574,8 +1711,8 @@
           ` · Đã nộp ${sum.submitted ?? 0}/${sum.total ?? 0} · Máy sẵn sàng ${sum.ready ?? 0}/${sum.total ?? 0}` +
           (session.state === "waiting" ? ` · Danh tính đã xác nhận ${sum.lobby_confirmed ?? 0}/${sum.lobby_present ?? 0} có mặt${sum.lobby_unclaimed ? ` · ${sum.lobby_unclaimed} chưa chọn máy` : ""}` : "") +
           (sum.pending_essay ? ` · Chờ chấm ${sum.pending_essay} câu tự luận` : "") +
-          (sum.violations_new ? ` · <strong style="color:#b91c1c">${sum.violations_new} vi phạm chưa xử lí (mục 5)</strong>` : "") +
-          (session.key_changes ? ` · Đã sửa đáp án ${session.key_changes} lần (mục 7)` : "") +
+          (sum.violations_new ? ` · <strong style="color:#b91c1c">${sum.violations_new} vi phạm chưa xử lí (tab Tổ chức & Thu bài)</strong>` : "") +
+          (session.key_changes ? ` · Đã sửa đáp án ${session.key_changes} lần (tab Tổng hợp & Phúc khảo)` : "") +
           (session.image_count ? ` · Đề có ${session.image_count} ảnh` : "") +
           (session.lock_internet ? " · Khóa Internet" : "") +
           (session.practical_enabled
@@ -2334,7 +2471,7 @@
               m.matched_questions.map(q =>
                 `<div class="panel-note" style="margin-top:0">Câu ${q.index} (${escapeHtml(EXAM_KIND_LABELS[q.kind] || q.kind)}): ${escapeHtml(q.text)}</div>`).join("") + `</div>`;
           }).join("");
-          box.innerHTML = `<div class="panel-note" style="margin-top:0">Khớp ${matches.length}/${examState.exams.length} bộ đề. Danh sách ở mục 2 chỉ còn đề khớp; bấm Bỏ lọc để hiện lại tất cả.</div>${detail}`;
+          box.innerHTML = `<div class="panel-note" style="margin-top:0">Khớp ${matches.length}/${examState.exams.length} bộ đề. Danh sách bộ đề chỉ còn đề khớp; bấm Bỏ lọc để hiện lại tất cả.</div>${detail}`;
         }
         await loadExamList();
         examSetStatus(`Ngân hàng đề: ${matches.length} bộ đề khớp điều kiện tìm/lọc.`);
@@ -2385,7 +2522,7 @@
           ...examBankMetaValues(),
         });
         examState.bankFilterIds = null;
-        examSetStatus(`Đã nhân bản “${exam.title}” thành bộ đề mới. Thầy kiểm tra tên/môn/khối/mức độ ở mục 2 rồi phát đề như bình thường.`);
+        examSetStatus(`Đã nhân bản “${exam.title}” thành bộ đề mới. Thầy kiểm tra tên/môn/khối/mức độ ở phần Bộ đề đã lưu rồi phát đề như bình thường.`);
         addLog("info", ` Đã nhân bản bộ đề “${exam.title}”`);
         await loadExamList(data.id || "");
       } catch (err) {
@@ -2409,8 +2546,8 @@
         examState.editingExamId = exam.id;
         examState.images = Array.isArray(data.images) ? data.images : [];
         examSetStatus(includeAnswers
-          ? "Đã đưa đề kèm đáp án vào ô soạn mục 1. Thầy sửa xong bấm Xem trước rồi Cập nhật bộ đề đang sửa để giữ nguyên mã đề, không sinh bản trùng; bấm Lưu bộ đề mới nếu muốn tạo bản riêng."
-          : `Đã đưa đề không kèm đáp án vào ô soạn mục 1${data.missing_answers ? ` (còn ${data.missing_answers} câu thiếu đáp án — thầy đánh dấu * / điền [[đáp án]])` : ""}. Bổ sung xong bấm Xem trước rồi Cập nhật bộ đề đang sửa.`);
+          ? "Đã đưa đề kèm đáp án vào ô soạn ở tab Ra đề & Ngân hàng. Thầy sửa xong bấm Xem trước rồi Cập nhật bộ đề đang sửa để giữ nguyên mã đề, không sinh bản trùng; bấm Lưu bộ đề mới nếu muốn tạo bản riêng."
+          : `Đã đưa đề không kèm đáp án vào ô soạn ở tab Ra đề & Ngân hàng${data.missing_answers ? ` (còn ${data.missing_answers} câu thiếu đáp án — thầy đánh dấu * / điền [[đáp án]])` : ""}. Bổ sung xong bấm Xem trước rồi Cập nhật bộ đề đang sửa.`);
         document.getElementById("exam-text").scrollIntoView({ behavior: "smooth", block: "center" });
       } catch (err) {
         examSetStatus(`Không đưa được đề vào ô soạn: ${err.message}`, true);

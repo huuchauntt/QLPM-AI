@@ -180,3 +180,16 @@ Dùng đề mẫu không chứa đáp án thật của kì thi sắp tới khi t
 | J6 | Sửa một điểm vượt tối đa trong phiếu, chọn lại phiếu | Bị chặn nêu dòng/học sinh/mức tối đa; điểm trong app không đổi dòng nào | ☐ |
 | J7 | Chọn phiếu chấm của ca/lớp khác | Bị chặn tải nhầm ca/lớp, nêu ca của phiếu và ca đang mở | ☐ |
 | J8 | Tải bài tự luận, lọc Câu của cả lớp, nhập điểm nhiều em, bấm Lưu tất cả | Hướng dẫn chấm hiện dưới câu; lưu một lượt; thang 10 cập nhật | ☐ |
+
+## Phần K — v1.11.0 đợt 4: giao diện 5 tab, phổ điểm, phúc khảo cả lớp (chỉ cập nhật máy giáo viên)
+
+| Bước | Thao tác | Dấu hiệu đạt | Kết quả |
+|---|---|---|---|
+| K1 | Cập nhật máy giáo viên, mở panel Kiểm tra | Tiêu đề QLPM-AI v1.11.0; có đúng 5 tab Ra đề & Ngân hàng, Ca thi, Tổ chức & Thu bài, Chấm bài, Tổng hợp & Phúc khảo; thanh ca đang chọn hiện trên các tab | ☐ |
+| K2 | Bấm lần lượt 5 tab; dùng phím mũi tên trái/phải khi đang ở nút tab | Mỗi lần chỉ hiện nội dung một tab; không nút chết, không mục cũ bị mất; phím mũi tên chuyển tab đúng | ☐ |
+| K3 | Tạo ca chờ mở từ tab Ca thi | Tự chuyển sang tab Tổ chức & Thu bài; thanh trạng thái hiện đúng lớp, Chờ mở ca/phòng chờ | ☐ |
+| K4 | Chọn ca đã thu có bài chờ chấm ở tab Ca thi | Tự chuyển sang tab Chấm bài; thanh trạng thái hiện số mục chờ chấm | ☐ |
+| K5 | Sang tab Tổng hợp & Phúc khảo với ca có Giỏi/Khá/Đạt/Chưa đạt, 1 chờ chấm, 1 Vắng, 1 Miễn thi | Phổ điểm và trung bình chỉ tính bài đã có điểm; chờ chấm hiện tạm tính; bảng đúng thứ tự lớp, Vắng/Miễn thi trống điểm | ☐ |
+| K6 | Bấm Xuất bảng điểm Excel và CSV ở tab Tổng hợp | File đúng thứ tự lớp, có Vắng/Miễn thi, điểm thang 10 khớp bảng trên màn hình; tab Tổ chức không còn nút Xuất trùng | ☐ |
+| K7 | Bấm Tải gói phúc khảo cả lớp (.zip), giải nén, mở 00_MucLucPhucKhao.html | Mục lục bấm mở được phiếu từng em đúng thứ tự; có phổ điểm, bảng điểm Excel/CSV; em Vắng có phiếu trạng thái | ☐ |
+| K8 | Mở một phiếu phúc khảo trong gói, bấm In phiếu | Phiếu hiện đề, bài làm, đáp án, điểm, lịch sử sửa đáp án/vi phạm; in/lưu PDF được | ☐ |

@@ -600,6 +600,166 @@ impl ExamManager {
         Ok(zip_stored(&refs))
     }
 
+    /// Gói phúc khảo cả lớp ZIP: phiếu HTML từng học sinh đúng thứ tự
+    /// danh sách lớp, trang mục lục, bảng điểm Excel/CSV và phổ điểm.
+    /// Vắng/miễn thi vẫn có phiếu trạng thái, điểm để trống.
+    pub fn appeal_all_zip(&self) -> Result<Vec<u8>, String> {
+        let session = {
+            let inner = self.lock();
+            let Some(session) = &inner.session else {
+                return Err("Chưa chọn ca kiểm tra nào để tải gói phúc khảo cả lớp.".into());
+            };
+            session.clone()
+        };
+        let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
+        let mut index_rows = String::new();
+        let mut graded_scores: Vec<f64> = Vec::new();
+        let mut bands = [0usize; 4]; // Giỏi, Khá, Đạt, Chưa đạt
+        let (mut absent, mut exempt, mut pending_students, mut not_submitted) = (0, 0, 0, 0);
+        for (idx, student) in session.roster.iter().enumerate() {
+            let folder = format!(
+                "{:02}_{}_{}",
+                idx + 1,
+                safe_zip_segment(&student.student_id),
+                safe_zip_segment(&student.name)
+            );
+            let path = format!("{folder}/PhieuPhucKhao.html");
+            let g = grade_student(&session, student);
+            let pending = g.pending_qids.len() + g.practical_pending;
+            let status = student_status_label(&session, student);
+            let score = score10(g.total_milli, g.max_milli);
+            let graded = !student.is_absent_or_exempt() && student.submitted && pending == 0;
+            let band = if !graded {
+                ""
+            } else if score >= 8.0 {
+                bands[0] += 1;
+                "Giỏi"
+            } else if score >= 6.5 {
+                bands[1] += 1;
+                "Khá"
+            } else if score >= 5.0 {
+                bands[2] += 1;
+                "Đạt"
+            } else {
+                bands[3] += 1;
+                "Chưa đạt"
+            };
+            if graded {
+                graded_scores.push(score);
+            }
+            if student.attendance_status == "absent" {
+                absent += 1;
+            } else if student.attendance_status == "exempt" {
+                exempt += 1;
+            } else if !student.submitted {
+                not_submitted += 1;
+            } else if pending > 0 {
+                pending_students += 1;
+            }
+            let html = if student.is_absent_or_exempt() || student.machine_id.is_empty() {
+                format!(
+                    "<!doctype html><html lang=\"vi\"><head><meta charset=\"utf-8\">\
+                     <title>Phiếu phúc khảo {}</title><style>body{{font-family:Arial,sans-serif;margin:32px;line-height:1.5}}\
+                     @media print{{button{{display:none}}}}</style></head><body>\
+                     <button onclick=\"window.print()\">In phiếu</button>\
+                     <h1>Phiếu phúc khảo bài kiểm tra</h1>\
+                     <p><b>{}</b> · {} · Lớp {}</p>\
+                     <p>Học sinh: <b>{}</b> ({})</p>\
+                     <p>Trạng thái: <b>{}</b></p>\
+                     <p>{}</p></body></html>",
+                    html_escape(&student.name),
+                    html_escape(&session.exam.title),
+                    html_escape(&session.exam.subject),
+                    html_escape(&session.class_name),
+                    html_escape(&student.name),
+                    html_escape(&student.student_id),
+                    html_escape(status),
+                    if student.is_absent_or_exempt() {
+                        "Học sinh vắng/miễn thi: giữ nguyên dòng trong bảng điểm, điểm để trống."
+                    } else {
+                        "Học sinh chưa gắn máy/chưa có bài nộp trong ca này nên chưa có phiếu bài làm chi tiết."
+                    }
+                )
+            } else {
+                self.appeal_html(&student.machine_id)?
+            };
+            entries.push((path.clone(), html.into_bytes()));
+            index_rows.push_str(&format!(
+                "<tr><td>{}</td><td>{}</td><td><a href=\"{}\">{}</a></td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                idx + 1,
+                html_escape(&student.student_id),
+                html_escape(&path),
+                html_escape(&student.name),
+                html_escape(status),
+                if student.is_absent_or_exempt() {
+                    String::new()
+                } else if pending > 0 {
+                    format!("{score:.2} (tạm tính)")
+                } else if student.submitted {
+                    format!("{score:.2}")
+                } else {
+                    String::new()
+                },
+                html_escape(band)
+            ));
+        }
+        let average = if graded_scores.is_empty() {
+            None
+        } else {
+            Some(graded_scores.iter().sum::<f64>() / graded_scores.len() as f64)
+        };
+        let distribution = format!(
+            "Phổ điểm ca {} - Lớp {}\n\
+             Sĩ số: {}\nĐã có điểm: {}\nGiỏi (>=8,0): {}\nKhá (>=6,5): {}\nĐạt (>=5,0): {}\nChưa đạt (<5,0): {}\n\
+             Điểm trung bình (chỉ bài đã có điểm): {}\nChờ chấm: {}\nChưa nộp: {}\nVắng: {}\nMiễn thi: {}\n",
+            session.exam.title,
+            session.class_name,
+            session.roster.len(),
+            graded_scores.len(),
+            bands[0],
+            bands[1],
+            bands[2],
+            bands[3],
+            average.map(|v| format!("{v:.2}")).unwrap_or_else(|| "—".into()),
+            pending_students,
+            not_submitted,
+            absent,
+            exempt
+        );
+        let index = format!(
+            "<!doctype html><html lang=\"vi\"><head><meta charset=\"utf-8\">\
+             <title>Gói phúc khảo cả lớp</title><style>body{{font-family:Arial,sans-serif;margin:32px;line-height:1.5}}\
+             table{{border-collapse:collapse;width:100%}}th,td{{border:1px solid #cbd5e1;padding:6px 8px;text-align:left}}\
+             @media print{{button{{display:none}}}}</style></head><body>\
+             <button onclick=\"window.print()\">In mục lục</button>\
+             <h1>Gói phúc khảo cả lớp</h1><p><b>{}</b> · {} · Lớp {} · Phòng {}</p>\
+             <pre>{}</pre><table><thead><tr><th>STT</th><th>Mã học sinh</th><th>Họ tên</th>\
+             <th>Trạng thái</th><th>Thang 10</th><th>Xếp loại</th></tr></thead><tbody>{}</tbody></table>\
+             </body></html>",
+            html_escape(&session.exam.title),
+            html_escape(&session.exam.subject),
+            html_escape(&session.class_name),
+            html_escape(&session.room_name),
+            html_escape(&distribution),
+            index_rows
+        );
+        let mut all_entries = vec![
+            ("00_MucLucPhucKhao.html".to_string(), index.into_bytes()),
+            ("01_PhoDiem.txt".to_string(), distribution.into_bytes()),
+            ("02_BangDiemTongHop.xlsx".to_string(), self.export_xlsx()),
+            (
+                "03_BangDiemTongHop.csv".to_string(),
+                self.export_csv().into_bytes(),
+            ),
+        ];
+        all_entries.extend(entries);
+        let refs: Vec<(&str, &[u8])> = all_entries
+            .iter()
+            .map(|(name, data)| (name.as_str(), data.as_slice()))
+            .collect();
+        Ok(zip_stored(&refs))
+    }
+
     /// Xem trước đối chiếu phiếu chấm tải lên, chưa áp dụng.
     pub fn preview_grading_import_json(&self, bytes: &[u8]) -> Result<String, String> {
         let inner = self.lock();

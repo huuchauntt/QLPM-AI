@@ -9880,6 +9880,20 @@ A. Huế  *B. Hà Nội
         assert!(csv.contains("9.50"), "{csv}");
         assert!(csv.contains("Vắng"), "{csv}");
 
+        // Gói phúc khảo cả lớp: mục lục, phổ điểm, bảng điểm và phiếu
+        // từng học sinh đúng thứ tự; vắng vẫn có phiếu trạng thái.
+        let appeal_zip = manager.appeal_all_zip().unwrap();
+        let appeal_text = String::from_utf8_lossy(&appeal_zip);
+        assert!(appeal_text.contains("00_MucLucPhucKhao.html"));
+        assert!(appeal_text.contains("01_PhoDiem.txt"));
+        assert!(appeal_text.contains("Giỏi (>=8,0): 1"));
+        assert!(appeal_text.contains("Điểm trung bình (chỉ bài đã có điểm): 9.50"));
+        assert!(appeal_text.contains("02_BangDiemTongHop.xlsx"));
+        assert!(appeal_text.contains("03_BangDiemTongHop.csv"));
+        assert!(appeal_text.contains("01_HS01_Nguyễn Văn A/PhieuPhucKhao.html"));
+        assert!(appeal_text.contains("02_HS02_Trần Thị B/PhieuPhucKhao.html"));
+        assert!(appeal_text.contains("Học sinh vắng/miễn thi"));
+
         // Vượt điểm tối đa: chặn toàn phiếu, điểm cũ giữ nguyên.
         let mut over = graded.clone();
         for row in over.iter_mut().skip(2) {

@@ -25,15 +25,30 @@ assert(boot.includes("#btn-exam-panel, #exam-panel"),
 const start = exam.indexOf("    function examPanelIsOpen()");
 const end = exam.indexOf("    // ---------- Bộ đề ----------", start);
 assert(start >= 0 && end > start);
-const classes = new Set(["hidden"]);
-const panel = { classList: {
-  add: (c) => classes.add(c),
-  remove: (c) => classes.delete(c),
-  contains: (c) => classes.has(c),
-} };
+function stubElement(initial = []) {
+  const classes = new Set(initial);
+  return {
+    classList: {
+      add: (c) => classes.add(c),
+      remove: (c) => classes.delete(c),
+      contains: (c) => classes.has(c),
+      toggle: (c, force) => { if (force === undefined ? !classes.has(c) : force) classes.add(c); else classes.delete(c); },
+    },
+    setAttribute() {}, focus() {}, tabIndex: 0, innerHTML: "", textContent: "",
+  };
+}
+const panel = stubElement(["hidden"]);
+const elements = new Map([["exam-panel", panel]]);
+for (const tab of ["questions", "sessions", "organize", "grading", "summary"]) {
+  elements.set(`exam-tab-${tab}`, stubElement(tab === "questions" ? [] : ["hidden"]));
+  elements.set(`exam-tab-btn-${tab}`, stubElement());
+}
+elements.set("exam-session-banner", stubElement());
+elements.set("exam-summary-distribution", stubElement());
+elements.set("exam-summary-table", stubElement());
 const harness = `
   let examPollTimer = null;
-  let examState = { session: null };
+  let examState = { session: null, activeTab: "questions" }; let liveMode = true; let forceDemoPreview = false;
   ${exam.slice(start, end)}
   return { toggleExamPanel, examPanelIsOpen };
 `;
@@ -43,7 +58,7 @@ const api = new Function(
   "loadExamEssay", "loadExamPractical",
   harness,
 )(
-  { getElementById: () => panel },
+  { getElementById: (id) => elements.get(id) || null },
   () => {}, () => {}, () => true,
   async () => {}, async () => {}, async () => {}, async () => {},
   async () => {}, async () => {},
