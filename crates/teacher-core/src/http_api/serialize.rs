@@ -244,6 +244,32 @@ pub fn serialize_stations_json(stations: &[ConnectedStationSnapshot]) -> String 
     out
 }
 
+/// Dữ liệu ca kiểm tra đang chặn lệnh/cập nhật cho giao diện: đủ để
+/// hiện lớp/trạng thái/số chưa thu và nút mở đúng ca (`session_id` +
+/// `open_action` + `room_name`), kể cả ca đã lưu riêng/phòng khác.
+pub(super) fn serialize_exam_blocker_json(
+    blocker: Option<&crate::lan_server::ExamBlockerInfo>,
+) -> String {
+    match blocker {
+        Some(blocker) => format!(
+            r#"{{"session_id":"{}","class_name":"{}","room_name":"{}","state":"{}","state_label":"{}","lobby_open":{},"active":{},"uncollected_count":{},"protected_machine_ids":{},"skipped_machine_ids":{},"current_room_name":"{}","open_action":"{}"}}"#,
+            json_escape(&blocker.session_id),
+            json_escape(&blocker.class_name),
+            json_escape(&blocker.room_name),
+            json_escape(&blocker.state),
+            json_escape(&blocker.state_label),
+            blocker.lobby_open,
+            blocker.active,
+            blocker.uncollected_count,
+            serialize_string_array(&blocker.protected_machine_ids),
+            serialize_string_array(&blocker.skipped_machine_ids),
+            json_escape(&blocker.current_room_name),
+            json_escape(&blocker.open_action),
+        ),
+        None => "null".to_string(),
+    }
+}
+
 pub fn serialize_update_status_json(snap: &crate::lan_server::UpdateStatusSnapshot) -> String {
     let machines: Vec<String> = snap
         .machines
@@ -259,7 +285,7 @@ pub fn serialize_update_status_json(snap: &crate::lan_server::UpdateStatusSnapsh
         })
         .collect();
     format!(
-        r#"{{"active":{},"paused":{},"version":"{}","teacher_version":"{}","package_ready":{},"package_message":"{}","package_source":"{}","package_path":"{}","package_version":"{}","package_size":{},"package_sha256":"{}","data_dir":"{}","machines":[{}]}}"#,
+        r#"{{"active":{},"paused":{},"version":"{}","teacher_version":"{}","package_ready":{},"package_message":"{}","package_source":"{}","package_path":"{}","package_version":"{}","package_size":{},"package_sha256":"{}","data_dir":"{}","machines":[{}],"exam_blocked":{},"exam_blocker":{}}}"#,
         snap.active,
         snap.paused,
         json_escape(&snap.version),
@@ -272,6 +298,8 @@ pub fn serialize_update_status_json(snap: &crate::lan_server::UpdateStatusSnapsh
         snap.package_size,
         json_escape(&snap.package_sha256),
         json_escape(&snap.data_dir),
-        machines.join(",")
+        machines.join(","),
+        snap.exam_blocker.is_some(),
+        serialize_exam_blocker_json(snap.exam_blocker.as_ref())
     )
 }

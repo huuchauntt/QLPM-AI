@@ -80,7 +80,12 @@ fn checkin_response_reports_skipped_exam_machines() {
     respond_checkin_result(
         &mut server_stream,
         7,
-        Ok((2, vec!["MAY01".to_string(), "MAY03".to_string()])),
+        Ok(crate::lan_server::DispatchReport {
+            sent: 2,
+            skipped_exam_machine_ids: vec!["MAY01".to_string(), "MAY03".to_string()],
+            exam_blocker: None,
+            message: String::new(),
+        }),
     );
     drop(server_stream);
     let resp = client.join().unwrap();
@@ -2832,6 +2837,252 @@ fn rooms_api_switch_edit_delete_blocked_during_unfinished_exam() {
     assert_eq!(server.room_name(), "Phòng Tin học 2");
     assert_eq!(switched.lock().unwrap().as_slice(), ["Phòng Tin học 2"]);
 
+    server.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn exam_guard_http_desktop_mobile_and_update_blocker() {
+    // Cùng một guard phía máy chủ cho máy giáo viên và điện thoại
+    // LAN: đích chỉ định có máy thuộc ca trả 409 kèm exam_blocker
+    // (đủ dữ liệu mở đúng ca), cả lớp trả 200 kèm máy bỏ qua.
+    // Trạng thái/bắt đầu cập nhật cũng nêu lớp/trạng thái/số chưa thu.
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("qlpm_http_exam_guard_{nanos}"));
+    fs::create_dir_all(&dir).unwrap();
+    let ui_path = dir.join("index.html");
+    fs::write(
+        &ui_path,
+        r#"<script>const T="__QLPM_TOKEN__";const M="__QLPM_CLIENT_MODE__";</script>"#,
+    )
+    .unwrap();
+    let server = TeacherServer::start_with_room_name(
+        "127.0.0.1",
+        0,
+        0,
+        TEST_SECRET.into(),
+        "Phòng Tin 1".into(),
+        dir.clone(),
+    )
+    .unwrap();
+    fn connect_agent(port: u16, machine_id: &str) -> TcpStream {
+        let mut agent = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        agent
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let server_nonce = match TeacherPacket::read_from(&mut agent).unwrap() {
+            TeacherPacket::Challenge { server_nonce } => server_nonce,
+            other => panic!("Expected Challenge, got {other:?}"),
+        };
+        let agent_nonce = hex_encode(&random_bytes(16));
+        AgentPacket::Hello {
+            machine_id: machine_id.into(),
+            hostname: format!("PC-{machine_id}"),
+            student_name: "Học sinh".into(),
+            mac_address: "AA:BB:CC:DD:EE:01".into(),
+            agent_nonce: agent_nonce.clone(),
+            proof: agent_proof(TEST_SECRET, &agent_nonce, &server_nonce, machine_id),
+        }
+        .write_to(&mut agent)
+        .unwrap();
+        agent.flush().unwrap();
+        match TeacherPacket::read_from(&mut agent).unwrap() {
+            TeacherPacket::Welcome { accepted, .. } => assert!(accepted),
+            other => panic!("Expected Welcome, got {other:?}"),
+        }
+        agent
+    }
+    let _agent_exam = connect_agent(server.bound_tcp_port(), "MAY01");
+    let _agent_free = connect_agent(server.bound_tcp_port(), "MAY02");
+    for _ in 0..100 {
+        if server.connected_stations().len() == 2 {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(server.connected_stations().len(), 2);
+    let manager = server.exam_manager();
+    let exam_id = manager
+        .save_exam(
+            "Đề guard HTTP",
+            "Tin học",
+            "7",
+            "[MCQ|diem=1] Câu 1: Thủ đô?\nA. Huế  *B. Hà Nội\n",
+            Vec::new(),
+        )
+        .unwrap();
+    let session_id = manager
+        .create_session_with_practical_in_room(
+            "Phòng Tin 1",
+            &exam_id,
+            "7A9",
+            15,
+            true,
+            true,
+            vec![("HS01".into(), "Học sinh 1".into(), "MAY01".into())],
+            qlpm_common::practical::PracticalConfig::default(),
+            Vec::new(),
+        )
+        .unwrap();
+    let (desktop_port, http_shutdown) = start_http_bridge_with_mobile_port(
+        "127.0.0.1:0",
+        server.clone(),
+        Some(ui_path),
+        None,
+        None,
+        0,
+    )
+    .unwrap();
+    let desktop_html = String::from_utf8_lossy(&http_request(
+        desktop_port,
+        format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{desktop_port}\r\nConnection: close\r\n\r\n")
+            .as_bytes(),
+    ))
+    .into_owned();
+    let marker = r#"const T=""#;
+    let token_start = desktop_html.find(marker).unwrap() + marker.len();
+    let token_end = desktop_html[token_start..].find('"').unwrap() + token_start;
+    let desktop_token = desktop_html[token_start..token_end].to_string();
+
+    // Đích chỉ định: 409 + blocker mở đúng ca.
+    let resp = authed_request(
+        desktop_port,
+        &desktop_token,
+        "POST",
+        "/api/action/clear-desktop?targets=MAY01",
+        b"",
+    );
+    assert!(resp.starts_with("HTTP/1.1 409"), "{resp}");
+    assert!(
+        resp.contains(&format!(r#""session_id":"{session_id}""#)),
+        "{resp}"
+    );
+    assert!(resp.contains(r#""class_name":"7A9""#), "{resp}");
+    assert!(resp.contains(r#""state":"running""#), "{resp}");
+    assert!(resp.contains(r#""uncollected_count":1"#), "{resp}");
+    assert!(
+        resp.contains(r#""open_action":"open_active_session""#),
+        "{resp}"
+    );
+    assert!(
+        resp.contains(r#""skipped_machine_ids":["MAY01"]"#),
+        "{resp}"
+    );
+    // Tắt máy + mở Internet giữa ca cũng 409.
+    for path in [
+        "/api/action/power?mode=shutdown&targets=MAY01",
+        "/api/action/internet-lock?enabled=false&targets=MAY01",
+        "/api/action/close-all?targets=MAY01",
+        "/api/action/collect?targets=MAY01",
+    ] {
+        let resp = authed_request(desktop_port, &desktop_token, "POST", path, b"");
+        assert!(resp.starts_with("HTTP/1.1 409"), "{path}: {resp}");
+        assert!(resp.contains("exam_blocker"), "{path}: {resp}");
+    }
+    // Cả lớp: máy ngoài ca nhận, máy thuộc ca bị bỏ qua + báo rõ.
+    let resp = authed_request(
+        desktop_port,
+        &desktop_token,
+        "POST",
+        "/api/action/clear-desktop?targets=all",
+        b"",
+    );
+    assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+    assert!(resp.contains(r#""sent":1"#), "{resp}");
+    assert!(resp.contains(r#""skipped_exam":1"#), "{resp}");
+    assert!(
+        resp.contains(r#""skipped_machine_ids":["MAY01"]"#),
+        "{resp}"
+    );
+    assert!(resp.contains("bỏ qua 1 máy"), "{resp}");
+
+    // Cập nhật: trạng thái và bắt đầu đều nêu ca chặn.
+    let resp = authed_request(
+        desktop_port,
+        &desktop_token,
+        "GET",
+        "/api/update/status",
+        b"",
+    );
+    assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+    assert!(resp.contains(r#""exam_blocked":true"#), "{resp}");
+    assert!(
+        resp.contains(&format!(r#""session_id":"{session_id}""#)),
+        "{resp}"
+    );
+    let resp = authed_request(
+        desktop_port,
+        &desktop_token,
+        "POST",
+        "/api/update/start?targets=all",
+        b"",
+    );
+    assert!(resp.starts_with("HTTP/1.1 409"), "{resp}");
+    assert!(resp.contains("lớp 7A9"), "{resp}");
+    assert!(resp.contains("còn 1 học sinh chưa thu đủ bài"), "{resp}");
+    assert!(
+        resp.contains(r#""open_action":"open_active_session""#),
+        "{resp}"
+    );
+
+    // Điện thoại LAN: cùng guard, cùng định dạng báo cáo.
+    let enabled = authed_request(
+        desktop_port,
+        &desktop_token,
+        "POST",
+        "/api/mobile/enable",
+        br#"{"ttl_minutes":120}"#,
+    );
+    assert!(enabled.starts_with("HTTP/1.1 200 OK"), "{enabled}");
+    let en_body = enabled.split("\r\n\r\n").nth(1).unwrap_or("");
+    let mobile_port = json_u64_field(en_body, "port").expect("mobile port") as u16;
+    let pin = json_str_field(en_body, "pin")
+        .expect("mobile pin")
+        .to_string();
+    let login_body = format!(r#"{{"pin":"{pin}"}}"#);
+    let login_ok = String::from_utf8_lossy(&http_request(
+        mobile_port,
+        format!(
+            "POST /api/mobile/login HTTP/1.1\r\nHost: 127.0.0.1:{mobile_port}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            login_body.len(),
+            login_body
+        )
+        .as_bytes(),
+    ))
+    .into_owned();
+    assert!(login_ok.starts_with("HTTP/1.1 200 OK"), "{login_ok}");
+    let mobile_token = json_str_field(&login_ok, "token")
+        .expect("mobile token")
+        .to_string();
+    let resp = authed_request(
+        mobile_port,
+        &mobile_token,
+        "POST",
+        "/api/action/power?mode=restart&targets=MAY01",
+        b"",
+    );
+    assert!(resp.starts_with("HTTP/1.1 409"), "{resp}");
+    assert!(
+        resp.contains(&format!(r#""session_id":"{session_id}""#)),
+        "{resp}"
+    );
+    let resp = authed_request(
+        mobile_port,
+        &mobile_token,
+        "POST",
+        "/api/action/clear-desktop?targets=all",
+        b"",
+    );
+    assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+    assert!(
+        resp.contains(r#""skipped_machine_ids":["MAY01"]"#),
+        "{resp}"
+    );
+
+    http_shutdown.store(true, Ordering::SeqCst);
     server.shutdown();
     let _ = fs::remove_dir_all(&dir);
 }

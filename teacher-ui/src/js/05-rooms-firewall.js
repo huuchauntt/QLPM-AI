@@ -121,8 +121,22 @@
       let data = {};
       try { data = await res.json(); } catch (e) { data = { ok: false, error: `HTTP ${res.status}` }; }
       if (!res.ok || data.ok === false) {
-        throw new Error(data.error || `HTTP ${res.status}`);
+        const err = new Error(data.error || `HTTP ${res.status}`);
+        err.status = res.status;
+        // Ca kiểm tra chặn lệnh (409): giữ nguyên dữ liệu ca để giao
+        // diện hiện nút mở đúng ca thay vì chỉ báo lỗi chung.
+        err.examBlocker = data.exam_blocker || null;
+        err.skippedMachineIds = Array.isArray(data.skipped_machine_ids)
+          ? data.skipped_machine_ids : [];
+        if (err.examBlocker && typeof refreshExamGuard === "function") refreshExamGuard();
+        throw err;
       }
+      // Lệnh cả phòng bỏ qua máy thuộc ca: báo rõ máy bị bỏ qua, không
+      // để thầy tưởng đã gửi đủ cả phòng.
+      if (Number(data.skipped_exam || 0) > 0 && data.message) {
+        addLog("alert", ` ${data.message}`);
+      }
+      if (data.exam_blocker && typeof refreshExamGuard === "function") refreshExamGuard();
       return data;
     }
 

@@ -14,7 +14,7 @@
       if (ev.target.closest(".menu-panel")) {
         const item = ev.target.closest("button");
         if (item && !item.dataset.keepOpen) closeAllMenus();
-      } else if (!ev.target.closest(".menu-wrap, .overlay-panel, #rooms-panel, #pairing-panel, #btn-install-student, #btn-exam-panel, #exam-panel, #right-drawer, #left-sidebar, #layout-editor, #btn-rooms, #btn-filter-edge, #remote-modal, #launch-fleet-modal, #mobile-lan-modal, #btn-mobile-lan, #broadcast-modal, #broadcast-live-bar, #mobile-drawer, #btn-mobile-drawer, #mobile-bottom-bar, #mobile-pin-overlay, #qlpm-dialog-modal")) {
+      } else if (!ev.target.closest(".menu-wrap, .overlay-panel, #rooms-panel, #pairing-panel, #btn-install-student, #btn-student-update, #update-panel, #btn-exam-panel, #exam-panel, #exam-guard-strip, #right-drawer, #left-sidebar, #layout-editor, #btn-rooms, #btn-filter-edge, #remote-modal, #launch-fleet-modal, #mobile-lan-modal, #btn-mobile-lan, #broadcast-modal, #broadcast-live-bar, #mobile-drawer, #btn-mobile-drawer, #mobile-bottom-bar, #mobile-pin-overlay, #qlpm-dialog-modal")) {
         // Click outside every menu/panel closes the open one (only one
         // is ever open; see closeAllPopups). This includes clicks in
         // the machine grid / on a card: those close stray popups but
@@ -209,3 +209,6 @@
     } else {
       probeServerConnection(false);
     }
+    // Dải trạng thái ca kiểm tra luôn hiện ngoài panel: tự làm mới
+    // kể cả khi panel đóng (chỉ đọc /api/exam/sessions + status).
+    if (typeof startExamGuardPolling === "function") startExamGuardPolling();

@@ -3370,10 +3370,13 @@ fn broadcast_and_screen_lock_blocked_during_theory_exam() {
             None,
         )
         .unwrap_err();
-    assert!(err.contains("ca kiểm tra lý thuyết"), "{err}");
+    assert!(err.contains("ca kiểm tra lớp 7A9"), "{err}");
+    assert!(err.contains("đang làm bài"), "{err}");
+    assert!(err.contains("còn 1 học sinh chưa thu đủ bài"), "{err}");
     assert!(!server.broadcast_status().active);
 
-    // Khóa màn hình máy đang thi: chặn ở cả ba đường gửi.
+    // Khóa màn hình máy đang thi: đích chỉ định chặn hẳn ở mọi đường;
+    // cả lớp bỏ qua máy thuộc ca và báo máy bỏ qua.
     let lock = TeacherPacket::SetScreenLock {
         request_id: 11,
         locked: true,
@@ -3382,8 +3385,15 @@ fn broadcast_and_screen_lock_blocked_during_theory_exam() {
     let err = server
         .send_to_targets(&["MAY01".to_string()], &lock)
         .unwrap_err();
-    assert!(err.contains("ca kiểm tra lý thuyết"), "{err}");
-    assert!(server.send_to_all(&lock).is_err());
+    assert!(err.contains("ca kiểm tra lớp 7A9"), "{err}");
+    let report = server.send_to_all_report(&lock).unwrap();
+    assert_eq!(report.sent, 0);
+    assert_eq!(report.skipped_exam_machine_ids, vec!["MAY01".to_string()]);
+    let blocker = report.exam_blocker.expect("blocker ca kiểm tra");
+    assert_eq!(blocker.class_name, "7A9");
+    assert_eq!(blocker.state, "running");
+    assert_eq!(blocker.uncollected_count, 1);
+    assert_eq!(blocker.open_action, "open_active_session");
     assert!(server.send_to_station("MAY01", &lock).is_err());
 
     // Mở khóa không bị chặn; khóa máy ngoài ca không bị chặn bởi ca
@@ -3551,7 +3561,8 @@ fn checkin_blocked_explicit_and_skipped_whole_class_during_theory_exam() {
     let err = server
         .send_checkin(Some(&["MAY01".to_string(), "MAY02".to_string()]), &checkin)
         .unwrap_err();
-    assert!(err.contains("đang làm bài kiểm tra lý thuyết"), "{err}");
+    assert!(err.contains("ca kiểm tra lớp 7A9"), "{err}");
+    assert!(err.contains("còn 1 học sinh chưa thu đủ bài"), "{err}");
     assert!(err.contains("MAY01"), "{err}");
     assert!(server
         .send_to_targets(&["MAY01".to_string()], &checkin)
@@ -3653,6 +3664,501 @@ fn checkin_blocked_explicit_and_skipped_whole_class_during_theory_exam() {
         .find(|st| st.machine_id == "MAY01")
         .unwrap()
         .checkin_pending));
+
+    server.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn dangerous_commands_blocked_explicit_skipped_whole_class_during_exam() {
+    // Bảng quy tắc phía máy chủ: mọi lệnh nguy hiểm tới máy thuộc ca
+    // chưa thu đủ đều bị chặn ở đích chỉ định (không máy nào nhận,
+    // kể cả máy ngoài ca trong cùng danh sách) và bị bỏ qua + báo
+    // máy khi gửi cả lớp. Lệnh cứu hộ (hủy tắt máy, mở khóa màn
+    // hình, gửi lại đúng trạng thái khóa ca đang giữ) vẫn qua.
+    let dir = temp_data_dir("exam-dangerous-guard");
+    fs::create_dir_all(&dir).unwrap();
+    let server = TeacherServer::start_with_room_name(
+        "127.0.0.1",
+        0,
+        0,
+        TEST_SECRET.into(),
+        "Phòng Tin 1".into(),
+        dir.clone(),
+    )
+    .unwrap();
+    let port = server.bound_tcp_port();
+    let (mut c_exam, mut s_exam) = connect_agent(port, TEST_SECRET, "MAY01", "HS thi");
+    let (mut c_free, mut s_free) = connect_agent(port, TEST_SECRET, "MAY02", "HS ngoài ca");
+    assert!(wait_until(1000, || server.connected_stations().len() == 2));
+    let session_id = start_exam_in_room(&server, "Phòng Tin 1", &["MAY01"]);
+
+    let dangerous = vec![
+        TeacherPacket::Power {
+            request_id: 101,
+            mode: 1,
+            delay_secs: 0,
+            reason: String::new(),
+        },
+        TeacherPacket::Power {
+            request_id: 102,
+            mode: 2,
+            delay_secs: 0,
+            reason: String::new(),
+        },
+        TeacherPacket::ClearDesktop {
+            request_id: 103,
+            archive_first: true,
+            preserve_shortcuts: true,
+        },
+        TeacherPacket::CloseApp {
+            request_id: 104,
+            process_name: "WINWORD.EXE".into(),
+            force: true,
+        },
+        TeacherPacket::CloseAllStudentApps {
+            request_id: 105,
+            extra_preserve: Vec::new(),
+            force: true,
+        },
+        TeacherPacket::LaunchApp {
+            request_id: 106,
+            program: "notepad.exe".into(),
+            args: Vec::new(),
+            maximize: false,
+        },
+        TeacherPacket::PushFile {
+            request_id: 107,
+            dest_subdir: "BaiTap".into(),
+            filename: "de.txt".into(),
+            data: b"de".to_vec(),
+            open_mode: 0,
+            open_subdir: String::new(),
+        },
+        TeacherPacket::CollectFiles {
+            request_id: 108,
+            source_dir: "NopBai".into(),
+            max_bytes: 1024,
+        },
+        TeacherPacket::RemoteInput {
+            request_id: 109,
+            kind: 2,
+            x: 500,
+            y: 500,
+            button: 0,
+            wheel: 0,
+            key_code: 0,
+            modifiers: 0,
+            text: String::new(),
+        },
+        TeacherPacket::SetScreenLock {
+            request_id: 110,
+            locked: true,
+            message: "Khóa".into(),
+        },
+        // Mở Internet giữa ca (ca lý thuyết đang khóa Internet + ứng dụng).
+        TeacherPacket::SetHardInternetLock {
+            request_id: 111,
+            enabled: false,
+            teacher_lan_subnet: String::new(),
+        },
+        // Khóa thêm USB lệch cấu hình ca cũng bị chặn.
+        TeacherPacket::SetUsbLock {
+            request_id: 112,
+            locked: true,
+        },
+    ];
+    for packet in &dangerous {
+        let err = server
+            .send_to_targets_report(&["MAY01".to_string(), "MAY02".to_string()], packet)
+            .unwrap_err();
+        assert!(
+            err.message.contains("ca kiểm tra lớp 7A9"),
+            "{}",
+            err.message
+        );
+        assert_eq!(err.skipped_exam_machine_ids, vec!["MAY01".to_string()]);
+        let blocker = err.exam_blocker.expect("blocker cho UI mở đúng ca");
+        assert_eq!(blocker.session_id, session_id);
+        assert_eq!(blocker.open_action, "open_active_session");
+        assert!(server.send_to_station("MAY01", packet).is_err());
+    }
+    // Không máy nào nhận gói nguy hiểm bị chặn (chỉ còn SetBubble
+    // lúc kết nối).
+    for (client, session) in [(&mut c_exam, &mut s_exam), (&mut c_free, &mut s_free)] {
+        client
+            .set_read_timeout(Some(Duration::from_millis(300)))
+            .unwrap();
+        loop {
+            match read_frame(client) {
+                Ok(frame) => {
+                    let pkt = TeacherPacket::decode(&session.open(&frame).unwrap()).unwrap();
+                    assert!(
+                        matches!(pkt, TeacherPacket::SetBubble { .. }),
+                        "lệnh bị chặn không được tới máy nào: {pkt:?}"
+                    );
+                }
+                Err(_) => break,
+            }
+        }
+    }
+
+    // Cả lớp: bỏ qua máy thuộc ca, máy ngoài ca vẫn nhận, báo rõ.
+    let clear = TeacherPacket::ClearDesktop {
+        request_id: 120,
+        archive_first: true,
+        preserve_shortcuts: true,
+    };
+    let report = server.send_to_all_report(&clear).unwrap();
+    assert_eq!(report.sent, 1);
+    assert_eq!(report.skipped_exam_machine_ids, vec!["MAY01".to_string()]);
+    assert!(
+        report.message.contains("bỏ qua 1 máy"),
+        "{}",
+        report.message
+    );
+    assert!(report.message.contains("MAY01"), "{}", report.message);
+    c_free
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    assert!(matches!(
+        recv_teacher(&mut c_free, &mut s_free),
+        TeacherPacket::ClearDesktop { .. }
+    ));
+    c_exam
+        .set_read_timeout(Some(Duration::from_millis(300)))
+        .unwrap();
+    assert!(read_frame(&mut c_exam).is_err(), "máy thuộc ca bị bỏ qua");
+
+    // Lệnh cứu hộ vẫn tới máy thuộc ca: hủy tắt máy, mở khóa màn hình.
+    let cancel = TeacherPacket::Power {
+        request_id: 121,
+        mode: 3,
+        delay_secs: 0,
+        reason: String::new(),
+    };
+    assert_eq!(
+        server
+            .send_to_targets(&["MAY01".to_string()], &cancel)
+            .unwrap(),
+        1
+    );
+    c_exam
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    assert!(matches!(
+        recv_teacher(&mut c_exam, &mut s_exam),
+        TeacherPacket::Power { mode: 3, .. }
+    ));
+
+    // Khóa lệch trạng thái ca qua send_rules: mở Internet bị chặn ở
+    // đích chỉ định, bỏ qua khi cả lớp; gửi lại đúng trạng thái ca
+    // đang giữ (Internet khóa + ứng dụng khóa) thì qua.
+    let err = server
+        .send_rules_report(
+            Some(&["MAY01".to_string()]),
+            130,
+            Some(false),
+            Some(true),
+            None,
+            None,
+        )
+        .unwrap_err();
+    assert!(err.message.contains("đổi quy tắc khóa"), "{}", err.message);
+    let report = server
+        .send_rules_report(None, 131, Some(false), Some(true), None, None)
+        .unwrap();
+    assert_eq!(report.sent, 1);
+    assert_eq!(report.skipped_exam_machine_ids, vec!["MAY01".to_string()]);
+    assert!(matches!(
+        recv_teacher(&mut c_free, &mut s_free),
+        TeacherPacket::SetRules { .. }
+    ));
+    let report = server
+        .send_rules_report(
+            Some(&["MAY01".to_string()]),
+            132,
+            Some(true),
+            Some(true),
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(report.sent, 1);
+    assert!(matches!(
+        recv_teacher(&mut c_exam, &mut s_exam),
+        TeacherPacket::SetRules { .. }
+    ));
+    // Đổi từ khóa nhạy cảm giữa ca cũng là lệch trạng thái.
+    assert!(server
+        .send_rules(
+            Some(&["MAY01".to_string()]),
+            133,
+            Some(true),
+            Some(true),
+            Some(false),
+            None,
+        )
+        .is_err());
+
+    // Thu thường + gửi thư mục: đích chỉ định chặn, cả lớp bỏ qua.
+    let collect = TeacherPacket::CollectFiles {
+        request_id: 140,
+        source_dir: "NopBai".into(),
+        max_bytes: 1024,
+    };
+    assert!(server
+        .send_collect(Some(&["MAY01".to_string()]), &collect, false)
+        .is_err());
+    let report = server.send_collect_report(None, &collect, false).unwrap();
+    assert_eq!(report.sent, 1);
+    assert_eq!(report.skipped_exam_machine_ids, vec!["MAY01".to_string()]);
+    assert!(matches!(
+        recv_teacher(&mut c_free, &mut s_free),
+        TeacherPacket::CollectFiles { .. }
+    ));
+    let folder = vec![TeacherPacket::PushFile {
+        request_id: 141,
+        dest_subdir: "BaiTap/ThuMuc".into(),
+        filename: "a.txt".into(),
+        data: b"a".to_vec(),
+        open_mode: 0,
+        open_subdir: String::new(),
+    }];
+    assert!(server
+        .send_folder_packets(Some(&["MAY01".to_string()]), &folder, "ThuMuc", 1)
+        .is_err());
+    let report = server
+        .send_folder_packets_report(None, &folder, "ThuMuc", 1)
+        .unwrap();
+    assert_eq!(report.sent, 1);
+    assert_eq!(report.skipped_exam_machine_ids, vec!["MAY01".to_string()]);
+    assert!(matches!(
+        recv_teacher(&mut c_free, &mut s_free),
+        TeacherPacket::PushFile { .. }
+    ));
+
+    // Cập nhật bị chặn nêu lớp/trạng thái/số chưa thu + blocker mở ca.
+    let status = server.update_status();
+    let blocker = status.exam_blocker.expect("update status có blocker");
+    assert_eq!(blocker.session_id, session_id);
+    assert_eq!(blocker.class_name, "7A9");
+    assert_eq!(blocker.state, "running");
+    assert_eq!(blocker.uncollected_count, 1);
+    let err = server
+        .start_update_report(150, None, qlpm_common::update::UPDATE_MODE_NOW, 0)
+        .unwrap_err();
+    assert!(err.message.contains("lớp 7A9"), "{}", err.message);
+    assert!(err.message.contains("đang làm bài"), "{}", err.message);
+    assert!(
+        err.message.contains("còn 1 học sinh chưa thu đủ bài"),
+        "{}",
+        err.message
+    );
+    assert_eq!(
+        err.exam_blocker.expect("blocker cập nhật").session_id,
+        session_id
+    );
+
+    // Kết thúc ca: lệnh nguy hiểm tới máy cũ lại được, hết blocker.
+    server.exam_manager().finish(true).unwrap();
+    assert!(server.update_status().exam_blocker.is_none());
+    assert_eq!(
+        server
+            .send_to_targets(&["MAY01".to_string()], &clear)
+            .unwrap(),
+        1
+    );
+
+    server.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn exam_guard_by_session_state_lobby_pause_expire_closing_finish() {
+    // Ca chờ chưa mở phòng chờ: giáo viên vẫn chuẩn bị máy được.
+    // Mở phòng chờ: mọi máy của phòng được bảo vệ. Tạm dừng/hết
+    // giờ/đang thu để kết thúc: vẫn bảo vệ máy chưa thu đủ. Kết
+    // thúc xong: hết bảo vệ.
+    let dir = temp_data_dir("exam-guard-states");
+    fs::create_dir_all(&dir).unwrap();
+    let server = TeacherServer::start_with_room_name(
+        "127.0.0.1",
+        0,
+        0,
+        TEST_SECRET.into(),
+        "Phòng Tin 1".into(),
+        dir.clone(),
+    )
+    .unwrap();
+    let port = server.bound_tcp_port();
+    let (_c1, _s1) = connect_agent(port, TEST_SECRET, "MAY01", "HS 1");
+    let (_c2, _s2) = connect_agent(port, TEST_SECRET, "MAY02", "HS 2");
+    assert!(wait_until(1000, || server.connected_stations().len() == 2));
+    let manager = server.exam_manager();
+    let exam_id = manager
+        .save_exam(
+            "Đề trạng thái",
+            "Tin học",
+            "7",
+            "[MCQ|diem=1] Câu 1: Thủ đô?\nA. Huế  *B. Hà Nội\n",
+            Vec::new(),
+        )
+        .unwrap();
+    manager
+        .create_session_with_attendance_in_room(
+            "Phòng Tin 1",
+            &exam_id,
+            "7A9",
+            15,
+            true,
+            true,
+            vec![(
+                "HS01".into(),
+                "Học sinh 1".into(),
+                "MAY01".into(),
+                "present".into(),
+            )],
+            qlpm_common::practical::PracticalConfig::default(),
+            Vec::new(),
+            true,
+        )
+        .unwrap();
+    let clear = TeacherPacket::ClearDesktop {
+        request_id: 201,
+        archive_first: true,
+        preserve_shortcuts: true,
+    };
+    assert!(server.update_status().exam_blocker.is_none());
+    assert_eq!(
+        server
+            .send_to_targets(&["MAY01".to_string()], &clear)
+            .unwrap(),
+        1
+    );
+
+    // Phòng chờ mở: máy chưa gắn tên trong danh sách (MAY02) cũng
+    // được bảo vệ vì màn chọn danh tính hiện trên mọi máy.
+    manager.open_lobby("Phòng Tin 1").unwrap();
+    let err = server
+        .send_to_targets_report(&["MAY02".to_string()], &clear)
+        .unwrap_err();
+    let blocker = err.exam_blocker.expect("blocker phòng chờ");
+    assert!(blocker.lobby_open);
+    assert_eq!(blocker.state, "waiting");
+    assert!(
+        blocker.state_label.contains("phòng chờ"),
+        "{}",
+        blocker.state_label
+    );
+    let report = server.send_to_all_report(&clear).unwrap();
+    assert_eq!(report.sent, 0);
+    assert_eq!(report.skipped_exam_machine_ids.len(), 2);
+    assert!(server.update_status().exam_blocker.is_some());
+    manager.close_lobby().unwrap();
+    assert_eq!(
+        server
+            .send_to_targets(&["MAY01".to_string()], &clear)
+            .unwrap(),
+        1
+    );
+
+    // Ca đang chạy -> tạm dừng -> hết giờ -> đang thu để kết thúc:
+    // máy chưa thu đủ vẫn được bảo vệ ở mọi trạng thái.
+    start_exam_in_room(&server, "Phòng Tin 1", &["MAY01"]);
+    manager.pause().unwrap();
+    let err = server
+        .send_to_targets_report(&["MAY01".to_string()], &clear)
+        .unwrap_err();
+    assert_eq!(err.exam_blocker.unwrap().state, "paused");
+    manager.resume().unwrap();
+    manager.set_session_ends_unix_for_test(1);
+    let err = server
+        .send_to_targets_report(&["MAY01".to_string()], &clear)
+        .unwrap_err();
+    let blocker = err.exam_blocker.unwrap();
+    assert_eq!(blocker.state, "expired");
+    assert!(
+        blocker.state_label.contains("hết giờ"),
+        "{}",
+        blocker.state_label
+    );
+    let (finished, pending) = manager.finish(false).unwrap();
+    assert!(!finished);
+    assert_eq!(pending, 1);
+    let err = server
+        .send_to_targets_report(&["MAY01".to_string()], &clear)
+        .unwrap_err();
+    assert_eq!(err.exam_blocker.unwrap().state, "closing");
+    manager.finish(true).unwrap();
+    assert!(server.update_status().exam_blocker.is_none());
+    assert_eq!(
+        server
+            .send_to_targets(&["MAY01".to_string()], &clear)
+            .unwrap(),
+        1
+    );
+    server.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn archived_unfinished_session_still_guards_and_blocks_update() {
+    // Ca đã lưu riêng chưa thu đủ cùng phòng vẫn bảo vệ máy của ca
+    // và chặn cập nhật; blocker chỉ đúng ca đó để UI chọn lại ca
+    // trước khi mở, không mở nhầm ca đang chọn.
+    let dir = temp_data_dir("exam-guard-archived");
+    fs::create_dir_all(&dir).unwrap();
+    let server = TeacherServer::start_with_room_name(
+        "127.0.0.1",
+        0,
+        0,
+        TEST_SECRET.into(),
+        "Phòng Tin 1".into(),
+        dir.clone(),
+    )
+    .unwrap();
+    let port = server.bound_tcp_port();
+    let (_c1, _s1) = connect_agent(port, TEST_SECRET, "MAY01", "HS 1");
+    let (_c2, _s2) = connect_agent(port, TEST_SECRET, "MAY02", "HS 2");
+    assert!(wait_until(1000, || server.connected_stations().len() == 2));
+    let session_a = start_exam_in_room(&server, "Phòng Tin 1", &["MAY01"]);
+    server.exam_manager().finish(true).unwrap();
+    let session_b = start_exam_in_room(&server, "Phòng Tin 1", &["MAY02"]);
+    // Ca B hết giờ chưa thu đủ, giáo viên chọn lại ca cũ đã kết
+    // thúc để xem: ca B được lưu riêng, không còn là ca đang chọn.
+    server.exam_manager().set_session_ends_unix_for_test(1);
+    server
+        .exam_manager()
+        .select_session(&session_a, false, "Phòng Tin 1")
+        .unwrap();
+    let clear = TeacherPacket::ClearDesktop {
+        request_id: 211,
+        archive_first: true,
+        preserve_shortcuts: true,
+    };
+    let err = server
+        .send_to_targets_report(&["MAY02".to_string()], &clear)
+        .unwrap_err();
+    let blocker = err.exam_blocker.expect("blocker ca lưu riêng");
+    assert_eq!(blocker.session_id, session_b);
+    assert_eq!(blocker.state, "expired");
+    assert!(!blocker.active);
+    assert_eq!(blocker.open_action, "select_session");
+    // Máy của ca đã kết thúc không bị ca lưu riêng chặn nhầm.
+    assert_eq!(
+        server
+            .send_to_targets(&["MAY01".to_string()], &clear)
+            .unwrap(),
+        1
+    );
+    // Cập nhật vẫn bị ca lưu riêng chặn, blocker chỉ đúng ca đó.
+    let blocker = server
+        .update_status()
+        .exam_blocker
+        .expect("ca lưu riêng chặn cập nhật");
+    assert_eq!(blocker.session_id, session_b);
+    assert_eq!(blocker.open_action, "select_session");
 
     server.shutdown();
     let _ = fs::remove_dir_all(&dir);

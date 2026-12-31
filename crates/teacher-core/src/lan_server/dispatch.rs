@@ -314,70 +314,493 @@ where
         .collect()
 }
 
-/// Máy đang làm phần lý thuyết của ca chưa kết thúc ở phòng hiện tại.
-fn theory_exam_active_set(shared: &ServerShared) -> HashSet<String> {
-    let room = active_room_snapshot(shared).name;
-    // Phòng chờ đang mở: mọi máy V4 của phòng đều hiện màn chọn tên
-    // kiosk, kể cả máy chưa gắn tên học sinh nào, nên chiếu/khóa/
-    // điểm danh phải né tất cả các máy đang kết nối của phòng.
-    if shared.exam.lobby_open_in_room(&room) {
-        let generation = active_room_snapshot(shared).generation;
-        let guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
-        return guard
-            .values()
-            .filter(|st| st.ready && st.room_generation == generation)
-            .map(|st| st.machine_id.clone())
-            .collect();
-    }
-    shared
-        .exam
-        .theory_exam_active_machines(&room)
-        .into_iter()
-        .collect()
+/// Ca kiểm tra đang chặn một lệnh/cập nhật, đủ dữ liệu để giao diện
+/// báo đúng lớp/trạng thái/số chưa thu và mở đúng ca đó (kể cả ca đã
+/// lưu riêng không phải ca đang chọn, hoặc ca thuộc phòng khác).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExamBlockerInfo {
+    pub session_id: String,
+    pub class_name: String,
+    /// Phòng của ca (ca cũ rỗng phòng đã quy về phòng đang phục vụ).
+    pub room_name: String,
+    pub state: String,
+    pub state_label: String,
+    pub lobby_open: bool,
+    /// Ca đang được chọn/điều khiển trực tiếp.
+    pub active: bool,
+    pub uncollected_count: usize,
+    pub protected_machine_ids: Vec<String>,
+    /// Máy bị bỏ qua/chặn trong lượt lệnh này (rỗng với chặn cập nhật).
+    pub skipped_machine_ids: Vec<String>,
+    pub current_room_name: String,
+    /// `open_active_session` | `select_session` |
+    /// `switch_room_then_open_session`: giao diện bấm nút mở ca theo
+    /// đúng đường này kèm `session_id`/`room_name` ở trên.
+    pub open_action: String,
 }
 
-/// Đích phải bỏ qua lặng lẽ cho hai loại gói nhạy cảm với trạng thái
-/// đang chạy trên máy học sinh:
+impl ExamBlockerInfo {
+    fn from_guard(
+        guard: &crate::exam::ExamGuardSession,
+        current_room_name: &str,
+        skipped_machine_ids: Vec<String>,
+        protected_machine_ids: Vec<String>,
+    ) -> Self {
+        let room_name = if guard.room_name.is_empty() {
+            current_room_name.to_string()
+        } else {
+            guard.room_name.clone()
+        };
+        let open_action = if room_name != current_room_name {
+            "switch_room_then_open_session"
+        } else if guard.active {
+            "open_active_session"
+        } else {
+            "select_session"
+        }
+        .to_string();
+        Self {
+            session_id: guard.session_id.clone(),
+            class_name: guard.class_name.clone(),
+            room_name,
+            state: guard.state.clone(),
+            state_label: guard.state_label().to_string(),
+            lobby_open: guard.lobby_open,
+            active: guard.active,
+            uncollected_count: guard.uncollected_count,
+            protected_machine_ids,
+            skipped_machine_ids,
+            current_room_name: current_room_name.to_string(),
+            open_action,
+        }
+    }
+
+    fn uncollected_phrase(&self) -> String {
+        if self.uncollected_count == 0 {
+            "đã thu đủ bài nhưng ca chưa kết thúc".to_string()
+        } else {
+            format!("còn {} học sinh chưa thu đủ bài", self.uncollected_count)
+        }
+    }
+
+    /// Thông báo chặn hẳn một lượt lệnh đích chỉ định.
+    pub fn blocked_message(&self, action: &str) -> String {
+        let machines = if self.skipped_machine_ids.is_empty() {
+            String::new()
+        } else {
+            format!(" cho máy {}", self.skipped_machine_ids.join(", "))
+        };
+        format!(
+            "Chưa {action} được{machines}: ca kiểm tra lớp {} ở phòng {} {}, {}. Thầy mở đúng ca này để thu/kết thúc ca rồi mới {action}, hoặc chỉ chọn máy không thuộc ca.",
+            self.class_name,
+            self.room_name,
+            self.state_label,
+            self.uncollected_phrase(),
+        )
+    }
+
+    /// Thông báo lệnh cả lớp đã bỏ qua máy thuộc ca, máy còn lại vẫn
+    /// nhận lệnh bình thường.
+    pub fn skipped_message(&self, action: &str) -> String {
+        format!(
+            "Đã bỏ qua {} máy ({}) khi {action}: ca kiểm tra lớp {} ở phòng {} {}, {}. Máy còn lại vẫn nhận lệnh.",
+            self.skipped_machine_ids.len(),
+            self.skipped_machine_ids.join(", "),
+            self.class_name,
+            self.room_name,
+            self.state_label,
+            self.uncollected_phrase(),
+        )
+    }
+}
+
+/// Kết quả một lượt gửi lệnh kèm máy thuộc ca kiểm tra bị bỏ qua
+/// (lệnh cả lớp) để giao diện báo rõ thay vì tưởng đã gửi đủ.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DispatchReport {
+    pub sent: usize,
+    pub skipped_exam_machine_ids: Vec<String>,
+    pub exam_blocker: Option<ExamBlockerInfo>,
+    /// Câu báo bỏ qua sẵn cho giao diện (rỗng khi không bỏ qua máy nào).
+    pub message: String,
+}
+
+impl DispatchReport {
+    pub fn sent_only(sent: usize) -> Self {
+        Self {
+            sent,
+            ..Self::default()
+        }
+    }
+}
+
+/// Lỗi gửi lệnh kèm dữ liệu ca chặn (nếu lỗi do ca kiểm tra) để API
+/// trả cả thông báo lẫn `exam_blocker` có cấu trúc cho giao diện.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DispatchError {
+    pub message: String,
+    pub skipped_exam_machine_ids: Vec<String>,
+    pub exam_blocker: Option<ExamBlockerInfo>,
+}
+
+impl DispatchError {
+    pub fn message_only(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            skipped_exam_machine_ids: Vec::new(),
+            exam_blocker: None,
+        }
+    }
+}
+
+impl From<String> for DispatchError {
+    fn from(message: String) -> Self {
+        Self::message_only(message)
+    }
+}
+
+impl From<&str> for DispatchError {
+    fn from(message: &str) -> Self {
+        Self::message_only(message)
+    }
+}
+
+/// Bảng quy tắc máy chủ cho lệnh ngoài luồng kiểm tra tới máy thuộc
+/// ca đang bảo vệ (xem trạng thái ca ở `ExamGuardSession`):
 ///
-/// - `SetStreamMode` (cả HD lẫn thumb từ hover/modal Điều khiển HD):
-///   máy nguồn "Chiếu bài bạn" đang phát ở thông số chiếu riêng
-///   (kích thước/nhịp/chất lượng của phiên chiếu); đổi sang thông số
-///   HD 1280x720/700ms hay tụt về thumb 480x270/2500ms đều làm hỏng
-///   hình cả lớp đang xem. Chỉ đường chiếu nội bộ mới được đổi thông
-///   số của máy nguồn (nó ghi trực tiếp, không qua dispatch này).
-/// - `RequestCheckIn`: cửa sổ điểm danh chiếm tiêu điểm kiosk thi lý
-///   thuyết và ghi vi phạm chuyển cửa sổ oan. Đích chỉ định rõ ràng
-///   bị chặn hẳn ở `ensure_packet_allowed`; đường cả lớp tới đây thì
-///   bỏ qua máy đang thi (số máy bỏ qua do `send_checkin` báo).
-fn packet_target_skipped(
-    shared: &ServerShared,
-    packet: &TeacherPacket,
-    machine_id: &str,
-    exam_active: &HashSet<String>,
-) -> bool {
+/// - Chặn hẳn: tắt/khởi động máy, Dọn Desktop, tắt ứng dụng, mở
+///   ứng dụng, gửi file thường (kể cả chỉ gửi không mở: vẫn ghi đè
+///   Desktop/BaiTap), thu/xóa bài thường, điều khiển chuột/bàn phím,
+///   khóa màn hình, điểm danh, chiếu màn hình, cập nhật máy học sinh.
+/// - Khóa lệch trạng thái ca: lệnh khóa/mở Internet, USB, ứng dụng
+///   và quy tắc đi kèm chỉ được gửi khi đúng trạng thái ca đang giữ
+///   (khóa ca áp + khóa giáo viên đã đặt trước ca); mở Internet/USB
+///   giữa ca và khóa thêm làm lệch trạng thái đều bị chặn, gửi lại
+///   đúng trạng thái hiện tại thì cho qua.
+/// - Cho qua: hủy lệnh tắt máy, mở khóa màn hình (không mở được
+///   kiosk thi, là đường cứu hộ), xem màn hình/thu nhỏ, nhắn tin,
+///   bong bóng, hủy điểm danh, mọi gói của chính ca kiểm tra, hủy
+///   cập nhật, đẩy hash mật khẩu giáo viên.
+enum ExamGuardDecision {
+    Allow,
+    Block(&'static str),
+    LockState(&'static str),
+}
+
+fn exam_guard_decision(packet: &TeacherPacket) -> ExamGuardDecision {
+    use ExamGuardDecision::{Allow, Block, LockState};
     match packet {
-        TeacherPacket::SetStreamMode { .. } => shared.broadcast.is_exhibit_source(machine_id),
-        TeacherPacket::RequestCheckIn { .. } => exam_active.contains(machine_id),
+        TeacherPacket::Power { mode, .. } => match mode {
+            1 => Block("tắt máy"),
+            2 => Block("khởi động lại máy"),
+            3 => Allow,
+            _ => Block("điều khiển nguồn máy"),
+        },
+        TeacherPacket::ClearDesktop { .. } => Block("Dọn Desktop"),
+        TeacherPacket::CloseApp { .. } | TeacherPacket::CloseAllStudentApps { .. } => {
+            Block("tắt ứng dụng")
+        }
+        TeacherPacket::LaunchApp { .. } => Block("mở ứng dụng"),
+        TeacherPacket::PushFile { .. } => Block("gửi file thường"),
+        TeacherPacket::CollectFiles { .. } => Block("thu bài thường"),
+        TeacherPacket::DeleteCollectedFiles { .. } => Block("xóa file đã thu"),
+        TeacherPacket::RemoteInput { .. } => Block("điều khiển từ xa"),
+        TeacherPacket::SetScreenLock { locked, .. } => {
+            if *locked {
+                Block("khóa màn hình")
+            } else {
+                Allow
+            }
+        }
+        TeacherPacket::RequestCheckIn { .. } => Block("gửi điểm danh"),
+        TeacherPacket::BroadcastStart { .. }
+        | TeacherPacket::BroadcastAudioStart { .. }
+        | TeacherPacket::BroadcastH264Start { .. } => Block("chiếu màn hình"),
+        TeacherPacket::UpdateBegin { .. }
+        | TeacherPacket::UpdateChunk { .. }
+        | TeacherPacket::UpdateCommit { .. } => Block("cập nhật máy học sinh"),
+        TeacherPacket::SetRules { .. } => LockState("đổi quy tắc khóa"),
+        TeacherPacket::SetHardInternetLock { enabled, .. } => {
+            if *enabled {
+                LockState("khóa Internet lệch trạng thái ca")
+            } else {
+                LockState("mở khóa Internet")
+            }
+        }
+        TeacherPacket::SetUsbLock { locked, .. } => {
+            if *locked {
+                LockState("khóa USB lệch trạng thái ca")
+            } else {
+                LockState("mở khóa USB")
+            }
+        }
+        _ => Allow,
+    }
+}
+
+/// Trạng thái khóa hiện tại máy chủ biết của một máy (station đang
+/// kết nối, else trạng thái đã nhớ qua ngắt kết nối, else mặc định agent).
+fn current_lock_state(
+    shared: &ServerShared,
+    room_name: &str,
+    machine_id: &str,
+) -> StationLockState {
+    let generation = active_room_snapshot(shared).generation;
+    let from_station = {
+        let guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .get(machine_id)
+            .filter(|st| st.room_generation == generation)
+            .map(|st| StationLockState {
+                internet: st.internet_lock,
+                usb: st.usb_locked,
+                app: st.app_lock,
+                sensitive_keywords: st.sensitive_keywords,
+                coccoc: st.coccoc_lock,
+            })
+    };
+    from_station
+        .or_else(|| remembered_station_lock_state(shared, room_name, machine_id))
+        .unwrap_or_default()
+}
+
+/// Lệnh khóa này có làm lệch trạng thái ca đang giữ trên máy không.
+/// Trạng thái mong muốn = phần khóa ca áp dụng hợp với khóa giáo
+/// viên đã đặt trước ca (lease); chưa có lease thì hợp với trạng
+/// thái hiện tại, nên mở khóa đang giữ và khóa thêm đều lệch, gửi
+/// lại đúng trạng thái đang giữ thì không lệch.
+fn lock_packet_diverges(
+    shared: &ServerShared,
+    room_name: &str,
+    guard: &crate::exam::ExamGuardSession,
+    machine_id: &str,
+    packet: &TeacherPacket,
+) -> bool {
+    let current = current_lock_state(shared, room_name, machine_id);
+    let lease = exam_lock_lease(shared, room_name, machine_id)
+        .filter(|lease| lease.session_id == guard.session_id);
+    let desired_internet = guard.applied_locks.0
+        || lease
+            .as_ref()
+            .map(|lease| lease.applied_internet || lease.pre_internet)
+            .unwrap_or(current.internet);
+    let desired_usb = guard.applied_locks.1
+        || lease
+            .as_ref()
+            .map(|lease| lease.applied_usb || lease.pre_usb)
+            .unwrap_or(current.usb);
+    let desired_app = guard.applied_locks.2
+        || lease
+            .as_ref()
+            .map(|lease| lease.applied_app || lease.pre_app)
+            .unwrap_or(current.app);
+    match packet {
+        TeacherPacket::SetRules {
+            internet_lock,
+            app_lock,
+            sensitive_keywords,
+            coccoc_lock,
+            ..
+        } => {
+            *internet_lock != desired_internet
+                || *app_lock != desired_app
+                || *sensitive_keywords != current.sensitive_keywords
+                || *coccoc_lock != current.coccoc
+        }
+        TeacherPacket::SetHardInternetLock { enabled, .. } => *enabled != desired_internet,
+        TeacherPacket::SetUsbLock { locked, .. } => *locked != desired_usb,
         _ => false,
     }
 }
 
+/// Xét bảng quy tắc cho một lượt lệnh: trả `(máy phải bỏ qua/chặn,
+/// ca chặn đầu tiên, nhãn hành động)`. `candidates = None` nghĩa là
+/// cả lớp (mọi máy đang kết nối sẵn sàng của phòng hiện tại); danh
+/// sách chỉ định xét cả máy đang ngoại tuyến (giáo viên chọn đúng
+/// máy thuộc ca thì báo ca chặn, không báo máy không kết nối).
+/// Phòng chờ đang mở bảo vệ mọi máy đang kết nối của phòng vì màn
+/// chọn danh tính hiện trên tất cả, kể cả máy chưa gắn tên.
+fn exam_guard_hits<'a>(
+    shared: &ServerShared,
+    candidates: Option<&[String]>,
+    packet_for: &dyn Fn(&str) -> Option<&'a TeacherPacket>,
+) -> (Vec<String>, Option<ExamBlockerInfo>, &'static str) {
+    let room = active_room_snapshot(shared);
+    let ready_ids: Vec<String> = {
+        let guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .values()
+            .filter(|st| st.ready && st.room_generation == room.generation)
+            .map(|st| st.machine_id.clone())
+            .collect()
+    };
+    let candidate_ids: Vec<String> = match candidates {
+        Some(list) => {
+            let mut seen = HashSet::new();
+            list.iter()
+                .filter(|id| seen.insert((*id).clone()))
+                .cloned()
+                .collect()
+        }
+        None => ready_ids.clone(),
+    };
+    if candidate_ids.is_empty() {
+        return (Vec::new(), None, "");
+    }
+    let mut skipped: Vec<String> = Vec::new();
+    let mut first_blocker: Option<ExamBlockerInfo> = None;
+    let mut action_label = "";
+    for guard in shared.exam.exam_guard_sessions() {
+        if !guard.matches_room(&room.name) {
+            continue;
+        }
+        let mut protected: HashSet<String> = guard.protected_machine_ids.iter().cloned().collect();
+        if guard.lobby_open {
+            protected.extend(ready_ids.iter().cloned());
+        }
+        let mut hit_ids: Vec<String> = Vec::new();
+        for machine_id in &candidate_ids {
+            if !protected.contains(machine_id) || skipped.contains(machine_id) {
+                continue;
+            }
+            let Some(packet) = packet_for(machine_id) else {
+                continue;
+            };
+            let blocked = match exam_guard_decision(packet) {
+                ExamGuardDecision::Allow => false,
+                ExamGuardDecision::Block(label) => {
+                    if action_label.is_empty() {
+                        action_label = label;
+                    }
+                    true
+                }
+                ExamGuardDecision::LockState(label) => {
+                    if lock_packet_diverges(shared, &room.name, &guard, machine_id, packet) {
+                        if action_label.is_empty() {
+                            action_label = label;
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                }
+            };
+            if blocked {
+                hit_ids.push(machine_id.clone());
+            }
+        }
+        if hit_ids.is_empty() {
+            continue;
+        }
+        if first_blocker.is_none() {
+            let mut protected_ids = guard.protected_machine_ids.clone();
+            for machine_id in &hit_ids {
+                if !protected_ids.contains(machine_id) {
+                    protected_ids.push(machine_id.clone());
+                }
+            }
+            first_blocker = Some(ExamBlockerInfo::from_guard(
+                &guard,
+                &room.name,
+                Vec::new(),
+                protected_ids,
+            ));
+        }
+        skipped.extend(hit_ids);
+    }
+    // Giữ thứ tự đích giáo viên chọn (cả lớp: thứ tự máy đang kết nối).
+    skipped.sort_by_key(|id| {
+        candidate_ids
+            .iter()
+            .position(|candidate| candidate == id)
+            .unwrap_or(usize::MAX)
+    });
+    if let Some(blocker) = &mut first_blocker {
+        blocker.skipped_machine_ids = skipped.clone();
+    }
+    (skipped, first_blocker, action_label)
+}
+
+/// Ca đang chặn cập nhật máy học sinh ở phòng hiện tại, nếu có.
+/// Cập nhật khởi động lại máy nên chặn theo cả ca (không theo từng
+/// máy đích) chừng nào ca chưa kết thúc, kể cả đã thu đủ nhưng giáo
+/// viên chưa kết thúc ca; ca chờ chưa mở phòng chờ không chặn để
+/// giáo viên nâng cấp máy cũ trước giờ thi. Ca thuộc phòng khác
+/// không chặn cập nhật máy của phòng hiện tại.
+pub(super) fn exam_update_blocker(shared: &ServerShared) -> Option<ExamBlockerInfo> {
+    let room = active_room_snapshot(shared);
+    shared
+        .exam
+        .exam_guard_sessions()
+        .into_iter()
+        .find(|guard| guard.matches_room(&room.name))
+        .map(|guard| {
+            ExamBlockerInfo::from_guard(
+                &guard,
+                &room.name,
+                Vec::new(),
+                guard.protected_machine_ids.clone(),
+            )
+        })
+}
+
+/// Máy nguồn "Chiếu bài bạn" phải bỏ qua lặng lẽ `SetStreamMode`:
+/// máy nguồn đang phát ở thông số chiếu riêng (kích thước/nhịp/chất
+/// lượng của phiên chiếu); đổi sang thông số HD 1280x720/700ms hay
+/// tụt về thumb 480x270/2500ms đều làm hỏng hình cả lớp đang xem.
+/// Chỉ đường chiếu nội bộ mới được đổi thông số của máy nguồn (nó
+/// ghi trực tiếp, không qua dispatch này).
+fn packet_target_skipped(shared: &ServerShared, packet: &TeacherPacket, machine_id: &str) -> bool {
+    matches!(packet, TeacherPacket::SetStreamMode { .. })
+        && shared.broadcast.is_exhibit_source(machine_id)
+}
+
+/// Gửi một gói tới các máy đã sẵn sàng, áp bảng quy tắc ca kiểm tra:
+///
+/// - Đích chỉ định (`explicit = true`): có máy thuộc ca bị chặn thì
+///   chặn hẳn cả lượt, không gửi máy nào, lỗi nêu đúng ca/máy để
+///   giáo viên hoãn lệnh thay vì tưởng đã gửi đủ.
+/// - Cả lớp (`explicit = false`): bỏ qua máy thuộc ca, máy còn lại
+///   vẫn nhận lệnh; báo cáo kèm máy bỏ qua + ca chặn cho giao diện.
+///
+/// `candidate_ids` là danh sách đích giáo viên chọn (đích chỉ định,
+/// gồm cả máy ngoại tuyến để báo ca chặn trước lỗi không kết nối);
+/// cả lớp truyền `None`.
 fn dispatch_ready_targets(
     shared: &ServerShared,
     targets: Vec<(String, Arc<Mutex<StationWriter>>, u32)>,
     packet: &TeacherPacket,
-) -> Result<usize, String> {
-    let exam_active = if matches!(packet, TeacherPacket::RequestCheckIn { .. }) {
-        theory_exam_active_set(shared)
-    } else {
-        HashSet::new()
-    };
+    explicit: bool,
+    candidate_ids: Option<&[String]>,
+) -> Result<DispatchReport, DispatchError> {
+    let (skipped, blocker, action_label) =
+        exam_guard_hits(shared, candidate_ids, &|_| Some(packet));
+    if explicit && !skipped.is_empty() {
+        let blocker = blocker.expect("có máy bị chặn thì có ca chặn");
+        return Err(DispatchError {
+            message: blocker.blocked_message(action_label),
+            skipped_exam_machine_ids: skipped,
+            exam_blocker: Some(blocker),
+        });
+    }
+    let skipped_set: HashSet<&str> = skipped.iter().map(String::as_str).collect();
     let targets: Vec<_> = targets
         .into_iter()
-        .filter(|(id, _, _)| !packet_target_skipped(shared, packet, id, &exam_active))
+        .filter(|(id, _, _)| {
+            !skipped_set.contains(id.as_str()) && !packet_target_skipped(shared, packet, id)
+        })
         .collect();
+    let message = blocker
+        .as_ref()
+        .map(|blocker| blocker.skipped_message(action_label))
+        .unwrap_or_default();
     if targets.is_empty() {
-        return Ok(0);
+        return Ok(DispatchReport {
+            sent: 0,
+            skipped_exam_machine_ids: skipped,
+            exam_blocker: blocker,
+            message,
+        });
     }
 
     let target_ids: Vec<String> = targets.iter().map(|(id, _, _)| id.clone()).collect();
@@ -407,15 +830,21 @@ fn dispatch_ready_targets(
     }
 
     if sent_ids.is_empty() && !errors.is_empty() {
-        Err(format!(
-            "Không gửi được gói tin tới máy nào: {}",
-            errors.join("; ")
-        ))
+        Err(DispatchError {
+            message: format!("Không gửi được gói tin tới máy nào: {}", errors.join("; ")),
+            skipped_exam_machine_ids: skipped,
+            exam_blocker: blocker,
+        })
     } else {
         let sent = sent_ids.len();
         apply_sent_packet_side_effects(shared, &sent_ids, packet);
         log_teacher_command(shared, &sent_ids, packet);
-        Ok(sent)
+        Ok(DispatchReport {
+            sent,
+            skipped_exam_machine_ids: skipped,
+            exam_blocker: blocker,
+            message,
+        })
     }
 }
 
@@ -1002,70 +1431,68 @@ pub(super) fn run_exam_expire_watchdog(shared: Arc<ServerShared>) {
     }
 }
 
-/// Chặn lệnh chiếm màn hình (chiếu/khóa màn hình) tới máy đang làm
-/// phần lý thuyết của ca kiểm tra chưa kết thúc ở phòng hiện tại:
-/// lớp phủ chiếu/khóa chiếm tiêu điểm cửa sổ làm bài, ghi vi phạm
-/// chuyển cửa sổ oan cho học sinh và tranh topmost với kiosk thi.
-/// `targets = None` nghĩa là cả phòng. Máy ngoài ca/đã nộp không bị
-/// chặn, nên chiếu/khóa cho máy còn lại vẫn làm được.
-pub(super) fn ensure_no_theory_exam_conflict(
+/// Chặn chiếu màn hình tới máy thuộc ca đang bảo vệ ở phòng hiện
+/// tại: lớp phủ chiếu chiếm tiêu điểm cửa sổ làm bài, ghi vi phạm
+/// chuyển cửa sổ oan cho học sinh và tranh topmost với kiosk thi/
+/// thực hành/phòng chờ. `targets = None` nghĩa là cả phòng. Chiếu
+/// giữ nguyên ngữ nghĩa cũ: có máy thuộc ca trong đích thì chặn hẳn
+/// cả lượt (không chiếu một phần), máy ngoài ca/đã thu đủ vẫn chiếu
+/// được khi chọn riêng các máy đó.
+pub(super) fn ensure_no_exam_conflict(
     shared: &Arc<ServerShared>,
     targets: Option<&[String]>,
     action: &str,
-) -> Result<(), String> {
-    let room = active_room_snapshot(shared).name;
-    let active: Vec<String> = theory_exam_active_set(shared).into_iter().collect();
-    if active.is_empty() {
-        return Ok(());
-    }
-    let hit = match targets {
-        None => true,
-        Some(list) => list.iter().any(|id| active.contains(id)),
+) -> Result<(), DispatchError> {
+    let probe = TeacherPacket::BroadcastStart {
+        request_id: 0,
+        mode: 0,
+        label: String::new(),
+        fps: 0,
     };
-    if !hit {
+    let (skipped, blocker, _) = exam_guard_hits(shared, targets, &|_| Some(&probe));
+    if skipped.is_empty() {
         return Ok(());
     }
-    Err(format!(
-        "Chưa {action} được: đang có ca kiểm tra lý thuyết chưa kết thúc ở phòng '{room}' và học sinh chưa nộp bài. {action_cap} giữa giờ sẽ chiếm màn hình làm bài và ghi vi phạm chuyển cửa sổ oan. Thầy thu/kết thúc ca kiểm tra xong rồi mới {action}, hoặc chỉ chọn máy không thuộc ca thi.",
-        action_cap = {
-            let mut chars = action.chars();
-            match chars.next() {
-                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
-                None => String::new(),
-            }
-        },
-    ))
+    let blocker = blocker.expect("có máy bị chặn thì có ca chặn");
+    Err(DispatchError {
+        message: format!(
+            "{} {action_cap} giữa giờ sẽ chiếm màn hình làm bài và ghi vi phạm chuyển cửa sổ oan.",
+            blocker.blocked_message(action),
+            action_cap = {
+                let mut chars = action.chars();
+                match chars.next() {
+                    Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                    None => String::new(),
+                }
+            },
+        ),
+        skipped_exam_machine_ids: skipped,
+        exam_blocker: Some(blocker),
+    })
 }
 
+/// Đích chỉ định: chặn hẳn theo bảng quy tắc ca kiểm tra (không gửi
+/// một phần rồi báo thành công) để giáo viên biết phải hoãn lệnh.
+/// Đích cả lớp (`targets = None`) không chặn ở đây: đường gửi cả
+/// lớp bỏ qua máy thuộc ca và báo máy bỏ qua trong báo cáo.
 fn ensure_packet_allowed(
     shared: &Arc<ServerShared>,
     targets: Option<&[String]>,
     packet: &TeacherPacket,
-) -> Result<(), String> {
-    if matches!(packet, TeacherPacket::SetScreenLock { locked: true, .. }) {
-        ensure_no_theory_exam_conflict(shared, targets, "khóa màn hình")?;
+) -> Result<(), DispatchError> {
+    let Some(list) = targets else {
+        return Ok(());
+    };
+    let (skipped, blocker, action_label) = exam_guard_hits(shared, Some(list), &|_| Some(packet));
+    if skipped.is_empty() {
+        return Ok(());
     }
-    // Điểm danh đích chỉ định: chặn hẳn (không gửi một phần rồi báo
-    // thành công) khi trong danh sách có máy đang thi lý thuyết, để
-    // giáo viên biết phải hoãn tới sau ca thi. Đích cả lớp
-    // (`targets = None`) không chặn: `send_checkin` bỏ qua máy đang
-    // thi và báo số máy bỏ qua, máy còn lại vẫn điểm danh được.
-    if matches!(packet, TeacherPacket::RequestCheckIn { .. }) {
-        if let Some(list) = targets {
-            let exam_active = theory_exam_active_set(shared);
-            let hit: Vec<&String> = list.iter().filter(|id| exam_active.contains(*id)).collect();
-            if !hit.is_empty() {
-                return Err(format!(
-                    "Chưa gửi điểm danh được: máy {} đang làm bài kiểm tra lý thuyết chưa nộp. Cửa sổ điểm danh giữa giờ sẽ chiếm màn hình làm bài và ghi vi phạm chuyển cửa sổ oan. Thầy hoãn điểm danh tới sau ca thi, hoặc chỉ chọn máy không thuộc ca thi (gửi cả lớp thì máy đang thi tự được bỏ qua).",
-                    hit.iter()
-                        .map(|id| id.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ));
-            }
-        }
-    }
-    Ok(())
+    let blocker = blocker.expect("có máy bị chặn thì có ca chặn");
+    Err(DispatchError {
+        message: blocker.blocked_message(action_label),
+        skipped_exam_machine_ids: skipped,
+        exam_blocker: Some(blocker),
+    })
 }
 
 /// Thông tin máy cho payload phòng chờ (số máy + tên điểm danh gợi ý
@@ -1322,7 +1749,8 @@ impl TeacherServerHandle {
     }
 
     pub fn send_to_station(&self, machine_id: &str, packet: &TeacherPacket) -> Result<(), String> {
-        ensure_packet_allowed(&self.shared, Some(&[machine_id.to_string()]), packet)?;
+        ensure_packet_allowed(&self.shared, Some(&[machine_id.to_string()]), packet)
+            .map_err(|err| err.message)?;
         // Máy nguồn Chiếu bài bạn giữ nguyên thông số chiếu: bỏ qua
         // SetStreamMode lặng lẽ như đường cả lớp/danh sách.
         if matches!(packet, TeacherPacket::SetStreamMode { .. })
@@ -1372,6 +1800,18 @@ impl TeacherServerHandle {
         machine_ids: &[String],
         packet: &TeacherPacket,
     ) -> Result<usize, String> {
+        self.send_to_targets_report(machine_ids, packet)
+            .map(|report| report.sent)
+            .map_err(|err| err.message)
+    }
+
+    /// Như `send_to_targets`, kèm dữ liệu ca chặn khi đích chỉ định
+    /// có máy thuộc ca kiểm tra (chặn hẳn cả lượt).
+    pub fn send_to_targets_report(
+        &self,
+        machine_ids: &[String],
+        packet: &TeacherPacket,
+    ) -> Result<DispatchReport, DispatchError> {
         ensure_packet_allowed(&self.shared, Some(machine_ids), packet)?;
         let mut seen = HashSet::new();
         let generation = active_room_snapshot(&self.shared).generation;
@@ -1400,40 +1840,49 @@ impl TeacherServerHandle {
             (ready, missing)
         };
         if targets.is_empty() && !missing.is_empty() {
-            return Err(format!(
+            return Err(DispatchError::message_only(format!(
                 "Máy trạm '{}' không đang kết nối",
                 missing.join(", ")
-            ));
+            )));
         }
-        dispatch_ready_targets(&self.shared, targets, packet)
+        dispatch_ready_targets(&self.shared, targets, packet, true, Some(machine_ids))
     }
 
-    /// Gửi yêu cầu điểm danh. Trả `(số máy đã gửi, máy đang thi lý
-    /// thuyết bị bỏ qua)`.
+    /// Gửi yêu cầu điểm danh. Trả `(số máy đã gửi, máy thuộc ca kiểm
+    /// tra bị bỏ qua)`.
     ///
-    /// - Đích chỉ định (`Some`): có máy đang thi trong danh sách thì
-    ///   chặn hẳn, không gửi máy nào (`ensure_packet_allowed`), để
-    ///   giáo viên hoãn điểm danh thay vì tưởng đã gửi đủ.
-    /// - Đích cả lớp (`None`): máy đang thi lý thuyết được bỏ qua,
-    ///   máy còn lại vẫn nhận điểm danh; danh sách bỏ qua trả về để
-    ///   giao diện báo rõ số máy (và không đánh dấu chờ điểm danh
-    ///   nhầm lên các máy đó). Chỉ tính máy đang kết nối sẵn sàng:
-    ///   máy thi đang ngoại tuyến vốn không nhận được lệnh cả lớp.
+    /// - Đích chỉ định (`Some`): có máy thuộc ca trong danh sách thì
+    ///   chặn hẳn, không gửi máy nào, để giáo viên hoãn điểm danh
+    ///   thay vì tưởng đã gửi đủ.
+    /// - Đích cả lớp (`None`): máy thuộc ca được bỏ qua, máy còn lại
+    ///   vẫn nhận điểm danh; danh sách bỏ qua trả về để giao diện báo
+    ///   rõ số máy (và không đánh dấu chờ điểm danh nhầm lên các máy
+    ///   đó). Chỉ tính máy đang kết nối sẵn sàng: máy thuộc ca đang
+    ///   ngoại tuyến vốn không nhận được lệnh cả lớp.
     pub fn send_checkin(
         &self,
         machine_ids: Option<&[String]>,
         packet: &TeacherPacket,
     ) -> Result<(usize, Vec<String>), String> {
+        self.send_checkin_report(machine_ids, packet)
+            .map(|report| (report.sent, report.skipped_exam_machine_ids))
+            .map_err(|err| err.message)
+    }
+
+    /// Như `send_checkin`, kèm ca chặn có cấu trúc cho API/giao diện.
+    pub fn send_checkin_report(
+        &self,
+        machine_ids: Option<&[String]>,
+        packet: &TeacherPacket,
+    ) -> Result<DispatchReport, DispatchError> {
         if !matches!(packet, TeacherPacket::RequestCheckIn { .. }) {
-            return Err("send_checkin chỉ nhận gói RequestCheckIn".to_string());
+            return Err(DispatchError::message_only(
+                "send_checkin chỉ nhận gói RequestCheckIn",
+            ));
         }
         ensure_packet_allowed(&self.shared, machine_ids, packet)?;
         let generation = active_room_snapshot(&self.shared).generation;
-        let (targets, missing, skipped): (
-            Vec<(String, Arc<Mutex<StationWriter>>, u32)>,
-            Vec<String>,
-            Vec<String>,
-        ) = {
+        let (targets, missing): (Vec<(String, Arc<Mutex<StationWriter>>, u32)>, Vec<String>) = {
             let guard = self
                 .shared
                 .stations
@@ -1460,43 +1909,37 @@ impl TeacherServerHandle {
                             None => missing.push(id.clone()),
                         }
                     }
-                    (ready, missing, Vec::new())
+                    (ready, missing)
                 }
-                None => {
-                    let exam_active = theory_exam_active_set(&self.shared);
-                    let mut ready = Vec::new();
-                    let mut skipped = Vec::new();
-                    for st in guard
+                None => (
+                    guard
                         .values()
                         .filter(|st| st.ready && st.room_generation == generation)
-                    {
-                        if exam_active.contains(&st.machine_id) {
-                            skipped.push(st.machine_id.clone());
-                        } else {
-                            ready.push((
+                        .map(|st| {
+                            (
                                 st.machine_id.clone(),
                                 Arc::clone(&st.writer),
                                 st.agent_capabilities,
-                            ));
-                        }
-                    }
-                    skipped.sort();
-                    (ready, Vec::new(), skipped)
-                }
+                            )
+                        })
+                        .collect(),
+                    Vec::new(),
+                ),
             }
         };
-        if targets.is_empty() {
-            return if !missing.is_empty() {
-                Err(format!(
-                    "Máy trạm '{}' không đang kết nối",
-                    missing.join(", ")
-                ))
-            } else {
-                Ok((0, skipped))
-            };
+        if targets.is_empty() && !missing.is_empty() {
+            return Err(DispatchError::message_only(format!(
+                "Máy trạm '{}' không đang kết nối",
+                missing.join(", ")
+            )));
         }
-        let sent = dispatch_ready_targets(&self.shared, targets, packet)?;
-        Ok((sent, skipped))
+        dispatch_ready_targets(
+            &self.shared,
+            targets,
+            packet,
+            machine_ids.is_some(),
+            machine_ids,
+        )
     }
 
     /// Gửi lệnh thu bài, đăng ký phiên thu kèm cờ chế độ kiểm tra trước
@@ -1510,17 +1953,43 @@ impl TeacherServerHandle {
         packet: &TeacherPacket,
         exam: bool,
     ) -> Result<usize, String> {
+        self.send_collect_report(machine_ids, packet, exam)
+            .map(|report| report.sent)
+            .map_err(|err| err.message)
+    }
+
+    /// Như `send_collect`, kèm máy thuộc ca kiểm tra bị bỏ qua khi
+    /// thu cả lớp. Thu thường (kể cả chế độ kiểm tra hai pha của
+    /// lệnh thu chung) tới máy thuộc ca chưa thu đủ bị chặn/bỏ qua:
+    /// thu bài của ca phải qua lệnh thu của chính ca đó, không qua
+    /// lệnh thu chung có thể xóa bài trên máy học sinh giữa giờ.
+    pub fn send_collect_report(
+        &self,
+        machine_ids: Option<&[String]>,
+        packet: &TeacherPacket,
+        exam: bool,
+    ) -> Result<DispatchReport, DispatchError> {
         let (request_id, source_dir) = match packet {
             TeacherPacket::CollectFiles {
                 request_id,
                 source_dir,
                 ..
             } => (*request_id, source_dir.clone()),
-            _ => return Err("send_collect chỉ nhận gói CollectFiles".to_string()),
+            _ => {
+                return Err(DispatchError::message_only(
+                    "send_collect chỉ nhận gói CollectFiles",
+                ))
+            }
         };
         if super::update::update_running(&self.shared) {
-            return Err("Đang cập nhật máy học sinh, chưa thu bài được. Thầy chờ cập nhật xong hoặc hủy đợt cập nhật.".into());
+            return Err(DispatchError::message_only("Đang cập nhật máy học sinh, chưa thu bài được. Thầy chờ cập nhật xong hoặc hủy đợt cập nhật."));
         }
+        // Xét ca kiểm tra TRƯỚC khi đăng ký phiên thu: máy bị bỏ qua
+        // không được để lại phiên thu treo nhận tệp gửi lên sau đó.
+        ensure_packet_allowed(&self.shared, machine_ids, packet)?;
+        let (skipped, blocker, action_label) =
+            exam_guard_hits(&self.shared, machine_ids, &|_| Some(packet));
+        let skipped_set: HashSet<&str> = skipped.iter().map(String::as_str).collect();
         let room = active_room_snapshot(&self.shared);
         let (targets, missing): (Vec<(String, Arc<Mutex<StationWriter>>, u32)>, Vec<String>) = {
             let mut guard = self
@@ -1544,7 +2013,10 @@ impl TeacherServerHandle {
             };
             let mut ready_targets = Vec::new();
             let mut missing = Vec::new();
-            for id in ids {
+            for id in ids
+                .into_iter()
+                .filter(|id| !skipped_set.contains(id.as_str()))
+            {
                 if let Some(st) = guard.get_mut(&id) {
                     if st.ready && st.room_generation == room.generation {
                         st.collect_sessions
@@ -1559,14 +2031,24 @@ impl TeacherServerHandle {
             }
             (ready_targets, missing)
         };
+        let message = blocker
+            .as_ref()
+            .map(|blocker| blocker.skipped_message(action_label))
+            .unwrap_or_default();
         if targets.is_empty() {
             return if !missing.is_empty() {
-                Err(format!(
-                    "Máy trạm '{}' không đang kết nối",
-                    missing.join(", ")
-                ))
+                Err(DispatchError {
+                    message: format!("Máy trạm '{}' không đang kết nối", missing.join(", ")),
+                    skipped_exam_machine_ids: skipped,
+                    exam_blocker: blocker,
+                })
             } else {
-                Ok(0)
+                Ok(DispatchReport {
+                    sent: 0,
+                    skipped_exam_machine_ids: skipped,
+                    exam_blocker: blocker,
+                    message,
+                })
             };
         }
 
@@ -1621,9 +2103,18 @@ impl TeacherServerHandle {
             }
         }
         if sent_ids.is_empty() && !errors.is_empty() {
-            Err(errors.join("; "))
+            Err(DispatchError {
+                message: errors.join("; "),
+                skipped_exam_machine_ids: skipped,
+                exam_blocker: blocker,
+            })
         } else {
-            Ok(sent_ids.len())
+            Ok(DispatchReport {
+                sent: sent_ids.len(),
+                skipped_exam_machine_ids: skipped,
+                exam_blocker: blocker,
+                message,
+            })
         }
     }
 
@@ -1850,7 +2341,88 @@ impl TeacherServerHandle {
         sensitive_keywords: Option<bool>,
         coccoc_lock: Option<bool>,
     ) -> Result<usize, String> {
-        let generation = active_room_snapshot(&self.shared).generation;
+        self.send_rules_report(
+            machine_ids,
+            request_id,
+            internet_lock,
+            app_lock,
+            sensitive_keywords,
+            coccoc_lock,
+        )
+        .map(|report| report.sent)
+        .map_err(|err| err.message)
+    }
+
+    /// Như `send_rules`, áp bảng quy tắc ca kiểm tra theo gói đã trộn
+    /// riêng từng máy: đổi khóa lệch trạng thái ca (mở Internet/ứng
+    /// dụng giữa ca, khóa thêm, đổi quy tắc đi kèm) bị chặn ở đích
+    /// chỉ định và bị bỏ qua + báo máy khi gửi cả lớp; gửi lại đúng
+    /// trạng thái ca đang giữ thì cho qua.
+    pub fn send_rules_report(
+        &self,
+        machine_ids: Option<&[String]>,
+        request_id: u64,
+        internet_lock: Option<bool>,
+        app_lock: Option<bool>,
+        sensitive_keywords: Option<bool>,
+        coccoc_lock: Option<bool>,
+    ) -> Result<DispatchReport, DispatchError> {
+        let room = active_room_snapshot(&self.shared);
+        let generation = room.generation;
+        let ids: Vec<String> = match machine_ids {
+            Some(ids) => {
+                let mut seen = HashSet::new();
+                ids.iter()
+                    .filter(|id| seen.insert((*id).clone()))
+                    .cloned()
+                    .collect()
+            }
+            None => {
+                let guard = self
+                    .shared
+                    .stations
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                guard
+                    .values()
+                    .filter(|st| st.ready && st.room_generation == generation)
+                    .map(|st| st.machine_id.clone())
+                    .collect()
+            }
+        };
+        // Gói trộn riêng từng máy (kể cả máy đích đang ngoại tuyến,
+        // theo trạng thái khóa đã nhớ) để xét lệch trạng thái ca
+        // trước khi gửi bất kỳ máy nào.
+        let packet_by_id: BTreeMap<String, TeacherPacket> = ids
+            .iter()
+            .map(|id| {
+                let current = current_lock_state(&self.shared, &room.name, id);
+                (
+                    id.clone(),
+                    TeacherPacket::SetRules {
+                        request_id,
+                        internet_lock: internet_lock.unwrap_or(current.internet),
+                        app_lock: app_lock.unwrap_or(current.app),
+                        sensitive_keywords: sensitive_keywords
+                            .unwrap_or(current.sensitive_keywords),
+                        coccoc_lock: coccoc_lock.unwrap_or(current.coccoc),
+                    },
+                )
+            })
+            .collect();
+        let (skipped, blocker, action_label) =
+            exam_guard_hits(&self.shared, machine_ids, &|machine_id| {
+                packet_by_id.get(machine_id)
+            });
+        if machine_ids.is_some() && !skipped.is_empty() {
+            let blocker = blocker.expect("có máy bị chặn thì có ca chặn");
+            return Err(DispatchError {
+                message: blocker.blocked_message(action_label),
+                skipped_exam_machine_ids: skipped,
+                exam_blocker: Some(blocker),
+            });
+        }
+        let skipped_set: HashSet<&str> = skipped.iter().map(String::as_str).collect();
         let (targets, missing): (
             Vec<(String, Arc<Mutex<StationWriter>>, TeacherPacket)>,
             Vec<String>,
@@ -1860,51 +2432,43 @@ impl TeacherServerHandle {
                 .stations
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            let ids: Vec<String> = match machine_ids {
-                Some(ids) => {
-                    let mut seen = HashSet::new();
-                    ids.iter()
-                        .filter(|id| seen.insert((*id).clone()))
-                        .cloned()
-                        .collect()
-                }
-                None => guard
-                    .values()
-                    .filter(|st| st.ready && st.room_generation == generation)
-                    .map(|st| st.machine_id.clone())
-                    .collect(),
-            };
             let mut ready = Vec::new();
             let mut missing = Vec::new();
-            for id in ids {
+            for id in &ids {
+                if skipped_set.contains(id.as_str()) {
+                    continue;
+                }
                 match guard
-                    .get(&id)
+                    .get(id)
                     .filter(|st| st.ready && st.room_generation == generation)
                 {
                     Some(st) => {
-                        let packet = TeacherPacket::SetRules {
-                            request_id,
-                            internet_lock: internet_lock.unwrap_or(st.internet_lock),
-                            app_lock: app_lock.unwrap_or(st.app_lock),
-                            sensitive_keywords: sensitive_keywords.unwrap_or(st.sensitive_keywords),
-                            coccoc_lock: coccoc_lock.unwrap_or(st.coccoc_lock),
-                        };
-                        ready.push((id, Arc::clone(&st.writer), packet));
+                        ready.push((id.clone(), Arc::clone(&st.writer), packet_by_id[id].clone()))
                     }
-                    None if machine_ids.is_some() => missing.push(id),
+                    None if machine_ids.is_some() => missing.push(id.clone()),
                     None => {}
                 }
             }
             (ready, missing)
         };
+        let message = blocker
+            .as_ref()
+            .map(|blocker| blocker.skipped_message(action_label))
+            .unwrap_or_default();
         if targets.is_empty() {
             return if !missing.is_empty() {
-                Err(format!(
-                    "Máy trạm '{}' không đang kết nối",
-                    missing.join(", ")
-                ))
+                Err(DispatchError {
+                    message: format!("Máy trạm '{}' không đang kết nối", missing.join(", ")),
+                    skipped_exam_machine_ids: skipped,
+                    exam_blocker: blocker,
+                })
             } else {
-                Ok(0)
+                Ok(DispatchReport {
+                    sent: 0,
+                    skipped_exam_machine_ids: skipped,
+                    exam_blocker: blocker,
+                    message,
+                })
             };
         }
         let outcomes =
@@ -1926,14 +2490,32 @@ impl TeacherServerHandle {
             }
         }
         if sent == 0 && !errors.is_empty() {
-            Err(errors.join("; "))
+            Err(DispatchError {
+                message: errors.join("; "),
+                skipped_exam_machine_ids: skipped,
+                exam_blocker: blocker,
+            })
         } else {
-            Ok(sent)
+            Ok(DispatchReport {
+                sent,
+                skipped_exam_machine_ids: skipped,
+                exam_blocker: blocker,
+                message,
+            })
         }
     }
 
     pub fn send_to_all(&self, packet: &TeacherPacket) -> Result<usize, String> {
-        ensure_packet_allowed(&self.shared, None, packet)?;
+        self.send_to_all_report(packet)
+            .map(|report| report.sent)
+            .map_err(|err| err.message)
+    }
+
+    /// Gửi cả lớp kèm báo cáo máy thuộc ca kiểm tra bị bỏ qua.
+    pub fn send_to_all_report(
+        &self,
+        packet: &TeacherPacket,
+    ) -> Result<DispatchReport, DispatchError> {
         let generation = active_room_snapshot(&self.shared).generation;
         let targets: Vec<(String, Arc<Mutex<StationWriter>>, u32)> = {
             let guard = self
@@ -1947,7 +2529,7 @@ impl TeacherServerHandle {
                 .map(|(id, st)| (id.clone(), Arc::clone(&st.writer), st.agent_capabilities))
                 .collect()
         };
-        dispatch_ready_targets(&self.shared, targets, packet)
+        dispatch_ready_targets(&self.shared, targets, packet, false, None)
     }
 
     /// Send a whole folder (already scanned into ordered `PushFile`
@@ -1966,9 +2548,31 @@ impl TeacherServerHandle {
         folder_name: &str,
         total_bytes: u64,
     ) -> Result<usize, String> {
+        self.send_folder_packets_report(machine_ids, packets, folder_name, total_bytes)
+            .map(|report| report.sent)
+            .map_err(|err| err.message)
+    }
+
+    /// Như `send_folder_packets`, kèm máy thuộc ca kiểm tra bị bỏ
+    /// qua khi gửi cả lớp (gửi thư mục thường tới máy thuộc ca bị
+    /// chặn/bỏ qua như gửi file thường).
+    pub fn send_folder_packets_report(
+        &self,
+        machine_ids: Option<&[String]>,
+        packets: &[TeacherPacket],
+        folder_name: &str,
+        total_bytes: u64,
+    ) -> Result<DispatchReport, DispatchError> {
         if packets.is_empty() {
-            return Err("Thư mục gửi không có tệp nào để gửi.".to_string());
+            return Err(DispatchError::message_only(
+                "Thư mục gửi không có tệp nào để gửi.",
+            ));
         }
+        // Xét ca kiểm tra trước khi đăng ký ack thư mục/gửi tệp đầu.
+        ensure_packet_allowed(&self.shared, machine_ids, &packets[0])?;
+        let (skipped, blocker, action_label) =
+            exam_guard_hits(&self.shared, machine_ids, &|_| Some(&packets[0]));
+        let skipped_set: HashSet<&str> = skipped.iter().map(String::as_str).collect();
         // Register ack de-noising before anything reaches a station.
         {
             let mut guard = self
@@ -2018,8 +2622,21 @@ impl TeacherServerHandle {
                     .collect(),
             }
         };
+        let targets: Vec<_> = targets
+            .into_iter()
+            .filter(|(id, _)| !skipped_set.contains(id.as_str()))
+            .collect();
+        let message = blocker
+            .as_ref()
+            .map(|blocker| blocker.skipped_message(action_label))
+            .unwrap_or_default();
         if targets.is_empty() {
-            return Ok(0);
+            return Ok(DispatchReport {
+                sent: 0,
+                skipped_exam_machine_ids: skipped,
+                exam_blocker: blocker,
+                message,
+            });
         }
         let outcomes = parallel_map_bounded(targets, MAX_DISPATCH_WORKERS, |(id, writer)| {
             let mut station_error = None;
@@ -2040,10 +2657,14 @@ impl TeacherServerHandle {
             }
         }
         if sent_ids.is_empty() && !errors.is_empty() {
-            return Err(format!(
-                "Không gửi được thư mục '{folder_name}' tới máy nào: {}",
-                errors.join("; ")
-            ));
+            return Err(DispatchError {
+                message: format!(
+                    "Không gửi được thư mục '{folder_name}' tới máy nào: {}",
+                    errors.join("; ")
+                ),
+                skipped_exam_machine_ids: skipped,
+                exam_blocker: blocker,
+            });
         }
         let room = self.room_name();
         for machine_id in &sent_ids {
@@ -2062,6 +2683,11 @@ impl TeacherServerHandle {
                 ),
             );
         }
-        Ok(sent_ids.len())
+        Ok(DispatchReport {
+            sent: sent_ids.len(),
+            skipped_exam_machine_ids: skipped,
+            exam_blocker: blocker,
+            message,
+        })
     }
 }

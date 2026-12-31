@@ -151,6 +151,344 @@
         (session.state === "waiting" ? ` · Đã xác nhận danh tính ${sum.lobby_confirmed ?? 0}/${sum.lobby_present ?? 0} có mặt` : "") +
         (["running", "paused", "expired", "closing"].includes(session.state) ? ` · Còn ${examClock(session.remaining_secs)}` : "");
     }
+
+    // ---------- Dải trạng thái ca + khóa lệnh cấm khi thi ----------
+    // Dải trạng thái nằm NGOÀI panel Kiểm tra (dưới thanh công cụ) và
+    // tự làm mới kể cả khi panel đóng, để thầy luôn thấy ca đang chạy
+    // và lệnh nào đang bị khóa. Nguồn dữ liệu là API đã có:
+    // GET /api/exam/sessions (mọi ca, kể cả ca lưu riêng/phòng khác) +
+    // GET /api/exam/status (ca đang chọn, kèm máy của từng học sinh).
+    // Máy chủ vẫn là nơi chặn thật (409 + exam_blocker, lệnh cả phòng
+    // bỏ qua máy thuộc ca); giao diện chỉ làm mờ/khóa trước cho rõ:
+    // - Phạm vi cả phòng: lệnh cấm làm mờ + ghi chú máy thuộc ca sẽ tự
+    //   bị bỏ qua, máy còn lại vẫn nhận lệnh (không khóa hẳn).
+    // - Chọn riêng máy thuộc ca chưa thu đủ: lệnh cấm khóa thật.
+    // - Chọn riêng máy ngoài ca: lệnh vẫn dùng bình thường.
+    let examGuardSessions = [];
+    let examGuardActiveSession = null;
+    let examGuardPollTimer = null;
+    let examGuardApplying = false;
+    let examGuardStripBound = false;
+
+    function examGuardEffectiveState(session, nowSec = Math.floor(Date.now() / 1000)) {
+      if (!session) return "";
+      // Ca lưu riêng quá giờ không qua expire của ca đang chọn: báo
+      // đúng "hết giờ" thay vì "đang làm bài" như máy chủ.
+      if (session.state === "running" && Number(session.ends_unix || 0) > 0
+          && nowSec >= Number(session.ends_unix)) return "expired";
+      return session.state || "";
+    }
+    function examGuardIsBlocking(session) {
+      const state = examGuardEffectiveState(session);
+      return (state === "waiting" && !!session.lobby_open)
+        || ["running", "paused", "expired", "closing"].includes(state);
+    }
+    function examGuardStateLabel(session) {
+      const state = examGuardEffectiveState(session);
+      return {
+        waiting: session && session.lobby_open ? "Phòng chờ đang mở" : "Chờ mở ca",
+        running: "Đang làm bài", paused: "Đang tạm dừng",
+        expired: "Hết giờ, chờ thu bài", closing: "Đang thu bài",
+        finished: "Đã kết thúc",
+      }[state] || state || "Chưa rõ trạng thái";
+    }
+    function examCurrentRoomName() {
+      return (typeof serverInfo !== "undefined" && serverInfo && serverInfo.room_name) || "";
+    }
+    function examGuardInCurrentRoom(session) {
+      const room = examCurrentRoomName();
+      return !session.room_name || !room || session.room_name === room;
+    }
+    function examGuardBlockingSessions() {
+      return examGuardSessions.filter(s => examGuardIsBlocking(s) && examGuardInCurrentRoom(s));
+    }
+    function examStudentFullyCollected(session, student) {
+      if (!student || student.attendance_status === "absent"
+          || student.attendance_status === "exempt") return true;
+      if (!student.submitted) return false;
+      if (!session || !session.practical_enabled) return true;
+      return ["submitted", "collected", "deleted"].includes(student.practical_status)
+        && !!student.practical_complete
+        && !(Array.isArray(student.practical_missing) && student.practical_missing.length);
+    }
+    // Máy được bảo vệ ở phòng hiện tại. Ca đang chọn: biết đúng từng
+    // máy từ /api/exam/status (phòng chờ: mọi máy đang kết nối của
+    // phòng, như máy chủ). Ca lưu riêng chưa thu xong: API danh sách
+    // ca không kèm mã máy nên đánh dấu unknown để khóa thận trọng khi
+    // thầy chọn riêng máy, thay vì đoán máy nào thuộc ca.
+    function examGuardProtected() {
+      const ids = new Set();
+      let unknown = false;
+      const active = (examState.session && examGuardIsBlocking(examState.session)
+          && examGuardInCurrentRoom(examState.session))
+        ? examState.session
+        : (examGuardActiveSession && examGuardIsBlocking(examGuardActiveSession)
+            && examGuardInCurrentRoom(examGuardActiveSession)
+          ? examGuardActiveSession : null);
+      if (active) {
+        if (examGuardEffectiveState(active) === "waiting" && active.lobby_open) {
+          stations.filter(s => s.status !== "offline" && s.machineId)
+            .forEach(s => ids.add(s.machineId));
+        } else {
+          (active.students || []).forEach(student => {
+            const mid = String(student.machine_id || "").trim();
+            if (mid && !examStudentFullyCollected(active, student)) ids.add(mid);
+          });
+        }
+      }
+      const activeId = active ? active.id : "";
+      examGuardBlockingSessions().forEach(session => {
+        if (session.id !== activeId) unknown = true;
+      });
+      return { ids, unknown };
+    }
+    function examGuardMachineProtected(machineId) {
+      if (!machineId || !examGuardBlockingSessions().length) return false;
+      const prot = examGuardProtected();
+      return prot.ids.has(machineId) || prot.unknown;
+    }
+    function examGuardScope() {
+      const blocking = examGuardBlockingSessions();
+      if (!blocking.length || !liveMode || forceDemoPreview) return { mode: "none", blocking };
+      const label = blocking.map(s => `lớp ${s.class_name || ""} (${examGuardStateLabel(s)})`).join(", ");
+      const explicit = selectedUids.size > 0 && !selectAllExplicit;
+      if (!explicit) return { mode: "caution", blocking, label };
+      const prot = examGuardProtected();
+      const selectedIds = stations
+        .filter(s => selectedUids.has(s.uid) && s.status !== "offline" && s.machineId)
+        .map(s => s.machineId);
+      const hit = selectedIds.filter(id => prot.ids.has(id));
+      if (hit.length) {
+        return { mode: "blocked", blocking, label, hit,
+          reason: `máy đã chọn (${hit.join(", ")}) thuộc ca kiểm tra ${label} chưa thu đủ bài.` };
+      }
+      if (prot.unknown && selectedIds.length) {
+        return { mode: "blocked", blocking, label, hit: selectedIds,
+          reason: `đang có ca kiểm tra ${label} đã lưu riêng chưa thu đủ bài ở phòng này; chưa rõ máy đã chọn có thuộc ca không nên lệnh cấm tạm khóa.` };
+      }
+      return { mode: "none", blocking, label };
+    }
+    function applyExamGuardUI() {
+      if (examGuardApplying) return;
+      examGuardApplying = true;
+      try {
+        const scope = examGuardScope();
+        let cleared = false;
+        document.querySelectorAll("[data-exam-guard]").forEach(el => {
+          if (el.id === "btn-remote-hd") return; // xử lí riêng bên dưới
+          const baseTitle = String(el.title || "").split(" ⛔ Ca kiểm tra:")[0];
+          el.classList.toggle("exam-guard-caution", scope.mode === "caution");
+          if (scope.mode === "blocked") {
+            if (!el.disabled) { el.dataset.examGuardDisabled = "1"; el.disabled = true; }
+            el.setAttribute("aria-disabled", "true");
+            el.title = baseTitle + ` ⛔ Ca kiểm tra: ${scope.reason} Bỏ chọn máy thuộc ca, hoặc mở đúng ca để thu/kết thúc trước.`;
+          } else {
+            if (el.dataset.examGuardDisabled) {
+              delete el.dataset.examGuardDisabled;
+              el.disabled = false;
+              cleared = true;
+            }
+            el.removeAttribute("aria-disabled");
+            el.title = baseTitle + (scope.mode === "caution"
+              ? ` ⛔ Ca kiểm tra: đang có ca ${scope.label}; lệnh cả phòng sẽ tự bỏ qua máy thuộc ca, máy còn lại vẫn nhận lệnh.`
+              : "");
+          }
+        });
+        // Điều khiển HD: chỉ đúng 1 máy trực tuyến và máy đó không
+        // thuộc ca chưa thu đủ (xem HD vẫn được, điều khiển thì không).
+        const remoteBtn = document.getElementById("btn-remote-hd");
+        if (remoteBtn) {
+          const selected = (!selectAllExplicit && selectedUids.size === 1)
+            ? stations.filter(s => selectedUids.has(s.uid) && s.status !== "offline") : [];
+          const exactlyOne = selected.length === 1;
+          const examBlocked = exactlyOne && examGuardMachineProtected(selected[0].machineId);
+          remoteBtn.disabled = !exactlyOne || examBlocked;
+          remoteBtn.classList.toggle("qbtn-dimmed", !exactlyOne || examBlocked);
+          remoteBtn.classList.toggle("exam-guard-caution", false);
+          remoteBtn.setAttribute("aria-disabled", remoteBtn.disabled ? "true" : "false");
+          remoteBtn.title = examBlocked
+            ? `Máy đang chọn thuộc ca kiểm tra ${scope.label || ""} chưa thu đủ bài: chưa điều khiển HD được, thầy chỉ xem màn hình (nhấp đúp thẻ máy) hoặc mở đúng ca để thu/kết thúc trước.`
+            : exactlyOne
+              ? "Xem và điều khiển màn hình máy đang chọn"
+              : "Chọn đúng 1 máy đang trực tuyến trên lưới trước, rồi bấm Điều khiển HD";
+        }
+        // Vừa hết chặn: trả disabled về đúng logic gốc của từng nhóm
+        // (bận gửi/đang khóa quy tắc/chưa kết nối...) thay vì mở hết.
+        if (cleared && scope.mode !== "blocked") {
+          if (typeof renderRulesPanel === "function") renderRulesPanel();
+          if (typeof updateUsbStatus === "function") updateUsbStatus();
+          if (typeof updateFilesPanel === "function") updateFilesPanel();
+        }
+        // Đang điều khiển HD mà ca bắt đầu/máy vào ca: hạ xuống Chỉ xem.
+        if (typeof remoteControlActive !== "undefined" && remoteControlActive
+            && typeof remoteMachineId !== "undefined" && remoteMachineId
+            && examGuardMachineProtected(remoteMachineId)) {
+          remoteControlActive = false;
+          if (typeof updateRemoteControlUI === "function") updateRemoteControlUI();
+          addLog("alert", " Đang có ca kiểm tra chưa thu đủ trên máy đang điều khiển HD: đã chuyển về Chỉ xem, chuột/phím không gửi tới máy học sinh nữa.");
+        }
+      } finally {
+        examGuardApplying = false;
+      }
+    }
+    function examBlockerFromSession(session) {
+      const currentRoom = examCurrentRoomName();
+      const roomName = session.room_name || currentRoom;
+      return {
+        session_id: session.id,
+        class_name: session.class_name || "",
+        room_name: roomName,
+        state: examGuardEffectiveState(session),
+        state_label: examGuardStateLabel(session),
+        lobby_open: !!session.lobby_open,
+        active: !!session.active,
+        current_room_name: currentRoom,
+        open_action: roomName && currentRoom && roomName !== currentRoom
+          ? "switch_room_then_open_session"
+          : session.active ? "open_active_session" : "select_session",
+      };
+    }
+    function renderExamGuardStrip() {
+      const strip = document.getElementById("exam-guard-strip");
+      if (!strip) return;
+      const nowSec = Math.floor(Date.now() / 1000);
+      const visible = (!liveMode || forceDemoPreview) ? []
+        : examGuardSessions
+          .filter(s => examGuardEffectiveState(s) !== "finished")
+          .sort((a, b) =>
+            (examGuardIsBlocking(b) - examGuardIsBlocking(a))
+            || (examGuardInCurrentRoom(b) - examGuardInCurrentRoom(a))
+            || String(a.class_name || "").localeCompare(String(b.class_name || "")));
+      if (!visible.length) {
+        strip.classList.add("hidden");
+        strip.innerHTML = "";
+        return;
+      }
+      const chips = visible.map(session => {
+        const state = examGuardEffectiveState(session);
+        const active = examGuardActiveSession && examGuardActiveSession.id === session.id
+          ? examGuardActiveSession : null;
+        const remaining = active && ["running", "paused", "expired", "closing"].includes(state)
+          ? Number(active.remaining_secs || 0)
+          : (Number(session.ends_unix || 0) > nowSec ? Number(session.ends_unix) - nowSec : 0);
+        const submitted = active && active.summary
+          ? `${active.summary.submitted ?? 0}/${active.summary.total ?? 0}`
+          : `${session.submitted ?? 0}/${session.roster_count ?? 0}`;
+        const roomNote = session.room_name && !examGuardInCurrentRoom(session)
+          ? ` · phòng ${escapeHtml(session.room_name)}` : "";
+        return `<span class="exam-guard-chip">${icon("clipboard-check", "ic-sm")}` +
+          `<strong>Kiểm tra lớp ${escapeHtml(session.class_name || "")}</strong>` +
+          `<span class="exam-guard-state">${escapeHtml(examGuardStateLabel(session))}</span>` +
+          (["running", "paused", "expired", "closing"].includes(state)
+            ? `<span>còn ${examClock(remaining)}</span>` : "") +
+          `<span>đã nộp ${escapeHtml(submitted)}</span><span>${escapeHtml(session.title || "")}${roomNote}</span>` +
+          `<button type="button" class="exam-guard-open" data-exam-open-session="${escapeHtml(session.id)}" title="Mở đúng ca lớp ${escapeHtml(session.class_name || "")} ở tab Tổ chức &amp; Thu bài">${icon("eye", "ic-sm")}Mở đúng ca</button></span>`;
+      }).join("");
+      const blockingHere = examGuardBlockingSessions().length > 0;
+      strip.innerHTML = chips + (blockingHere
+        ? `<span class="exam-guard-note">Lệnh cấm tới máy thuộc ca đã khóa; lệnh cả phòng tự bỏ qua máy thi.</span>`
+        : "");
+      strip.classList.remove("hidden");
+      if (!examGuardStripBound) {
+        examGuardStripBound = true;
+        strip.addEventListener("click", (ev) => {
+          const btn = ev.target.closest ? ev.target.closest("[data-exam-open-session]") : null;
+          if (!btn) return;
+          ev.stopPropagation();
+          const session = examGuardSessions.find(s => s.id === btn.dataset.examOpenSession);
+          if (session) openExamBlockerSession(examBlockerFromSession(session));
+        });
+      }
+    }
+    async function refreshExamGuard() {
+      if (!liveMode || forceDemoPreview) {
+        examGuardSessions = [];
+        examGuardActiveSession = null;
+        renderExamGuardStrip();
+        applyExamGuardUI();
+        return;
+      }
+      try {
+        const [sessionsData, statusData] = await Promise.all([
+          examApi("/api/exam/sessions"),
+          examApi("/api/exam/status"),
+        ]);
+        examGuardSessions = Array.isArray(sessionsData.sessions) ? sessionsData.sessions : [];
+        examGuardActiveSession = statusData.session || null;
+        // Panel đang mở thì trạng thái ca đang chọn cũng tươi theo.
+        if (examGuardActiveSession && examPanelIsOpen()
+            && (!examState.session || examState.session.id === examGuardActiveSession.id)) {
+          examState.session = examGuardActiveSession;
+        }
+      } catch (err) {
+        // Mất kết nối tạm thời: giữ dải trạng thái cũ, máy chủ vẫn chặn
+        // thật; vòng làm mới sau sẽ đồng bộ lại.
+        return;
+      }
+      renderExamGuardStrip();
+      applyExamGuardUI();
+    }
+    function startExamGuardPolling() {
+      refreshExamGuard();
+      if (examGuardPollTimer) clearInterval(examGuardPollTimer);
+      examGuardPollTimer = setInterval(refreshExamGuard, 4000);
+    }
+    // Mở ĐÚNG ca đang chặn (từ dải trạng thái, banner cập nhật, hoặc
+    // exam_blocker máy chủ trả về): chuyển phòng nếu ca ở phòng khác,
+    // chọn đúng ca nếu là ca lưu riêng, rồi mở panel tab Tổ chức.
+    async function openExamBlockerSession(blocker) {
+      if (!blocker || !blocker.session_id) return;
+      const currentRoom = examCurrentRoomName();
+      const roomName = blocker.room_name || currentRoom;
+      try {
+        if (roomName && currentRoom && roomName !== currentRoom) {
+          if (typeof loadRooms === "function") await loadRooms();
+          const room = (typeof roomsState !== "undefined" ? roomsState : [])
+            .find(r => r.name === roomName);
+          if (!room) {
+            await showNoticeModal({
+              title: "Ca kiểm tra ở phòng khác",
+              message: `Ca lớp ${blocker.class_name || ""} thuộc phòng "${roomName}", phòng đang mở là "${currentRoom}". Thầy bấm Hồ sơ phòng, chuyển sang đúng phòng "${roomName}" rồi mở ca này.`,
+            });
+            return;
+          }
+          if (!room.active) {
+            await selectRoomProfile(room);
+            const nowActive = (typeof roomsState !== "undefined" ? roomsState : [])
+              .find(r => r.active);
+            if (!nowActive || nowActive.name !== roomName) return; // thầy hủy chuyển phòng
+            await refreshExamGuard();
+          }
+        }
+        const isActive = blocker.active
+          || (examState.session && examState.session.id === blocker.session_id);
+        if (!isActive) {
+          try {
+            await examApi("/api/exam/session-select",
+              { session_id: blocker.session_id, start_waiting: false });
+          } catch (err) {
+            // Ca khác đang chạy nên chưa chọn ca này được: báo rõ và
+            // vẫn mở panel để thầy xử lí ca đang chạy trước.
+            addLog("alert", ` Chưa mở được ca lớp ${blocker.class_name || ""}: ${err.message}`);
+            await showNoticeModal({
+              title: "Chưa mở được đúng ca này",
+              message: `${err.message}\n\nThầy thu/kết thúc ca đang chạy trước, rồi bấm Mở đúng ca lớp ${blocker.class_name || ""} lại.`,
+            });
+          }
+        }
+        if (!examPanelIsOpen()) {
+          await toggleExamPanel();
+        } else {
+          await loadExamStatus();
+          await loadExamSessions();
+          if (examState.session) { await loadExamEssay(); await loadExamPractical(); }
+        }
+        examSwitchTab("organize");
+        await refreshExamGuard();
+      } catch (err) {
+        addLog("alert", ` Không mở được ca kiểm tra lớp ${blocker.class_name || ""}: ${err.message}`);
+      }
+    }
     function examSummaryRows() {
       const session = examState.session;
       if (!session) return [];
@@ -1572,6 +1910,9 @@
       if(!liveMode||forceDemoPreview)return;
       try{
         const data=await examApi("/api/exam/sessions"); examState.sessions=Array.isArray(data.sessions)?data.sessions:[];
+        examGuardSessions = examState.sessions;
+        renderExamGuardStrip();
+        applyExamGuardUI();
         const sel=document.getElementById("exam-session-select"); if(!sel)return;
         const labels={waiting:"Chờ mở/phòng chờ",running:"Đang làm",paused:"Tạm dừng",expired:"Hết giờ/chờ thu",closing:"Đang thu",finished:"Đã thu/chờ chấm hoặc hoàn tất"};
         sel.innerHTML=examState.sessions.length?examState.sessions.map(x=>`<option value="${escapeHtml(x.id)}"${x.active?" selected":""}>${escapeHtml(x.class_name)} · ${escapeHtml(x.title||"")} · ${labels[x.state]||escapeHtml(x.state)} · ${x.submitted}/${x.roster_count} nộp${x.absent?` · ${x.absent} vắng`:""}${x.exempt?` · ${x.exempt} miễn thi`:""}${x.pending_essay?` · chờ chấm ${x.pending_essay}`:""}${x.active?" · đang chọn":""}</option>`).join(""):`<option value="">Chưa có ca thi nào đã lưu</option>`;
@@ -1714,7 +2055,10 @@
       try {
         const data = await examApi("/api/exam/status");
         examState.session = data.session || null;
+        examGuardActiveSession = examState.session;
         renderExamSession();
+        renderExamGuardStrip();
+        applyExamGuardUI();
       } catch (err) {
         if (!silent) examSetStatus(`Không đọc được trạng thái ca kiểm tra: ${err.message}`, true);
       }

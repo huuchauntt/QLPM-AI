@@ -168,9 +168,12 @@
         || (online.length > 0 && selectedUids.size === online.length);
       const subset = selectedUids.size > 0 && !selectAllExplicit;
       const noOnline = online.length === 0;
+      const examCaution = typeof examGuardBlockingSessions === "function"
+        && examGuardBlockingSessions().length > 0;
       openCtxMenu(x, y,
         `Cả phòng · ${online.length} máy trực tuyến`,
-        subset ? `Đang chọn ${selectedUids.size} máy — lệnh dưới áp dụng cả phòng` : "",
+        (subset ? `Đang chọn ${selectedUids.size} máy — lệnh dưới áp dụng cả phòng. ` : "")
+          + (examCaution ? "Đang có ca kiểm tra: lệnh cả phòng tự bỏ qua máy thuộc ca." : ""),
         [
           { label: allSelected ? "Bỏ chọn tất cả" : "Chọn tất cả máy trực tuyến",
             icon: "check", disabled: noOnline,
@@ -244,6 +247,11 @@
       const hasSignal = typeof hasStudentSignal === "function"
         ? hasStudentSignal(s) : !!(s.hand || s.student_message);
       const label = stationNumberLabel(s);
+      const examProtected = typeof examGuardMachineProtected === "function"
+        && examGuardMachineProtected(s.machineId);
+      const examTitle = examProtected
+        ? `${label} thuộc ca kiểm tra chưa thu đủ bài: lệnh này tạm khóa, mở đúng ca ở dải trạng thái phía trên lưới để thu/kết thúc trước`
+        : "";
       const hint = offline ? "Ngoại tuyến — chỉ bật máy (WOL) / sửa số máy"
         : s.locked || s.blank ? "Đang khóa màn hình"
         : s.hand ? "Đang giơ tay"
@@ -253,14 +261,14 @@
           { label: "Xem HD", icon: "eye", disabled: offline, primary: true,
             title: `Xem màn hình ${label} cỡ lớn (chưa điều khiển)`,
             run: ctxCardRun(uid, () => openRemoteModal(uid, false)) },
-          { label: "Điều khiển HD", icon: "cursor", disabled: offline, primary: true,
-            title: `Xem và điều khiển chuột, bàn phím của ${label}`,
+          { label: "Điều khiển HD", icon: "cursor", disabled: offline || examProtected, primary: true,
+            title: examTitle || `Xem và điều khiển chuột, bàn phím của ${label}`,
             run: ctxCardRun(uid, () => openRemoteModal(uid, true)) },
         ] },
         { pair: [
           { label: "Khóa màn hình", icon: "lock",
-            disabled: offline || s.locked,
-            title: s.locked ? `${label} đang khóa rồi` : `Khóa màn hình, phím và chuột của ${label}`,
+            disabled: offline || s.locked || examProtected,
+            title: examTitle || (s.locked ? `${label} đang khóa rồi` : `Khóa màn hình, phím và chuột của ${label}`),
             run: ctxCardRun(uid, () => applyAction("lock")) },
           { label: "Mở khóa", icon: "unlock",
             disabled: offline || !(s.locked || s.blank),
@@ -269,16 +277,16 @@
         ] },
         { pair: [
           { label: "Khóa Internet", icon: "globe",
-            disabled: offline || internetLocked === true,
-            title: internetLocked === true
+            disabled: offline || internetLocked === true || examProtected,
+            title: examTitle || (internetLocked === true
               ? `Internet của ${label} đang khóa rồi`
-              : `Khóa Internet trên ${label}, áp dụng ngay không hỏi lại`,
+              : `Khóa Internet trên ${label}, áp dụng ngay không hỏi lại`),
             run: ctxCardRun(uid, () => setClassroomRule("internet_lock", true)) },
           { label: "Mở Internet", icon: "wifi",
-            disabled: offline || internetLocked === false,
-            title: internetLocked === false
+            disabled: offline || internetLocked === false || examProtected,
+            title: examTitle || (internetLocked === false
               ? `Internet của ${label} đang mở rồi`
-              : `Mở Internet trên ${label}, áp dụng ngay không hỏi lại`,
+              : `Mở Internet trên ${label}, áp dụng ngay không hỏi lại`),
             run: ctxCardRun(uid, () => setClassroomRule("internet_lock", false)) },
         ] },
         { sep: true },
@@ -295,19 +303,19 @@
             : `${label} không giơ tay và không có tin nhắn chờ xử lý`,
           run: () => handleStudentSignal(uid) },
         { pair: [
-          { label: "Gửi file...", icon: "upload", disabled: offline,
-            title: `Chọn một file trên máy giáo viên gửi vào Desktop\\BaiTap của ${label}`,
+          { label: "Gửi file...", icon: "upload", disabled: offline || examProtected,
+            title: examTitle || `Chọn một file trên máy giáo viên gửi vào Desktop\\BaiTap của ${label}`,
             run: ctxCardRun(uid, () => applyAction("send_file")) },
-          { label: "Thu bài", icon: "download", disabled: offline,
-            title: `Thu bài từ Desktop\\NopBai của ${label} về thư mục lưu đã chọn`,
+          { label: "Thu bài", icon: "download", disabled: offline || examProtected,
+            title: examTitle || `Thu bài từ Desktop\\NopBai của ${label} về thư mục lưu đã chọn`,
             run: ctxCardRun(uid, () => applyAction("collect")) },
         ] },
-        { label: "Gửi cả thư mục", icon: "folder", disabled: offline,
-          title: `Gửi toàn bộ thư mục gửi đã chọn (kể cả thư mục con) vào Desktop\\BaiTap của ${label}`,
+        { label: "Gửi cả thư mục", icon: "folder", disabled: offline || examProtected,
+          title: examTitle || `Gửi toàn bộ thư mục gửi đã chọn (kể cả thư mục con) vào Desktop\\BaiTap của ${label}`,
           run: ctxCardRun(uid, () => sendWholeFolder()) },
         { sep: true },
-        { label: "Mở 1 ứng dụng...", icon: "apps", disabled: offline,
-          title: `Mở 1 ứng dụng trên ${label}`,
+        { label: "Mở 1 ứng dụng...", icon: "apps", disabled: offline || examProtected,
+          title: examTitle || `Mở 1 ứng dụng trên ${label}`,
           run: ctxCardRun(uid, () => openLaunchFleetModal()) },
         { label: "App đang mở của máy này", icon: "list-checks", disabled: offline,
           title: `Liệt kê ứng dụng đang mở trên ${label}`,
@@ -316,12 +324,12 @@
             if (q) q.value = String(s.id || s.machine_number || "").trim();
             openAppsPanel();
           } },
-        { label: "Tắt hết App máy này", icon: "ban", danger: true, disabled: offline,
-          title: `Tắt toàn bộ ứng dụng học sinh đang mở trên ${label} (có hỏi xác nhận, giữ Windows & MayTram)`,
+        { label: "Tắt hết App máy này", icon: "ban", danger: true, disabled: offline || examProtected,
+          title: examTitle || `Tắt toàn bộ ứng dụng học sinh đang mở trên ${label} (có hỏi xác nhận, giữ Windows & MayTram)`,
           run: ctxCardRun(uid, () => closeAllAppsFleet()) },
         { label: "Chiếu bài máy này cho cả lớp", icon: "presentation",
-          disabled: offline || !s.machineId,
-          title: `Chiếu màn hình ${label} làm bài mẫu cho cả phòng xem`,
+          disabled: offline || !s.machineId || examProtected,
+          title: examTitle || `Chiếu màn hình ${label} làm bài mẫu cho cả phòng xem`,
           run: () => {
             // Recipients are the whole room, this machine is the source.
             clearSelection();
@@ -358,8 +366,8 @@
               ? `Gửi gói Magic Packet bật ${label} từ xa`
               : `${label} đang trực tuyến rồi`,
             run: ctxCardRun(uid, () => applyAction("wol_on")) },
-          { label: "Tắt máy", icon: "power", danger: true, disabled: offline,
-            title: `Tắt ${label} từ xa sau 10 giây (có hỏi xác nhận)`,
+          { label: "Tắt máy", icon: "power", danger: true, disabled: offline || examProtected,
+            title: examTitle || `Tắt ${label} từ xa sau 10 giây (có hỏi xác nhận)`,
             run: ctxCardRun(uid, () => applyAction("power_off")) },
         ] },
       ]);

@@ -467,6 +467,70 @@ impl SessionState {
     }
 }
 
+/// Ảnh chụp một ca đang cần máy chủ bảo vệ khỏi lệnh nguy hiểm ngoài
+/// luồng kiểm tra (tắt/khởi động máy, Dọn Desktop, tắt/mở ứng dụng,
+/// mở Internet/USB, điều khiển từ xa, gửi/thu thường, đổi khóa lệch
+/// trạng thái ca, cập nhật máy học sinh).
+///
+/// Bảng trạng thái:
+/// - `waiting` + phòng chờ đang mở: bảo vệ (màn chọn danh tính đang
+///   chiếm máy; phía máy chủ mở rộng tới mọi máy đang kết nối của
+///   phòng, kể cả máy chưa gắn tên).
+/// - `running` / `paused` / `expired` / `closing`: bảo vệ các máy có
+///   học sinh chưa thu/kiểm chứng đủ (lý thuyết đã nộp nhưng thực
+///   hành chưa kiểm chứng đủ vẫn được bảo vệ).
+/// - `waiting` chưa mở phòng chờ và `finished`: không bảo vệ, giáo
+///   viên chuẩn bị/cập nhật máy trước ca hoặc xử lí máy sau ca được.
+///
+/// Gồm cả ca đã lưu riêng (`active = false`, ví dụ ca hết giờ giáo
+/// viên chuyển sang xem ca khác nhưng bài chưa thu đủ): lệnh nguy
+/// hiểm vẫn phải né đúng máy của ca đó và giao diện cần `session_id`
+/// để mở đúng ca, không mở ca đang chọn nhầm.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExamGuardSession {
+    pub session_id: String,
+    pub class_name: String,
+    /// Phòng của ca; rỗng = ca cũ chưa gán phòng (coi như phòng hiện tại).
+    pub room_name: String,
+    /// `waiting|running|paused|expired|closing` (ca lưu riêng đã quá
+    /// giờ được báo là `expired` dù file còn ghi `running`).
+    pub state: String,
+    pub lobby_open: bool,
+    /// Ca đang được chọn/điều khiển trực tiếp (`inner.session`).
+    pub active: bool,
+    /// Học sinh có mặt chưa thu/kiểm chứng đủ bài.
+    pub uncollected_count: usize,
+    /// Máy trong danh sách lớp cần bảo vệ (chưa thu đủ + máy cũ/đích
+    /// của lượt chuyển máy đang chờ). Phòng chờ: máy chủ bổ sung mọi
+    /// máy đang kết nối của phòng khi xét lệnh.
+    pub protected_machine_ids: Vec<String>,
+    /// Phần khóa ca thi áp dụng `(Internet, USB, ứng dụng)`. Phòng
+    /// chờ chưa áp khóa nên cả ba đều `false` (trạng thái mong muốn
+    /// lúc đó là giữ nguyên trạng thái hiện tại của máy).
+    pub applied_locks: (bool, bool, bool),
+}
+
+impl ExamGuardSession {
+    pub fn state_label(&self) -> &'static str {
+        match self.state.as_str() {
+            "waiting" if self.lobby_open => "đang mở phòng chờ",
+            "waiting" => "đang chờ mở",
+            "running" => "đang làm bài",
+            "paused" => "đang tạm dừng",
+            "expired" => "đã hết giờ, đang chờ thu bài",
+            "closing" => "đang thu bài để kết thúc",
+            "finished" => "đã kết thúc",
+            _ => "chưa kết thúc",
+        }
+    }
+
+    /// Ca có thuộc phòng `room_name` không (ca cũ rỗng phòng coi như
+    /// thuộc phòng hiện tại).
+    pub fn matches_room(&self, room_name: &str) -> bool {
+        self.room_name.is_empty() || self.room_name == room_name
+    }
+}
+
 /// Một sự kiện vi phạm trong giờ kiểm tra (đợt 2). Chỉ ghi nhật ký để
 /// giáo viên xem/xử lí — hệ thống không tự hủy bài hay trừ điểm.
 #[derive(Debug, Clone)]
@@ -3749,6 +3813,119 @@ impl ExamManager {
             .filter(|st| !st.submitted && !st.machine_id.trim().is_empty())
             .map(|st| st.machine_id.clone())
             .collect()
+    }
+
+    /// Mọi ca đang cần bảo vệ khỏi lệnh nguy hiểm ngoài luồng kiểm
+    /// tra, ca đang chọn trước rồi tới ca đã lưu riêng chưa thu xong.
+    /// Xem bảng trạng thái ở [`ExamGuardSession`]. Máy chủ dùng ảnh
+    /// chụp này cho mọi đường gửi lệnh (máy giáo viên lẫn điện thoại
+    /// LAN đều qua cùng máy chủ) và cho chặn cập nhật máy học sinh.
+    pub fn exam_guard_sessions(&self) -> Vec<ExamGuardSession> {
+        fn guard_session(session: &Session, active: bool, now: i64) -> Option<ExamGuardSession> {
+            // Ca lưu riêng không qua `expire_locked` (chỉ ca đang chọn
+            // mới tự chuyển hết giờ + phát lệnh thu): quá giờ thì báo
+            // đúng trạng thái hết giờ để thông báo/nút mở ca không nói
+            // "đang làm bài" cho ca đã hết giờ từ lâu.
+            let state = if session.state == SessionState::Running
+                && session.ends_unix > 0
+                && now >= session.ends_unix
+            {
+                SessionState::Expired
+            } else {
+                session.state
+            };
+            let lobby_open = state == SessionState::Waiting && session.lobby_open;
+            let blocking = lobby_open
+                || matches!(
+                    state,
+                    SessionState::Running
+                        | SessionState::Paused
+                        | SessionState::Expired
+                        | SessionState::Closing
+                );
+            if !blocking {
+                return None;
+            }
+            let mut protected_machine_ids: Vec<String> = Vec::new();
+            let mut uncollected_count = 0usize;
+            for student in &session.roster {
+                if student.is_absent_or_exempt() || student_fully_collected(session, student) {
+                    continue;
+                }
+                uncollected_count += 1;
+                let machine_id = student.machine_id.trim();
+                if !machine_id.is_empty()
+                    && !protected_machine_ids.iter().any(|id| id == machine_id)
+                {
+                    protected_machine_ids.push(machine_id.to_string());
+                }
+            }
+            // Chuyển máy hai pha đang chờ: cả máy cũ (bài chưa thu đủ)
+            // lẫn máy đích (sắp nhận bài khôi phục) đều không được
+            // nhận lệnh nguy hiểm giữa chừng.
+            if let Some((from, to, _, _, _)) = &session.pending_transfer {
+                for machine_id in [from, to] {
+                    let machine_id = machine_id.trim();
+                    if !machine_id.is_empty()
+                        && !protected_machine_ids.iter().any(|id| id == machine_id)
+                    {
+                        protected_machine_ids.push(machine_id.to_string());
+                    }
+                }
+            }
+            let applied_locks = if lobby_open {
+                (false, false, false)
+            } else {
+                let practical = &session.practical;
+                (
+                    (session.lock_internet
+                        && matches!(
+                            state,
+                            SessionState::Running
+                                | SessionState::Paused
+                                | SessionState::Expired
+                                | SessionState::Closing
+                        ))
+                        || (practical.enabled && practical.lock_internet),
+                    practical.enabled && practical.lock_usb,
+                    if practical.enabled {
+                        practical.block_other_apps
+                    } else {
+                        true
+                    },
+                )
+            };
+            Some(ExamGuardSession {
+                session_id: session.id.clone(),
+                class_name: session.class_name.clone(),
+                room_name: session.room_name.clone(),
+                state: state.as_str().to_string(),
+                lobby_open,
+                active,
+                uncollected_count,
+                protected_machine_ids,
+                applied_locks,
+            })
+        }
+
+        let mut inner = self.lock();
+        expire_locked(&mut inner);
+        let now = now_unix();
+        let mut out: Vec<ExamGuardSession> = Vec::new();
+        if let Some(session) = &inner.session {
+            if let Some(guard) = guard_session(session, true, now) {
+                out.push(guard);
+            }
+        }
+        for session in &inner.archived_sessions {
+            if out.iter().any(|guard| guard.session_id == session.id) {
+                continue;
+            }
+            if let Some(guard) = guard_session(session, false, now) {
+                out.push(guard);
+            }
+        }
+        out
     }
 
     /// Gán phòng hiện tại cho ca cũ khôi phục từ file chưa có trường

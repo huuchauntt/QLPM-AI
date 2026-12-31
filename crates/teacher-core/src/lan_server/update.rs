@@ -114,6 +114,9 @@ pub struct UpdateStatusSnapshot {
     pub package_sha256: String,
     pub data_dir: String,
     pub machines: Vec<(String, String, u8, String)>,
+    /// Ca kiểm tra đang chặn cập nhật ở phòng hiện tại (lớp, trạng
+    /// thái, số chưa thu, `session_id` để giao diện mở đúng ca).
+    pub exam_blocker: Option<ExamBlockerInfo>,
 }
 
 #[derive(Debug, Clone)]
@@ -487,10 +490,35 @@ pub(super) fn note_station_version(shared: &Arc<ServerShared>, machine_id: &str,
     }
 }
 
-fn exam_active(shared: &ServerShared) -> bool {
-    // Ca chờ chưa mở phòng chờ không chặn cập nhật: đó là lúc nâng cấp
-    // máy cũ trước giờ thi. Phòng chờ đang mở/ca đang chạy mới chặn.
-    shared.exam.has_unfinished_session()
+/// Ca đang chặn cập nhật ở phòng hiện tại. Ca chờ chưa mở phòng chờ
+/// không chặn: đó là lúc nâng cấp máy cũ trước giờ thi. Phòng chờ
+/// đang mở/ca đang chạy/tạm dừng/hết giờ/đang thu mới chặn, kể cả ca
+/// đã lưu riêng chưa thu xong ở cùng phòng.
+fn exam_blocker(shared: &ServerShared) -> Option<ExamBlockerInfo> {
+    super::dispatch::exam_update_blocker(shared)
+}
+
+fn exam_blocked_error(blocker: ExamBlockerInfo) -> DispatchError {
+    let uncollected = if blocker.uncollected_count == 0 {
+        "đã thu đủ bài nhưng ca chưa kết thúc".to_string()
+    } else {
+        format!("còn {} học sinh chưa thu đủ bài", blocker.uncollected_count)
+    };
+    DispatchError {
+        message: format!(
+            "Chưa cập nhật máy học sinh được: ca kiểm tra lớp {} ở phòng {} {}, {}. Cập nhật sẽ khởi động lại máy giữa bài; thầy mở đúng ca này để thu/kết thúc ca rồi cập nhật (đợt đang chờ sẽ tự chạy lại sau ca).",
+            blocker.class_name, blocker.room_name, blocker.state_label, uncollected
+        ),
+        skipped_exam_machine_ids: Vec::new(),
+        exam_blocker: Some(blocker),
+    }
+}
+
+fn exam_queued_message(blocker: &ExamBlockerInfo) -> String {
+    format!(
+        "Ca kiểm tra lớp {} {} (còn {} học sinh chưa thu đủ), sẽ tự cập nhật khi ca kết thúc",
+        blocker.class_name, blocker.state_label, blocker.uncollected_count
+    )
 }
 
 /// Đợt cập nhật có nên tự chạy lại không: chỉ khi không còn ca kiểm
@@ -518,7 +546,7 @@ fn should_resume_update(job: Option<&UpdateJob>, exam_is_active: bool) -> bool {
 pub(super) fn resume_update_after_exam(shared: &Arc<ServerShared>) {
     let should_run = {
         let mut job = shared.update_job.lock().unwrap_or_else(|e| e.into_inner());
-        if should_resume_update(job.as_ref(), exam_active(shared)) {
+        if should_resume_update(job.as_ref(), exam_blocker(shared).is_some()) {
             if let Some(job) = job.as_mut() {
                 for target in job.targets.values_mut() {
                     if target.state == "queued" {
@@ -537,26 +565,27 @@ pub(super) fn resume_update_after_exam(shared: &Arc<ServerShared>) {
     }
 }
 
-fn blockers(shared: &ServerShared, targets: &[String]) -> Result<(), String> {
-    if exam_active(shared) {
-        return Err(
-            "Đang có ca kiểm tra chưa kết thúc, chưa cập nhật máy học sinh được (máy sẽ khởi động lại giữa bài). Thầy kết thúc ca rồi cập nhật."
-                .into(),
-        );
+fn blockers(shared: &ServerShared, targets: &[String]) -> Result<(), DispatchError> {
+    if let Some(blocker) = exam_blocker(shared) {
+        return Err(exam_blocked_error(blocker));
     }
     if broadcast_status_snapshot(shared).active {
-        return Err("Đang trình chiếu, chưa cập nhật được. Thầy dừng chiếu rồi thử lại.".into());
+        return Err(DispatchError::message_only(
+            "Đang trình chiếu, chưa cập nhật được. Thầy dừng chiếu rồi thử lại.",
+        ));
     }
     let stations = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
     for id in targets {
         if let Some(st) = stations.get(id) {
             if !st.collect_sessions.is_empty() {
-                return Err(format!(
+                return Err(DispatchError::message_only(format!(
                     "Máy {id} đang thu bài/kiểm tra, chưa cập nhật được."
-                ));
+                )));
             }
             if st.checkin_pending {
-                return Err(format!("Máy {id} đang điểm danh, chưa cập nhật được."));
+                return Err(DispatchError::message_only(format!(
+                    "Máy {id} đang điểm danh, chưa cập nhật được."
+                )));
             }
         }
     }
@@ -632,6 +661,7 @@ impl TeacherServerHandle {
             package_sha256: sha,
             data_dir: self.shared.data_dir.display().to_string(),
             machines,
+            exam_blocker: exam_blocker(&self.shared),
         }
     }
 
@@ -715,7 +745,25 @@ impl TeacherServerHandle {
         mode: u8,
         delay_minutes: u64,
     ) -> Result<usize, String> {
-        let package = load_package(&self.shared)?;
+        self.start_update_report(request_id, targets, mode, delay_minutes)
+            .map_err(|err| err.message)
+    }
+
+    /// Như `start_update`, lỗi do ca kiểm tra kèm `exam_blocker` để
+    /// giao diện hiện lớp/trạng thái/số chưa thu và nút mở đúng ca.
+    /// Ca chặn được báo trước lỗi gói cập nhật: giữa ca, việc cần làm
+    /// là thu/kết thúc ca, không phải chọn lại file cập nhật.
+    pub fn start_update_report(
+        &self,
+        request_id: u64,
+        targets: Option<&[String]>,
+        mode: u8,
+        delay_minutes: u64,
+    ) -> Result<usize, DispatchError> {
+        if let Some(blocker) = exam_blocker(&self.shared) {
+            return Err(exam_blocked_error(blocker));
+        }
+        let package = load_package(&self.shared).map_err(DispatchError::message_only)?;
         let version = package.version.clone();
         let generation = active_room_snapshot(&self.shared).generation;
         let (mut ids, mut target_map) = {
@@ -808,9 +856,9 @@ impl TeacherServerHandle {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             if job.as_ref().map(|j| j.running).unwrap_or(false) {
-                return Err(
-                    "Đang có đợt cập nhật chạy, thầy chờ xong hoặc hủy đợt hiện tại.".into(),
-                );
+                return Err(DispatchError::message_only(
+                    "Đang có đợt cập nhật chạy, thầy chờ xong hoặc hủy đợt hiện tại.",
+                ));
             }
             // Giữ hàng chờ cũ chưa xong.
             if let Some(old) = job.as_ref() {
@@ -910,6 +958,12 @@ impl TeacherServerHandle {
     }
 
     pub fn retry_update(&self, request_id: u64) -> Result<usize, String> {
+        self.retry_update_report(request_id)
+            .map_err(|err| err.message)
+    }
+
+    /// Như `retry_update`, kèm ca chặn có cấu trúc như bắt đầu cập nhật.
+    pub fn retry_update_report(&self, request_id: u64) -> Result<usize, DispatchError> {
         let ids: Vec<String> = {
             let job = self
                 .shared
@@ -927,7 +981,9 @@ impl TeacherServerHandle {
             }
         };
         if ids.is_empty() {
-            return Err("Không có máy cập nhật lỗi để thử lại".into());
+            return Err(DispatchError::message_only(
+                "Không có máy cập nhật lỗi để thử lại",
+            ));
         }
         let mode = self
             .shared
@@ -937,7 +993,7 @@ impl TeacherServerHandle {
             .as_ref()
             .map(|j| j.mode)
             .unwrap_or(UPDATE_MODE_NOW);
-        self.start_update(request_id, Some(&ids), mode, 45)
+        self.start_update_report(request_id, Some(&ids), mode, 45)
     }
 }
 
@@ -957,11 +1013,16 @@ fn spawn_update_worker(shared: Arc<ServerShared>) {
                 let stations = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
                 let mut job = shared.update_job.lock().unwrap_or_else(|e| e.into_inner());
                 let Some(job) = job.as_mut() else { return };
-                if exam_active(&shared) {
+                if let Some(blocker) = exam_blocker(&shared) {
                     // Hàng chờ tạo trước ca thi cũng không được phát
                     // gói giữa ca; giữ queued, tự chạy lại khi ca kết
                     // thúc (`resume_update_after_exam` ở mọi đường ca
                     // chuyển sang finished).
+                    for target in job.targets.values_mut() {
+                        if target.state == "queued" {
+                            target.message = exam_queued_message(&blocker);
+                        }
+                    }
                     job.running = false;
                     return;
                 }
@@ -1013,7 +1074,7 @@ fn spawn_update_worker(shared: Arc<ServerShared>) {
                         for id in &batch {
                             if let Some(t) = job.targets.get_mut(id) {
                                 t.state = "queued".into();
-                                t.message = e.clone();
+                                t.message = e.message.clone();
                             }
                         }
                     }
@@ -1077,17 +1138,33 @@ fn spawn_update_worker(shared: Arc<ServerShared>) {
                     // Ca kiểm tra bắt đầu sau khi đợt phát đã chọn máy:
                     // không phát gói vào giữa ca, đưa máy về hàng chờ
                     // để tự cập nhật lại khi ca kết thúc.
-                    if exam_active(&shared2) {
+                    if let Some(blocker) = exam_blocker(&shared2) {
                         note_update_status(
                             &shared2,
                             &id,
                             UPDATE_STATE_QUEUED,
                             0,
-                            "Đang có ca kiểm tra, sẽ tự cập nhật khi ca kết thúc",
+                            &exam_queued_message(&blocker),
                         );
                         return;
                     }
                     let send = |packet: &TeacherPacket| handle.send_to_station(&id, packet);
+                    // Gửi lỗi vì ca vừa bắt đầu (bảng quy tắc chặn gói
+                    // cập nhật ở máy chủ) là hoãn, không phải lỗi máy:
+                    // đưa về hàng chờ để tự chạy lại sau ca.
+                    let note_send_error = |error: &str, percent: u8| {
+                        if let Some(blocker) = exam_blocker(&shared2) {
+                            note_update_status(
+                                &shared2,
+                                &id,
+                                UPDATE_STATE_QUEUED,
+                                percent,
+                                &exam_queued_message(&blocker),
+                            );
+                        } else {
+                            note_update_status(&shared2, &id, UPDATE_STATE_FAILED, 0, error);
+                        }
+                    };
                     let begin = TeacherPacket::UpdateBegin {
                         request_id,
                         version: version.clone(),
@@ -1098,7 +1175,7 @@ fn spawn_update_worker(shared: Arc<ServerShared>) {
                         apply_after_unix: apply_after,
                     };
                     if let Err(e) = send(&begin) {
-                        note_update_status(&shared2, &id, UPDATE_STATE_FAILED, 0, &e);
+                        note_send_error(&e, 0);
                         return;
                     }
                     let mut offset = 0usize;
@@ -1124,13 +1201,13 @@ fn spawn_update_worker(shared: Arc<ServerShared>) {
                         // ngay, phần đã tải dở bị bỏ và tải lại từ đầu
                         // khi ca kết thúc (như tạm dừng), không để máy
                         // khởi động lại giữa bài.
-                        if exam_active(&shared2) {
+                        if let Some(blocker) = exam_blocker(&shared2) {
                             note_update_status(
                                 &shared2,
                                 &id,
                                 UPDATE_STATE_QUEUED,
                                 ((offset * 100) / data.len()) as u8,
-                                "Đang có ca kiểm tra, sẽ tự cập nhật khi ca kết thúc",
+                                &exam_queued_message(&blocker),
                             );
                             return;
                         }
@@ -1141,13 +1218,13 @@ fn spawn_update_worker(shared: Arc<ServerShared>) {
                             data: data[offset..end].to_vec(),
                         };
                         if let Err(e) = send(&chunk) {
-                            note_update_status(&shared2, &id, UPDATE_STATE_FAILED, 0, &e);
+                            note_send_error(&e, ((offset * 100) / data.len()) as u8);
                             return;
                         }
                         offset = end;
                     }
                     if let Err(e) = send(&TeacherPacket::UpdateCommit { request_id }) {
-                        note_update_status(&shared2, &id, UPDATE_STATE_FAILED, 0, &e);
+                        note_send_error(&e, 100);
                     }
                 }));
             }

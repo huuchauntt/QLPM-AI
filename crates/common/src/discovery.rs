@@ -178,7 +178,9 @@ pub fn broadcast_targets() -> Vec<Ipv4Addr> {
     let mut targets = vec![Ipv4Addr::new(255, 255, 255, 255), Ipv4Addr::LOCALHOST];
     #[cfg(windows)]
     {
-        if let Ok(output) = std::process::Command::new("ipconfig.exe").output() {
+        if let Ok(output) = crate::system_tools::system_tool_command("ipconfig.exe")
+            .and_then(|mut c| c.output().map_err(|e| e.to_string()))
+        {
             let text = String::from_utf8_lossy(&output.stdout);
             for b in subnet_broadcasts_from_ipconfig(&text) {
                 if !targets.contains(&b) {
@@ -247,9 +249,12 @@ pub fn local_lan_ipv4s() -> Vec<Ipv4Addr> {
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        if let Ok(output) = std::process::Command::new("ipconfig.exe")
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
+        if let Ok(output) = crate::system_tools::system_tool_command("ipconfig.exe")
+            .map(|mut c| {
+                c.creation_flags(CREATE_NO_WINDOW);
+                c
+            })
+            .and_then(|mut c| c.output().map_err(|e| e.to_string()))
         {
             let text = String::from_utf8_lossy(&output.stdout);
             for ip in ipv4s_from_ipconfig(&text) {

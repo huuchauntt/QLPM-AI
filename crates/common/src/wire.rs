@@ -2713,7 +2713,8 @@ impl TeacherPacket {
                     request_id: d.u64()?,
                     session_id: d.str_limit("ExamLobby.session_id", MAX_EXAM_SESSION_CHARS)?,
                     action: d.u8()?,
-                    payload: d.str_bytes_limit("ExamLobby.payload", MAX_EXAM_LOBBY_PAYLOAD_BYTES)?,
+                    payload: d
+                        .str_bytes_limit("ExamLobby.payload", MAX_EXAM_LOBBY_PAYLOAD_BYTES)?,
                     message: d.str_limit("ExamLobby.message", MAX_EXAM_MESSAGE_CHARS)?,
                 };
                 if let Self::ExamLobby {

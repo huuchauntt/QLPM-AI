@@ -347,7 +347,7 @@ pub(super) fn scan_send_folder(send_dir: &str) -> Result<SendFolderScan, String>
 pub(super) fn open_folder_in_explorer(path: &std::path::Path) -> Result<bool, String> {
     #[cfg(all(windows, not(test)))]
     {
-        std::process::Command::new("explorer")
+        qlpm_common::system_tools::system_tool_command("explorer.exe")?
             .arg(path)
             .spawn()
             .map(|_| true)

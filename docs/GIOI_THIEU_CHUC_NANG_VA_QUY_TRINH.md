@@ -74,8 +74,8 @@ flowchart LR
 
 ### 2.1. Bảo mật & Quyền thực thi
 - **HTTP Bridge (`http_api.rs`):** Chỉ bind `127.0.0.1`, sinh token ngẫu nhiên 32 byte (`X-QLPM-Token`), kiểm tra `Host`/`Origin` chặt, đặt CSP + `X-Frame-Options: DENY`, không mở CORS `*`.
-- **Không bí mật mặc định:** Secret phòng >= 24 ký tự; mật khẩu GV >= 10 ký tự lưu bằng **PBKDF2-HMAC-SHA256 600.000 vòng** + muối CSPRNG 16 byte trong `agent_secret.conf` (ACL `Users` chỉ đọc).
-- **MSI (`installer/wix/QLPM-AI-Student.wxs`, Version `1.2.0.0`):** Cài/gỡ im lặng chỉ chấp nhận **`PARAMSFILE`** (chặn truyền thẳng `ROOM=`/`PASSWORD=` trên CLI), dừng agent 2 lớp (`StopAgentImmediate` + `StopAgentBeforeInstallFiles`).
+- **Không bí mật mặc định:** cài mới bằng tên phòng + mã phòng đúng 4 ký tự thầy tự đặt (secret dài >= 24 ký tự chỉ là đường cũ tương thích); mật khẩu GV >= 10 ký tự đặt tại máy giáo viên lưu bằng **PBKDF2-HMAC-SHA256 600.000 vòng** + muối CSPRNG 16 byte trong `agent_secret.conf` (ACL `Users` chỉ đọc).
+- **MSI (`installer/wix/QLPM-AI-Student.wxs`, Version khớp phiên bản gói):** Cài/gỡ im lặng chỉ chấp nhận **`PARAMSFILE`** chứa `room_name` + mã phòng 4 ký tự (chặn truyền thẳng `ROOM=`/`PASSWORD=` trên CLI), dừng agent 2 lớp (`StopAgentImmediate` + `StopAgentBeforeInstallFiles`).
 
 ---
 

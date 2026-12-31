@@ -396,3 +396,41 @@
 .update-package-card code{font-family:Consolas,monospace;word-break:break-all}
 .update-package-card.is-error{border-color:#e5a3a3;background:#fff5f5}
 .update-config-note{border-left:4px solid #2e9e62;background:#f3fbf5;padding:.5rem .65rem;border-radius:.35rem}
+
+    /* === Exam guard strip + forbidden-command dimming ===
+       The strip lives OUTSIDE the Kiểm tra panel (under the command
+       bar) so the session state is always visible while teaching.
+       Forbidden commands: dimmed with a caution title for whole-room
+       scope (server skips exam machines), really disabled when the
+       explicit selection includes a machine of the session. */
+    .qbtn-exam { background: #ffd467; color: #1e293b; border-color: #f5c342; }
+    .qbtn-exam:hover { background: #f5c342; }
+    .qbtn-hd { border: 2px solid #0f4c5c; box-shadow: 0 1px 4px rgba(15,76,92,.35); }
+    .cmd-sep-strong { width: 2px; height: 26px; background: #a6d9e5; }
+    #exam-guard-strip.hidden { display: none !important; }
+    .exam-guard-strip {
+      display: flex; align-items: center; gap: 6px; flex-wrap: nowrap;
+      overflow-x: auto; padding: 3px 8px; border-radius: 9px;
+      background: #fffbeb; border: 1.5px solid #f59e0b; color: #78350f;
+      font-size: 12px; font-weight: 700; flex: 0 0 auto;
+      box-shadow: 0 4px 12px rgba(217,119,6,.14);
+    }
+    .exam-guard-chip { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+    .exam-guard-chip .exam-guard-state { background: #f59e0b; color: #ffffff; border-radius: 999px; padding: 1px 8px; }
+    .exam-guard-open {
+      flex: 0 0 auto; white-space: nowrap; padding: 3px 10px; min-height: 28px;
+      border-radius: 8px; background: #b45309; color: #ffffff; font-size: 12px;
+      font-weight: 800; cursor: pointer; display: inline-flex; align-items: center; gap: 5px;
+    }
+    .exam-guard-open:hover { background: #92400e; }
+    .exam-guard-note { white-space: nowrap; font-weight: 600; color: #92400e; }
+    [data-exam-guard].exam-guard-caution { opacity: .68; }
+    [data-exam-guard]:disabled { opacity: .45 !important; cursor: not-allowed !important; }
+    .update-exam-blocker.hidden { display: none !important; }
+    .update-exam-blocker {
+      border: 1.5px solid #f59e0b; background: #fffbeb; color: #78350f;
+      border-radius: .7rem; padding: .6rem .75rem; margin: .45rem 0;
+      font-size: .9rem; line-height: 1.45;
+      display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    }
+    .update-exam-blocker .exam-guard-open { margin-left: auto; }

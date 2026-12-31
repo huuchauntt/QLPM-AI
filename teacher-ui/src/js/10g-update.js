@@ -1,6 +1,7 @@
     // === CẬP NHẬT MÁY HỌC SINH TỪ MÁY GIÁO VIÊN ===
     let updatePollTimer = null;
     let updatePackageState = null;
+    let updateExamBlocker = null;
     const UPDATE_STATE_LABELS = {
       queued: "Chờ", downloading: "Đang tải", staged: "Đã tải, chờ áp dụng",
       applying: "Đang áp dụng", done: "Xong", failed: "Lỗi",
@@ -30,15 +31,49 @@
       }, 2000);
     }
 
+    // Ca kiểm tra đang chặn cập nhật: hiện rõ lớp/trạng thái/số chưa
+    // thu kèm nút mở ĐÚNG ca đó, và khóa Bắt đầu/Thử lại tới khi ca
+    // thu/kết thúc (đợt đang chờ tự chạy lại sau ca ở máy chủ).
+    function renderUpdateExamBlocker(blocker) {
+      updateExamBlocker = blocker || null;
+      const box = document.getElementById("update-exam-blocker");
+      const startBtn = document.getElementById("update-start");
+      const retryBtn = document.getElementById("update-retry");
+      if (retryBtn) retryBtn.disabled = !!updateExamBlocker;
+      if (startBtn && updateExamBlocker) startBtn.disabled = true;
+      if (!box) return;
+      if (!updateExamBlocker) {
+        box.classList.add("hidden");
+        box.innerHTML = "";
+        return;
+      }
+      const b = updateExamBlocker;
+      const uncollected = Number(b.uncollected_count || 0) > 0
+        ? `còn ${b.uncollected_count} học sinh chưa thu đủ bài`
+        : "đã thu đủ bài nhưng ca chưa kết thúc";
+      box.innerHTML =
+        `<span><strong>Chưa cập nhật được:</strong> ca kiểm tra lớp ${escapeHtml(b.class_name || "")}` +
+        `${b.room_name ? ` ở phòng ${escapeHtml(b.room_name)}` : ""} ${escapeHtml(b.state_label || "")}, ${uncollected}. ` +
+        `Cập nhật sẽ khởi động lại máy giữa bài; thầy thu/kết thúc ca rồi cập nhật (đợt đang chờ sẽ tự chạy lại sau ca).</span>` +
+        `<button type="button" class="exam-guard-open" onclick="openUpdateExamBlockerSession()" title="Mở đúng ca lớp ${escapeHtml(b.class_name || "")} ở tab Tổ chức &amp; Thu bài">Mở đúng ca lớp ${escapeHtml(b.class_name || "")}</button>`;
+      box.classList.remove("hidden");
+    }
+    function openUpdateExamBlockerSession() {
+      if (updateExamBlocker && typeof openExamBlockerSession === "function") {
+        openExamBlockerSession(updateExamBlocker);
+      }
+    }
+
     function renderUpdatePackage(data) {
       updatePackageState = data || null;
+      renderUpdateExamBlocker(data ? (data.exam_blocker || null) : updateExamBlocker);
       const card = document.getElementById("update-package-card");
       const startBtn = document.getElementById("update-start");
       const pickBtn = document.getElementById("update-pick-package");
       const adjacentBtn = document.getElementById("update-adjacent-package");
       const ready = !!(data && data.package_ready);
       const active = !!(data && data.active);
-      if (startBtn) startBtn.disabled = !ready || active;
+      if (startBtn) startBtn.disabled = !ready || active || !!updateExamBlocker;
       if (pickBtn) pickBtn.disabled = active;
       if (adjacentBtn) adjacentBtn.disabled = active;
       if (!card) return;
@@ -97,6 +132,7 @@
       if (scopeEl) scopeEl.textContent = `Phạm vi hiện tại: ${commandScopeText()} (chưa chọn máy = cả phòng)`;
       if (!liveMode || forceDemoPreview) {
         if (statusEl) statusEl.textContent = "Chế độ xem thử: cập nhật chỉ chạy khi kết nối máy giáo viên thật.";
+        renderUpdateExamBlocker(null);
         renderUpdatePackage(null);
         return;
       }
@@ -106,7 +142,9 @@
         if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
         renderUpdatePackage(data);
         if (statusEl) {
-          statusEl.textContent = data.active
+          statusEl.textContent = data.exam_blocked
+            ? "Đang có ca kiểm tra chưa thu đủ: cập nhật tạm chặn, thầy mở đúng ca ở khung vàng phía trên để thu/kết thúc ca."
+            : data.active
             ? `Đang cập nhật lên ${data.version}${data.paused ? " (tạm dừng)" : ""}.`
             : (data.package_ready ? "Gói đã kiểm tra phiên bản, SHA-256 và chữ ký; sẵn sàng phát theo đợt 5 máy." : data.package_message);
         }
@@ -133,6 +171,11 @@
 
     async function startStudentUpdate() {
       if (!liveMode || forceDemoPreview) { addLog("alert", " Cập nhật máy HS chỉ chạy ở chế độ thật."); return; }
+      if (updateExamBlocker) {
+        renderUpdateExamBlocker(updateExamBlocker);
+        addLog("alert", ` Chưa cập nhật được: ca kiểm tra lớp ${updateExamBlocker.class_name || ""} ${updateExamBlocker.state_label || ""}. Thầy bấm Mở đúng ca trong bảng Cập nhật để thu/kết thúc ca trước.`);
+        return;
+      }
       if (!updatePackageState?.package_ready) { addLog("alert", " Gói cập nhật chưa sẵn sàng, thầy chọn đúng MayTram.exe/ZIP cùng phiên bản rồi kiểm tra lại."); return; }
       const targets = getTargetStations();
       const tq = targetQueryParam(targets);
@@ -157,6 +200,7 @@
         addLog("info", ` Đã bắt đầu cập nhật máy HS (${res.sent ?? 0} máy vào đợt, ${commandScopeText()})`);
         await loadUpdateStatus();
       } catch (err) {
+        if (err.examBlocker) renderUpdateExamBlocker(err.examBlocker);
         addLog("alert", ` Không bắt đầu được cập nhật: ${err.message}`);
         await loadUpdateStatus();
       }
@@ -167,6 +211,7 @@
         await postApi(`/api/update/${action}`);
         addLog("info", ` ${label} cập nhật máy HS`);
       } catch (err) {
+        if (err.examBlocker) renderUpdateExamBlocker(err.examBlocker);
         addLog("alert", ` ${label} cập nhật lỗi: ${err.message}`);
       }
       await loadUpdateStatus();

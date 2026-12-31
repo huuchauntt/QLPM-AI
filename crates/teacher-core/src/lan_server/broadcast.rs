@@ -1175,15 +1175,14 @@ pub(super) fn start_broadcast_internal(
     targets: Option<&[String]>,
     audio: bool,
     custom_label: Option<&str>,
-) -> Result<BroadcastStatusSnapshot, String> {
+) -> Result<BroadcastStatusSnapshot, DispatchError> {
     if mode != BROADCAST_MODE_LOCKED && mode != BROADCAST_MODE_WINDOW {
-        return Err(
-            "Chế độ chiếu không hợp lệ (chọn Toàn màn hình khóa hoặc Cửa sổ thu phóng)."
-                .to_string(),
-        );
+        return Err(DispatchError::message_only(
+            "Chế độ chiếu không hợp lệ (chọn Toàn màn hình khóa hoặc Cửa sổ thu phóng).",
+        ));
     }
-    // Chiếu giữa giờ kiểm tra lý thuyết chiếm màn hình làm bài và
-    // ghi vi phạm chuyển cửa sổ oan: chặn tới máy đang trong ca
+    // Chiếu giữa ca kiểm tra chiếm màn hình làm bài và ghi vi phạm
+    // chuyển cửa sổ oan: chặn tới máy thuộc ca chưa thu đủ/phòng chờ
     // (kể cả máy nguồn khi chiếu bài bạn), máy ngoài ca vẫn chiếu được.
     {
         let mut effective: Option<Vec<String>> = targets.map(|list| list.to_vec());
@@ -1192,11 +1191,7 @@ pub(super) fn start_broadcast_internal(
                 list.push(machine_id.clone());
             }
         }
-        super::dispatch::ensure_no_theory_exam_conflict(
-            shared,
-            effective.as_deref(),
-            "chiếu màn hình",
-        )?;
+        super::dispatch::ensure_no_exam_conflict(shared, effective.as_deref(), "chiếu màn hình")?;
     }
     if super::update::update_running(shared) {
         return Err("Đang cập nhật máy học sinh, chưa chiếu được. Thầy chờ cập nhật xong hoặc hủy đợt cập nhật.".into());
@@ -1226,10 +1221,14 @@ pub(super) fn start_broadcast_internal(
             let (source_writer, display_label) = {
                 let guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
                 let Some(st) = guard.get(machine_id) else {
-                    return Err(format!("Máy nguồn '{machine_id}' không đang kết nối."));
+                    return Err(DispatchError::message_only(format!(
+                        "Máy nguồn '{machine_id}' không đang kết nối."
+                    )));
                 };
                 if !st.ready || st.room_generation != room.generation {
-                    return Err(format!("Máy nguồn '{machine_id}' chưa sẵn sàng."));
+                    return Err(DispatchError::message_only(format!(
+                        "Máy nguồn '{machine_id}' chưa sẵn sàng."
+                    )));
                 }
                 let lbl = if !st.machine_number.trim().is_empty() {
                     format!(

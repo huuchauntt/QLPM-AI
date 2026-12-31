@@ -2,7 +2,7 @@
 
 Thử trên 1 máy học sinh cô lập trước. Che mã phòng/mật khẩu khi chụp ảnh. Không chụp/gửi file `server_data\update_signing_key.conf` của máy giáo viên.
 
-Chuẩn bị: cập nhật máy giáo viên lên v1.3.1 trước, mở chương trình giáo viên, sao lưu thư mục `server_data` cạnh chương trình giáo viên. Bảng **Cài đặt > Cập nhật máy HS** hiện dòng gói sẵn sàng kèm dấu vân tay khóa công khai 8 ký tự — ghi lại dấu vân tay này để đối chiếu ở mục 1.
+Chuẩn bị: cập nhật máy giáo viên lên v1.3.1 trước, mở chương trình giáo viên, sao lưu thư mục `server_data` cạnh chương trình giáo viên. Bảng **Cập nhật máy HS** (nút ở thanh trên cùng, cạnh **Cài máy HS**) hiện dòng gói sẵn sàng kèm dấu vân tay khóa công khai 8 ký tự — ghi lại dấu vân tay này để đối chiếu ở mục 1.
 
 | # | Việc thử | Đạt khi | Kết quả |
 |---|---|---|---|

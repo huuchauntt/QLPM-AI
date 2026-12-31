@@ -3,6 +3,8 @@ use super::*;
 pub(super) struct ActionError {
     pub(super) status: &'static str,
     pub(super) message: String,
+    pub(super) skipped_exam_machine_ids: Vec<String>,
+    pub(super) exam_blocker: Option<crate::lan_server::ExamBlockerInfo>,
 }
 
 impl ActionError {
@@ -10,24 +12,53 @@ impl ActionError {
         Self {
             status: "400 Bad Request",
             message: message.into(),
+            skipped_exam_machine_ids: Vec::new(),
+            exam_blocker: None,
         }
     }
     pub(super) fn server_error(message: impl Into<String>) -> Self {
         Self {
             status: "500 Internal Server Error",
             message: message.into(),
+            skipped_exam_machine_ids: Vec::new(),
+            exam_blocker: None,
+        }
+    }
+    /// Lỗi từ máy chủ: bị ca kiểm tra chặn là xung đột trạng thái
+    /// (409) kèm `exam_blocker` để giao diện mở đúng ca; lỗi gửi còn
+    /// lại giữ 500 như cũ.
+    pub(super) fn from_dispatch(err: crate::lan_server::DispatchError) -> Self {
+        Self {
+            status: if err.exam_blocker.is_some() {
+                "409 Conflict"
+            } else {
+                "500 Internal Server Error"
+            },
+            message: err.message,
+            skipped_exam_machine_ids: err.skipped_exam_machine_ids,
+            exam_blocker: err.exam_blocker,
         }
     }
 }
 
+/// Trả kết quả một lệnh kèm máy thuộc ca kiểm tra bị bỏ qua (lệnh cả
+/// lớp) và `exam_blocker` có cấu trúc: giao diện báo rõ máy bỏ qua,
+/// không đánh dấu đã gửi đủ, và mở đúng ca khi bị chặn hẳn.
 pub(super) fn respond_action_result(
     stream: &mut TcpStream,
     req_id: u64,
-    res: Result<usize, ActionError>,
+    res: Result<crate::lan_server::DispatchReport, ActionError>,
 ) {
     match res {
-        Ok(sent) => {
-            let body = format!(r#"{{"ok":true,"request_id":{req_id},"sent":{sent}}}"#);
+        Ok(report) => {
+            let body = format!(
+                r#"{{"ok":true,"request_id":{req_id},"sent":{},"skipped_exam":{},"skipped_machine_ids":{},"exam_blocker":{},"message":"{}"}}"#,
+                report.sent,
+                report.skipped_exam_machine_ids.len(),
+                serialize_string_array(&report.skipped_exam_machine_ids),
+                serialize_exam_blocker_json(report.exam_blocker.as_ref()),
+                json_escape(&report.message),
+            );
             let _ = write_http_response(
                 stream,
                 "200 OK",
@@ -37,8 +68,11 @@ pub(super) fn respond_action_result(
         }
         Err(err) => {
             let body = format!(
-                r#"{{"ok":false,"request_id":{req_id},"error":"{}"}}"#,
-                json_escape(&err.message)
+                r#"{{"ok":false,"request_id":{req_id},"error":"{}","skipped_exam":{},"skipped_machine_ids":{},"exam_blocker":{}}}"#,
+                json_escape(&err.message),
+                err.skipped_exam_machine_ids.len(),
+                serialize_string_array(&err.skipped_exam_machine_ids),
+                serialize_exam_blocker_json(err.exam_blocker.as_ref()),
             );
             let _ = write_http_response(
                 stream,
@@ -50,45 +84,13 @@ pub(super) fn respond_action_result(
     }
 }
 
-/// Như `respond_action_result`, kèm máy đang thi lý thuyết bị bỏ
-/// qua (điểm danh cả lớp): giao diện báo số máy bỏ qua và không
-/// đánh dấu chờ điểm danh lên các máy đó.
+/// Điểm danh dùng chung định dạng báo cáo bỏ qua máy thuộc ca.
 pub(super) fn respond_checkin_result(
     stream: &mut TcpStream,
     req_id: u64,
-    res: Result<(usize, Vec<String>), ActionError>,
+    res: Result<crate::lan_server::DispatchReport, ActionError>,
 ) {
-    match res {
-        Ok((sent, skipped)) => {
-            let skipped_ids = skipped
-                .iter()
-                .map(|id| format!("\"{}\"", json_escape(id)))
-                .collect::<Vec<_>>()
-                .join(",");
-            let body = format!(
-                r#"{{"ok":true,"request_id":{req_id},"sent":{sent},"skipped_exam":{},"skipped_machine_ids":[{skipped_ids}]}}"#,
-                skipped.len()
-            );
-            let _ = write_http_response(
-                stream,
-                "200 OK",
-                "application/json; charset=utf-8",
-                body.as_bytes(),
-            );
-        }
-        Err(err) => {
-            let body = format!(
-                r#"{{"ok":false,"request_id":{req_id},"error":"{}"}}"#,
-                json_escape(&err.message)
-            );
-            let _ = write_http_response(
-                stream,
-                err.status,
-                "application/json; charset=utf-8",
-                body.as_bytes(),
-            );
-        }
-    }
+    respond_action_result(stream, req_id, res);
 }
 
 pub(super) fn respond_bad_request(stream: &mut TcpStream, message: &str) {

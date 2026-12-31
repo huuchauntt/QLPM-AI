@@ -381,6 +381,7 @@
           ? "Xem và điều khiển màn hình máy đang chọn"
           : "Chọn đúng 1 máy đang trực tuyến trên lưới trước, rồi bấm Điều khiển HD";
       }
+      if (typeof applyExamGuardUI === "function") applyExamGuardUI();
       const selectBtn = document.getElementById("btn-select-all");
       if (selectBtn) {
         setBtnLabel(selectBtn, "check", selectAllExplicit || (selectedUids.size === online.length && online.length > 0)
@@ -785,6 +786,7 @@
         if (lockBtn) { lockBtn.disabled = classroomRulesBusy; lockBtn.setAttribute("aria-pressed", reported.length && onCount === reported.length ? "true" : "false"); }
         if (unlockBtn) { unlockBtn.disabled = classroomRulesBusy; unlockBtn.setAttribute("aria-pressed", reported.length && onCount === 0 ? "true" : "false"); }
       }
+      if (typeof applyExamGuardUI === "function") applyExamGuardUI();
     }
 
     async function setClassroomRule(key, enabled) {
@@ -811,6 +813,14 @@
 `/api/action/rules?internet_lock=${next.internet_lock}&app_lock=${next.app_lock}` +
 `&sensitive_keywords=${next.sensitive_keywords}&coccoc_lock=${next.coccoc_lock}&${tq}`);
           sent = res.sent ?? targets.length;
+          // Máy thuộc ca bị máy chủ bỏ qua: không đánh dấu quy tắc mới
+          // lên chúng ở giao diện, trạng thái thật của chúng giữ nguyên.
+          const skippedIds = new Set(Array.isArray(res.skipped_machine_ids)
+            ? res.skipped_machine_ids : []);
+          if (skippedIds.size) {
+            targets.splice(0, targets.length,
+              ...targets.filter(s => !skippedIds.has(s.machineId)));
+          }
         }
         classroomRulesState = next;
         classroomRulesKnown = true;

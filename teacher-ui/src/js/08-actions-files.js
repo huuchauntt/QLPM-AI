@@ -279,12 +279,11 @@
             // mở điểm danh giữa giờ) — không đánh dấu chờ lên chúng
             // và báo rõ số máy bỏ qua.
             const skippedIds = new Set(Array.isArray(res.skipped_machine_ids) ? res.skipped_machine_ids : []);
-            const skippedExam = Number(res.skipped_exam || skippedIds.size || 0);
             targets.forEach(s => {
               ensureStationSignals(s);
               if (!skippedIds.has(s.machineId)) s.checkin_pending = true;
             });
-            addLog("info", ` Đã gửi điểm danh tới ${res.sent ?? targets.length} máy (${scope}) — máy đang chờ sẽ hiện badge Chờ điểm danh${skippedExam > 0 ? `; đã bỏ qua ${skippedExam} máy đang thi lý thuyết (hoãn điểm danh tới sau ca thi)` : ""}`);
+            addLog("info", ` Đã gửi điểm danh tới ${res.sent ?? targets.length} máy (${scope}) — máy đang chờ sẽ hiện badge Chờ điểm danh`);
           } catch (err) {
             addLog("alert", `Lỗi gửi điểm danh: ${err.message}`);
           }
@@ -459,6 +458,7 @@
         unlockBtn.setAttribute("aria-pressed",
           reported.length && lockedCount === 0 ? "true" : "false");
       }
+      if (typeof applyExamGuardUI === "function") applyExamGuardUI();
     }
 
     async function setUsbLock(locked) {
@@ -568,7 +568,7 @@
         <div class="send-file-row">
           <span class="send-file-name" title="${escapeHtml(f.name)}">${icon("file", "ic-sm")} ${escapeHtml(f.name)}</span>
           <span class="send-file-size">${escapeHtml(formatBytes(f.size))}</span>
-          <button data-keep-open="1" data-action="send-from-folder" data-filename="${escapeHtml(f.name)}"
+          <button data-exam-guard="1" data-keep-open="1" data-action="send-from-folder" data-filename="${escapeHtml(f.name)}"
             ${pathsBusy ? "disabled" : ""}
             class="files-btn" title="Gửi file ${escapeHtml(f.name)} từ thư mục gửi vào Desktop\\BaiTap trên máy đã chọn (chưa chọn: cả phòng) — ${escapeHtml(sendOpenSuffix())}">${icon("upload", "ic-sm")}Gửi</button>
         </div>`).join("");
@@ -621,6 +621,7 @@
       if (label) label.textContent = examCollect ? "Thu bài kiểm tra (tự xóa sau thu)" : "Thu bài";
       if (pill) pill.className = examCollect ? "" : "exam-off";
       renderSendFileList();
+      if (typeof applyExamGuardUI === "function") applyExamGuardUI();
     }
 
     async function loadFilePaths() {

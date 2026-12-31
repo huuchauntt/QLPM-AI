@@ -2,7 +2,7 @@
   <Package
     Name="QLPM-AI Student Agent"
     Manufacturer="QLPM-AI"
-    Version="1.12.2.0"
+    Version="1.12.3.0"
     UpgradeCode="B7C2A9E4-4D1F-4B8E-9C3A-2E7F5A1C8D01"
     Scope="perMachine"
     Language="1033">
@@ -28,11 +28,15 @@
     <Property Id="ARPPRODUCTICON" Value="QlpmAiIcon" />
 
     <!--
-      Tham số cài đặt. KHÔNG có giá trị mặc định cho ROOM/PASSWORD:
-      - ROOM: secret phòng dài >= 24 ký tự do server giáo viên sinh.
-      - PASSWORD: mật khẩu giáo viên >= 10 ký tự.
+      Tham số cài đặt. KHÔNG có giá trị mặc định cho mã phòng/mật khẩu:
+      - Cài mới hiện tại: room_name=<tên phòng> + room=<mã phòng đúng 4 ký tự>
+        thầy đặt trên máy giáo viên; máy tự vào, không ghi mật khẩu giáo
+        viên vào file tham số (chỉ nhận bản băm đã niêm phong). Mã ghép
+        nối pairing_code 6 số chỉ là cách dự phòng.
+      - Đường cũ tương thích: room=<secret dài >= 24 ký tự> kèm
+        password=<mật khẩu giáo viên >= 10 ký tự>, không dùng cho cài mới.
       Cách khuyến nghị (bí mật không nằm trên dòng lệnh msiexec hay bộ cài):
-        1) Script triển khai ghi file tham số key=value (room/server/password)
+        1) Script triển khai ghi file tham số key=value (room_name/room/server)
            vào thư mục chỉ quản trị viên đọc được.
         2) msiexec /i QLPM-AI-Student-<phien-ban>.msi /qn PARAMSFILE=C:\DuongDan\params.txt
         Bộ cài đọc rồi xóa file tham số ngay.
@@ -49,8 +53,8 @@
         hoặc chạy CaiDat_QLPM_AI.exe -uninstall (hỏi mật khẩu) trước.
       Gỡ không mật khẩu bị chặn, trừ cờ quản trị tường minh
       QLPM_ADMIN_FORCE_UNINSTALL=1. PURGEARCHIVE=1 xóa cả thư mục Archive.
-      Nâng cấp/repair không truyền ROOM/PASSWORD sẽ giữ nguyên secret và
-      mật khẩu cũ (SERVER mới vẫn áp dụng nếu được truyền).
+      Nâng cấp/repair không truyền PARAMSFILE sẽ giữ nguyên cấu hình
+      phòng và mật khẩu cũ (SERVER mới vẫn áp dụng nếu được truyền).
     -->
     <Property Id="ROOM" Hidden="yes" Secure="yes" />
     <Property Id="SERVER" Secure="yes" />
@@ -63,10 +67,11 @@
          (giữ cấu hình cũ, gỡ dùng PARAMSFILE hoặc cờ quản trị).
          ROOM/PASSWORD truyền thẳng luôn bị chặn (xem chú thích trên):
          bí mật chỉ đi qua PARAMSFILE, không nội suy vào ExeCommand.
-         Kiểm tra độ dài/độ mạnh do CustomAction của bộ cài thực thi và
-         làm cài đặt thất bại nếu room < 24 hoặc password < 10 ký tự. -->
+         Kiểm tra tên phòng/mã phòng 4 ký tự (hoặc secret + mật khẩu
+         ở đường cũ) do CustomAction của bộ cài thực thi và làm cài
+         đặt thất bại nếu thiếu/sai. -->
     <Launch
-      Message="QLPM-AI: cai moi phai truyen PARAMSFILE (file tham so chua room >= 24 ky tu va password >= 10 ky tu). Khong truyen thang ROOM/PASSWORD tren dong lenh msiexec; hay ghi chung vao file tham so chi quan tri vien doc duoc roi truyen PARAMSFILE."
+      Message="QLPM-AI: cai moi phai truyen PARAMSFILE (file tham so chua room_name va room la ma phong dung 4 ky tu, server=AUTO; khong can mat khau giao vien). Khong truyen thang ROOM/PASSWORD tren dong lenh msiexec; hay ghi tham so vao file chi quan tri vien doc duoc roi truyen PARAMSFILE."
       Condition="(Installed OR WIX_UPGRADE_DETECTED OR PARAMSFILE) AND NOT ROOM AND NOT PASSWORD" />
 
     <!-- INSTALLFOLDER cố ý giữ ở CommonAppDataFolder (C:\ProgramData\QLPM-AI),

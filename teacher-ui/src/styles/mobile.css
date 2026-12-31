@@ -114,4 +114,7 @@
       .broadcast-shell { width: 100%; max-height: calc(100dvh - 12px); }
       #broadcast-live-bar { font-size: 12px; padding: 7px 10px; }
       #broadcast-live-bar .bc-stop-btn { width: 100%; justify-content: center; margin-left: 0; min-height: 36px; }
+      .exam-guard-strip { flex-wrap: wrap; overflow-x: visible; font-size: 12px; padding: 6px 8px; }
+      .exam-guard-chip, .exam-guard-note { white-space: normal; }
+      .exam-guard-open { min-height: 36px; }
     }

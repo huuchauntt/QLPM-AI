@@ -70,6 +70,7 @@ mod update;
 
 pub use self::broadcast::{BroadcastProfile, BroadcastSource, BroadcastStatusSnapshot};
 pub use self::collect::{sanitize_basename, sanitize_machine_dir};
+pub use self::dispatch::{DispatchError, DispatchReport, ExamBlockerInfo};
 pub use self::pairing::{PairingCodeInfo, SetTeacherPasswordOutcome, TeacherPasswordStatus};
 pub use self::persistence::validate_machine_number;
 pub use self::state::{ConnectedStationSnapshot, ConnectionEvent};
@@ -828,6 +829,23 @@ impl TeacherServerHandle {
         audio: bool,
         label: Option<&str>,
     ) -> Result<BroadcastStatusSnapshot, String> {
+        self.start_broadcast_report(req_id, source, mode, fps, profile, targets, audio, label)
+            .map_err(|err| err.message)
+    }
+
+    /// Như `start_broadcast`, lỗi do ca kiểm tra kèm `exam_blocker`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_broadcast_report(
+        &self,
+        req_id: u64,
+        source: BroadcastSource,
+        mode: u8,
+        fps: u8,
+        profile: BroadcastProfile,
+        targets: Option<&[String]>,
+        audio: bool,
+        label: Option<&str>,
+    ) -> Result<BroadcastStatusSnapshot, DispatchError> {
         start_broadcast_internal(
             &self.shared,
             req_id,

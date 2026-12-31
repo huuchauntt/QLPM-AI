@@ -12,11 +12,22 @@
       const status = document.getElementById("rm-control-status");
       if (viewBtn) viewBtn.setAttribute("aria-pressed", remoteControlActive ? "false" : "true");
       if (ctrlBtn) ctrlBtn.setAttribute("aria-pressed", remoteControlActive ? "true" : "false");
+      const examProtected = typeof examGuardMachineProtected === "function"
+        && typeof remoteMachineId !== "undefined" && remoteMachineId
+        && examGuardMachineProtected(remoteMachineId);
+      if (ctrlBtn) {
+        ctrlBtn.disabled = !!examProtected;
+        ctrlBtn.title = examProtected
+          ? "Máy đang thuộc ca kiểm tra chưa thu đủ bài: chỉ xem màn hình, chưa điều khiển chuột/phím được"
+          : "Điều khiển chuột và bàn phím của máy học sinh đang xem";
+      }
       if (viewport) viewport.classList.toggle("remote-controlling", remoteControlActive);
       if (status) {
         status.textContent = remoteControlActive
           ? "ĐANG ĐIỀU KHIỂN — chuột và bàn phím gửi tới máy học sinh. Bấm Chỉ xem để dừng điều khiển."
-          : "Chế độ Chỉ xem — ảnh HD cập nhật khoảng 0,5 giây/lần (poll riêng 1 máy). Bấm Điều khiển để dùng chuột và bàn phím.";
+          : examProtected
+            ? "Máy đang thuộc ca kiểm tra chưa thu đủ bài — chỉ xem màn hình, nút Điều khiển tạm khóa tới khi thu/kết thúc ca."
+            : "Chế độ Chỉ xem — ảnh HD cập nhật khoảng 0,5 giây/lần (poll riêng 1 máy). Bấm Điều khiển để dùng chuột và bàn phím.";
       }
     }
 
@@ -219,7 +230,12 @@
       }
       inspectedUid = s.uid;
       inspectedId = s.id;
-      remoteControlActive = !!startControlling;
+      remoteControlActive = !!startControlling
+        && !(typeof examGuardMachineProtected === "function"
+          && examGuardMachineProtected(s.machineId));
+      if (startControlling && !remoteControlActive) {
+        addLog("alert", ` Máy ${stationNumberLabel(s)} thuộc ca kiểm tra chưa thu đủ bài: mở ở chế độ Chỉ xem, chưa điều khiển HD được.`);
+      }
       remoteLastAppsHtml = "";
       document.getElementById("remote-modal").classList.remove("hidden");
       refreshOpenRemoteModal();
@@ -294,6 +310,13 @@
     function setRemoteControl(active) {
       if (active) {
         const s = stations.find(x => x.uid === inspectedUid);
+        if (s && typeof examGuardMachineProtected === "function"
+            && examGuardMachineProtected(s.machineId)) {
+          addLog("alert", ` Máy ${stationNumberLabel(s)} thuộc ca kiểm tra chưa thu đủ bài: chỉ xem màn hình, chưa điều khiển HD được.`);
+          remoteControlActive = false;
+          updateRemoteControlUI();
+          return;
+        }
         if (!remoteModalIsOpen() || !s || s.status === "offline") {
           addLog("alert", "Chưa chọn máy để điều khiển: thầy chọn đúng 1 máy đang trực tuyến trên lưới rồi bấm Điều khiển HD.");
           remoteControlActive = false;

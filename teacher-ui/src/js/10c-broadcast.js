@@ -416,9 +416,11 @@
         if (res.status === 401 && IS_MOBILE_LAN && typeof handleMobileUnauthorized === "function") { handleMobileUnauthorized(); return; }
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
+          if (data.exam_blocker && typeof refreshExamGuard === "function") refreshExamGuard();
           setBroadcastStatusText(data.error || `Không bắt đầu chiếu được (HTTP ${res.status}).`, true);
           return;
         }
+        if (Number(data.skipped_exam || 0) > 0 && data.message) addLog("alert", ` ${data.message}`);
         applyBroadcastStatus(data);
         addLog("info", `Bắt đầu chiếu: ${data.label || "Màn hình GV"} (${broadcastProfileText()}, ${data.compatible_count}/${data.target_count} máy tương thích, ${data.fps} fps, ${broadcastAudioStatusText()})`);
         setBroadcastStatusText(`Đang chiếu tới ${data.compatible_count}/${data.target_count} máy tương thích · ${broadcastAudioStatusText()}.`, !!data.audio_error);
@@ -428,6 +430,7 @@
       } finally {
         broadcastBusy = false;
         if (startBtn) startBtn.disabled = false;
+        if (typeof applyExamGuardUI === "function") applyExamGuardUI();
       }
     }
 

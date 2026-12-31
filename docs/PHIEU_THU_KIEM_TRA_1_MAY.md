@@ -200,7 +200,7 @@ Dùng đề mẫu không chứa đáp án thật của kì thi sắp tới khi t
 | Bước | Thao tác | Dấu hiệu đạt | Kết quả |
 |---|---|---|---|
 | L1 | Sao lưu server_data, mở bản giáo viên v1.12.0 ở thư mục mới chưa chép server_data/cấu hình phòng | Tiêu đề v1.12.0; phòng/cấu hình cũ còn nguyên; panel Cập nhật hiện đúng server_data cũ đang dùng | ☐ |
-| L2 | Cài đặt > Cập nhật máy HS > Chọn file cập nhật, chọn gói ZIP v1.12.0 ở thư mục khác | Hiện nguồn ZIP, phiên bản 1.12.0, dung lượng, SHA-256; nút Bắt đầu mở được | ☐ |
+| L2 | Cập nhật máy HS (cạnh Cài máy HS) > Chọn file cập nhật, chọn gói ZIP v1.12.0 ở thư mục khác | Hiện nguồn ZIP, phiên bản 1.12.0, dung lượng, SHA-256; nút Bắt đầu mở được | ☐ |
 | L3 | Đóng/mở lại chương trình giáo viên, mở lại panel Cập nhật | Nguồn gói ZIP đã chọn còn được nhớ, không phải chọn lại | ☐ |
 | L4 | Chọn MayTram.exe/ZIP bản cũ hoặc file chương trình giáo viên | Bị chặn nêu rõ sai phiên bản/sai file; nguồn gói đúng trước đó không bị ghi đè | ☐ |
 | L5 | Bấm Dùng file cạnh máy giáo viên | Nguồn chuyển về MayTram.exe cạnh chương trình giáo viên, phiên bản/dung lượng/SHA cập nhật đúng | ☐ |
@@ -229,3 +229,13 @@ Dùng đề mẫu không chứa đáp án thật của kì thi sắp tới khi t
 | N3 | Tích xác nhận xóa điểm rồi tải phiếu lên | Mục trở lại chờ chấm, thang 10/bảng điểm cập nhật, lịch sử ghi xóa điểm | ☐ |
 | N4 | Lưu phiếu bằng Microsoft Excel thật rồi tải lên lại | Mã học sinh/mục chấm vẫn khớp, không lỗi do thẻ phiên âm | ☐ |
 | N5 | Ở Chấm thực hành, bấm Tải / xem file này của một học sinh | Tải đúng một file của học sinh đó, mở được, không cần giải nén gói cả lớp | ☐ |
+
+
+## Phần O — v1.12.3 chặn lệnh nguy hiểm khi thi (cập nhật cả hai phía)
+
+1. Mở ca thi trên 1 máy cô lập, kiểm tra dải trạng thái ca hiện ngoài panel Kiểm tra.
+2. Chọn riêng máy đang thi: tắt/khởi động máy, Dọn Desktop, tắt hết ứng dụng, mở Internet/USB, Điều khiển HD, chiếu, khóa màn hình, điểm danh, gửi/thu bài thường phải bị khóa hoặc bị máy chủ chặn kèm thông báo rõ.
+3. Gửi lệnh cả phòng: máy đang thi tự bị bỏ qua và báo số máy bị bỏ qua, máy ngoài ca vẫn nhận lệnh.
+4. Ca hết giờ chưa kết thúc: bấm Cập nhật máy HS phải thấy lớp/trạng thái/số chưa thu và nút mở đúng ca.
+5. Đặt file giả tên công cụ hệ thống cạnh chương trình giáo viên trong thư mục thử cô lập, bấm sửa tường lửa/mở thư mục: chương trình chỉ dùng công cụ thật trong System32.
+6. Kiểm tra thanh công cụ 5 nhóm, không trùng Khóa, Cập nhật máy HS cạnh Cài máy HS.

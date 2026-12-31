@@ -1,6 +1,6 @@
 # Kiểm tra lý thuyết & chấm bài tự động (v1.5.0, đợt 2)
 
-Chức năng **Kiểm tra** trên thanh công cụ máy giáo viên: ngân hàng đề,
+Chức năng **Kiểm tra** trên thanh công cụ máy giáo viên (nhóm **Giám sát · Khóa/Chặn · Gửi/Thu · Kiểm tra · Máy**, tách riêng **Điều khiển HD**). Khi ca chưa thu đủ bài, dải trạng thái ca luôn hiện dưới thanh công cụ kèm nút **Mở đúng ca**, lệnh cấm tới máy thuộc ca bị làm mờ/khóa và cập nhật máy HS bị chặn kèm nút mở đúng ca: ngân hàng đề,
 phát đề đảo riêng từng học sinh, trình làm bài toàn màn hình trên máy
 học sinh, tự động lưu hai phía, chấm tự động + chấm tay tự luận,
 xuất bảng điểm Excel/CSV. Đáp án **không bao giờ gửi xuống máy học

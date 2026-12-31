@@ -11,6 +11,7 @@ pub mod password;
 pub mod practical;
 pub mod protocol;
 pub mod qr;
+pub mod system_tools;
 pub mod timeouts;
 pub mod update;
 pub mod wire;
