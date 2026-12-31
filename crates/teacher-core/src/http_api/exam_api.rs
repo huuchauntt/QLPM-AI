@@ -1107,10 +1107,8 @@ pub(super) fn handle_exam_api(
             // cập nhật hoặc gán + xác nhận thay.
             match manager.open_lobby(&server.room_name()) {
                 Ok(session_id) => {
-                    let (sent, unsupported) = server.broadcast_exam_lobby(
-                        qlpm_common::wire::EXAM_LOBBY_OPEN,
-                        "",
-                    );
+                    let (sent, unsupported) =
+                        server.broadcast_exam_lobby(qlpm_common::wire::EXAM_LOBBY_OPEN, "");
                     let unsupported_json = unsupported
                         .iter()
                         .map(|m| format!("\"{}\"", json_escape(m)))
@@ -1131,11 +1129,7 @@ pub(super) fn handle_exam_api(
         ("POST", "/api/exam/lobby-close") => match manager.close_lobby() {
             Ok(session_id) => {
                 let sent = server.close_exam_lobby_screens(&session_id);
-                respond_json(
-                    stream,
-                    "200 OK",
-                    &format!(r#"{{"ok":true,"sent":{sent}}}"#),
-                );
+                respond_json(stream, "200 OK", &format!(r#"{{"ok":true,"sent":{sent}}}"#));
             }
             Err(e) => respond_err(stream, &e),
         },
@@ -1147,15 +1141,9 @@ pub(super) fn handle_exam_api(
                     v.b("confirm", false),
                 ) {
                     Ok(_) => {
-                        let (sent, _) = server.broadcast_exam_lobby(
-                            qlpm_common::wire::EXAM_LOBBY_OPEN,
-                            "",
-                        );
-                        respond_json(
-                            stream,
-                            "200 OK",
-                            &format!(r#"{{"ok":true,"sent":{sent}}}"#),
-                        );
+                        let (sent, _) =
+                            server.broadcast_exam_lobby(qlpm_common::wire::EXAM_LOBBY_OPEN, "");
+                        respond_json(stream, "200 OK", &format!(r#"{{"ok":true,"sent":{sent}}}"#));
                     }
                     Err(e) => respond_err(stream, &e),
                 }
@@ -1192,11 +1180,7 @@ pub(super) fn handle_exam_api(
                             "",
                             old_machine.as_deref(),
                         );
-                        respond_json(
-                            stream,
-                            "200 OK",
-                            &format!(r#"{{"ok":true,"sent":{sent}}}"#),
-                        );
+                        respond_json(stream, "200 OK", &format!(r#"{{"ok":true,"sent":{sent}}}"#));
                     }
                     Err(e) => respond_err(stream, &e),
                 }
@@ -1204,20 +1188,11 @@ pub(super) fn handle_exam_api(
         }
         ("POST", "/api/exam/lobby-attendance") => {
             if let Some(v) = json_body(stream) {
-                match manager.set_lobby_attendance(
-                    &v.s("student_id"),
-                    &v.s("attendance_status"),
-                ) {
+                match manager.set_lobby_attendance(&v.s("student_id"), &v.s("attendance_status")) {
                     Ok(_) => {
-                        let (sent, _) = server.broadcast_exam_lobby(
-                            qlpm_common::wire::EXAM_LOBBY_OPEN,
-                            "",
-                        );
-                        respond_json(
-                            stream,
-                            "200 OK",
-                            &format!(r#"{{"ok":true,"sent":{sent}}}"#),
-                        );
+                        let (sent, _) =
+                            server.broadcast_exam_lobby(qlpm_common::wire::EXAM_LOBBY_OPEN, "");
+                        respond_json(stream, "200 OK", &format!(r#"{{"ok":true,"sent":{sent}}}"#));
                     }
                     Err(e) => respond_err(stream, &e),
                 }
@@ -1976,6 +1951,71 @@ pub(super) fn handle_exam_api(
                         Err(e) => respond_err(stream, &e),
                     },
                     None => respond_err(stream, "File gói không đọc được (dữ liệu hỏng)."),
+                }
+            }
+        }
+        ("GET", "/api/exam/grading-sheet.xlsx") => match manager.grading_sheet_xlsx() {
+            Ok(bytes) => {
+                let _ = write_http_response(
+                    stream,
+                    "200 OK",
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    &bytes,
+                );
+            }
+            Err(e) => respond_err(stream, &e),
+        },
+        ("GET", "/api/exam/submissions.zip") => match manager.submissions_zip() {
+            Ok(bytes) => {
+                let _ = write_http_response(stream, "200 OK", "application/zip", &bytes);
+            }
+            Err(e) => respond_err(stream, &e),
+        },
+        ("POST", "/api/exam/grading-import-preview") => {
+            if let Some(v) = json_body(stream) {
+                match qlpm_common::exam::base64_decode(&v.s("file_b64")) {
+                    Some(bytes) => match manager.preview_grading_import_json(&bytes) {
+                        Ok(out) => respond_json(stream, "200 OK", &out),
+                        Err(e) => respond_err(stream, &e),
+                    },
+                    None => respond_err(stream, "File phiếu chấm không đọc được (dữ liệu hỏng)."),
+                }
+            }
+        }
+        ("POST", "/api/exam/grading-import") => {
+            if let Some(v) = json_body(stream) {
+                match qlpm_common::exam::base64_decode(&v.s("file_b64")) {
+                    Some(bytes) => match manager.apply_grading_import_json(&bytes) {
+                        Ok(out) => respond_json(stream, "200 OK", &out),
+                        Err(e) => respond_err(stream, &e),
+                    },
+                    None => respond_err(stream, "File phiếu chấm không đọc được (dữ liệu hỏng)."),
+                }
+            }
+        }
+        ("POST", "/api/exam/essay-scores-bulk") => {
+            if let Some(v) = json_body(stream) {
+                let items: Vec<(String, String, i64, String)> = match v.get("items") {
+                    Some(Json::Arr(rows)) => rows
+                        .iter()
+                        .map(|row| {
+                            (
+                                row.s("machine_id"),
+                                row.s("qid"),
+                                row.n("points_milli") as i64,
+                                row.s("comment"),
+                            )
+                        })
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                match manager.set_essay_scores_bulk(&items) {
+                    Ok(count) => respond_json(
+                        stream,
+                        "200 OK",
+                        &format!("{{\"ok\":true,\"count\":{count}}}"),
+                    ),
+                    Err(e) => respond_err(stream, &e),
                 }
             }
         }

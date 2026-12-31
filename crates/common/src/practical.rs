@@ -1778,6 +1778,104 @@ fn shared_strings(zip: &ZipEntries) -> Vec<String> {
     out
 }
 
+/// Đọc toàn bộ hàng của trang tính đầu tiên trong file .xlsx (phiếu chấm
+/// giáo viên tải lên sau khi chấm offline bằng Excel/LibreOffice).
+/// Ô số giữ nguyên dạng chữ của giá trị đã lưu; ô chuỗi dùng chung /
+/// inlineStr giải mã thành văn bản. Giới hạn zip dùng chung bộ đọc
+/// an toàn của kiểm tra thực hành (chống zip bomb, CRC, trùng thành phần).
+pub fn read_xlsx_first_sheet_rows(data: &[u8]) -> Result<Vec<Vec<String>>, String> {
+    let zip = unzip_limited(data)?;
+    let sheets = excel_sheets(&zip)?;
+    let sheet = sheets
+        .first()
+        .ok_or_else(|| "File Excel không có trang tính đọc được.".to_string())?;
+    let xml = zip
+        .text(&sheet.target)
+        .ok_or_else(|| "Không đọc được trang tính đầu tiên của file Excel.".to_string())?;
+    if !xml_root_ok(&xml, &["worksheet"]) {
+        return Err("Trang tính đầu tiên thiếu thẻ gốc worksheet hợp lệ.".into());
+    }
+    let shared = shared_strings(&zip);
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut current_row: Option<usize> = None;
+    let mut next_col = 0usize;
+    let mut rest = xml.as_str();
+    loop {
+        let row_at = find_tag(rest, "<row");
+        let cell_at = find_tag(rest, "<c");
+        let (at, is_row) = match (row_at, cell_at) {
+            (Some(r), Some(c)) if r < c => (r, true),
+            (Some(_), Some(c)) => (c, false),
+            (Some(r), None) => (r, true),
+            (None, Some(c)) => (c, false),
+            (None, None) => break,
+        };
+        let tail = &rest[at..];
+        let Some(tag_end) = tail.find('>') else { break };
+        let tag = &tail[..tag_end];
+        if is_row {
+            current_row = Some(
+                attr_value(tag, &["r"])
+                    .and_then(|r| r.parse::<usize>().ok())
+                    .filter(|r| *r >= 1)
+                    .map(|r| r - 1)
+                    .unwrap_or_else(|| current_row.map_or(0, |r| r + 1)),
+            );
+            next_col = 0;
+            rest = &tail[tag_end + 1..];
+            continue;
+        }
+        let (col, row) = match attr_value(tag, &["r"]).and_then(|r| parse_cell_ref(&r)) {
+            Some(position) => position,
+            None => (next_col, current_row.unwrap_or(0)),
+        };
+        next_col = col + 1;
+        if row > 100_000 || col > 256 {
+            return Err("Phiếu chấm Excel có hàng/cột vượt giới hạn an toàn.".into());
+        }
+        let (body, advance) = if tag.ends_with('/') {
+            ("", tag_end + 1)
+        } else {
+            match tail.find("</c>") {
+                Some(end) => (&tail[tag_end + 1..end], end + 4),
+                None => break,
+            }
+        };
+        let raw_value = extract_element_text(body, "v");
+        let inline = extract_element_text(body, "is");
+        let cell_type = attr_value(tag, &["t"]).unwrap_or_default();
+        let value = if cell_type == "s" {
+            raw_value
+                .trim()
+                .parse::<usize>()
+                .ok()
+                .and_then(|idx| shared.get(idx).cloned())
+                .ok_or_else(|| {
+                    "Phiếu chấm Excel trỏ tới chuỗi dùng chung không tồn tại.".to_string()
+                })?
+        } else if cell_type == "inlineStr" || !inline.is_empty() {
+            inline
+        } else if cell_type == "b" {
+            if raw_value.trim() == "1" {
+                "TRUE".into()
+            } else {
+                "FALSE".into()
+            }
+        } else {
+            raw_value.trim().to_string()
+        };
+        while rows.len() <= row {
+            rows.push(Vec::new());
+        }
+        while rows[row].len() <= col {
+            rows[row].push(String::new());
+        }
+        rows[row][col] = value;
+        rest = &tail[advance..];
+    }
+    Ok(rows)
+}
+
 fn excel_formats(zip: &ZipEntries) -> Vec<String> {
     let Some(xml) = zip.text("xl/styles.xml") else {
         return Vec::new();

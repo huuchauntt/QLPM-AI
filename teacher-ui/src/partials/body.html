@@ -533,10 +533,25 @@
       </div>
       <div id="exam-violations" style="margin-top:.4rem"></div>
 
-      <h2 style="margin-top:.7rem">6 · Chấm tự luận</h2>
+      <h2 style="margin-top:.7rem">6 · Tải bài, phiếu chấm và chấm tự luận</h2>
       <div class="panel-actions" style="margin-top:0">
-        <button class="panel-btn" onclick="loadExamEssay()" title="Tải hàng đợi bài tự luận: câu chưa chấm xếp trước">Tải bài tự luận</button>
-        <span class="panel-note" style="margin-top:0">Chấm xong bấm Lưu điểm từng câu; điểm thang 10 tự cập nhật.</span>
+        <button class="panel-btn panel-btn-primary" onclick="examDownloadGrading('submissions.zip','goi-bai-lam.zip')" title="Tải gói ZIP: phiếu chấm Excel và thư mục bài làm từng học sinh để chấm ở nhà">Tải gói bài làm (.zip)</button>
+        <button class="panel-btn" onclick="examDownloadGrading('grading-sheet.xlsx','phieu-cham.xlsx')" title="Tải riêng phiếu chấm Excel: danh sách lớp, điểm tự động, bài tự luận, hướng dẫn chấm, cột điểm và nhận xét">Tải phiếu chấm Excel</button>
+        <label class="panel-btn" title="Chọn phiếu chấm Excel đã chấm ở nhà để xem trước đối chiếu trước khi tổng hợp">Chọn phiếu đã chấm
+          <input id="exam-grading-file" type="file" accept=".xlsx" class="hidden" onchange="examGradingFileChosen(this)" />
+        </label>
+        <button id="exam-grading-apply" class="panel-btn panel-btn-primary hidden" onclick="examGradingApply()" title="Tổng hợp điểm tự luận/thực hành từ phiếu đã xem trước vào bảng điểm thang 10">Tải phiếu lên tổng hợp</button>
+      </div>
+      <div id="exam-grading-preview" style="margin-top:.35rem"></div>
+      <div class="panel-actions" style="margin-top:.45rem">
+        <button class="panel-btn" onclick="loadExamEssay()" title="Tải hàng đợi bài tự luận kèm hướng dẫn chấm">Tải bài tự luận</button>
+        <label style="flex-direction:row;align-items:center;gap:.35rem">Chấm theo
+          <select id="exam-essay-filter" onchange="renderExamEssay()" title="Chấm xuyên suốt một câu của cả lớp hoặc xem tất cả">
+            <option value="">Tất cả các câu</option>
+          </select>
+        </label>
+        <button class="panel-btn panel-btn-primary" onclick="examSaveAllEssayScores()" title="Lưu mọi điểm tự luận đã nhập trên màn hình trong một lượt; sai một dòng là không lưu dòng nào">Lưu tất cả điểm tự luận</button>
+        <span class="panel-note" style="margin-top:0">Hướng dẫn chấm hiện dưới từng câu; điểm thang 10 tự cập nhật sau khi lưu.</span>
       </div>
       <div id="exam-essay" style="margin-top:.4rem"></div>
 

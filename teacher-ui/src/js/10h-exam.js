@@ -29,7 +29,7 @@
     if (typeof POPUP_PANEL_IDS !== "undefined" && !POPUP_PANEL_IDS.includes("exam-panel")) {
       POPUP_PANEL_IDS.push("exam-panel");
     }
-    let examState = { exams: [], roster: [], session: null, essayItems: [], practicalItems: [], practicalStarterFiles: [], practicalFolder: "", images: [], violations: [], sessionQuestions: [], keyHistory: [], stats: null, bankFilterIds: null, bankPackageB64: "", bankPackageName: "", bankPreview: null, transferSelections: {}, lobbySelections: {}, drafts: {}, editingExamId: "", sessions: [] };
+    let examState = { exams: [], roster: [], session: null, essayItems: [], practicalItems: [], practicalStarterFiles: [], practicalFolder: "", images: [], violations: [], sessionQuestions: [], keyHistory: [], stats: null, bankFilterIds: null, bankPackageB64: "", gradingFileB64: "", bankPackageName: "", bankPreview: null, transferSelections: {}, lobbySelections: {}, drafts: {}, editingExamId: "", sessions: [] };
     function examDraft(key, fallback) { return Object.prototype.hasOwnProperty.call(examState.drafts, key) ? examState.drafts[key] : fallback; }
     function examSaveDraft(key, value) { examState.drafts[key] = value; }
     let examPollTimer = null;
@@ -2085,7 +2085,21 @@
         box.innerHTML = `<span class="panel-note">Chưa có bài tự luận nào cần chấm.</span>`;
         return;
       }
-      box.innerHTML = examState.essayItems.map((item, idx) => {
+      const filter = document.getElementById("exam-essay-filter");
+      if (filter) {
+        const seen = [];
+        for (const item of examState.essayItems) {
+          if (!seen.some(q => q.qid === item.qid)) seen.push(item);
+        }
+        const currentFilter = filter.value;
+        filter.innerHTML = `<option value="">Tất cả các câu</option>` + seen.map(item =>
+          `<option value="${escapeHtml(item.qid)}">Câu ${item.question_index || ""} của cả lớp</option>`).join("");
+        if (seen.some(q => q.qid === currentFilter)) filter.value = currentFilter;
+      }
+      const wantedQid = filter ? filter.value : "";
+      box.innerHTML = examState.essayItems.map((item, idx) => ({ item, idx }))
+        .filter(({ item }) => !wantedQid || item.qid === wantedQid)
+        .map(({ item, idx }) => {
         const maxPoints = (item.max_milli || 0) / 1000;
         const current = examDraft(`essay-points-${item.machine_id}-${item.qid}`,
           item.points_milli === null || item.points_milli === undefined
@@ -2095,7 +2109,8 @@
           `<strong>${escapeHtml(item.name)}</strong> (${escapeHtml(item.student_id)} · máy ${escapeHtml(item.machine_id)})` +
           `${item.submitted ? "" : " · chưa nộp"} · tối đa ${maxPoints} điểm` +
           `${current === "" ? " · <strong>chưa chấm</strong>" : ` · đã chấm ${current} điểm`}<br>` +
-          `<span class="panel-note" style="margin-top:0">${escapeHtml(item.question_text)}</span>` +
+          `<span class="panel-note" style="margin-top:0">Câu ${item.question_index || ""}: ${escapeHtml(item.question_text)}</span>` +
+          (item.guide ? `<div style="background:#fff8e1;border:1px solid #f0dfae;border-radius:.55rem;padding:.4rem .55rem;margin:.3rem 0"><strong>Hướng dẫn chấm:</strong> ${escapeHtml(item.guide)}</div>` : "") +
           `<div style="white-space:pre-wrap;background:#f8fbfc;border:1px solid #e2eef2;border-radius:.55rem;padding:.45rem .55rem;margin:.35rem 0">${escapeHtml(item.answer_text || "(bỏ trống)")}</div>` +
           `<div class="panel-actions" style="margin-top:0">` +
           `<label style="flex-direction:row;align-items:center;gap:.35rem">Điểm <input id="exam-essay-points-${idx}" type="number" min="0" max="${maxPoints}" step="0.25" value="${escapeHtml(current)}" oninput="examSaveDraft('essay-points-${escapeHtml(item.machine_id)}-${escapeHtml(item.qid)}', this.value)" style="width:80px" title="Điểm câu tự luận, tối đa ${maxPoints}" /></label>` +
@@ -2122,6 +2137,138 @@
           comment,
         });
         examSetStatus(`Đã chấm ${points} điểm câu tự luận của ${item.name}.`);
+        await loadExamEssay();
+        await loadExamStatus(true);
+      } catch (err) {
+        examSetStatus(`Không lưu được điểm tự luận: ${err.message}`, true);
+      }
+    }
+
+
+    // ---------- Đợt 3: tải gói bài/phiếu chấm, tải phiếu đã chấm lên ----------
+    async function examDownloadGrading(path, filename) {
+      if (!examRequireLive()) return;
+      try {
+        const res = await fetch(`${API_BASE}/api/exam/${path}`, {
+          cache: "no-store", headers: authHeaders(),
+        });
+        if (!res.ok) {
+          let detail = `HTTP ${res.status}`;
+          try { detail = (await res.json()).error || detail; } catch (e) {}
+          throw new Error(detail);
+        }
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 4000);
+        examSetStatus(path.endsWith(".zip")
+          ? "Đã tải gói bài làm ZIP kèm phiếu chấm và thư mục từng học sinh."
+          : "Đã tải phiếu chấm Excel. Thầy chấm cột Điểm chấm và Nhận xét rồi tải phiếu lên tổng hợp.");
+      } catch (err) {
+        examSetStatus(`Không tải được gói bài/phiếu chấm: ${err.message}`, true);
+      }
+    }
+
+    async function examGradingFileChosen(input) {
+      const file = (input.files || [])[0];
+      const preview = document.getElementById("exam-grading-preview");
+      const applyBtn = document.getElementById("exam-grading-apply");
+      examState.gradingFileB64 = "";
+      if (applyBtn) applyBtn.classList.add("hidden");
+      if (!file) return;
+      if (file.size > 16 * 1024 * 1024) {
+        examSetStatus("Phiếu chấm Excel vượt 16 MB, thầy kiểm tra lại file.", true);
+        input.value = "";
+        return;
+      }
+      try {
+        examState.gradingFileB64 = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || "").split(",")[1] || "");
+          reader.onerror = () => reject(new Error(`Không đọc được file ${file.name}`));
+          reader.readAsDataURL(file);
+        });
+        const data = await examApi("/api/exam/grading-import-preview", {
+          file_b64: examState.gradingFileB64,
+        });
+        const rows = Array.isArray(data.rows) ? data.rows : [];
+        if (preview) {
+          preview.innerHTML =
+            `<div class="panel-note" style="margin-top:0">Đối chiếu phiếu <strong>${escapeHtml(file.name)}</strong>: ` +
+            `${data.count || 0} mục điểm, ${data.changed || 0} mục thay đổi so với app. ` +
+            `Kiểm tra bảng dưới rồi bấm <strong>Tải phiếu lên tổng hợp</strong>.</div>` +
+            (rows.length
+              ? `<div style="overflow-x:auto"><table style="border-collapse:collapse;width:100%;font-size:.86rem">` +
+                `<thead><tr><th style="text-align:left;padding:.25rem .4rem">Học sinh</th><th style="text-align:left;padding:.25rem .4rem">Mục</th>` +
+                `<th style="padding:.25rem .4rem">Điểm cũ</th><th style="padding:.25rem .4rem">Điểm mới</th>` +
+                `<th style="padding:.25rem .4rem">Thang 10 sau tổng hợp</th><th style="text-align:left;padding:.25rem .4rem">Nhận xét</th></tr></thead><tbody>` +
+                rows.map(r => `<tr><td style="padding:.25rem .4rem">${escapeHtml(r.name)} (${escapeHtml(r.student_id)})</td>` +
+                  `<td style="padding:.25rem .4rem">${escapeHtml(r.kind)} ${escapeHtml(r.item_id)}</td>` +
+                  `<td style="padding:.25rem .4rem;text-align:center">${r.old_milli === null || r.old_milli === undefined ? "chưa chấm" : r.old_milli / 1000}</td>` +
+                  `<td style="padding:.25rem .4rem;text-align:center"><strong>${(r.new_milli || 0) / 1000}</strong></td>` +
+                  `<td style="padding:.25rem .4rem;text-align:center">${r.score10_after ?? "—"}</td>` +
+                  `<td style="padding:.25rem .4rem">${escapeHtml(r.comment || "")}</td></tr>`).join("") +
+                `</tbody></table></div>`
+              : `<div class="panel-note">Phiếu chưa có mục điểm nào được nhập.</div>`);
+        }
+        if (applyBtn && rows.length) applyBtn.classList.remove("hidden");
+        examSetStatus("Đã đối chiếu phiếu chấm, chưa áp dụng. Thầy kiểm tra rồi bấm Tải phiếu lên tổng hợp.");
+      } catch (err) {
+        if (preview) preview.innerHTML = "";
+        examSetStatus(`Phiếu chấm chưa tổng hợp được: ${err.message}`, true);
+      }
+    }
+
+    async function examGradingApply() {
+      if (!examState.gradingFileB64) {
+        examSetStatus("Thầy chọn phiếu chấm Excel và xem đối chiếu trước đã nhé.", true);
+        return;
+      }
+      try {
+        const data = await examApi("/api/exam/grading-import", {
+          file_b64: examState.gradingFileB64,
+        });
+        examSetStatus(data.message || `Đã tổng hợp ${data.count || 0} mục điểm từ phiếu chấm.`);
+        const applyBtn = document.getElementById("exam-grading-apply");
+        if (applyBtn) applyBtn.classList.add("hidden");
+        await loadExamEssay();
+        await loadExamPractical();
+        await loadExamStatus(true);
+      } catch (err) {
+        examSetStatus(`Không tổng hợp được phiếu chấm: ${err.message}`, true);
+      }
+    }
+
+    async function examSaveAllEssayScores() {
+      const items = [];
+      for (let idx = 0; idx < examState.essayItems.length; idx++) {
+        const input = document.getElementById(`exam-essay-points-${idx}`);
+        if (!input || input.value.trim() === "") continue;
+        const item = examState.essayItems[idx];
+        const points = parseFloat(input.value);
+        if (Number.isNaN(points) || points < 0 || points * 1000 > item.max_milli) {
+          examSetStatus(`Điểm tự luận của ${item.name} phải từ 0 đến ${(item.max_milli || 0) / 1000}. Chưa lưu dòng nào.`, true);
+          return;
+        }
+        items.push({
+          machine_id: item.machine_id,
+          qid: item.qid,
+          points_milli: Math.round(points * 1000),
+          comment: (document.getElementById(`exam-essay-comment-${idx}`) || {}).value || "",
+        });
+      }
+      if (!items.length) {
+        examSetStatus("Chưa có điểm tự luận nào được nhập trên màn hình.", true);
+        return;
+      }
+      try {
+        const data = await examApi("/api/exam/essay-scores-bulk", { items });
+        examSetStatus(`Đã lưu tất cả ${data.count || items.length} điểm tự luận trong một lượt.`);
         await loadExamEssay();
         await loadExamStatus(true);
       } catch (err) {

@@ -167,3 +167,16 @@ Dùng đề mẫu không chứa đáp án thật của kì thi sắp tới khi t
 | I12 | Bắt đầu ca đồng loạt khi đủ xác nhận | Mọi máy đã xác nhận nhận đề cùng lúc, đồng hồ cùng mốc; vắng/miễn thi không chặn; nhật ký danh tính có dòng bắt đầu | ☐ |
 | I13 | Máy học sinh bản cũ chưa cập nhật trong lúc mở phòng chờ | Máy giáo viên báo rõ máy bản cũ; máy cũ không bị ngắt kết nối; gán + Xác nhận thay dùng được | ☐ |
 | I14 | Đóng/mở lại chương trình giáo viên giữa phòng chờ | Phòng chờ, xác nhận và nhật ký danh tính còn nguyên; máy học sinh nhận lại đúng màn của mình | ☐ |
+
+## Phần J — v1.10.0 đợt 3: tải bài, phiếu chấm và tổng hợp điểm (chỉ cập nhật máy giáo viên)
+
+| Bước | Thao tác | Dấu hiệu đạt | Kết quả |
+|---|---|---|---|
+| J1 | Cập nhật máy giáo viên, mở panel Kiểm tra, chọn ca đã thu có tự luận + 1 Vắng | Tiêu đề QLPM-AI v1.10.0; mục 6 có Tải gói bài làm, Tải phiếu chấm Excel; ca/điểm cũ còn đủ | ☐ |
+| J2 | Bấm Tải gói bài làm (.zip), mở gói | Có Phieu_Cham.xlsx + thư mục STT_MaHS_HoTen từng em; bài tự luận và file thực hành đúng em; em Vắng có TongHop ghi Vắng | ☐ |
+| J3 | Mở Phieu_Cham.xlsx bằng Excel thật, chấm cột Điểm chấm + Nhận xét, lưu lại | Phiếu có danh sách đúng thứ tự, điểm tự động, bài làm, hướng dẫn chấm; sửa điểm không vỡ file | ☐ |
+| J4 | Chọn phiếu đã chấm ở mục 6 | Hiện bảng đối chiếu điểm cũ/mới + thang 10 sau tổng hợp; chưa áp dụng thì bảng điểm chưa đổi | ☐ |
+| J5 | Bấm Tải phiếu lên tổng hợp, xuất Excel bảng điểm | Điểm tự luận/thực hành cộng đúng thang 10; dòng Vắng giữ nguyên, điểm trống | ☐ |
+| J6 | Sửa một điểm vượt tối đa trong phiếu, chọn lại phiếu | Bị chặn nêu dòng/học sinh/mức tối đa; điểm trong app không đổi dòng nào | ☐ |
+| J7 | Chọn phiếu chấm của ca/lớp khác | Bị chặn tải nhầm ca/lớp, nêu ca của phiếu và ca đang mở | ☐ |
+| J8 | Tải bài tự luận, lọc Câu của cả lớp, nhập điểm nhiều em, bấm Lưu tất cả | Hướng dẫn chấm hiện dưới câu; lưu một lượt; thang 10 cập nhật | ☐ |
