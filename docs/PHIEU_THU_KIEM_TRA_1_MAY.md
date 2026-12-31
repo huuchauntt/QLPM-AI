@@ -1,8 +1,8 @@
-# Phiếu thử kiểm tra lý thuyết + thực hành hỗn hợp + ngân hàng đề trên 1 máy cô lập (v1.7.4, đợt 4 + 2 lưu ý biên)
+# Phiếu thử kiểm tra lý thuyết + thực hành hỗn hợp + ngân hàng đề trên 1 máy cô lập (v1.7.5, đợt 4 + 2 lưu ý biên)
 
 Chuẩn bị: cập nhật máy giáo viên và 1 máy học sinh cô lập lên cùng
-bản v1.7.4 (giải nén thư mục mới, Chrome chặn thì Edge > Keep). Phần E chỉ cần cập nhật máy giáo viên.
-Tiêu đề cửa sổ máy giáo viên hiện **QLPM-AI v1.7.4**. Che mã
+bản v1.7.5 (giải nén thư mục mới, Chrome chặn thì Edge > Keep). Phần E chỉ cần cập nhật máy giáo viên.
+Tiêu đề cửa sổ máy giáo viên hiện **QLPM-AI v1.7.5**. Che mã
 phòng/mật khẩu khi chụp ảnh gửi lại.
 
 Đề mẫu đợt 2 nên có đủ: 1 câu `[MULTI]`, 1 câu `[MATCH]`, 1 nhóm
@@ -124,7 +124,7 @@ Dùng đề mẫu không chứa đáp án thật của kì thi sắp tới khi t
 | F4 | Nhập gói sao lưu có ca thiếu phòng hoặc phòng lạ | Ca thiếu phòng gắn phòng hiện tại; ca phòng lạ cảnh báo và chờ chọn, không tự đổi | ☐ |
 | F5 | Mở sẵn hộp điểm danh rồi bắt đầu ca thi lý thuyết | Hộp cũ ẩn dưới kiosk, không che bài làm; lệnh điểm danh mới bị hoãn/bỏ qua; hết ca hộp hiện lại giữ nội dung đã nhập | ☐ |
 
-## Phần G — Hai lưu ý biên v1.7.4 (cập nhật cả máy giáo viên và máy học sinh)
+## Phần G — Hai lưu ý biên v1.7.5 (cập nhật cả máy giáo viên và máy học sinh)
 
 | Bước | Thao tác | Dấu hiệu đạt | Kết quả |
 |---|---|---|---|
