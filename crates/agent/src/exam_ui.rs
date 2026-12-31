@@ -3202,9 +3202,7 @@ mod win {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(not(windows))]
     use std::sync::Mutex as StdMutex;
-    #[cfg(not(windows))]
     use std::time::{Duration, Instant as StdInstant};
 
     #[test]
