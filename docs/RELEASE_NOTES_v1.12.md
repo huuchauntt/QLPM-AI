@@ -31,3 +31,4 @@
   `server_data` cũ và cập nhật trọn vòng. Thử một máy cô lập theo
   Phần L phiếu thử, rồi 5–10 máy, rồi cả phòng không lấy điểm thật
   trước khi gộp PR #3/gắn thẻ.
+
