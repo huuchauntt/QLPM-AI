@@ -345,19 +345,9 @@ impl TeacherServerHandle {
             room.generation = room.generation.wrapping_add(1);
             (old_name, room.generation)
         };
-        // Mã ghép nối thuộc phòng cũ bị hủy ngay khi chuyển phòng: mã
-        // chỉ có giá trị cho đúng phòng lúc thầy tạo mã.
-        self.shared
-            .teacher_password
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .pairing_clear();
-        // Stop any active broadcast while old-room stations are still listed so they get BroadcastStop.
-        let _ = stop_broadcast_internal(&self.shared, 0);
-        update::cancel_job_on_room_switch(&self.shared);
-        // Disconnect old-room stations. The active room was swapped
-        // first, so a reconnect attempt racing this switch already has
-        // to authenticate against the new room.
+        // Rút máy thế hệ cũ ngay sau khi đổi phòng, trước mọi I/O đĩa:
+        // luồng đọc của máy cũ thấy generation mới có thể tự rút khỏi
+        // danh sách, làm số máy ngắt báo về 0 dù đã ngắt thật.
         let writers: Vec<Arc<Mutex<StationWriter>>> = {
             let mut guard = self
                 .shared
@@ -372,6 +362,13 @@ impl TeacherServerHandle {
             guard.retain(|_, st| st.room_generation == generation);
             old
         };
+        self.shared
+            .teacher_password
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pairing_clear();
+        let _ = stop_broadcast_internal(&self.shared, 0);
+        update::cancel_job_on_room_switch(&self.shared);
         let disconnected = writers.len();
         for writer in writers {
             if let Ok(guard) = writer.lock() {

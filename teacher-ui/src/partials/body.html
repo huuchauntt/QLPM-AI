@@ -516,6 +516,7 @@
         <select id="exam-session-select" title="Mỗi ca lưu riêng theo lớp/phòng; chọn ca đã thu để chấm, chọn ca chờ để mở" style="flex:1;min-width:280px;border:1px solid #cde3e9;border-radius:.55rem;background:#f8fbfc;padding:.4rem .55rem"><option value="">Chưa tải danh sách ca</option></select>
         <button class="panel-btn" onclick="loadExamSessions()" title="Làm mới danh sách mọi ca đã lưu">Làm mới danh sách ca</button>
         <button class="panel-btn" onclick="examSelectSession(false)" title="Chọn ca này để xem, chấm tự luận/thực hành và xuất điểm; không bắt đầu tính giờ">Chọn ca để xem/chấm</button>
+        <button class="panel-btn" onclick="examDeleteSession()" title="Xóa ca chờ đã đóng phòng chờ hoặc ca đã kết thúc; ca đang chạy không xóa được">Xóa ca đã lưu</button>
         <button class="panel-btn panel-btn-primary" onclick="examSelectSession(true)" title="Mở ca chờ đã chọn: bắt đầu tính giờ, khóa máy và phát đề">Mở ca chờ đã chọn</button>
       </div>
       <div id="exam-session-summary" class="panel-note" style="margin-top:0">Chưa có ca kiểm tra nào.</div>

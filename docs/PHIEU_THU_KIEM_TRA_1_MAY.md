@@ -206,3 +206,15 @@ Dùng đề mẫu không chứa đáp án thật của kì thi sắp tới khi t
 | L5 | Bấm Dùng file cạnh máy giáo viên | Nguồn chuyển về MayTram.exe cạnh chương trình giáo viên, phiên bản/dung lượng/SHA cập nhật đúng | ☐ |
 | L6 | Chọn lại gói ZIP đúng, cập nhật 1 máy học sinh cô lập | Máy tự kết nối lại đúng phòng/số máy, cấu hình và mật khẩu gỡ cài đặt giữ nguyên, không nhập lại mã phòng | ☐ |
 | L7 | Khởi động lại máy học sinh sau cập nhật | Tự kết nối lại, hiện phiên bản 1.12.0, số máy/cấu hình không đổi | ☐ |
+
+## Phần M — v1.12.1 vá Nhóm A+B+mục 10 (cập nhật máy giáo viên; máy học sinh cập nhật đồng bộ khi thử phòng chờ/thu bài)
+
+| Mục | Thao tác | Dấu hiệu đạt | ☐ |
+|---|---|---|---|
+| M1 | Mở bản v1.12.1 ở thư mục mới, chưa chép server_data | Phòng/cấu hình/khóa ký còn nguyên; server_data đã sao chép sang thư mục mới, xóa thư mục cũ không mất dữ liệu | ☐ |
+| M2 | Nhập đề có dòng bắt đầu Phần mềm/Phần cứng/Phần trăm | Đề nhập được, không tách phần giả | ☐ |
+| M3 | Chấm nháp lớp A, chuyển ca lớp B cùng tên máy | Điểm nháp lớp A không hiện sang lớp B; lưu tất cả gồm nháp bị ẩn bởi bộ lọc câu | ☐ |
+| M4 | Mở ca chờ thuộc phòng khác | Bị chặn rõ phòng, đồng hồ không chạy | ☐ |
+| M5 | Tạo ca chờ chưa mở phòng chờ rồi cập nhật máy học sinh | Cập nhật không bị chặn; mở phòng chờ/đang thi thì chặn | ☐ |
+| M6 | Mở phòng chờ, máy chưa chọn tên, thử chiếu/khóa/điểm danh | Lệnh bị chặn/bỏ qua máy phòng chờ | ☐ |
+| M7 | Đang thi tạo ca chờ nối tiết cùng phòng; xóa ca chờ/đã kết thúc | Ca đang thi giữ nguyên; ca chờ lưu riêng; xóa được, ca đang chạy không xóa được | ☐ |

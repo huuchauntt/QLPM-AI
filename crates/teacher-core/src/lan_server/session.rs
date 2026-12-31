@@ -788,9 +788,7 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
     // Phòng chờ kiểu B đang mở: máy kết nối lại (hoặc vừa vào phòng)
     // nhận ngay màn chọn tên/xác nhận danh tính của chính máy này;
     // tên đã xác nhận trước khi mất mạng vẫn khóa cho máy này.
-    if exam_in_this_room
-        && agent_capabilities & qlpm_common::wire::AGENT_CAP_EXAM_V4 != 0
-    {
+    if exam_in_this_room && agent_capabilities & qlpm_common::wire::AGENT_CAP_EXAM_V4 != 0 {
         send_exam_lobby_to_machine(
             &shared,
             &room.name,
@@ -915,17 +913,30 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                     remaining_secs: practical_remaining.max(0) as u32,
                 },
             );
-            let _ = write_teacher_packet(
-                &writer,
-                &TeacherPacket::ExamPracticalControl {
-                    request_id: 0,
-                    session_id: practical_session,
-                    action: 1,
-                    remaining_secs: 0,
-                    message: "Thu lại bài thực hành sau khi kết nối lại.".to_string(),
-                    payload: String::new(),
-                },
-            );
+            if shared
+                .exam
+                .claim_expire_collect(&practical_session, &machine_id, "practical")
+            {
+                if write_teacher_packet(
+                    &writer,
+                    &TeacherPacket::ExamPracticalControl {
+                        request_id: 0,
+                        session_id: practical_session.clone(),
+                        action: 1,
+                        remaining_secs: 0,
+                        message: "Thu lại bài thực hành sau khi kết nối lại.".to_string(),
+                        payload: String::new(),
+                    },
+                )
+                .is_err()
+                {
+                    shared.exam.release_expire_collect(
+                        &practical_session,
+                        &machine_id,
+                        "practical",
+                    );
+                }
+            }
         }
     }
 
@@ -953,16 +964,28 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
             .into_iter()
             .find(|target| target.0 == machine_id)
         {
-            let _ = write_teacher_packet(
-                &writer,
-                &TeacherPacket::ExamControl {
-                    request_id: 0,
-                    session_id,
-                    action: 2,
-                    remaining_secs: 0,
-                    message: "Hệ thống đang thu và kiểm chứng bài sau khi kết nối lại.".to_string(),
-                },
-            );
+            if shared
+                .exam
+                .claim_expire_collect(&session_id, &machine_id, "theory")
+            {
+                if write_teacher_packet(
+                    &writer,
+                    &TeacherPacket::ExamControl {
+                        request_id: 0,
+                        session_id: session_id.clone(),
+                        action: 2,
+                        remaining_secs: 0,
+                        message: "Hệ thống đang thu và kiểm chứng bài sau khi kết nối lại."
+                            .to_string(),
+                    },
+                )
+                .is_err()
+                {
+                    shared
+                        .exam
+                        .release_expire_collect(&session_id, &machine_id, "theory");
+                }
+            }
         }
     }
     send_exam_unlock_to_all_finished(&shared);
@@ -2004,8 +2027,7 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                     "",
                     Some(&machine_id),
                 );
-                let (number, _name) =
-                    station_log_identity(&shared, &room.name, &machine_id);
+                let (number, _name) = station_log_identity(&shared, &room.name, &machine_id);
                 log_activity(
                     &shared,
                     &room.name,

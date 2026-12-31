@@ -276,6 +276,44 @@ fn dir_has_meaningful_entries(path: &Path) -> bool {
 /// hai file cấu hình phòng còn thiếu sang thư mục mới; không ghi đè
 /// file nào đã có ở thư mục mới. Thầy đã thiết lập phòng ở thư mục mới
 /// hoặc chỉ định `--data-dir` thì giữ nguyên lựa chọn đó.
+fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<u64> {
+    std::fs::create_dir_all(dst)?;
+    let mut files = 0u64;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        let ft = entry.file_type()?;
+        if ft.is_dir() {
+            files += copy_dir_recursive(&from, &to)?;
+        } else if ft.is_file() {
+            std::fs::copy(&from, &to)?;
+            files += 1;
+        }
+    }
+    Ok(files)
+}
+fn find_legacy_sibling_install(exe_dir: &Path) -> Option<(PathBuf, PathBuf)> {
+    let parent = exe_dir.parent()?;
+    let mut best: Option<(std::time::SystemTime, PathBuf, PathBuf)> = None;
+    for entry in std::fs::read_dir(parent).ok()?.flatten() {
+        let install = entry.path();
+        if install == exe_dir || !install.is_dir() {
+            continue;
+        }
+        let data = install.join("server_data");
+        if !dir_has_meaningful_entries(&data) || !install.join("teacher_rooms.conf").is_file() {
+            continue;
+        }
+        let modified = std::fs::metadata(&data)
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        if best.as_ref().map(|(t, _, _)| modified > *t).unwrap_or(true) {
+            best = Some((modified, install, data));
+        }
+    }
+    best.map(|(_, i, d)| (i, d))
+}
 fn resolve_teacher_state(cfg: &mut ServeConfig, exe_dir: &Path, pointer: Option<&Path>) {
     if cfg.data_dir_explicit || !cfg.tray_mode {
         return;
@@ -291,25 +329,39 @@ fn resolve_teacher_state(cfg: &mut ServeConfig, exe_dir: &Path, pointer: Option<
     // Có file cấu hình phòng ở thư mục mới nhưng server_data mới còn
     // trống (thầy chép cấu hình trước) thì vẫn nhận server_data cũ ở
     // bước dưới, không ghi đè con trỏ sang thư mục trống làm mất khóa ký.
-    if let Some(pointer) = pointer {
-        if let Some((old_install, old_data)) = read_teacher_state_pointer(pointer) {
-            if old_data.is_dir() && dir_has_entries(&old_data) {
-                for name in ["teacher_rooms.conf", "teacher_config.conf"] {
-                    let from = old_install.join(name);
-                    let to = exe_dir.join(name);
-                    if from.is_file() && !to.exists() {
-                        let _ = std::fs::copy(&from, &to);
-                    }
+    let candidate = pointer
+        .and_then(read_teacher_state_pointer)
+        .filter(|(_, old_data)| old_data.is_dir() && dir_has_entries(old_data))
+        .or_else(|| find_legacy_sibling_install(exe_dir));
+    if let Some((old_install, old_data)) = candidate {
+        if old_data != adjacent_data {
+            for name in ["teacher_rooms.conf", "teacher_config.conf"] {
+                let from = old_install.join(name);
+                let to = exe_dir.join(name);
+                if from.is_file() && !to.exists() {
+                    let _ = std::fs::copy(&from, &to);
                 }
-                cfg.data_dir = old_data;
-                println!(
-                    "[QLPM-AI] Đã tự nhận lại cấu hình/phòng/server_data cũ tại {} (giữ nguyên phòng, cấu hình và khóa ký cập nhật).",
-                    cfg.data_dir.display()
-                );
-                remember_teacher_state(pointer, exe_dir, &cfg.data_dir);
-                return;
             }
+            // Sao chép thật sang thư mục mới: xóa thư mục cũ sau này
+            // không mất ngân hàng đề/ca thi/khóa ký. Chép lỗi thì vẫn
+            // trỏ về dữ liệu cũ, không tạo dữ liệu trống.
+            match copy_dir_recursive(&old_data, &adjacent_data) {
+                Ok(files) if files > 0 => {
+                    cfg.data_dir = adjacent_data;
+                    println!("[QLPM-AI] Đã sao chép {files} file dữ liệu cũ sang {} (giữ nguyên phòng, cấu hình và khóa ký cập nhật; thư mục cũ còn nguyên làm bản sao lưu).", cfg.data_dir.display());
+                }
+                _ => {
+                    cfg.data_dir = old_data;
+                    println!("[QLPM-AI] Chưa sao chép được dữ liệu cũ, tiếp tục dùng {} để không mất dữ liệu/khóa ký.", cfg.data_dir.display());
+                }
+            }
+            if let Some(pointer) = pointer {
+                remember_teacher_state(pointer, exe_dir, &cfg.data_dir);
+            }
+            return;
         }
+    }
+    if let Some(pointer) = pointer {
         cfg.data_dir = adjacent_data;
         remember_teacher_state(pointer, exe_dir, &cfg.data_dir);
     }
@@ -908,7 +960,12 @@ mod tests {
             ..ServeConfig::default()
         };
         resolve_teacher_state(&mut cfg, &new_install, Some(&pointer));
-        assert_eq!(cfg.data_dir, old_data);
+        assert_eq!(cfg.data_dir, new_install.join("server_data"));
+        assert_eq!(
+            std::fs::read_to_string(new_install.join("server_data/update_signing_key.conf"))
+                .unwrap(),
+            "key"
+        );
         assert_eq!(
             std::fs::read_to_string(new_install.join("teacher_rooms.conf")).unwrap(),
             "rooms"
@@ -918,8 +975,8 @@ mod tests {
             "07"
         );
 
-        // Thư mục mới đã có cấu hình riêng thì cấu hình không bị ghi đè,
-        // nhưng server_data mới còn trống nên vẫn dùng server_data cũ.
+        // Thư mục mới đã có cấu hình riêng thì cấu hình không bị ghi đè;
+        // server_data đã sao chép sang thư mục mới nên dùng bản mới.
         std::fs::write(new_install.join("teacher_rooms.conf"), "new-rooms").unwrap();
         let mut cfg2 = ServeConfig {
             tray_mode: true,
@@ -927,7 +984,7 @@ mod tests {
             ..ServeConfig::default()
         };
         resolve_teacher_state(&mut cfg2, &new_install, Some(&pointer));
-        assert_eq!(cfg2.data_dir, old_data);
+        assert_eq!(cfg2.data_dir, new_install.join("server_data"));
         assert_eq!(
             std::fs::read_to_string(new_install.join("teacher_rooms.conf")).unwrap(),
             "new-rooms"

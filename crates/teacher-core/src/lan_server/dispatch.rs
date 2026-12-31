@@ -322,10 +322,7 @@ fn theory_exam_active_set(shared: &ServerShared) -> HashSet<String> {
     // điểm danh phải né tất cả các máy đang kết nối của phòng.
     if shared.exam.lobby_open_in_room(&room) {
         let generation = active_room_snapshot(shared).generation;
-        let guard = shared
-            .stations
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
         return guard
             .values()
             .filter(|st| st.ready && st.room_generation == generation)
@@ -938,7 +935,12 @@ pub(super) fn broadcast_expire_collect_if_pending(shared: &ServerShared) -> Opti
         let Some((writer, capabilities)) = station else {
             continue; // ngoại tuyến: thu khi kết nối lại
         };
-        if practical && capabilities & qlpm_common::wire::AGENT_CAP_EXAM_V3 != 0 {
+        if practical
+            && capabilities & qlpm_common::wire::AGENT_CAP_EXAM_V3 != 0
+            && shared
+                .exam
+                .claim_expire_collect(&session_id, &machine_id, "practical")
+        {
             let packet = TeacherPacket::ExamPracticalControl {
                 request_id: 0,
                 session_id: session_id.clone(),
@@ -948,18 +950,29 @@ pub(super) fn broadcast_expire_collect_if_pending(shared: &ServerShared) -> Opti
                 payload: String::new(),
             };
             if write_teacher_packet(&writer, &packet).is_err() {
+                shared
+                    .exam
+                    .release_expire_collect(&session_id, &machine_id, "practical");
                 success = false;
             }
         }
-        if theory && capabilities & qlpm_common::wire::AGENT_CAP_EXAM != 0 {
+        if theory
+            && capabilities & qlpm_common::wire::AGENT_CAP_EXAM != 0
+            && shared
+                .exam
+                .claim_expire_collect(&session_id, &machine_id, "theory")
+        {
             let packet = TeacherPacket::ExamControl {
                 request_id: 0,
-                session_id,
+                session_id: session_id.clone(),
                 action: 2,
                 remaining_secs: 0,
                 message: "Hết giờ, bài đã được thu tự động.".to_string(),
             };
             if write_teacher_packet(&writer, &packet).is_err() {
+                shared
+                    .exam
+                    .release_expire_collect(&session_id, &machine_id, "theory");
                 success = false;
             }
         }
@@ -1001,7 +1014,7 @@ pub(super) fn ensure_no_theory_exam_conflict(
     action: &str,
 ) -> Result<(), String> {
     let room = active_room_snapshot(shared).name;
-    let active = shared.exam.theory_exam_active_machines(&room);
+    let active: Vec<String> = theory_exam_active_set(shared).into_iter().collect();
     if active.is_empty() {
         return Ok(());
     }
@@ -1059,10 +1072,7 @@ fn ensure_packet_allowed(
 /// + khả năng V4), chụp từ các máy đang kết nối sẵn sàng của phòng.
 pub(super) fn lobby_station_infos(shared: &Arc<ServerShared>) -> Vec<crate::exam::StationInfo> {
     let generation = active_room_snapshot(shared).generation;
-    let guard = shared
-        .stations
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
     guard
         .values()
         .filter(|st| st.ready && st.room_generation == generation)
@@ -1119,18 +1129,12 @@ pub(super) fn send_exam_lobby_to_machine(
     let Some((session_id, true)) = shared.exam.lobby_state() else {
         return false;
     };
-    let Some(payload) = shared
-        .exam
-        .lobby_payload_for(room_name, machine_id, &infos)
-    else {
+    let Some(payload) = shared.exam.lobby_payload_for(room_name, machine_id, &infos) else {
         return false;
     };
     let writer = {
         let generation = active_room_snapshot(shared).generation;
-        let guard = shared
-            .stations
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let guard = shared.stations.lock().unwrap_or_else(|e| e.into_inner());
         guard
             .get(machine_id)
             .filter(|st| st.ready && st.room_generation == generation)

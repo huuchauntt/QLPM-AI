@@ -178,9 +178,7 @@ fn selected_package_metadata(data_dir: &Path) -> Option<(PathBuf, Option<String>
             continue;
         };
         match key.trim() {
-            "source_path" if !value.trim().is_empty() => {
-                path = Some(PathBuf::from(value.trim()))
-            }
+            "source_path" if !value.trim().is_empty() => path = Some(PathBuf::from(value.trim())),
             "sha256" if !value.trim().is_empty() => sha256 = Some(value.trim().to_string()),
             "size" => size = value.trim().parse::<u64>().ok(),
             _ => {}
@@ -338,7 +336,9 @@ pub(super) fn load_package(shared: &ServerShared) -> Result<UpdatePackage, Strin
     let package = match selected_package_metadata(&shared.data_dir) {
         Some((path, expected_sha, expected_size)) => {
             let package = load_package_from_path(&path, true)?;
-            if expected_sha.as_deref().is_some_and(|sha| sha != package.sha256)
+            if expected_sha
+                .as_deref()
+                .is_some_and(|sha| sha != package.sha256)
                 || expected_size.is_some_and(|size| size != package.data.len() as u64)
             {
                 return Err(format!(
@@ -488,10 +488,9 @@ pub(super) fn note_station_version(shared: &Arc<ServerShared>, machine_id: &str,
 }
 
 fn exam_active(shared: &ServerShared) -> bool {
-    !matches!(
-        shared.exam.session_state().as_deref(),
-        None | Some("finished")
-    )
+    // Ca chờ chưa mở phòng chờ không chặn cập nhật: đó là lúc nâng cấp
+    // máy cũ trước giờ thi. Phòng chờ đang mở/ca đang chạy mới chặn.
+    shared.exam.has_unfinished_session()
 }
 
 /// Đợt cập nhật có nên tự chạy lại không: chỉ khi không còn ca kiểm

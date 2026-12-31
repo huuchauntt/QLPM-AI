@@ -1200,6 +1200,9 @@ struct Inner {
     /// luồng nền và các đường khác phát trùng cùng một đợt. Cờ bền
     /// vững nằm ở `Session::expire_broadcast_pending`.
     expire_broadcast_in_flight: bool,
+    /// (ca, máy, loại thu) đã nhận quyền phát lệnh thu hết giờ: luồng
+    /// nền và đường kết nối lại không gửi đúp, gửi lỗi thì nhả quyền.
+    expire_collect_claimed: std::collections::HashSet<(String, String, String)>,
     /// Báo cáo dò sẵn sàng gần nhất theo máy (đợt 2, chỉ bộ nhớ).
     probes: HashMap<String, ProbeReport>,
     /// Lắp ráp đoạn file thực hành đang nhận: (ca, máy, transfer) ->
@@ -1924,6 +1927,7 @@ impl ExamManager {
                 session,
                 archived_sessions,
                 expire_broadcast_in_flight: false,
+                expire_collect_claimed: std::collections::HashSet::new(),
                 probes: HashMap::new(),
                 practical_transfers: HashMap::new(),
             }),
@@ -2337,7 +2341,7 @@ impl ExamManager {
                 session.state,
                 SessionState::Running | SessionState::Paused | SessionState::Closing
             );
-            if active && session.matches_room(room_name) {
+            if active && !waiting && session.matches_room(room_name) {
                 return Err(format!("Phòng này đang có ca lớp {} chưa kết thúc. Thầy kết thúc/thu bài ca đó trước khi mở ca mới trong cùng phòng; ca cũ đã thu sẽ được lưu riêng, không bị ghi đè.",session.class_name));
             }
             if active && !waiting {
@@ -2550,7 +2554,12 @@ impl ExamManager {
     /// Chọn một ca đã lưu làm ca đang xem/chấm; ca chờ mở thì bắt đầu
     /// tính giờ khi `start_waiting=true`. Không chuyển khỏi ca đang
     /// chạy/tạm dừng/đang thu để tránh mất điều khiển giữa giờ.
-    pub fn select_session(&self, session_id: &str, start_waiting: bool) -> Result<bool, String> {
+    pub fn select_session(
+        &self,
+        session_id: &str,
+        start_waiting: bool,
+        room_name: &str,
+    ) -> Result<bool, String> {
         let mut inner = self.lock();
         expire_locked(&mut inner);
         if inner
@@ -2561,6 +2570,9 @@ impl ExamManager {
         {
             let session = inner.session.as_mut().unwrap();
             if session.state == SessionState::Waiting && start_waiting {
+                if !session.matches_room(room_name) {
+                    return Err(format!("Ca lớp {} thuộc phòng {}, không mở ở phòng {} được. Thầy chuyển đúng phòng của ca rồi mở.", session.class_name, session.room_name, room_name));
+                }
                 // Phòng chờ đang mở thì chỉ bắt đầu qua cổng phòng
                 // chờ (đủ xác nhận danh tính); nút mở ca chờ thường
                 // không được vòng qua khóa trùng/xác nhận.
@@ -2599,6 +2611,9 @@ impl ExamManager {
         if start_waiting {
             if let Some(candidate) = inner.archived_sessions.iter().find(|x| x.id == session_id) {
                 if candidate.state == SessionState::Waiting {
+                    if !candidate.matches_room(room_name) {
+                        return Err(format!("Ca lớp {} thuộc phòng {}, không mở ở phòng {} được. Thầy chuyển đúng phòng của ca rồi mở.", candidate.class_name, candidate.room_name, room_name));
+                    }
                     validate_waiting_start(candidate, candidate.lobby_open)?;
                 }
             }
@@ -2632,6 +2647,47 @@ impl ExamManager {
         inner.session = Some(selected);
         upsert_usage_locked(&mut inner);
         Ok(started)
+    }
+    /// Xóa ca chờ/đã kết thúc khỏi danh sách và đĩa. Ca đang chạy,
+    /// tạm dừng, đang thu, hết giờ hoặc phòng chờ đang mở không xóa
+    /// được để không mất bài giữa giờ.
+    pub fn delete_session(&self, session_id: &str) -> Result<(), String> {
+        let mut inner = self.lock();
+        expire_locked(&mut inner);
+        let check = |s: &Session| -> Result<(), String> {
+            if s.lobby_open || !matches!(s.state, SessionState::Waiting | SessionState::Finished) {
+                return Err(format!("Ca lớp {} đang ở trạng thái {}, chưa xóa được. Thầy chỉ xóa ca chờ mở (đã đóng phòng chờ) hoặc ca đã kết thúc.", s.class_name, s.state.as_str()));
+            }
+            Ok(())
+        };
+        if inner
+            .session
+            .as_ref()
+            .map(|s| s.id == session_id)
+            .unwrap_or(false)
+        {
+            check(inner.session.as_ref().unwrap())?;
+            inner.session = None;
+            persist_session(&inner.data_dir, None)?;
+        } else if let Some(pos) = inner
+            .archived_sessions
+            .iter()
+            .position(|s| s.id == session_id)
+        {
+            check(&inner.archived_sessions[pos])?;
+            inner.archived_sessions.remove(pos);
+        } else {
+            return Err("Không tìm thấy ca thi đã lưu này.".into());
+        }
+        inner.archived_sessions.retain(|s| s.id != session_id);
+        let path = archived_session_path(&inner.data_dir, session_id);
+        match std::fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!(
+                "Đã bỏ ca khỏi danh sách nhưng không xóa được file ca: {e}"
+            )),
+        }
     }
     // ---------- Phòng chờ kiểu B (v1.9.0) ----------
     // Giáo viên mở phòng chờ cho ca đang chờ; học sinh ngồi máy tốt
@@ -4721,6 +4777,22 @@ impl ExamManager {
     /// vững) để không phát trùng vô hạn; phát lỗi thì giữ cờ để
     /// luồng nền thử lại. Máy ngoại tuyến không tính là lỗi: máy đó
     /// vẫn giữ `collect_requested` và được thu khi kết nối lại.
+    pub fn claim_expire_collect(&self, session_id: &str, machine_id: &str, kind: &str) -> bool {
+        let mut inner = self.lock();
+        inner.expire_collect_claimed.insert((
+            session_id.to_string(),
+            machine_id.to_string(),
+            kind.to_string(),
+        ))
+    }
+    pub fn release_expire_collect(&self, session_id: &str, machine_id: &str, kind: &str) {
+        let mut inner = self.lock();
+        inner.expire_collect_claimed.remove(&(
+            session_id.to_string(),
+            machine_id.to_string(),
+            kind.to_string(),
+        ));
+    }
     pub fn finish_expire_broadcast(&self, success: bool) {
         let mut inner = self.lock();
         inner.expire_broadcast_in_flight = false;
@@ -5353,11 +5425,16 @@ impl ExamManager {
     /// đáp án học sinh, đáp án đúng, điểm từng câu, tổng điểm, lịch sử
     /// sửa đáp án/chuyển máy/mở lại và nhật ký vi phạm đã xử lí.
     pub fn appeal_html(&self, machine_id: &str) -> Result<String, String> {
-        let inner = self.lock();
-        let session = inner
-            .session
-            .as_ref()
-            .ok_or_else(|| "Hiện không có ca kiểm tra nào.".to_string())?;
+        let session = {
+            let inner = self.lock();
+            inner
+                .session
+                .clone()
+                .ok_or_else(|| "Hiện không có ca kiểm tra nào.".to_string())?
+        };
+        Self::appeal_html_for(&session, machine_id)
+    }
+    fn appeal_html_for(session: &Session, machine_id: &str) -> Result<String, String> {
         let student = session
             .student(machine_id)
             .ok_or_else(|| format!("Máy {machine_id} không nằm trong danh sách lớp của ca này."))?;
@@ -6653,10 +6730,16 @@ impl ExamManager {
     /// phân). Chưa có ca thì chỉ có dòng tiêu đề.
     pub fn export_csv(&self) -> String {
         let rows = self.export_rows();
+        Self::export_csv_rows(&rows)
+    }
+    fn export_csv_for(session: &Session) -> String {
+        Self::export_csv_rows(&Self::export_rows_for(session))
+    }
+    fn export_csv_rows(rows: &[ExportRow]) -> String {
         let mut out = String::from("\u{feff}");
         out.push_str(&EXPORT_HEADER.join(","));
         out.push_str("\r\n");
-        for row in &rows {
+        for row in rows {
             let cells: Vec<String> = row.cells().iter().map(|c| csv_cell(c)).collect();
             out.push_str(&cells.join(","));
             out.push_str("\r\n");
@@ -6667,16 +6750,24 @@ impl ExamManager {
     /// Bảng điểm XLSX (zip stored, sheet inlineStr, cột điểm thang 10 là
     /// số). Chưa có ca thì file chỉ có dòng tiêu đề.
     pub fn export_xlsx(&self) -> Vec<u8> {
-        let rows = self.export_rows();
-        build_xlsx(&rows)
+        build_xlsx(&self.export_rows())
+    }
+    fn export_xlsx_for(session: &Session) -> Vec<u8> {
+        build_xlsx(&Self::export_rows_for(session))
     }
 
     fn export_rows(&self) -> Vec<ExportRow> {
-        let mut inner = self.lock();
-        expire_locked(&mut inner);
-        let Some(session) = &inner.session else {
-            return Vec::new();
+        let session = {
+            let mut inner = self.lock();
+            expire_locked(&mut inner);
+            inner.session.clone()
         };
+        match &session {
+            Some(session) => Self::export_rows_for(session),
+            None => Vec::new(),
+        }
+    }
+    fn export_rows_for(session: &Session) -> Vec<ExportRow> {
         session
             .roster
             .iter()
@@ -7984,7 +8075,9 @@ mod tests {
             "{sessions}"
         );
         // Đang chạy ca B thì không chọn lại ca A / không mở ca thứ hai cùng phòng.
-        assert!(manager.select_session(&session_a, false).is_err());
+        assert!(manager
+            .select_session(&session_a, false, "Phòng 1")
+            .is_err());
         assert!(manager
             .create_session_with_attendance_in_room(
                 "Phòng 1",
@@ -8004,12 +8097,38 @@ mod tests {
                 false
             )
             .is_err());
+        // Tạo sẵn ca chờ nối tiết cùng phòng khi ca B đang chạy: ca B
+        // vẫn là ca đang chọn, ca chờ lưu riêng.
+        let waiting_next = manager
+            .create_session_with_attendance_in_room(
+                "Phòng 1",
+                &exam_id,
+                "7A5",
+                15,
+                true,
+                false,
+                vec![(
+                    "HS41".into(),
+                    "Nối Tiết".into(),
+                    "MAY04".into(),
+                    "present".into(),
+                )],
+                PracticalConfig::default(),
+                Vec::new(),
+                true,
+            )
+            .unwrap();
+        assert_eq!(manager.session_state().as_deref(), Some("running"));
+        assert!(manager.sessions_json().contains("7A5"));
+        assert!(!manager.has_unfinished_session() == false);
         manager
             .record_answer("MAY01", &session_b, 1, vec![], true, 0)
             .unwrap();
         assert_eq!(manager.finish(false).unwrap(), (true, 0));
         assert_eq!(manager.session_state().as_deref(), Some("finished"));
-        assert!(!manager.select_session(&session_a, false).unwrap());
+        assert!(!manager
+            .select_session(&session_a, false, "Phòng 1")
+            .unwrap());
         assert!(manager.essay_queue_json().contains("Bài tự luận lớp A"));
         // Ca chờ tạo trước, mở sau.
         let waiting = manager
@@ -8033,8 +8152,16 @@ mod tests {
             .unwrap();
         assert_eq!(manager.session_state().as_deref(), Some("waiting"));
         assert!(manager.start_payloads_for_room(Some("Phòng 1")).is_empty());
-        assert!(manager.select_session(&waiting, true).unwrap());
+        assert!(manager.select_session(&waiting, true, "Phòng 1").unwrap());
         assert_eq!(manager.session_state().as_deref(), Some("running"));
+        // Mở ca chờ sai phòng bị chặn; xóa ca chờ/đã kết thúc được,
+        // ca đang chạy không xóa được.
+        assert!(manager.delete_session(&waiting).is_err());
+        assert!(manager
+            .select_session(&waiting_next, true, "Phòng 2")
+            .is_err());
+        manager.delete_session(&waiting_next).unwrap();
+        assert!(!manager.sessions_json().contains("7A5"));
         // Di trú: xóa thư mục ca riêng, chỉ còn exam_session.txt cũ -> mở lại tự tạo bản riêng, không mất bài.
         let _ = std::fs::remove_dir_all(dir.join(SESSIONS_DIR));
         let restored = ExamManager::new(dir.clone());

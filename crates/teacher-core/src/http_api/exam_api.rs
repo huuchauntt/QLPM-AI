@@ -961,7 +961,7 @@ pub(super) fn handle_exam_api(
                 let start_waiting = v.b("start_waiting", false);
                 let created = {
                     let _room_change = server.lock_room_change();
-                    manager.select_session(&v.s("session_id"), start_waiting)
+                    manager.select_session(&v.s("session_id"), start_waiting, &server.room_name())
                 };
                 match created {
                     Ok(started) => {
@@ -996,6 +996,14 @@ pub(super) fn handle_exam_api(
                             ),
                         );
                     }
+                    Err(e) => respond_err(stream, &e),
+                }
+            }
+        }
+        ("POST", "/api/exam/session-delete") => {
+            if let Some(v) = json_body(stream) {
+                match manager.delete_session(&v.s("session_id")) {
+                    Ok(()) => respond_ok(stream),
                     Err(e) => respond_err(stream, &e),
                 }
             }

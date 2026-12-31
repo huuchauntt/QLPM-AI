@@ -883,7 +883,24 @@ fn assign_section_points(questions: &mut [Question], explicit: &[bool], sections
 fn parse_section_line(line: &str) -> Option<Result<(String, i64), String>> {
     let folded = fold_vi(line).to_ascii_uppercase();
     let is_tag = folded.starts_with("[PHAN") || folded.starts_with("[SECTION");
-    let is_natural = folded.starts_with("PHAN ") || folded.starts_with("PHAN:");
+    // Chỉ tiêu đề tự nhiên "Phần I." / "Phần 2:" / "Phần A." mới là
+    // phần thi; "Phần mềm/cứng/trăm/tử..." là nội dung câu hỏi Tin học.
+    let is_natural = folded
+        .strip_prefix("PHAN ")
+        .map(|rest| {
+            let mut chars = rest.chars();
+            let token: String = chars
+                .by_ref()
+                .take_while(|c| c.is_ascii_alphanumeric())
+                .collect();
+            let next = chars.next();
+            !token.is_empty()
+                && (token.chars().all(|c| c.is_ascii_digit())
+                    || token.chars().all(|c| "IVXLCDM".contains(c))
+                    || token.len() == 1)
+                && matches!(next, Some('.') | Some(':') | Some('-') | Some(')'))
+        })
+        .unwrap_or(false);
     if !is_tag && !is_natural {
         return None;
     }
@@ -1042,20 +1059,22 @@ pub fn parse_exam_text_with_images(
             }
             continue;
         }
-        if let Some(section_result) = parse_section_line(line) {
-            match section_result {
-                Ok((title, points_milli)) => {
-                    let id = format!("s{}", sections.len() + 1);
-                    current_section_id = id.clone();
-                    sections.push(ExamSection {
-                        id,
-                        title,
-                        points_milli,
-                    });
+        if current_group.is_none() {
+            if let Some(section_result) = parse_section_line(line) {
+                match section_result {
+                    Ok((title, points_milli)) => {
+                        let id = format!("s{}", sections.len() + 1);
+                        current_section_id = id.clone();
+                        sections.push(ExamSection {
+                            id,
+                            title,
+                            points_milli,
+                        });
+                    }
+                    Err(e) => errors.push(e),
                 }
-                Err(e) => errors.push(e),
+                continue;
             }
-            continue;
         }
         // Mở/đóng nhóm câu dùng chung đoạn văn (đợt 2).
         if folded_line.starts_with("[GROUP]") || folded_line.starts_with("[NHOM]") {
@@ -4291,6 +4310,13 @@ A. giống nhau  *B. giống nhau
         assert!(!payload.contains("Read Only Memory"), "{payload}");
     }
 
+    #[test]
+    fn phan_mem_cung_tram_not_section_heading() {
+        let text = "[MCQ] Câu 1: Chọn phát biểu đúng.\nPhần mềm là chương trình chạy trên máy tính, được 1 điểm thưởng nếu chọn đúng.\n*A. Đúng  B. Sai\n[TL] Câu 2: Trình bày.\nPhần cứng gồm các thiết bị vật lí.\nPhần trăm học sinh đạt yêu cầu tăng lên.\nPhần tử đầu tiên của danh sách là gì?\n";
+        let exam = parse_exam_text("de-phan-mem", "t", "Tin học", "7", text).unwrap();
+        assert!(exam.sections.is_empty(), "{:?}", exam.sections);
+        assert_eq!(exam.questions.len(), 2);
+    }
     #[test]
     fn sections_points_shuffle_essay_last_and_roundtrip() {
         let text="[PHAN|diem=6] Phần I. Trắc nghiệm\n[MCQ|diem=2] Câu 1: A?\n*A. Đúng  B. Sai\n[MCQ] Câu 2: B?\n*A. Đúng  B. Sai\n[MCQ] Câu 3: C?\n*A. Đúng  B. Sai\n[PHAN|diem=4] Phần II. Tự luận\n[TL] Câu 4: Trình bày một.\n[TL] Câu 5: Trình bày hai.\n";

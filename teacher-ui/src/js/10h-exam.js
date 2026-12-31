@@ -30,8 +30,10 @@
       POPUP_PANEL_IDS.push("exam-panel");
     }
     let examState = { exams: [], roster: [], session: null, essayItems: [], practicalItems: [], practicalStarterFiles: [], practicalFolder: "", images: [], violations: [], sessionQuestions: [], keyHistory: [], stats: null, bankFilterIds: null, bankPackageB64: "", gradingFileB64: "", bankPackageName: "", bankPreview: null, transferSelections: {}, lobbySelections: {}, drafts: {}, editingExamId: "", sessions: [], activeTab: "questions" };
+    function examDraftKey(kind, machineId, itemId) { return `${(examState.session && examState.session.id) || "no-session"}|${kind}|${machineId}|${itemId}`; }
     function examDraft(key, fallback) { return Object.prototype.hasOwnProperty.call(examState.drafts, key) ? examState.drafts[key] : fallback; }
     function examSaveDraft(key, value) { examState.drafts[key] = value; }
+    function examClearDraftsForSession() { const prefix = `${(examState.session && examState.session.id) || "no-session"}|`; for (const key of Object.keys(examState.drafts)) if (key.startsWith(prefix)) delete examState.drafts[key]; }
     let examPollTimer = null;
     const EXAM_KIND_LABELS = { mcq: "Trắc nghiệm", multi: "Nhiều đáp án", matching: "Ghép nối", true_false: "Đúng/Sai", fill: "Điền khuyết", essay: "Tự luận" };
 
@@ -1303,16 +1305,16 @@
           return `<li style="color:${color}"><strong>${mark} ${escapeHtml(c.label)} — ${escapeHtml(label)}</strong> — ${(c.points_milli || 0) / 1000}/${(c.max_milli || 0) / 1000} điểm · ${escapeHtml(c.detail || "")}</li>`;
         }).join("");
         const criteria = (item.criteria || []).map((criterion, cidx) => {
-          const current = examDraft(`practical-points-${item.machine_id}-${criterion.id}`,
+          const current = examDraft(examDraftKey('practical-points', item.machine_id, criterion.id),
             criterion.points_milli === null || criterion.points_milli === undefined
               ? "" : criterion.points_milli / 1000);
-          const commentDraft = examDraft(`practical-comment-${item.machine_id}-${criterion.id}`, criterion.comment || "");
+          const commentDraft = examDraft(examDraftKey('practical-comment', item.machine_id, criterion.id), criterion.comment || "");
           return `<div class="panel-actions" style="margin-top:.25rem;align-items:center">
             <span style="flex:1;min-width:220px"><strong>${escapeHtml(criterion.label)}</strong> · tối đa ${criterion.max_milli / 1000} · tự động gợi ý ${criterion.auto_milli / 1000}</span>
             <label style="flex-direction:row;align-items:center;gap:.3rem">Điểm
-              <input id="exam-practical-points-${idx}-${cidx}" type="number" min="0" max="${criterion.max_milli / 1000}" step="0.25" value="${escapeHtml(current)}" oninput="examSaveDraft('practical-points-${escapeHtml(item.machine_id)}-${escapeHtml(criterion.id)}', this.value)" style="width:80px" title="Điểm giáo viên quyết định cho tiêu chí này" />
+              <input id="exam-practical-points-${idx}-${cidx}" type="number" min="0" max="${criterion.max_milli / 1000}" step="0.25" value="${escapeHtml(current)}" oninput="examSaveDraft(examDraftKey('practical-points', decodeURIComponent('${encodeURIComponent(item.machine_id)}'), decodeURIComponent('${encodeURIComponent(criterion.id)}')), this.value)" style="width:80px" title="Điểm giáo viên quyết định cho tiêu chí này" />
             </label>
-            <input id="exam-practical-comment-${idx}-${cidx}" type="text" maxlength="300" value="${escapeHtml(commentDraft)}" oninput="examSaveDraft('practical-comment-${escapeHtml(item.machine_id)}-${escapeHtml(criterion.id)}', this.value)" placeholder="Nhận xét" style="flex:1;min-width:160px;border:1px solid #cde3e9;border-radius:.55rem;background:#f8fbfc;padding:.38rem .5rem" />
+            <input id="exam-practical-comment-${idx}-${cidx}" type="text" maxlength="300" value="${escapeHtml(commentDraft)}" oninput="examSaveDraft(examDraftKey('practical-comment', decodeURIComponent('${encodeURIComponent(item.machine_id)}'), decodeURIComponent('${encodeURIComponent(criterion.id)}')), this.value)" placeholder="Nhận xét" style="flex:1;min-width:160px;border:1px solid #cde3e9;border-radius:.55rem;background:#f8fbfc;padding:.38rem .5rem" />
             <button class="panel-btn panel-btn-primary" onclick="examSavePracticalScore(${idx},${cidx})" title="Lưu điểm tiêu chí này">Lưu tiêu chí</button>
           </div>`;
         }).join("");
@@ -1353,6 +1355,7 @@
           points_milli: Math.round(points * 1000),
           comment: document.getElementById(`exam-practical-comment-${idx}-${cidx}`).value.trim(),
         });
+        delete examState.drafts[examDraftKey('practical-points', item.machine_id, criterion.id)]; delete examState.drafts[examDraftKey('practical-comment', item.machine_id, criterion.id)];
         examSetStatus(`Đã lưu ${points} điểm tiêu chí “${criterion.label}” của ${item.name}.`);
         await loadExamPractical();
         await loadExamStatus(true);
@@ -1550,6 +1553,15 @@
         examSetStatus(data.started?`Đã mở ca chờ và phát đề (${data.sent||0} máy nhận đề)${(data.not_ready||[]).length?`; máy chưa nhận: ${data.not_ready.join(", ")}`:""}.`:"Đã chọn ca thi để xem/chấm hoặc mở phòng chờ ở tab Tổ chức & Thu bài. Ca khác vẫn được lưu riêng.");
         await loadExamStatus(); await loadExamSessions(); await loadExamEssay(); await loadExamPractical(); examSwitchTab(startWaiting ? "organize" : (examState.session && ["waiting","running","paused","expired","closing"].includes(examState.session.state) ? "organize" : "grading"));
       }catch(err){examSetStatus(`Không chọn/mở được ca thi: ${err.message}`,true);}
+    }
+    async function examDeleteSession(){
+      if(!examRequireLive())return;
+      const sel=document.getElementById("exam-session-select"); if(!sel||!sel.value){examSetStatus("Chưa chọn ca thi đã lưu để xóa.",true);return;}
+      const chosen=(examState.sessions||[]).find(x=>x.id===sel.value);
+      const ok=await showConfirmModal({title:"Xóa ca đã lưu",message:`Xóa ca lớp ${chosen?chosen.class_name:""} khỏi danh sách và đĩa? Chỉ xóa được ca chờ mở đã đóng phòng chờ hoặc ca đã kết thúc. Thầy nên tải gói phúc khảo/bảng điểm sao lưu trước khi xóa ca đã kết thúc.`,confirmText:"Xóa ca",cancelText:"Hủy"});
+      if(!ok)return;
+      try{ await examApi("/api/exam/session-delete",{session_id:sel.value}); examSetStatus("Đã xóa ca đã lưu."); await loadExamStatus(); await loadExamSessions(); }
+      catch(err){examSetStatus(`Không xóa được ca: ${err.message}`,true);}
     }
     // ---------- Phòng chờ kiểu B ----------
     async function examLobbyOpen() {
@@ -2238,20 +2250,20 @@
         .filter(({ item }) => !wantedQid || item.qid === wantedQid)
         .map(({ item, idx }) => {
         const maxPoints = (item.max_milli || 0) / 1000;
-        const current = examDraft(`essay-points-${item.machine_id}-${item.qid}`,
+        const current = examDraft(examDraftKey('essay-points', item.machine_id, item.qid),
           item.points_milli === null || item.points_milli === undefined
             ? "" : item.points_milli / 1000);
-        const commentDraft = examDraft(`essay-comment-${item.machine_id}-${item.qid}`, item.comment || "");
+        const commentDraft = examDraft(examDraftKey('essay-comment', item.machine_id, item.qid), item.comment || "");
         return `<div style="border:1px solid #d9ebf0;border-radius:.7rem;padding:.5rem .65rem;margin-top:.4rem">` +
           `<strong>${escapeHtml(item.name)}</strong> (${escapeHtml(item.student_id)} · máy ${escapeHtml(item.machine_id)})` +
           `${item.submitted ? "" : " · chưa nộp"} · tối đa ${maxPoints} điểm` +
-          `${current === "" ? " · <strong>chưa chấm</strong>" : ` · đã chấm ${current} điểm`}<br>` +
+          `${item.points_milli === null || item.points_milli === undefined ? (current === "" ? " · <strong>chưa chấm</strong>" : ` · <strong>chưa lưu (nháp ${current} điểm)</strong>`) : ` · đã chấm ${item.points_milli / 1000} điểm${String(current) !== String(item.points_milli / 1000) ? ` · chưa lưu (nháp ${current} điểm)` : ""}`}<br>` +
           `<span class="panel-note" style="margin-top:0">Câu ${item.question_index || ""}: ${escapeHtml(item.question_text)}</span>` +
           (item.guide ? `<div style="background:#fff8e1;border:1px solid #f0dfae;border-radius:.55rem;padding:.4rem .55rem;margin:.3rem 0"><strong>Hướng dẫn chấm:</strong> ${escapeHtml(item.guide)}</div>` : "") +
           `<div style="white-space:pre-wrap;background:#f8fbfc;border:1px solid #e2eef2;border-radius:.55rem;padding:.45rem .55rem;margin:.35rem 0">${escapeHtml(item.answer_text || "(bỏ trống)")}</div>` +
           `<div class="panel-actions" style="margin-top:0">` +
-          `<label style="flex-direction:row;align-items:center;gap:.35rem">Điểm <input id="exam-essay-points-${idx}" type="number" min="0" max="${maxPoints}" step="0.25" value="${escapeHtml(current)}" oninput="examSaveDraft('essay-points-${escapeHtml(item.machine_id)}-${escapeHtml(item.qid)}', this.value)" style="width:80px" title="Điểm câu tự luận, tối đa ${maxPoints}" /></label>` +
-          `<input id="exam-essay-comment-${idx}" type="text" maxlength="300" value="${escapeHtml(commentDraft)}" oninput="examSaveDraft('essay-comment-${escapeHtml(item.machine_id)}-${escapeHtml(item.qid)}', this.value)" placeholder="Nhận xét (không bắt buộc)" style="flex:1;min-width:180px;border:1px solid #cde3e9;border-radius:.55rem;background:#f8fbfc;padding:.38rem .5rem" />` +
+          `<label style="flex-direction:row;align-items:center;gap:.35rem">Điểm <input id="exam-essay-points-${idx}" type="number" min="0" max="${maxPoints}" step="0.25" value="${escapeHtml(current)}" oninput="examSaveDraft(examDraftKey('essay-points', decodeURIComponent('${encodeURIComponent(item.machine_id)}'), decodeURIComponent('${encodeURIComponent(item.qid)}')), this.value)" style="width:80px" title="Điểm câu tự luận, tối đa ${maxPoints}" /></label>` +
+          `<input id="exam-essay-comment-${idx}" type="text" maxlength="300" value="${escapeHtml(commentDraft)}" oninput="examSaveDraft(examDraftKey('essay-comment', decodeURIComponent('${encodeURIComponent(item.machine_id)}'), decodeURIComponent('${encodeURIComponent(item.qid)}')), this.value)" placeholder="Nhận xét (không bắt buộc)" style="flex:1;min-width:180px;border:1px solid #cde3e9;border-radius:.55rem;background:#f8fbfc;padding:.38rem .5rem" />` +
           `<button class="panel-btn panel-btn-primary" onclick="examSaveEssayScore(${idx})" title="Lưu điểm câu tự luận này">Lưu điểm</button>` +
           `</div></div>`;
       }).join("");
@@ -2273,6 +2285,7 @@
           points_milli: Math.round(points * 1000),
           comment,
         });
+        delete examState.drafts[examDraftKey('essay-points', item.machine_id, item.qid)]; delete examState.drafts[examDraftKey('essay-comment', item.machine_id, item.qid)];
         examSetStatus(`Đã chấm ${points} điểm câu tự luận của ${item.name}.`);
         await loadExamEssay();
         await loadExamStatus(true);
@@ -2370,6 +2383,7 @@
         const data = await examApi("/api/exam/grading-import", {
           file_b64: examState.gradingFileB64,
         });
+        examClearDraftsForSession();
         examSetStatus(data.message || `Đã tổng hợp ${data.count || 0} mục điểm từ phiếu chấm.`);
         const applyBtn = document.getElementById("exam-grading-apply");
         if (applyBtn) applyBtn.classList.add("hidden");
@@ -2384,10 +2398,11 @@
     async function examSaveAllEssayScores() {
       const items = [];
       for (let idx = 0; idx < examState.essayItems.length; idx++) {
-        const input = document.getElementById(`exam-essay-points-${idx}`);
-        if (!input || input.value.trim() === "") continue;
         const item = examState.essayItems[idx];
-        const points = parseFloat(input.value);
+        const input = document.getElementById(`exam-essay-points-${idx}`);
+        const raw = input ? input.value : examDraft(examDraftKey('essay-points', item.machine_id, item.qid), "");
+        if (String(raw).trim() === "") continue;
+        const points = parseFloat(raw);
         if (Number.isNaN(points) || points < 0 || points * 1000 > item.max_milli) {
           examSetStatus(`Điểm tự luận của ${item.name} phải từ 0 đến ${(item.max_milli || 0) / 1000}. Chưa lưu dòng nào.`, true);
           return;
@@ -2396,7 +2411,7 @@
           machine_id: item.machine_id,
           qid: item.qid,
           points_milli: Math.round(points * 1000),
-          comment: (document.getElementById(`exam-essay-comment-${idx}`) || {}).value || "",
+          comment: ((document.getElementById(`exam-essay-comment-${idx}`) || {}).value ?? examDraft(examDraftKey('essay-comment', item.machine_id, item.qid), "")) || "",
         });
       }
       if (!items.length) {
@@ -2405,6 +2420,7 @@
       }
       try {
         const data = await examApi("/api/exam/essay-scores-bulk", { items });
+        for (const it of items) { delete examState.drafts[examDraftKey('essay-points', it.machine_id, it.qid)]; delete examState.drafts[examDraftKey('essay-comment', it.machine_id, it.qid)]; }
         examSetStatus(`Đã lưu tất cả ${data.count || items.length} điểm tự luận trong một lượt.`);
         await loadExamEssay();
         await loadExamStatus(true);

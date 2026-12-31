@@ -681,7 +681,7 @@ impl ExamManager {
                     }
                 )
             } else {
-                self.appeal_html(&student.machine_id)?
+                Self::appeal_html_for(&session, &student.machine_id)?
             };
             entries.push((path.clone(), html.into_bytes()));
             index_rows.push_str(&format!(
@@ -746,10 +746,10 @@ impl ExamManager {
         let mut all_entries = vec![
             ("00_MucLucPhucKhao.html".to_string(), index.into_bytes()),
             ("01_PhoDiem.txt".to_string(), distribution.into_bytes()),
-            ("02_BangDiemTongHop.xlsx".to_string(), self.export_xlsx()),
+            ("02_BangDiemTongHop.xlsx".to_string(), Self::export_xlsx_for(&session)),
             (
                 "03_BangDiemTongHop.csv".to_string(),
-                self.export_csv().into_bytes(),
+                Self::export_csv_for(&session).into_bytes(),
             ),
         ];
         all_entries.extend(entries);
