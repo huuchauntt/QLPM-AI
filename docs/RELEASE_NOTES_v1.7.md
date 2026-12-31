@@ -144,3 +144,11 @@
   vào. Mã ghép nối 6 số chỉ còn là tùy chọn dự phòng, không bắt buộc.
 
 - Cài máy học sinh v1.7.5: chọn tên phòng, nhập mã phòng 4 ký tự, để trống mã ghép nối.
+
+## v1.7.6 — Sửa nút Kiểm tra không mở panel
+
+- Nút **Kiểm tra** trên thanh trên mở được panel Kiểm tra trên phòng
+  máy. Trước đây panel vừa mở đã bị trình xử lý nhấp chuột toàn cục
+  đóng ngay trong cùng cú nhấp nên nút trông như không hoạt động.
+- Chỉ sửa giao diện máy giáo viên; máy học sinh không cần cập nhật
+  vì lỗi này, nhưng cập nhật đồng bộ vẫn được khuyến nghị khi thử.

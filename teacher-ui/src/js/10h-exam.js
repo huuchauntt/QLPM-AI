@@ -95,7 +95,11 @@
       return !!panel && !panel.classList.contains("hidden");
     }
 
-    async function toggleExamPanel() {
+    async function toggleExamPanel(ev) {
+      // Nút Kiểm tra nằm ngoài panel: không chặn lan truyền thì trình
+      // xử lý nhấp chuột toàn cục (11-boot.js) đóng panel ngay trong
+      // cùng cú nhấp vừa mở — nút trông như chết (thầy báo 31/12/2026).
+      if (ev && typeof ev.stopPropagation === "function") ev.stopPropagation();
       const panel = document.getElementById("exam-panel");
       if (!panel) return;
       if (examPanelIsOpen()) {
