@@ -881,7 +881,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(windows, ignore)]
     fn new_install_dir_reuses_old_server_data_and_room_config() {
         let base = std::env::temp_dir().join(format!(
             "qlpm-teacher-state-{}-{}",

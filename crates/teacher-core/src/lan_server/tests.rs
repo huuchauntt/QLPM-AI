@@ -3001,7 +3001,6 @@ fn student_update_sends_package_and_skips_old_agent() {
 }
 
 #[test]
-#[cfg_attr(windows, ignore)]
 fn selected_update_package_zip_remembered_and_old_package_rejected() {
     fn crc32(data: &[u8]) -> u32 {
         let mut crc = 0xffff_ffffu32;
