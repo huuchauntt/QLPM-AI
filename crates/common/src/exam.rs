@@ -107,6 +107,17 @@ pub struct Question {
     pub right_options: Vec<(String, String)>,
     /// Mã nhóm dùng chung đoạn văn/hình ảnh (`""` = không thuộc nhóm).
     pub group_id: String,
+    /// Mã phần thi (`""` = đề cũ/chưa chia phần).
+    pub section_id: String,
+}
+
+/// Một phần của đề, ví dụ Phần I trắc nghiệm 6 điểm, Phần II tự luận 4 điểm.
+/// Khi đảo đề chỉ đảo trong từng phần; câu tự luận luôn ở cuối.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ExamSection {
+    pub id: String,
+    pub title: String,
+    pub points_milli: i64,
 }
 
 /// Nhóm câu dùng chung một đoạn văn/hình ảnh/dữ kiện (đợt 2). Khi đảo đề,
@@ -141,6 +152,7 @@ pub struct Exam {
     /// Khối/lớp dạng chuỗi tự do, ví dụ `"7"` hoặc `"7A9"`.
     pub grade: String,
     pub questions: Vec<Question>,
+    pub sections: Vec<ExamSection>,
     pub groups: Vec<QuestionGroup>,
     pub images: Vec<ExamImage>,
 }
@@ -183,6 +195,7 @@ struct Builder {
     in_hint: bool,
     answer_line: Option<String>,
     group_id: String,
+    section_id: String,
     /// Câu ghép nối: cột trái/phải và cặp đúng viết dạng `1. CPU = ...`.
     match_left: Vec<String>,
     match_right: Vec<String>,
@@ -787,6 +800,7 @@ fn finalize_builder(index: usize, builder: Builder) -> Question {
         points_milli: builder.points_milli.unwrap_or(0),
         right_options,
         group_id: builder.group_id.clone(),
+        section_id: builder.section_id.clone(),
     }
 }
 
@@ -796,6 +810,9 @@ fn finalize_builder(index: usize, builder: Builder) -> Question {
 /// ghi điểm thì giữ nguyên. Nếu điểm đã ghi vượt tổng, câu chưa ghi nhận 0
 /// và validate sẽ báo lỗi điểm.
 fn assign_default_points(questions: &mut [Question], explicit: &[bool]) {
+    assign_points_to_total(questions, explicit, DEFAULT_TOTAL_MILLI);
+}
+fn assign_points_to_total(questions: &mut [Question], explicit: &[bool], total: i64) {
     let unspecified: Vec<usize> = (0..questions.len()).filter(|i| !explicit[*i]).collect();
     if unspecified.is_empty() || questions.is_empty() {
         return;
@@ -806,7 +823,7 @@ fn assign_default_points(questions: &mut [Question], explicit: &[bool]) {
         .filter(|(_, e)| **e)
         .map(|(q, _)| q.points_milli)
         .sum();
-    let remaining = DEFAULT_TOTAL_MILLI - explicit_total;
+    let remaining = total - explicit_total;
     let n = unspecified.len() as i64;
     if remaining <= 0 {
         for i in unspecified {
@@ -814,13 +831,97 @@ fn assign_default_points(questions: &mut [Question], explicit: &[bool]) {
         }
         return;
     }
-    // Làm tròn remaining/n tới milli gần nhất.
     let base = ((remaining * 2 + n) / (2 * n)).max(1);
     let last = *unspecified.last().unwrap();
     for i in &unspecified {
         questions[*i].points_milli = base;
     }
     questions[last].points_milli = remaining - base * (n - 1);
+}
+/// Chia điểm theo phần: câu ghi điểm riêng giữ nguyên, câu chưa ghi chia
+/// đều phần điểm còn lại của đúng phần đó. Lệch tổng được validate báo rõ.
+fn assign_section_points(questions: &mut [Question], explicit: &[bool], sections: &[ExamSection]) {
+    if sections.is_empty() {
+        assign_default_points(questions, explicit);
+        return;
+    }
+    for section in sections {
+        let idx: Vec<usize> = questions
+            .iter()
+            .enumerate()
+            .filter(|(_, q)| q.section_id == section.id)
+            .map(|(i, _)| i)
+            .collect();
+        if idx.is_empty() {
+            continue;
+        }
+        let mut qs: Vec<Question> = idx.iter().map(|i| questions[*i].clone()).collect();
+        let ex: Vec<bool> = idx.iter().map(|i| explicit[*i]).collect();
+        assign_points_to_total(&mut qs, &ex, section.points_milli);
+        for (pos, i) in idx.into_iter().enumerate() {
+            questions[i].points_milli = qs[pos].points_milli;
+        }
+    }
+    // Câu nằm ngoài mọi phần (trước tiêu đề phần đầu tiên): chia phần còn
+    // lại của thang 10 sau khi trừ tổng các phần, validate sẽ báo lệch nếu có.
+    let outside: Vec<usize> = questions
+        .iter()
+        .enumerate()
+        .filter(|(_, q)| q.section_id.is_empty())
+        .map(|(i, _)| i)
+        .collect();
+    if !outside.is_empty() {
+        let section_total: i64 = sections.iter().map(|x| x.points_milli).sum();
+        let mut qs: Vec<Question> = outside.iter().map(|i| questions[*i].clone()).collect();
+        let ex: Vec<bool> = outside.iter().map(|i| explicit[*i]).collect();
+        assign_points_to_total(&mut qs, &ex, (DEFAULT_TOTAL_MILLI - section_total).max(0));
+        for (pos, i) in outside.into_iter().enumerate() {
+            questions[i].points_milli = qs[pos].points_milli;
+        }
+    }
+}
+fn parse_section_line(line: &str) -> Option<Result<(String, i64), String>> {
+    let folded = fold_vi(line).to_ascii_uppercase();
+    let is_tag = folded.starts_with("[PHAN") || folded.starts_with("[SECTION");
+    let is_natural = folded.starts_with("PHAN ") || folded.starts_with("PHAN:");
+    if !is_tag && !is_natural {
+        return None;
+    }
+    // Điểm: |diem=6, (6 điểm), 6 điểm ở cuối.
+    let mut points = None;
+    for token in fold_vi(line).split(|c: char| {
+        c.is_whitespace() || c == '|' || c == '[' || c == ']' || c == '(' || c == ')' || c == ':'
+    }) {
+        if let Some(v) = token.strip_prefix("diem=") {
+            points = parse_points_milli(v);
+        }
+    }
+    if points.is_none() {
+        let folded2 = fold_vi(line);
+        if let Some(pos) = folded2.rfind(" diem") {
+            let before = &folded2[..pos];
+            let num: String = before
+                .chars()
+                .rev()
+                .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == ',')
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect();
+            points = parse_points_milli(&num);
+        }
+    }
+    let title = if is_tag {
+        line[line.find(']').map(|i| i + 1).unwrap_or(line.len())..]
+            .trim()
+            .to_string()
+    } else {
+        line.trim().to_string()
+    };
+    match points {
+        Some(p) if p>0 => Some(Ok((if title.is_empty(){"Phần thi".into()}else{title},p))),
+        _ => Some(Err(format!("Tiêu đề phần thi thiếu điểm hợp lệ: \"{line}\". Viết ví dụ [PHAN|diem=6] Phần I. Trắc nghiệm."))),
+    }
 }
 
 /// Phân tích văn bản đề giáo viên dán vào thành `Exam`.
@@ -877,6 +978,8 @@ pub fn parse_exam_text_with_images(
     let mut errors: Vec<String> = Vec::new();
     let mut builders: Vec<Builder> = Vec::new();
     let mut groups: Vec<QuestionGroup> = Vec::new();
+    let mut sections: Vec<ExamSection> = Vec::new();
+    let mut current_section_id = String::new();
     // Nhóm đang mở: (mã nhóm, các dòng đoạn văn, đã có câu nào chưa).
     let mut current_group: Option<(String, Vec<String>, bool)> = None;
     // Bảng đáp án ở cuối đề (thường là bảng Word "Câu | Đáp án"):
@@ -889,7 +992,9 @@ pub fn parse_exam_text_with_images(
     // câu đầu tiên (tiêu đề, hướng dẫn chung) được bỏ qua.
     let has_marker = text.lines().any(|line| {
         let trimmed = line.trim();
-        parse_tag(trimmed).is_some() || parse_question_marker(trimmed).is_some()
+        parse_tag(trimmed).is_some()
+            || parse_question_marker(trimmed).is_some()
+            || parse_section_line(trimmed).is_some()
     });
     if !has_marker && !text.trim().is_empty() {
         builders.push(Builder::default());
@@ -934,6 +1039,21 @@ pub fn parse_exam_text_with_images(
                         }
                     }
                 }
+            }
+            continue;
+        }
+        if let Some(section_result) = parse_section_line(line) {
+            match section_result {
+                Ok((title, points_milli)) => {
+                    let id = format!("s{}", sections.len() + 1);
+                    current_section_id = id.clone();
+                    sections.push(ExamSection {
+                        id,
+                        title,
+                        points_milli,
+                    });
+                }
+                Err(e) => errors.push(e),
             }
             continue;
         }
@@ -991,6 +1111,7 @@ pub fn parse_exam_text_with_images(
                     .as_ref()
                     .map(|(gid, _, _)| gid.clone())
                     .unwrap_or_default(),
+                section_id: current_section_id.clone(),
                 ..Builder::default()
             };
             if let Some((_, _, has_question)) = &mut current_group {
@@ -1019,6 +1140,7 @@ pub fn parse_exam_text_with_images(
                     .as_ref()
                     .map(|(gid, _, _)| gid.clone())
                     .unwrap_or_default(),
+                section_id: current_section_id.clone(),
                 ..Builder::default()
             });
             if let Some((_, _, has_question)) = &mut current_group {
@@ -1072,7 +1194,7 @@ pub fn parse_exam_text_with_images(
         .enumerate()
         .map(|(i, b)| finalize_builder(i, b))
         .collect();
-    assign_default_points(&mut questions, &explicit);
+    assign_section_points(&mut questions, &explicit, &sections);
 
     let exam = Exam {
         id: id.trim().to_string(),
@@ -1080,6 +1202,7 @@ pub fn parse_exam_text_with_images(
         subject: subject.trim().to_string(),
         grade: grade.trim().to_string(),
         questions,
+        sections,
         groups,
         images,
     };
@@ -1497,6 +1620,54 @@ pub fn validate_exam(exam: &Exam) -> Vec<String> {
             ));
         }
     }
+    if !exam.sections.is_empty() {
+        let mut seen_sections: Vec<&str> = Vec::new();
+        let mut section_total = 0i64;
+        for section in &exam.sections {
+            if seen_sections.contains(&section.id.as_str()) {
+                errors.push(format!("Phần thi \"{}\" bị trùng mã.", section.id));
+            }
+            seen_sections.push(section.id.as_str());
+            if section.title.trim().is_empty() {
+                errors.push("Phần thi thiếu tên.".into());
+            }
+            if section.points_milli <= 0 {
+                errors.push(format!("{}: điểm phần phải lớn hơn 0.", section.title));
+            }
+            section_total += section.points_milli;
+            let qs: Vec<&Question> = exam
+                .questions
+                .iter()
+                .filter(|q| q.section_id == section.id)
+                .collect();
+            if qs.is_empty() {
+                errors.push(format!(
+                    "{}: chưa có câu hỏi nào thuộc phần này.",
+                    section.title
+                ));
+            }
+            let sum: i64 = qs.iter().map(|q| q.points_milli).sum();
+            if sum != section.points_milli {
+                errors.push(format!("{}: tổng điểm các câu là {} milli nhưng điểm phần khai là {} milli, lệch {} milli. Thầy sửa điểm phần hoặc điểm từng câu.",section.title,sum,section.points_milli,sum-section.points_milli));
+            }
+        }
+        for q in &exam.questions {
+            if q.section_id.is_empty() {
+                errors.push(format!(
+                    "Câu {} nằm ngoài mọi phần thi. Thầy đặt câu sau tiêu đề [PHAN|diem=...].",
+                    q.id
+                ));
+            } else if !exam.sections.iter().any(|x| x.id == q.section_id) {
+                errors.push(format!(
+                    "Câu {} thuộc phần \"{}\" không tồn tại.",
+                    q.id, q.section_id
+                ));
+            }
+        }
+        if section_total != DEFAULT_TOTAL_MILLI {
+            errors.push(format!("Tổng điểm các phần là {} milli, lệch thang 10000 milli (10 điểm) {} milli. Thầy sửa điểm từng phần cho khớp.",section_total,section_total-DEFAULT_TOTAL_MILLI));
+        }
+    }
     // Nhóm dùng chung đoạn văn.
     let mut seen_groups: Vec<&str> = Vec::new();
     for group in &exam.groups {
@@ -1896,7 +2067,8 @@ fn unescape_field(s: &str) -> Result<String, String> {
 pub fn serialize_exam(exam: &Exam) -> String {
     // Phiên bản 2 (đợt 2): thêm dòng group/image và phần đuôi dòng q
     // (group_id + cột phải ghép nối). deserialize vẫn đọc bản 1 của đợt 1.
-    let mut out = String::from("QLPM-EXAM\t2\n");
+    let version = if exam.sections.is_empty() { 2 } else { 3 };
+    let mut out = format!("QLPM-EXAM\t{version}\n");
     out.push_str(&format!(
         "exam\t{}\t{}\t{}\t{}\n",
         escape_field(&exam.id),
@@ -1904,6 +2076,14 @@ pub fn serialize_exam(exam: &Exam) -> String {
         escape_field(&exam.subject),
         escape_field(&exam.grade),
     ));
+    for section in &exam.sections {
+        out.push_str(&format!(
+            "section\t{}\t{}\t{}\n",
+            escape_field(&section.id),
+            escape_field(&section.title),
+            section.points_milli
+        ));
+    }
     for group in &exam.groups {
         out.push_str(&format!(
             "group\t{}\t{}\n",
@@ -1942,6 +2122,9 @@ pub fn serialize_exam(exam: &Exam) -> String {
             fields.push(escape_field(opt_id));
             fields.push(escape_field(opt_text));
         }
+        if version == 3 {
+            fields.push(escape_field(&q.section_id));
+        }
         out.push_str(&fields.join("\t"));
         out.push('\n');
     }
@@ -1955,8 +2138,11 @@ pub fn deserialize_exam(s: &str) -> Result<Exam, String> {
     let version = match lines.next() {
         Some("QLPM-EXAM\t1") => 1,
         Some("QLPM-EXAM\t2") => 2,
+        Some("QLPM-EXAM\t3") => 3,
         _ => {
-            return Err("Dữ liệu đề không đúng định dạng QLPM-EXAM phiên bản 1 hoặc 2".to_string())
+            return Err(
+                "Dữ liệu đề không đúng định dạng QLPM-EXAM phiên bản 1, 2 hoặc 3".to_string(),
+            )
         }
     };
     let header = lines
@@ -1972,6 +2158,7 @@ pub fn deserialize_exam(s: &str) -> Result<Exam, String> {
         subject: unescape_field(hf[3])?,
         grade: unescape_field(hf[4])?,
         questions: Vec::new(),
+        sections: Vec::new(),
         groups: Vec::new(),
         images: Vec::new(),
     };
@@ -1980,7 +2167,20 @@ pub fn deserialize_exam(s: &str) -> Result<Exam, String> {
             continue;
         }
         let f: Vec<&str> = line.split('\t').collect();
-        if version == 2 && f.first() == Some(&"group") {
+        if version == 3 && f.first() == Some(&"section") {
+            if f.len() != 4 {
+                return Err("Dòng phần thi không hợp lệ".to_string());
+            }
+            exam.sections.push(ExamSection {
+                id: unescape_field(f[1])?,
+                title: unescape_field(f[2])?,
+                points_milli: f[3]
+                    .parse()
+                    .map_err(|_| "Điểm phần thi không hợp lệ".to_string())?,
+            });
+            continue;
+        }
+        if version >= 2 && f.first() == Some(&"group") {
             if f.len() != 3 {
                 return Err("Dòng nhóm câu không hợp lệ".to_string());
             }
@@ -1990,7 +2190,7 @@ pub fn deserialize_exam(s: &str) -> Result<Exam, String> {
             });
             continue;
         }
-        if version == 2 && f.first() == Some(&"image") {
+        if version >= 2 && f.first() == Some(&"image") {
             if f.len() != 4 {
                 return Err("Dòng ảnh không hợp lệ".to_string());
             }
@@ -2025,7 +2225,7 @@ pub fn deserialize_exam(s: &str) -> Result<Exam, String> {
                 "Dòng câu hỏi thừa/thiếu trường so với số phương án/đáp án đã khai".to_string(),
             );
         }
-        if version == 2 && f.len() < tail_at + 2 {
+        if version >= 2 && f.len() < tail_at + 2 {
             return Err("Dòng câu hỏi thiếu phần nhóm/cột phải (phiên bản 2)".to_string());
         }
         let mut options = Vec::with_capacity(option_count);
@@ -2036,11 +2236,12 @@ pub fn deserialize_exam(s: &str) -> Result<Exam, String> {
         for i in 0..correct_count {
             correct.push(unescape_field(f[correct_at + 1 + i])?);
         }
-        let (group_id, right_options) = if version == 2 {
+        let (group_id, right_options, section_id) = if version >= 2 {
             let right_count: usize = f[tail_at + 1]
                 .parse()
                 .map_err(|_| "Số mục cột phải không hợp lệ".to_string())?;
-            if f.len() != tail_at + 2 + right_count * 2 {
+            let expected = tail_at + 2 + right_count * 2 + if version == 3 { 1 } else { 0 };
+            if f.len() != expected {
                 return Err(
                     "Dòng câu hỏi thừa/thiếu trường so với số mục cột phải đã khai".to_string(),
                 );
@@ -2052,9 +2253,14 @@ pub fn deserialize_exam(s: &str) -> Result<Exam, String> {
                     unescape_field(f[tail_at + 3 + i * 2])?,
                 ));
             }
-            (unescape_field(f[tail_at])?, right)
+            let section_id = if version == 3 {
+                unescape_field(f[expected - 1])?
+            } else {
+                String::new()
+            };
+            (unescape_field(f[tail_at])?, right, section_id)
         } else {
-            (String::new(), Vec::new())
+            (String::new(), Vec::new(), String::new())
         };
         exam.questions.push(Question {
             id: unescape_field(f[1])?,
@@ -2065,6 +2271,7 @@ pub fn deserialize_exam(s: &str) -> Result<Exam, String> {
             points_milli,
             right_options,
             group_id,
+            section_id,
         });
     }
     Ok(exam)
@@ -2382,16 +2589,42 @@ pub fn question_display_order(exam: &Exam, seed: u64) -> Vec<usize> {
                 exam.questions
                     .iter()
                     .enumerate()
-                    .filter(|(_, other)| other.group_id == q.group_id)
+                    .filter(|(_, o)| o.group_id == q.group_id)
                     .map(|(j, _)| j)
                     .collect(),
             );
         }
     }
-    shuffled_indices(units.len(), &mut rng)
-        .into_iter()
-        .flat_map(|u| units[u].iter().copied())
-        .collect()
+    let section_rank = |unit: &Vec<usize>| {
+        exam.sections
+            .iter()
+            .position(|x| x.id == exam.questions[unit[0]].section_id)
+            .unwrap_or(usize::MAX / 2)
+    };
+    let is_essay = |unit: &Vec<usize>| unit.iter().all(|i| exam.questions[*i].kind == Kind::Essay);
+    let mut buckets: Vec<(usize, bool, Vec<Vec<usize>>)> = Vec::new();
+    for unit in units {
+        let key = (section_rank(&unit), is_essay(&unit));
+        if let Some(b) = buckets.iter_mut().find(|b| b.0 == key.0 && b.1 == key.1) {
+            b.2.push(unit);
+        } else {
+            buckets.push((key.0, key.1, vec![unit]));
+        }
+    }
+    buckets.sort_by_key(|b| (b.1, b.0));
+    let mut out = Vec::new();
+    for (_, essay, bucket) in buckets {
+        if essay {
+            for unit in bucket {
+                out.extend(unit);
+            }
+        } else {
+            for u in shuffled_indices(bucket.len(), &mut rng) {
+                out.extend(bucket[u].iter().copied());
+            }
+        }
+    }
+    out
 }
 
 /// Token của mã phương án gốc trong bài làm đã lưu; giá trị lạ (đã bị vô
@@ -2430,7 +2663,18 @@ pub fn student_payload_json(exam: &Exam, seed: u64, prior: &[Answer]) -> String 
     out.push_str(&json_escape(&exam.subject));
     out.push_str(",\"grade\":");
     out.push_str(&json_escape(&exam.grade));
-    out.push_str(",\"groups\":[");
+    out.push_str(",\"sections\":[");
+    for (i, section) in exam.sections.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str("{\"id\":");
+        out.push_str(&json_escape(&section.id));
+        out.push_str(",\"title\":");
+        out.push_str(&json_escape(&section.title));
+        out.push_str(&format!(",\"points_milli\":{}}}", section.points_milli));
+    }
+    out.push_str("],\"groups\":[");
     for (i, group) in exam.groups.iter().enumerate() {
         if i > 0 {
             out.push(',');
@@ -2550,6 +2794,8 @@ pub fn student_payload_json(exam: &Exam, seed: u64, prior: &[Answer]) -> String 
         }
         out.push_str("],\"group_id\":");
         out.push_str(&json_escape(&q.group_id));
+        out.push_str(",\"section_id\":");
+        out.push_str(&json_escape(&q.section_id));
         out.push_str(",\"right_options\":[");
         if q.kind == Kind::Matching {
             // Cột phải đảo thứ tự hiển thị, mã thay bằng token mờ.
@@ -3264,7 +3510,22 @@ pub fn exam_to_text(exam: &Exam, include_answers: bool) -> String {
     };
     let mut out = String::new();
     let mut open_group = String::new();
+    let mut open_section = String::new();
     for (idx, q) in source.questions.iter().enumerate() {
+        if q.section_id != open_section {
+            if !open_group.is_empty() {
+                out.push_str("[/GROUP]\n\n");
+                open_group.clear();
+            }
+            open_section = q.section_id.clone();
+            if let Some(section) = source.sections.iter().find(|x| x.id == q.section_id) {
+                out.push_str(&format!(
+                    "[PHAN{}] {}\n\n",
+                    points_tag(section.points_milli),
+                    section.title.trim()
+                ));
+            }
+        }
         if q.group_id != open_group {
             if !open_group.is_empty() {
                 out.push_str("[/GROUP]\n\n");
@@ -3423,6 +3684,14 @@ pub fn exam_to_text(exam: &Exam, include_answers: bool) -> String {
 /// Dùng để cảnh báo nhập trùng khi chia sẻ giữa các máy giáo viên.
 pub fn exam_fingerprint(exam: &Exam) -> String {
     let mut canonical = String::new();
+    for section in &exam.sections {
+        canonical.push_str(&format!(
+            "S\t{}\t{}\t{}\n",
+            section.id,
+            section.title.trim(),
+            section.points_milli
+        ));
+    }
     for group in &exam.groups {
         canonical.push_str(&format!("G\t{}\t{}\n", group.id, group.text.trim()));
     }
@@ -3796,6 +4065,7 @@ A. giống nhau  *B. giống nhau
                     points_milli: 1000,
                     right_options: vec![],
                     group_id: String::new(),
+                    section_id: String::new(),
                 },
                 Question {
                     id: "q1".into(),
@@ -4019,6 +4289,52 @@ A. giống nhau  *B. giống nhau
         assert!(payload.contains("\"1=ROM\""), "{payload}");
         assert!(payload.contains("Chỗ trống 2"), "{payload}");
         assert!(!payload.contains("Read Only Memory"), "{payload}");
+    }
+
+    #[test]
+    fn sections_points_shuffle_essay_last_and_roundtrip() {
+        let text="[PHAN|diem=6] Phần I. Trắc nghiệm\n[MCQ|diem=2] Câu 1: A?\n*A. Đúng  B. Sai\n[MCQ] Câu 2: B?\n*A. Đúng  B. Sai\n[MCQ] Câu 3: C?\n*A. Đúng  B. Sai\n[PHAN|diem=4] Phần II. Tự luận\n[TL] Câu 4: Trình bày một.\n[TL] Câu 5: Trình bày hai.\n";
+        let exam = parse_exam_text("de-phan", "t", "Tin học", "7", text).unwrap();
+        assert_eq!(exam.sections.len(), 2);
+        assert_eq!(
+            exam.questions
+                .iter()
+                .map(|q| q.points_milli)
+                .collect::<Vec<_>>(),
+            vec![2000, 2000, 2000, 2000, 2000]
+        );
+        assert!(
+            validate_exam(&exam).is_empty(),
+            "{:?}",
+            validate_exam(&exam)
+        );
+        for seed in 0..80u64 {
+            let order = question_display_order(&exam, seed);
+            assert_eq!(
+                &order[3..],
+                &[3, 4],
+                "tự luận phải cuối, seed {seed}: {order:?}"
+            );
+            assert!(order[..3].iter().all(|i| *i < 3));
+        }
+        let restored = deserialize_exam(&serialize_exam(&exam)).unwrap();
+        assert_eq!(restored.sections, exam.sections);
+        assert_eq!(restored.questions[4].section_id, "s2");
+        let rendered = exam_to_text(&exam, true);
+        assert!(
+            rendered.contains("[PHAN|diem=6] Phần I. Trắc nghiệm"),
+            "{rendered}"
+        );
+        let errors = parse_exam_text(
+            "bad",
+            "t",
+            "s",
+            "7",
+            "[PHAN|diem=5] Phần I\n[MCQ] Câu 1: A?\n*A. Đúng  B. Sai\n",
+        )
+        .unwrap_err()
+        .join(" | ");
+        assert!(errors.contains("Tổng điểm các phần"), "{errors}");
     }
 
     #[test]

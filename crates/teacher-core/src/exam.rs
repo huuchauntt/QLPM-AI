@@ -39,6 +39,7 @@ use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const SESSION_FILE: &str = "exam_session.txt";
+const SESSIONS_DIR: &str = "exam_sessions";
 /// Nhật ký tăng dần của các gói tự lưu/nộp lý thuyết: mỗi gói chỉ ghi
 /// phần thay đổi của đúng một học sinh (kèm mã kiểm tra + fsync trước
 /// khi xác nhận), thay vì ghi lại toàn bộ ca thi (bản chụp đề, file
@@ -427,6 +428,7 @@ fn replay_answer_journal(data_dir: &Path, session: &mut Session) {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SessionState {
+    Waiting,
     Running,
     /// Giáo viên tạm dừng ca (đợt 2): đồng hồ đóng băng, học sinh không
     /// sửa bài được, bài tự lưu đến muộn vẫn được nhận để không mất bài.
@@ -445,6 +447,7 @@ enum SessionState {
 impl SessionState {
     fn as_str(self) -> &'static str {
         match self {
+            SessionState::Waiting => "waiting",
             SessionState::Running => "running",
             SessionState::Paused => "paused",
             SessionState::Expired => "expired",
@@ -454,6 +457,7 @@ impl SessionState {
     }
     fn parse(s: &str) -> SessionState {
         match s {
+            "waiting" => SessionState::Waiting,
             "paused" => SessionState::Paused,
             "expired" => SessionState::Expired,
             "closing" => SessionState::Closing,
@@ -657,6 +661,8 @@ struct StudentState {
     student_id: String,
     name: String,
     machine_id: String,
+    /// present | absent | exempt. Vắng/miễn thi giữ dòng, không gán máy.
+    attendance_status: String,
     /// Seed xáo trộn riêng của học sinh này (thứ tự câu/đáp án khác nhau).
     seed: u64,
     /// Số thứ tự gói bài làm mới nhất đã nhận; gói cũ hơn bị bỏ qua.
@@ -691,6 +697,9 @@ struct StudentState {
 }
 
 impl StudentState {
+    fn is_absent_or_exempt(&self) -> bool {
+        matches!(self.attendance_status.as_str(), "absent" | "exempt")
+    }
     fn answered_count(&self) -> usize {
         self.answers
             .iter()
@@ -865,7 +874,8 @@ fn mark_too_large_checks_inconclusive(
 }
 
 fn student_fully_collected(session: &Session, student: &StudentState) -> bool {
-    student.submitted && (!session.practical.enabled || practical_verified(student))
+    student.is_absent_or_exempt()
+        || student.submitted && (!session.practical.enabled || practical_verified(student))
 }
 
 fn maybe_finish_closing(session: &mut Session) -> bool {
@@ -1081,6 +1091,7 @@ struct Inner {
     /// Lịch sử sử dụng đề/ca thi (đợt 4, exam_usage.txt).
     usage: Vec<UsageRecord>,
     session: Option<Session>,
+    archived_sessions: Vec<Session>,
     /// Một luồng đang phát lệnh thu bài hết giờ (chỉ bộ nhớ): chặn
     /// luồng nền và các đường khác phát trùng cùng một đợt. Cờ bền
     /// vững nằm ở `Session::expire_broadcast_pending`.
@@ -1615,6 +1626,14 @@ impl ExamManager {
             }
         }
         let session = load_session(&data_dir.join(SESSION_FILE), &exams);
+        // Di trú ca cũ sang thư mục nhiều ca, không xóa file gốc.
+        if let Some(active) = &session {
+            let _ = persist_archived_session(&data_dir, active);
+        }
+        let mut archived_sessions = load_archived_sessions(&data_dir, &exams);
+        if let Some(active) = &session {
+            archived_sessions.retain(|x| x.id != active.id);
+        }
         let meta = load_all_meta(&data_dir, &exams);
         let usage = load_usage(&data_dir);
         ExamManager {
@@ -1624,6 +1643,7 @@ impl ExamManager {
                 meta,
                 usage,
                 session,
+                archived_sessions,
                 expire_broadcast_in_flight: false,
                 probes: HashMap::new(),
                 practical_transfers: HashMap::new(),
@@ -1717,7 +1737,7 @@ impl ExamManager {
                     .map(|q| {
                         format!(
                             "{{\"id\":{},\"kind\":{},\"text\":{},\"options\":[{}],\
-                             \"right_options\":[{}],\"group_id\":{},\
+                             \"right_options\":[{}],\"group_id\":{},\"section_id\":{},\
                              \"correct\":[{}],\"points\":{},\"points_milli\":{}}}",
                             jstr(&q.id),
                             jstr(kind_str(&q.kind)),
@@ -1737,6 +1757,7 @@ impl ExamManager {
                                 .collect::<Vec<_>>()
                                 .join(","),
                             jstr(&q.group_id),
+                            jstr(&q.section_id),
                             q.correct
                                 .iter()
                                 .map(|c| jstr(c))
@@ -1764,12 +1785,25 @@ impl ExamManager {
                         )
                     })
                     .collect();
+                let sections: Vec<String> = exam
+                    .sections
+                    .iter()
+                    .map(|x| {
+                        format!(
+                            "{{\"id\":{},\"title\":{},\"points_milli\":{}}}",
+                            jstr(&x.id),
+                            jstr(&x.title),
+                            x.points_milli
+                        )
+                    })
+                    .collect();
                 format!(
-                    "{{\"ok\":{},\"errors\":[{}],\"questions\":[{}],\
+                    "{{\"ok\":{},\"errors\":[{}],\"questions\":[{}],\"sections\":[{}],\
                      \"groups\":[{}],\"images\":[{}],\"needs_v2\":{}}}",
                     errors.is_empty(),
                     errors.iter().map(|e| jstr(e)).collect::<Vec<_>>().join(","),
                     questions.join(","),
+                    sections.join(","),
                     groups.join(","),
                     images.join(","),
                     exam_needs_v2(&exam)
@@ -1884,8 +1918,65 @@ impl ExamManager {
         show_score: bool,
         lock_internet: bool,
         roster: Vec<(String, String, String)>,
+        practical: PracticalConfig,
+        starter_data: Vec<PracticalFileData>,
+    ) -> Result<String, String> {
+        self.create_session_impl(
+            room_name,
+            exam_id,
+            class_name,
+            duration_mins,
+            show_score,
+            lock_internet,
+            roster
+                .into_iter()
+                .map(|(a, b, c)| (a, b, c, "present".to_string()))
+                .collect(),
+            practical,
+            starter_data,
+            false,
+        )
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_session_with_attendance_in_room(
+        &self,
+        room_name: &str,
+        exam_id: &str,
+        class_name: &str,
+        duration_mins: u32,
+        show_score: bool,
+        lock_internet: bool,
+        roster: Vec<(String, String, String, String)>,
+        practical: PracticalConfig,
+        starter_data: Vec<PracticalFileData>,
+        waiting: bool,
+    ) -> Result<String, String> {
+        self.create_session_impl(
+            room_name,
+            exam_id,
+            class_name,
+            duration_mins,
+            show_score,
+            lock_internet,
+            roster,
+            practical,
+            starter_data,
+            waiting,
+        )
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn create_session_impl(
+        &self,
+        room_name: &str,
+        exam_id: &str,
+        class_name: &str,
+        duration_mins: u32,
+        show_score: bool,
+        lock_internet: bool,
+        roster: Vec<(String, String, String, String)>,
         mut practical: PracticalConfig,
         starter_data: Vec<PracticalFileData>,
+        waiting: bool,
     ) -> Result<String, String> {
         if duration_mins == 0 || duration_mins > MAX_DURATION_MINS {
             return Err(format!(
@@ -1900,16 +1991,27 @@ impl ExamManager {
         }
         let mut seen_machines = HashSet::new();
         let mut seen_students = HashSet::new();
-        for (student_id, name, machine_id) in &roster {
+        for (student_id, name, machine_id, attendance) in &roster {
             if student_id.trim().is_empty() || name.trim().is_empty() {
                 return Err("Danh sách lớp có dòng thiếu mã hoặc họ tên học sinh.".to_string());
             }
-            if machine_id.trim().is_empty() {
+            if !matches!(attendance.as_str(), "present" | "absent" | "exempt") {
                 return Err(format!(
-                    "Học sinh {name} chưa được gán máy. Thầy gán máy hoặc bỏ dòng này khỏi danh sách."
+                    "Trạng thái của {name} không hợp lệ (present/absent/exempt)."
                 ));
             }
-            if !seen_machines.insert(machine_id.clone()) {
+            if attendance == "present" && !waiting && machine_id.trim().is_empty() {
+                return Err(format!(
+                    "Học sinh {name} chưa được gán máy. Thầy gán máy hoặc đánh dấu Vắng/Miễn thi, không cần xóa dòng."
+                ));
+            }
+            if attendance != "present" && !machine_id.trim().is_empty() {
+                return Err(format!("Học sinh {name} đang Vắng/Miễn thi nhưng vẫn gán máy {machine_id}. Thầy bỏ gán máy cho dòng này."));
+            }
+            if attendance == "present"
+                && !machine_id.trim().is_empty()
+                && !seen_machines.insert(machine_id.clone())
+            {
                 return Err(format!(
                     "Máy {machine_id} bị gán cho hai học sinh. Mỗi máy chỉ một học sinh trong ca thi."
                 ));
@@ -1944,13 +2046,24 @@ impl ExamManager {
             }
         }
         let mut inner = self.lock();
+        expire_locked(&mut inner);
         if let Some(session) = &inner.session {
-            if session.state != SessionState::Finished {
-                return Err(
-                    "Đang có một ca kiểm tra chưa kết thúc. Thầy kết thúc ca hiện tại trước khi phát ca mới."
-                        .to_string(),
-                );
+            let active = matches!(
+                session.state,
+                SessionState::Running | SessionState::Paused | SessionState::Closing
+            );
+            if active && session.matches_room(room_name) {
+                return Err(format!("Phòng này đang có ca lớp {} chưa kết thúc. Thầy kết thúc/thu bài ca đó trước khi mở ca mới trong cùng phòng; ca cũ đã thu sẽ được lưu riêng, không bị ghi đè.",session.class_name));
             }
+            if active && !waiting {
+                return Err(format!("Đang có ca lớp {} ở phòng {} chưa kết thúc. Thầy kết thúc ca đó hoặc tạo ca chờ mở, không mở hai ca chạy cùng lúc.",session.class_name,session.room_name));
+            }
+        }
+        // Lưu trữ ca hiện tại trước khi chuyển ca đang chọn.
+        if let Some(old) = inner.session.clone() {
+            persist_archived_session(&inner.data_dir, &old)?;
+            inner.archived_sessions.retain(|x| x.id != old.id);
+            inner.archived_sessions.push(old);
         }
         let exam = inner
             .exams
@@ -1996,39 +2109,54 @@ impl ExamManager {
             exam,
             class_name: class_name.trim().to_string(),
             duration_mins,
-            started_unix: now,
-            ends_unix: now + duration_mins as i64 * 60,
+            started_unix: if waiting { 0 } else { now },
+            ends_unix: if waiting {
+                0
+            } else {
+                now + duration_mins as i64 * 60
+            },
             show_score,
             lock_internet,
-            state: SessionState::Running,
+            state: if waiting {
+                SessionState::Waiting
+            } else {
+                SessionState::Running
+            },
             paused_remaining_secs: 0,
             key_history: Vec::new(),
             roster: roster
                 .into_iter()
-                .map(|(student_id, name, machine_id)| StudentState {
-                    student_id,
-                    name,
-                    machine_id,
-                    seed: random_seed(),
-                    seq: 0,
-                    answers: Vec::new(),
-                    submitted: false,
-                    submitted_unix: None,
-                    focus: 0,
-                    last_seen_unix: None,
-                    collect_requested: false,
-                    essay_scores: Vec::new(),
-                    violations: Vec::new(),
-                    events: Vec::new(),
-                    practical_status: "not_started".to_string(),
-                    practical_files: Vec::new(),
-                    practical_evaluation: None,
-                    practical_scores: Vec::new(),
-                    practical_last_unix: None,
-                    practical_message: String::new(),
-                    practical_warning: String::new(),
-                    practical_collect_requested: false,
-                })
+                .map(
+                    |(student_id, name, machine_id, attendance_status)| StudentState {
+                        student_id,
+                        name,
+                        machine_id: if attendance_status == "present" {
+                            machine_id
+                        } else {
+                            String::new()
+                        },
+                        attendance_status,
+                        seed: random_seed(),
+                        seq: 0,
+                        answers: Vec::new(),
+                        submitted: false,
+                        submitted_unix: None,
+                        focus: 0,
+                        last_seen_unix: None,
+                        collect_requested: false,
+                        essay_scores: Vec::new(),
+                        violations: Vec::new(),
+                        events: Vec::new(),
+                        practical_status: "not_started".to_string(),
+                        practical_files: Vec::new(),
+                        practical_evaluation: None,
+                        practical_scores: Vec::new(),
+                        practical_last_unix: None,
+                        practical_message: String::new(),
+                        practical_warning: String::new(),
+                        practical_collect_requested: false,
+                    },
+                )
                 .collect(),
             practical,
             practical_folder,
@@ -2036,13 +2164,120 @@ impl ExamManager {
             pending_transfer: None,
             journal_watermark: 0,
         };
-        persist_session(&inner.data_dir, Some(&session))?;
         let id = session.id.clone();
-        inner.session = Some(session);
+        // Tạo ca chờ trong lúc ca khác đang chạy: lưu riêng, không
+        // chuyển ca đang chọn để không làm mất điều khiển ca đang chạy.
+        let keep_current = waiting
+            && inner.archived_sessions.iter().any(|x| {
+                matches!(
+                    x.state,
+                    SessionState::Running | SessionState::Paused | SessionState::Closing
+                )
+            });
+        if keep_current {
+            persist_archived_session(&inner.data_dir, &session)?;
+            // Khôi phục ca đang chạy làm ca đang chọn từ bản lưu trữ.
+            let pos = inner
+                .archived_sessions
+                .iter()
+                .position(|x| {
+                    matches!(
+                        x.state,
+                        SessionState::Running | SessionState::Paused | SessionState::Closing
+                    )
+                })
+                .unwrap();
+            let current = inner.archived_sessions.remove(pos);
+            inner.archived_sessions.push(session);
+            persist_session(&inner.data_dir, Some(&current))?;
+            inner.session = Some(current);
+        } else {
+            persist_session(&inner.data_dir, Some(&session))?;
+            inner.session = Some(session);
+        }
         upsert_usage_locked(&mut inner);
         Ok(id)
     }
 
+    pub fn sessions_json(&self) -> String {
+        let mut inner = self.lock();
+        expire_locked(&mut inner);
+        let active_id = inner
+            .session
+            .as_ref()
+            .map(|x| x.id.clone())
+            .unwrap_or_default();
+        let mut all: Vec<Session> = inner.archived_sessions.clone();
+        if let Some(active) = &inner.session {
+            all.retain(|x| x.id != active.id);
+            all.push(active.clone());
+        }
+        all.sort_by_key(|x| (x.started_unix, x.id.clone()));
+        let rows:Vec<String>=all.iter().map(|x|{
+            let submitted=x.roster.iter().filter(|r|r.submitted).count();
+            let absent=x.roster.iter().filter(|r|r.attendance_status=="absent").count();
+            let exempt=x.roster.iter().filter(|r|r.attendance_status=="exempt").count();
+            let pending=x.roster.iter().map(|r|grade_student(x,r).pending_qids.len()).sum::<usize>();
+            format!("{{\"id\":{},\"exam_id\":{},\"title\":{},\"class_name\":{},\"room_name\":{},\"state\":{},\"started_unix\":{},\"ends_unix\":{},\"duration_mins\":{},\"roster_count\":{},\"submitted\":{},\"absent\":{},\"exempt\":{},\"pending_essay\":{},\"active\":{}}}",
+            jstr(&x.id),jstr(&x.exam.id),jstr(&x.exam.title),jstr(&x.class_name),jstr(&x.room_name),jstr(x.state.as_str()),x.started_unix,x.ends_unix,x.duration_mins,x.roster.len(),submitted,absent,exempt,pending,x.id==active_id)
+        }).collect();
+        format!("{{\"ok\":true,\"sessions\":[{}]}}", rows.join(","))
+    }
+    /// Chọn một ca đã lưu làm ca đang xem/chấm; ca chờ mở thì bắt đầu
+    /// tính giờ khi `start_waiting=true`. Không chuyển khỏi ca đang
+    /// chạy/tạm dừng/đang thu để tránh mất điều khiển giữa giờ.
+    pub fn select_session(&self, session_id: &str, start_waiting: bool) -> Result<bool, String> {
+        let mut inner = self.lock();
+        expire_locked(&mut inner);
+        if inner
+            .session
+            .as_ref()
+            .map(|x| x.id == session_id)
+            .unwrap_or(false)
+        {
+            let session = inner.session.as_mut().unwrap();
+            if session.state == SessionState::Waiting && start_waiting {
+                let now = now_unix();
+                session.started_unix = now;
+                session.ends_unix = now + session.duration_mins as i64 * 60;
+                session.state = SessionState::Running;
+                let clone = session.clone();
+                persist_session(&inner.data_dir, Some(&clone))?;
+                return Ok(true);
+            }
+            return Ok(false);
+        }
+        if let Some(current) = &inner.session {
+            if matches!(
+                current.state,
+                SessionState::Running | SessionState::Paused | SessionState::Closing
+            ) {
+                return Err(format!("Ca lớp {} đang chạy/chưa thu xong. Thầy kết thúc ca đó trước khi chọn ca khác.",current.class_name));
+            }
+        }
+        let pos = inner
+            .archived_sessions
+            .iter()
+            .position(|x| x.id == session_id)
+            .ok_or_else(|| "Không tìm thấy ca thi đã lưu này.".to_string())?;
+        let mut selected = inner.archived_sessions.remove(pos);
+        if let Some(old) = inner.session.take() {
+            persist_archived_session(&inner.data_dir, &old)?;
+            inner.archived_sessions.retain(|x| x.id != old.id);
+            inner.archived_sessions.push(old);
+        }
+        let started = selected.state == SessionState::Waiting && start_waiting;
+        if started {
+            let now = now_unix();
+            selected.started_unix = now;
+            selected.ends_unix = now + selected.duration_mins as i64 * 60;
+            selected.state = SessionState::Running;
+        }
+        persist_session(&inner.data_dir, Some(&selected))?;
+        inner.session = Some(selected);
+        upsert_usage_locked(&mut inner);
+        Ok(started)
+    }
     /// Trạng thái ca thi cho giao diện giáo viên, kèm kiểm tra sẵn sàng
     /// chi tiết từng máy (đợt 2). Chưa có ca: `{"ok":true,"session":null}`.
     pub fn session_json(&self, stations: &[StationInfo]) -> String {
@@ -2082,7 +2317,7 @@ impl ExamManager {
                     now,
                 );
                 let is_ready = checks_ready(&checks);
-                if is_ready {
+                if is_ready && !student.is_absent_or_exempt() {
                     ready += 1;
                 }
                 if student.submitted {
@@ -2103,7 +2338,9 @@ impl ExamManager {
                     .filter(|v| v.status == "new")
                     .count();
                 violations_new += v_new;
-                let readiness = if student.submitted {
+                let readiness = if student.is_absent_or_exempt() {
+                    student.attendance_status.as_str()
+                } else if student.submitted {
                     "submitted"
                 } else if !online {
                     "offline"
@@ -2115,7 +2352,7 @@ impl ExamManager {
                     "not_ready"
                 };
                 format!(
-                    "{{\"student_id\":{},\"name\":{},\"machine_id\":{},\
+                    "{{\"student_id\":{},\"name\":{},\"machine_id\":{},\"attendance_status\":{},\
                      \"online\":{},\"exam_cap\":{},\"version\":{},\"ready\":{},\
                      \"readiness\":{},\"checks\":[{}],\"seq\":{},\"answered\":{},\
                      \"total_questions\":{},\"submitted\":{},\"submitted_unix\":{},\
@@ -2133,6 +2370,7 @@ impl ExamManager {
                     jstr(&student.student_id),
                     jstr(&student.name),
                     jstr(&student.machine_id),
+                    jstr(&student.attendance_status),
                     online,
                     exam_cap,
                     jstr(version),
@@ -2398,7 +2636,15 @@ impl ExamManager {
         inner
             .session
             .as_ref()
-            .map(|s| s.state != SessionState::Finished)
+            .map(|s| {
+                matches!(
+                    s.state,
+                    SessionState::Running
+                        | SessionState::Paused
+                        | SessionState::Closing
+                        | SessionState::Expired
+                )
+            })
             .unwrap_or(false)
     }
 
@@ -2413,8 +2659,10 @@ impl ExamManager {
         let Some(session) = &inner.session else {
             return Vec::new();
         };
-        if session.state == SessionState::Finished
-            || !session.matches_room(room_name)
+        if matches!(
+            session.state,
+            SessionState::Finished | SessionState::Waiting
+        ) || !session.matches_room(room_name)
             || session.exam.questions.is_empty()
         {
             return Vec::new();
@@ -2519,7 +2767,7 @@ impl ExamManager {
         }
         if matches!(
             session.state,
-            SessionState::Closing | SessionState::Finished
+            SessionState::Waiting | SessionState::Closing | SessionState::Finished
         ) {
             return Vec::new();
         }
@@ -2527,6 +2775,7 @@ impl ExamManager {
         session
             .roster
             .iter()
+            .filter(|student| !student.is_absent_or_exempt() && !student.machine_id.is_empty())
             .map(|student| {
                 let mut payload =
                     student_payload_json(&session.exam, student.seed, &student.answers);
@@ -2574,6 +2823,9 @@ impl ExamManager {
                 session
                     .roster
                     .iter()
+                    .filter(|student| {
+                        !student.is_absent_or_exempt() && !student.machine_id.is_empty()
+                    })
                     .map(|student| {
                         (
                             student.machine_id.clone(),
@@ -2587,6 +2839,20 @@ impl ExamManager {
         }
     }
 
+    pub fn selected_present_machines(&self) -> Vec<String> {
+        let inner = self.lock();
+        inner
+            .session
+            .as_ref()
+            .map(|s| {
+                s.roster
+                    .iter()
+                    .filter(|r| !r.is_absent_or_exempt() && !r.machine_id.is_empty())
+                    .map(|r| r.machine_id.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
     pub fn session_state(&self) -> Option<String> {
         let inner = self.lock();
         inner.session.as_ref().map(|s| s.state.as_str().to_string())
@@ -2673,12 +2939,54 @@ impl ExamManager {
     ) -> Result<(bool, String), String> {
         let mut inner = self.lock();
         expire_locked(&mut inner);
+        if inner
+            .session
+            .as_ref()
+            .map(|x| x.id != session_id)
+            .unwrap_or(true)
+        {
+            // Bài niêm phong gửi muộn của ca đã lưu trữ (dạy nối tiết):
+            // ghi đúng ca cũ, không bỏ mất bài.
+            if let Some(pos) = inner
+                .archived_sessions
+                .iter()
+                .position(|x| x.id == session_id)
+            {
+                if !submitted {
+                    return Ok((false, "archived".to_string()));
+                }
+                let mut archived = inner.archived_sessions[pos].clone();
+                let Some(student) = archived
+                    .roster
+                    .iter_mut()
+                    .find(|r| r.machine_id == machine_id && !r.is_absent_or_exempt())
+                else {
+                    return Err(format!(
+                        "Máy {machine_id} không nằm trong danh sách lớp của ca đã lưu."
+                    ));
+                };
+                if student.submitted {
+                    return Ok((true, "submitted".to_string()));
+                }
+                if seq <= student.seq {
+                    return Ok((false, "stale".to_string()));
+                }
+                student.answers = translate_student_answers(&archived.exam, student.seed, &answers);
+                student.seq = seq;
+                student.submitted = true;
+                student.submitted_unix = Some(now_unix());
+                student.last_seen_unix = Some(now_unix());
+                student.collect_requested = false;
+                student.focus = student.focus.max(focus);
+                persist_archived_session(&inner.data_dir, &archived)?;
+                inner.archived_sessions[pos] = archived;
+                return Ok((true, "submitted".to_string()));
+            }
+            return Err("Gói bài làm thuộc ca kiểm tra khác, đã bỏ qua.".to_string());
+        }
         let Some(session) = &inner.session else {
             return Err("Hiện không có ca kiểm tra nào đang mở.".to_string());
         };
-        if session.id != session_id {
-            return Err("Gói bài làm thuộc ca kiểm tra khác, đã bỏ qua.".to_string());
-        }
         let Some(student) = session.student(machine_id) else {
             return Err(format!(
                 "Máy {machine_id} không nằm trong danh sách lớp của ca này."
@@ -3255,6 +3563,9 @@ impl ExamManager {
         self.mutate_session(|session| {
             let practical_enabled = session.practical.enabled;
             for student in &mut session.roster {
+                if student.is_absent_or_exempt() {
+                    continue;
+                }
                 if !student.submitted {
                     student.collect_requested = true;
                 }
@@ -3273,7 +3584,12 @@ impl ExamManager {
             Some(session) => session
                 .roster
                 .iter()
-                .filter(|s| s.collect_requested && !s.submitted)
+                .filter(|s| {
+                    s.collect_requested
+                        && !s.submitted
+                        && !s.is_absent_or_exempt()
+                        && !s.machine_id.is_empty()
+                })
                 .map(|s| s.machine_id.clone())
                 .collect(),
             None => Vec::new(),
@@ -5299,8 +5615,14 @@ impl ExamManager {
             .enumerate()
             .map(|(idx, student)| {
                 let g = grade_student(session, student);
-                let absent = student.seq == 0 && student.last_seen_unix.is_none();
-                let status = if absent {
+                let absent = student.attendance_status == "absent"
+                    || (student.attendance_status == "present"
+                        && student.seq == 0
+                        && student.last_seen_unix.is_none()
+                        && session.state == SessionState::Finished);
+                let status = if student.attendance_status == "exempt" {
+                    "Miễn thi"
+                } else if absent {
                     "Vắng"
                 } else if student.submitted {
                     "Đã nộp"
@@ -5350,7 +5672,7 @@ impl ExamManager {
                     },
                     total_milli: g.total_milli,
                     // Vắng: để trống điểm thay vì 0 để không lẫn với bài 0 điểm.
-                    score10: if absent {
+                    score10: if absent || student.attendance_status == "exempt" {
                         None
                     } else {
                         Some(score10(g.total_milli, g.max_milli))
@@ -5475,6 +5797,9 @@ fn expire_locked(inner: &mut Inner) -> bool {
         // không phát lệnh: cờ chờ phát bền vững cho luồng nền.
         session.expire_broadcast_pending = true;
         for student in &mut session.roster {
+            if student.is_absent_or_exempt() {
+                continue;
+            }
             if !student.submitted {
                 student.collect_requested = true;
             }
@@ -5499,6 +5824,46 @@ fn expire_locked(inner: &mut Inner) -> bool {
 /// thực hành...) hoặc nhật ký đã quá dài. Bản chụp ghi kèm mốc nhật
 /// ký đã bao gồm; ghi xong mới xóa nhật ký, mất điện giữa hai bước
 /// thì bản ghi cũ hơn mốc tự bị bỏ qua khi phát lại.
+fn archived_session_path(data_dir: &Path, session_id: &str) -> PathBuf {
+    let safe: String = session_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    data_dir.join(SESSIONS_DIR).join(format!("{safe}.session"))
+}
+fn persist_archived_session(data_dir: &Path, session: &Session) -> Result<(), String> {
+    atomic_write(
+        &archived_session_path(data_dir, &session.id),
+        serialize_session(session).as_bytes(),
+    )
+}
+fn load_archived_sessions(data_dir: &Path, exams: &[Exam]) -> Vec<Session> {
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(data_dir.join(SESSIONS_DIR))
+        .map(|e| {
+            e.flatten()
+                .map(|x| x.path())
+                .filter(|p| p.extension().map(|x| x == "session").unwrap_or(false))
+                .collect()
+        })
+        .unwrap_or_default();
+    paths.sort();
+    let mut out = Vec::new();
+    for path in paths {
+        if let Some(session) = load_session(&path, exams) {
+            if !out.iter().any(|x: &Session| x.id == session.id) {
+                out.push(session);
+            }
+        }
+    }
+    out.sort_by_key(|x| x.started_unix);
+    out
+}
 fn persist_session(data_dir: &Path, session: Option<&Session>) -> Result<(), String> {
     let path = data_dir.join(SESSION_FILE);
     let Some(session) = session else {
@@ -5509,6 +5874,19 @@ fn persist_session(data_dir: &Path, session: Option<&Session>) -> Result<(), Str
         }
         return clear_session_journal(data_dir);
     };
+    let out = serialize_session(session);
+    atomic_write(&path, out.as_bytes())?;
+    // Bản riêng của ca để dạy nối tiết không ghi đè ca trước.
+    atomic_write(
+        &archived_session_path(data_dir, &session.id),
+        out.as_bytes(),
+    )?;
+    if let Err(e) = clear_session_journal(data_dir) {
+        eprintln!("[exam] {e} (bản chụp đầy đủ đã lưu, nhật ký cũ sẽ bị bỏ qua theo mốc).");
+    }
+    Ok(())
+}
+fn serialize_session(session: &Session) -> String {
     let mut out = String::from("QLPM_EXAM_SESSION_V1\n");
     out.push_str(&format!(
         "session\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
@@ -5551,7 +5929,11 @@ fn persist_session(data_dir: &Path, session: Option<&Session>) -> Result<(), Str
             "student\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
             esc(&student.student_id),
             esc(&student.name),
-            esc(&student.machine_id),
+            esc(if student.machine_id.is_empty() {
+                &student.student_id
+            } else {
+                &student.machine_id
+            }),
             student.seed,
             student.seq,
             student.submitted as u8,
@@ -5567,10 +5949,19 @@ fn persist_session(data_dir: &Path, session: Option<&Session>) -> Result<(), Str
             student.collect_requested as u8,
             esc(&encode_answers(&student.answers))
         ));
+        out.push_str(&format!(
+            "attendance\t{}\t{}\n",
+            esc(&student.student_id),
+            esc(&student.attendance_status)
+        ));
         for (qid, points, comment) in &student.essay_scores {
             out.push_str(&format!(
                 "essay\t{}\t{}\t{}\t{}\n",
-                esc(&student.machine_id),
+                esc(if student.machine_id.is_empty() {
+                    &student.student_id
+                } else {
+                    &student.machine_id
+                }),
                 esc(qid),
                 points,
                 esc(comment)
@@ -5579,7 +5970,11 @@ fn persist_session(data_dir: &Path, session: Option<&Session>) -> Result<(), Str
         for v in &student.violations {
             out.push_str(&format!(
                 "violation\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
-                esc(&student.machine_id),
+                esc(if student.machine_id.is_empty() {
+                    &student.student_id
+                } else {
+                    &student.machine_id
+                }),
                 esc(&v.id),
                 v.unix,
                 v.kind_code,
@@ -5596,7 +5991,11 @@ fn persist_session(data_dir: &Path, session: Option<&Session>) -> Result<(), Str
         }
         out.push_str(&format!(
             "practical_state\t{}\t{}\t{}\t{}\t{}\t{}\n",
-            esc(&student.machine_id),
+            esc(if student.machine_id.is_empty() {
+                &student.student_id
+            } else {
+                &student.machine_id
+            }),
             esc(&student.practical_status),
             esc(&student.practical_message),
             student
@@ -5609,7 +6008,11 @@ fn persist_session(data_dir: &Path, session: Option<&Session>) -> Result<(), Str
         for file in &student.practical_files {
             out.push_str(&format!(
                 "practical_file\t{}\t{}\t{}\t{}\t{}\n",
-                esc(&student.machine_id),
+                esc(if student.machine_id.is_empty() {
+                    &student.student_id
+                } else {
+                    &student.machine_id
+                }),
                 esc(&file.relative_path),
                 file.size,
                 esc(&file.sha256_hex),
@@ -5619,7 +6022,11 @@ fn persist_session(data_dir: &Path, session: Option<&Session>) -> Result<(), Str
         for (criterion_id, points, comment) in &student.practical_scores {
             out.push_str(&format!(
                 "practical_score\t{}\t{}\t{}\t{}\n",
-                esc(&student.machine_id),
+                esc(if student.machine_id.is_empty() {
+                    &student.student_id
+                } else {
+                    &student.machine_id
+                }),
                 esc(criterion_id),
                 points,
                 esc(comment)
@@ -5628,7 +6035,11 @@ fn persist_session(data_dir: &Path, session: Option<&Session>) -> Result<(), Str
         for (unix, kind, detail) in &student.events {
             out.push_str(&format!(
                 "event\t{}\t{}\t{}\t{}\n",
-                esc(&student.machine_id),
+                esc(if student.machine_id.is_empty() {
+                    &student.student_id
+                } else {
+                    &student.machine_id
+                }),
                 unix,
                 esc(kind),
                 esc(detail)
@@ -5663,15 +6074,7 @@ fn persist_session(data_dir: &Path, session: Option<&Session>) -> Result<(), Str
         out.push_str(&fields.join("\t"));
         out.push('\n');
     }
-    atomic_write(&path, out.as_bytes())?;
-    // Bản chụp đã bền vững và mang mốc bao gồm mọi bản ghi hiện có:
-    // xóa nhật ký để nén. Xóa lỗi không làm hỏng dữ liệu (bản ghi cũ
-    // hơn mốc bị bỏ qua khi phát lại) nên chỉ ghi log, không báo lỗi
-    // cho thao tác đã lưu xong trên đĩa.
-    if let Err(e) = clear_session_journal(data_dir) {
-        eprintln!("[exam] {e} (bản chụp đầy đủ đã lưu, nhật ký cũ sẽ bị bỏ qua theo mốc).");
-    }
-    Ok(())
+    out
 }
 
 fn load_session(path: &Path, exams: &[Exam]) -> Option<Session> {
@@ -5699,6 +6102,7 @@ fn load_session(path: &Path, exams: &[Exam]) -> Option<Session> {
     let mut practical_file_rows: Vec<(String, PracticalStoredFile)> = Vec::new();
     let mut practical_score_rows: Vec<(String, String, i64, String)> = Vec::new();
     let mut pending_transfer: Option<(String, String, String, i64, bool)> = None;
+    let mut attendance_rows: Vec<(String, String)> = Vec::new();
     for line in lines {
         if line.is_empty() {
             continue;
@@ -5714,6 +6118,7 @@ fn load_session(path: &Path, exams: &[Exam]) -> Option<Session> {
                     student_id: fields[1].clone(),
                     name: fields[2].clone(),
                     machine_id: fields[3].clone(),
+                    attendance_status: "present".to_string(),
                     seed: fields[4].parse().unwrap_or(1),
                     seq: fields[5].parse().unwrap_or(0),
                     submitted: fields[6] == "1",
@@ -5734,6 +6139,9 @@ fn load_session(path: &Path, exams: &[Exam]) -> Option<Session> {
                     practical_warning: String::new(),
                     practical_collect_requested: false,
                 });
+            }
+            Some("attendance") if fields.len() >= 3 => {
+                attendance_rows.push((fields[1].clone(), fields[2].clone()))
             }
             Some("essay") if fields.len() >= 5 => {
                 essay_rows.push((
@@ -5855,26 +6263,43 @@ fn load_session(path: &Path, exams: &[Exam]) -> Option<Session> {
             }
         }
     }
+    for (student_id, status) in attendance_rows {
+        if let Some(student) = roster.iter_mut().find(|s| s.student_id == student_id) {
+            student.attendance_status = if matches!(status.as_str(), "absent" | "exempt") {
+                status
+            } else {
+                "present".into()
+            };
+        }
+    }
     let header = header?;
     let exam_id = header[2].clone();
     let exam = snapshot.or_else(|| exams.iter().find(|e| e.id == exam_id).cloned())?;
     for (machine_id, qid, points, comment) in essay_rows {
-        if let Some(student) = roster.iter_mut().find(|s| s.machine_id == machine_id) {
+        if let Some(student) = roster.iter_mut().find(|s| {
+            s.machine_id == machine_id || (s.machine_id.is_empty() && s.student_id == machine_id)
+        }) {
             student.essay_scores.push((qid, points, comment));
         }
     }
     for (machine_id, violation) in violation_rows {
-        if let Some(student) = roster.iter_mut().find(|s| s.machine_id == machine_id) {
+        if let Some(student) = roster.iter_mut().find(|s| {
+            s.machine_id == machine_id || (s.machine_id.is_empty() && s.student_id == machine_id)
+        }) {
             student.violations.push(violation);
         }
     }
     for (machine_id, unix, kind, detail) in event_rows {
-        if let Some(student) = roster.iter_mut().find(|s| s.machine_id == machine_id) {
+        if let Some(student) = roster.iter_mut().find(|s| {
+            s.machine_id == machine_id || (s.machine_id.is_empty() && s.student_id == machine_id)
+        }) {
             student.events.push((unix, kind, detail));
         }
     }
     for (machine_id, status, message, last, collect, warning) in practical_state_rows {
-        if let Some(student) = roster.iter_mut().find(|s| s.machine_id == machine_id) {
+        if let Some(student) = roster.iter_mut().find(|s| {
+            s.machine_id == machine_id || (s.machine_id.is_empty() && s.student_id == machine_id)
+        }) {
             student.practical_status = status;
             student.practical_message = message;
             student.practical_warning = warning;
@@ -5883,19 +6308,32 @@ fn load_session(path: &Path, exams: &[Exam]) -> Option<Session> {
         }
     }
     for (machine_id, file) in practical_file_rows {
-        if let Some(student) = roster.iter_mut().find(|s| s.machine_id == machine_id) {
+        if let Some(student) = roster.iter_mut().find(|s| {
+            s.machine_id == machine_id || (s.machine_id.is_empty() && s.student_id == machine_id)
+        }) {
             student.practical_files.push(file);
         }
     }
     for (machine_id, criterion_id, points, comment) in practical_score_rows {
-        if let Some(student) = roster.iter_mut().find(|s| s.machine_id == machine_id) {
+        if let Some(student) = roster.iter_mut().find(|s| {
+            s.machine_id == machine_id || (s.machine_id.is_empty() && s.student_id == machine_id)
+        }) {
             student
                 .practical_scores
                 .push((criterion_id, points, comment));
         }
     }
     if practical.enabled {
-        let data_dir = path.parent().unwrap_or_else(|| Path::new("."));
+        let parent = path.parent().unwrap_or_else(|| Path::new("."));
+        let data_dir = if parent
+            .file_name()
+            .map(|x| x == SESSIONS_DIR)
+            .unwrap_or(false)
+        {
+            parent.parent().unwrap_or(parent)
+        } else {
+            parent
+        };
         for student in &mut roster {
             let mut files = Vec::new();
             let mut missing_saved = Vec::new();
@@ -5989,8 +6427,10 @@ fn load_session(path: &Path, exams: &[Exam]) -> Option<Session> {
     };
     // Phát lại các gói tự lưu đã ghi tăng dần sau bản chụp đầy đủ
     // gần nhất (mất điện/tắt chương trình giữa ca).
-    if let Some(data_dir) = path.parent() {
-        replay_answer_journal(data_dir, &mut session);
+    if path.file_name().map(|x| x == SESSION_FILE).unwrap_or(false) {
+        if let Some(data_dir) = path.parent() {
+            replay_answer_journal(data_dir, &mut session);
+        }
     }
     if session.state == SessionState::Running && now_unix() >= session.ends_unix {
         // Máy giáo viên tắt qua mốc hết giờ: khôi phục thành hết giờ,
@@ -6001,6 +6441,9 @@ fn load_session(path: &Path, exams: &[Exam]) -> Option<Session> {
         session.expire_broadcast_pending = true;
         let practical_enabled = session.practical.enabled;
         for student in &mut session.roster {
+            if student.is_absent_or_exempt() {
+                continue;
+            }
             if !student.submitted {
                 student.collect_requested = true;
             }
@@ -6124,6 +6567,42 @@ fn column_name(mut idx: usize) -> String {
     name.iter().rev().collect()
 }
 
+/// File Word mẫu chuẩn để giáo viên tải về sửa nội dung rồi nhập lại.
+/// Nội dung dùng đúng cú pháp phần thi/điểm/câu mà bộ đọc đề hiểu.
+pub fn exam_template_docx() -> Vec<u8> {
+    let lines = [
+        "ĐỀ KIỂM TRA MẪU QLPM-AI",
+        "Hướng dẫn: sửa nội dung dưới đây, giữ các thẻ [PHAN|diem=...], [MCQ], [DS], [DIEN], [TL]. Dấu * trước phương án/ý đúng. Câu chưa ghi điểm sẽ chia đều phần điểm còn lại của phần.",
+        "[PHAN|diem=6] Phần I. Trắc nghiệm",
+        "[MCQ] Câu 1: Bộ nhớ chỉ đọc viết tắt là gì?",
+        "A. RAM", "*B. ROM", "C. CPU", "D. SSD",
+        "[DS] Câu 2: Xét các ý sau về thư điện tử.",
+        "*a) Địa chỉ thư điện tử có dạng tên@tenmien.",
+        "b) Thư điện tử chỉ gửi được khi hai máy nối trực tiếp bằng cáp.",
+        "*c) Có thể đính kèm tệp vào thư điện tử.",
+        "d) Mật khẩu thư điện tử nên chia sẻ cho bạn cùng lớp.",
+        "[DIEN] Câu 3: Đơn vị xử lí trung tâm viết tắt là [[CPU]].",
+        "[PHAN|diem=4] Phần II. Tự luận",
+        "[TL|diem=4] Câu 4: Trình bày vai trò của hệ điều hành và nêu hai việc em làm để bảo vệ tài khoản.",
+        "Gợi ý: Quản lí phần cứng, chạy chương trình; đặt mật khẩu mạnh, không chia sẻ mật khẩu, đăng xuất sau khi dùng.",
+    ];
+    let mut document = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body>");
+    for line in lines {
+        document.push_str(&format!(
+            "<w:p><w:r><w:t xml:space=\"preserve\">{}</w:t></w:r></w:p>",
+            xml_escape(line)
+        ));
+    }
+    document.push_str("</w:body></w:document>");
+    let content_types = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/></Types>";
+    let rels = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/></Relationships>";
+    zip_stored(&[
+        ("[Content_Types].xml", content_types.as_bytes()),
+        ("_rels/.rels", rels.as_bytes()),
+        ("word/document.xml", document.as_bytes()),
+    ])
+}
+
 fn build_xlsx(rows: &[ExportRow]) -> Vec<u8> {
     let mut sheet = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
@@ -6243,6 +6722,162 @@ mod tests {
         assert_eq!(column_name(25), "Z");
         assert_eq!(column_name(26), "AA");
         assert_eq!(column_name(27), "AB");
+    }
+
+    #[test]
+    fn multi_session_absent_exempt_migration_and_update_no_duplicate() {
+        let (manager, dir) = temp_manager("multi-session");
+        let exam_id=manager.save_exam("Đề nhiều ca","Tin học","7","[PHAN|diem=6] Phần I. Trắc nghiệm\n[MCQ] Câu 1: Thủ đô?\nA. Huế  *B. Hà Nội\n[PHAN|diem=4] Phần II. Tự luận\n[TL] Câu 2: Trình bày.\n",Vec::new()).unwrap();
+        // Cập nhật đúng mã, không sinh đề trùng.
+        let same=manager.update_exam(&exam_id,"Đề nhiều ca (sửa)","Tin học","7","[MCQ|diem=6] Câu 1: Thủ đô?\nA. Huế  *B. Hà Nội\n[TL|diem=4] Câu 2: Trình bày rõ hơn.\n",Vec::new()).unwrap();
+        assert_eq!(same, exam_id);
+        assert_eq!(manager.list_exams_json().matches("\"id\":").count(), 1);
+        let roster_a = vec![
+            (
+                "HS01".into(),
+                "Có Mặt".into(),
+                "MAY01".into(),
+                "present".into(),
+            ),
+            ("HS02".into(), "Vắng Mặt".into(), "".into(), "absent".into()),
+            ("HS03".into(), "Miễn Thi".into(), "".into(), "exempt".into()),
+        ];
+        let session_a = manager
+            .create_session_with_attendance_in_room(
+                "Phòng 1",
+                &exam_id,
+                "7A1",
+                15,
+                true,
+                false,
+                roster_a,
+                PracticalConfig::default(),
+                Vec::new(),
+                false,
+            )
+            .unwrap();
+        manager
+            .record_answer(
+                "MAY01",
+                &session_a,
+                1,
+                vec![Answer {
+                    qid: "q2".into(),
+                    values: vec![],
+                    text: "Bài tự luận lớp A".into(),
+                }],
+                true,
+                0,
+            )
+            .unwrap();
+        assert_eq!(
+            manager.finish(false).unwrap(),
+            (true, 0),
+            "vắng/miễn thi không chặn kết thúc"
+        );
+        assert_eq!(manager.session_state().as_deref(), Some("finished"));
+        let csv = manager.export_csv();
+        let pos_a = csv.find("Có Mặt").unwrap();
+        let pos_b = csv.find("Vắng Mặt").unwrap();
+        let pos_c = csv.find("Miễn Thi").unwrap();
+        assert!(
+            pos_a < pos_b && pos_b < pos_c,
+            "giữ thứ tự danh sách: {csv}"
+        );
+        assert!(csv.contains("Vắng") && csv.contains("Miễn thi"), "{csv}");
+        // Tiết sau lớp B phát đề: ca A còn nguyên để tối chấm.
+        let session_b = manager
+            .create_session_with_attendance_in_room(
+                "Phòng 1",
+                &exam_id,
+                "7A2",
+                15,
+                true,
+                false,
+                vec![(
+                    "HS11".into(),
+                    "Lớp B".into(),
+                    "MAY01".into(),
+                    "present".into(),
+                )],
+                PracticalConfig::default(),
+                Vec::new(),
+                false,
+            )
+            .unwrap();
+        assert_ne!(session_a, session_b);
+        let sessions = manager.sessions_json();
+        assert!(
+            sessions.contains("7A1") && sessions.contains("7A2"),
+            "{sessions}"
+        );
+        // Đang chạy ca B thì không chọn lại ca A / không mở ca thứ hai cùng phòng.
+        assert!(manager.select_session(&session_a, false).is_err());
+        assert!(manager
+            .create_session_with_attendance_in_room(
+                "Phòng 1",
+                &exam_id,
+                "7A3",
+                15,
+                true,
+                false,
+                vec![(
+                    "HS21".into(),
+                    "Lớp C".into(),
+                    "MAY02".into(),
+                    "present".into()
+                )],
+                PracticalConfig::default(),
+                Vec::new(),
+                false
+            )
+            .is_err());
+        manager
+            .record_answer("MAY01", &session_b, 1, vec![], true, 0)
+            .unwrap();
+        assert_eq!(manager.finish(false).unwrap(), (true, 0));
+        assert_eq!(manager.session_state().as_deref(), Some("finished"));
+        assert!(!manager.select_session(&session_a, false).unwrap());
+        assert!(manager.essay_queue_json().contains("Bài tự luận lớp A"));
+        // Ca chờ tạo trước, mở sau.
+        let waiting = manager
+            .create_session_with_attendance_in_room(
+                "Phòng 1",
+                &exam_id,
+                "7A4",
+                15,
+                true,
+                false,
+                vec![(
+                    "HS31".into(),
+                    "Chờ Mở".into(),
+                    "MAY03".into(),
+                    "present".into(),
+                )],
+                PracticalConfig::default(),
+                Vec::new(),
+                true,
+            )
+            .unwrap();
+        assert_eq!(manager.session_state().as_deref(), Some("waiting"));
+        assert!(manager.start_payloads_for_room(Some("Phòng 1")).is_empty());
+        assert!(manager.select_session(&waiting, true).unwrap());
+        assert_eq!(manager.session_state().as_deref(), Some("running"));
+        // Di trú: xóa thư mục ca riêng, chỉ còn exam_session.txt cũ -> mở lại tự tạo bản riêng, không mất bài.
+        let _ = std::fs::remove_dir_all(dir.join(SESSIONS_DIR));
+        let restored = ExamManager::new(dir.clone());
+        assert!(dir.join(SESSIONS_DIR).exists());
+        assert!(restored.sessions_json().contains("7A4"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn exam_template_docx_is_valid_zip() {
+        let bytes = exam_template_docx();
+        assert_eq!(&bytes[..4], b"PK\x03\x04");
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains("word/document.xml"));
+        assert!(text.contains("PHAN|diem=6"));
     }
 
     fn temp_manager(tag: &str) -> (ExamManager, PathBuf) {

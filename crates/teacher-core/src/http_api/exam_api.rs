@@ -272,10 +272,27 @@ fn images_from_json(v: &Json) -> Vec<qlpm_common::exam::ExamImage> {
 }
 
 fn roster_from_json(v: &Json) -> Vec<(String, String, String)> {
+    roster_with_attendance_from_json(v)
+        .into_iter()
+        .filter(|r| r.3 == "present")
+        .map(|r| (r.0, r.1, r.2))
+        .collect()
+}
+fn roster_with_attendance_from_json(v: &Json) -> Vec<(String, String, String, String)> {
     let mut roster = Vec::new();
     if let Some(Json::Arr(items)) = v.get("roster") {
         for item in items {
-            roster.push((item.s("student_id"), item.s("name"), item.s("machine_id")));
+            let attendance = item.s("attendance_status");
+            roster.push((
+                item.s("student_id"),
+                item.s("name"),
+                item.s("machine_id"),
+                if attendance.is_empty() {
+                    "present".into()
+                } else {
+                    attendance
+                },
+            ));
         }
     }
     roster
@@ -889,15 +906,29 @@ pub(super) fn handle_exam_api(
         }
         ("POST", "/api/exam/save") => {
             if let Some(v) = json_body(stream) {
-                match manager.save_exam_with_meta(
-                    &v.s("title"),
-                    &v.s("subject"),
-                    &v.s("grade"),
-                    &v.s("level"),
-                    &v.arr_str("tags"),
-                    &v.s("text"),
-                    images_from_json(&v),
-                ) {
+                let save_result = if v.s("id").trim().is_empty() {
+                    manager.save_exam_with_meta(
+                        &v.s("title"),
+                        &v.s("subject"),
+                        &v.s("grade"),
+                        &v.s("level"),
+                        &v.arr_str("tags"),
+                        &v.s("text"),
+                        images_from_json(&v),
+                    )
+                } else {
+                    manager.update_exam_with_meta(
+                        &v.s("id"),
+                        &v.s("title"),
+                        &v.s("subject"),
+                        &v.s("grade"),
+                        &v.s("level"),
+                        &v.arr_str("tags"),
+                        &v.s("text"),
+                        images_from_json(&v),
+                    )
+                };
+                match save_result {
                     Ok(id) => respond_json(
                         stream,
                         "200 OK",
@@ -915,6 +946,61 @@ pub(super) fn handle_exam_api(
                 }
             }
         }
+        ("GET", "/api/exam/sessions") => {
+            respond_json(stream, "200 OK", &manager.sessions_json());
+        }
+        ("POST", "/api/exam/session-select") => {
+            if let Some(v) = json_body(stream) {
+                let start_waiting = v.b("start_waiting", false);
+                let created = {
+                    let _room_change = server.lock_room_change();
+                    manager.select_session(&v.s("session_id"), start_waiting)
+                };
+                match created {
+                    Ok(started) => {
+                        let mut sent = 0;
+                        let mut not_ready: Vec<String> = Vec::new();
+                        if started {
+                            let ids = manager.selected_present_machines();
+                            let applied = exam_applied_locks(server, None);
+                            // session id for lease
+                            capture_and_apply_exam_locks(
+                                server,
+                                next_req_id,
+                                &ids,
+                                &v.s("session_id"),
+                                applied,
+                            );
+                            let result = send_start_payloads(server, next_req_id);
+                            sent = result.0;
+                            not_ready = result.1;
+                            send_practical_start(server, next_req_id, None);
+                        }
+                        let not_ready_json = not_ready
+                            .iter()
+                            .map(|m| format!("\"{}\"", json_escape(m)))
+                            .collect::<Vec<_>>()
+                            .join(",");
+                        respond_json(
+                            stream,
+                            "200 OK",
+                            &format!(
+                                r#"{{"ok":true,"started":{started},"sent":{sent},"not_ready":[{not_ready_json}]}}"#
+                            ),
+                        );
+                    }
+                    Err(e) => respond_err(stream, &e),
+                }
+            }
+        }
+        ("GET", "/api/exam/template.docx") => {
+            let _ = write_http_response(
+                stream,
+                "200 OK",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                &crate::exam::exam_template_docx(),
+            );
+        }
         ("GET", "/api/exam/status") => {
             // Lệnh thu bài hết giờ do luồng nền phía máy giáo viên
             // phát theo cờ chờ phát, độc lập panel này: đóng panel
@@ -929,7 +1015,8 @@ pub(super) fn handle_exam_api(
         }
         ("POST", "/api/exam/start") => {
             if let Some(v) = json_body(stream) {
-                let roster = roster_from_json(&v);
+                let roster = roster_with_attendance_from_json(&v);
+                let waiting = v.b("waiting", false);
                 let lock_internet = v.b("lock_internet", true);
                 let practical = match practical_from_json(&v) {
                     Ok(value) => value,
@@ -944,7 +1031,7 @@ pub(super) fn handle_exam_api(
                 // từ đó ca chưa kết thúc tự chặn chuyển phòng.
                 let created = {
                     let _room_change = server.lock_room_change();
-                    manager.create_session_with_practical_in_room(
+                    manager.create_session_with_attendance_in_room(
                         &server.room_name(),
                         &v.s("exam_id"),
                         &v.s("class_name"),
@@ -954,14 +1041,29 @@ pub(super) fn handle_exam_api(
                         roster.clone(),
                         practical.0,
                         practical.1,
+                        waiting,
                     )
                 };
                 match created {
+                    Ok(session_id) if waiting => {
+                        respond_json(
+                            stream,
+                            "200 OK",
+                            &format!(
+                                r#"{{"ok":true,"session_id":"{}","waiting":true,"sent":0,"not_ready":[]}}"#,
+                                json_escape(&session_id)
+                            ),
+                        );
+                    }
                     Ok(session_id) => {
                         // Chụp lease khóa trước ca TRƯỚC mọi lệnh khóa,
                         // rồi khóa đúng phần ca áp dụng (kể cả ca lý
                         // thuyết không thực hành).
-                        let ids: Vec<String> = roster.iter().map(|r| r.2.clone()).collect();
+                        let ids: Vec<String> = roster
+                            .iter()
+                            .filter(|r| r.3 == "present")
+                            .map(|r| r.2.clone())
+                            .collect();
                         let applied = exam_applied_locks(server, Some(lock_internet));
                         capture_and_apply_exam_locks(
                             server,

@@ -664,6 +664,7 @@ struct PackageData {
     exams: Vec<PackageExam>,
     usage: Vec<UsageRecord>,
     session_text: Option<String>,
+    archived_session_texts: Vec<String>,
     scoreboard_csv: Option<String>,
     scoreboard_xlsx_b64: Option<String>,
     /// File thực hành đã thu: (đường dẫn tương đối trong server_data, dữ liệu).
@@ -698,6 +699,7 @@ fn package_plaintext(data: &PackageData) -> String {
     if let Some(session) = &data.session_text {
         out.push_str(&format!("session\t{}\n", esc(session)));
     }
+    for session in &data.archived_session_texts { out.push_str(&format!("archived_session\t{}\n",esc(session))); }
     if let Some(csv) = &data.scoreboard_csv {
         out.push_str(&format!("scoreboard_csv\t{}\n", esc(csv)));
     }
@@ -754,6 +756,7 @@ fn parse_package_plaintext(text: &str) -> Result<PackageData, String> {
             }
             Some("usage") if f.len() >= 2 => data.usage = deserialize_usage(&f[1]),
             Some("session") if f.len() >= 2 => data.session_text = Some(f[1].clone()),
+            Some("archived_session") if f.len() >= 2 => data.archived_session_texts.push(f[1].clone()),
             Some("scoreboard_csv") if f.len() >= 2 => data.scoreboard_csv = Some(f[1].clone()),
             Some("scoreboard_xlsx") if f.len() >= 2 => {
                 data.scoreboard_xlsx_b64 = Some(f[1].clone())
@@ -786,7 +789,7 @@ fn parse_package_plaintext(text: &str) -> Result<PackageData, String> {
         return Err("Gói không khai loại chia sẻ/sao lưu hợp lệ.".to_string());
     }
     if data.kind == "share"
-        && (data.session_text.is_some()
+        && (data.session_text.is_some() || !data.archived_session_texts.is_empty()
             || data.scoreboard_csv.is_some()
             || data.scoreboard_xlsx_b64.is_some()
             || !data.usage.is_empty()
@@ -1067,6 +1070,16 @@ fn collect_practical_files(data_dir: &Path) -> Result<Vec<(String, Vec<u8>)>, St
     Ok(out)
 }
 
+fn collect_archived_session_texts(inner:&Inner)->Vec<String>{
+    let mut out:Vec<String>=inner.archived_sessions.iter().map(serialize_session).collect();
+    if let Some(active)=&inner.session { let text=serialize_session(active); if !out.contains(&text){out.push(text);} }
+    out
+}
+fn session_text_id(text:&str)->Option<String>{for line in text.lines(){let f:Vec<String>=line.split('\t').map(unesc).collect();if f.first().map(|x|x.as_str())==Some("session")&&f.len()>=2{return Some(f[1].clone());}}None}
+fn write_archived_session_texts(data_dir:&Path,texts:&[String])->Result<(),String>{
+    for text in texts { if let Some(id)=session_text_id(text){ atomic_write(&archived_session_path(data_dir,&id),text.as_bytes())?; } }
+    Ok(())
+}
 impl ExamManager {
     // ---------- Ngân hàng đề đợt 4: nhãn, nhân bản, tìm kiếm ----------
 
@@ -1109,6 +1122,25 @@ impl ExamManager {
         Ok(id)
     }
 
+    /// Cập nhật đúng bộ đề đang sửa, giữ nguyên mã đề, không sinh bản trùng.
+    pub fn update_exam_with_meta(&self,id:&str,title:&str,subject:&str,grade_level:&str,level:&str,tags:&[String],text:&str,images:Vec<ExamImage>)->Result<String,String>{
+        if id.contains(['/', '\\']) || id.contains("..") { return Err("Mã bộ đề không hợp lệ.".into()); }
+        let level=normalize_level(level)?;
+        let exam=parse_exam_text_with_images(id,title,subject,grade_level,text,images).map_err(|e|e.join("\n"))?;
+        let errors=validate_exam(&exam); if !errors.is_empty(){return Err(errors.join("\n"));}
+        let mut inner=self.lock();
+        let pos=inner.exams.iter().position(|e|e.id==id).ok_or_else(||"Không tìm thấy bộ đề đang sửa (có thể đã bị xóa).".to_string())?;
+        let path=inner.data_dir.join(EXAMS_DIR).join(format!("{id}.exam"));
+        atomic_write(&path,serialize_exam(&exam).as_bytes())?;
+        let mut meta=inner.meta.get(id).cloned().unwrap_or_default();
+        meta.level=level; meta.tags=normalize_tags(tags); meta.updated_unix=now_unix(); if meta.created_unix==0{meta.created_unix=meta.updated_unix;}
+        persist_meta(&inner.data_dir,id,&meta)?;
+        inner.meta.insert(id.to_string(),meta); inner.exams[pos]=exam; Ok(id.to_string())
+    }
+    pub fn update_exam(&self,id:&str,title:&str,subject:&str,grade_level:&str,text:&str,images:Vec<ExamImage>)->Result<String,String>{
+        let (level,tags)={let inner=self.lock();let m=inner.meta.get(id).cloned().unwrap_or_default();(m.level,m.tags)};
+        self.update_exam_with_meta(id,title,subject,grade_level,&level,&tags,text,images)
+    }
     /// Gắn/sửa mức độ + nhãn cho bộ đề đã lưu.
     pub fn set_exam_meta(
         &self,
@@ -1672,6 +1704,7 @@ impl ExamManager {
                 .collect(),
             usage: inner.usage.clone(),
             session_text,
+            archived_session_texts: collect_archived_session_texts(&inner),
             scoreboard_csv: Some(scoreboard_csv),
             scoreboard_xlsx_b64: Some(scoreboard_xlsx_b64),
             practical_files,
@@ -1938,6 +1971,9 @@ impl ExamManager {
                 let _ = std::fs::remove_file(&journal_aside);
             }
         }
+        write_archived_session_texts(&inner.data_dir,&data.archived_session_texts)?;
+        inner.archived_sessions=load_archived_sessions(&inner.data_dir,&inner.exams);
+        if let Some(active)=&inner.session { let id=active.id.clone(); inner.archived_sessions.retain(|x|x.id!=id); }
         Ok(format!(
             "Đã nhập {imported} bộ đề{}; bỏ qua {skipped} bộ đề trùng; thêm {usage_added} ca vào lịch sử{}.",
             if imported_titles.is_empty() {
@@ -1999,6 +2035,7 @@ impl ExamManager {
                 .collect(),
             usage: inner.usage.clone(),
             session_text: std::fs::read_to_string(inner.data_dir.join(SESSION_FILE)).ok(),
+            archived_session_texts: collect_archived_session_texts(inner),
             scoreboard_csv: None,
             scoreboard_xlsx_b64: None,
             practical_files: collect_practical_files(&inner.data_dir).unwrap_or_default(),
@@ -2030,8 +2067,12 @@ impl ExamManager {
         let practical_staging = inner
             .data_dir
             .join(format!("exam_practical_restore_staging_{stamp}"));
+        let sessions_staging = inner
+            .data_dir
+            .join(format!("exam_sessions_restore_staging_{stamp}"));
         let _ = std::fs::remove_dir_all(&staging);
         let _ = std::fs::remove_dir_all(&practical_staging);
+        let _ = std::fs::remove_dir_all(&sessions_staging);
         std::fs::create_dir_all(&staging)
             .map_err(|e| format!("Không tạo được thư mục khôi phục tạm: {e}"))?;
         let write_result = (|| -> Result<(), String> {
@@ -2045,6 +2086,20 @@ impl ExamManager {
                     serialize_meta(&item.meta).as_bytes(),
                 )?;
             }
+            std::fs::create_dir_all(&sessions_staging)
+                .map_err(|e| format!("Không tạo được thư mục ca thi khôi phục tạm: {e}"))?;
+            for text in &data.archived_session_texts {
+                if let Some(id)=session_text_id(text) {
+                    atomic_write(&sessions_staging.join(format!("{}.session",id.chars().map(|c|if c.is_ascii_alphanumeric()||c=='-'||c=='_'{c}else{'_'}).collect::<String>())),text.as_bytes())?;
+                }
+            }
+            std::fs::create_dir_all(&sessions_staging)
+                .map_err(|e| format!("Không tạo được thư mục ca thi khôi phục tạm: {e}"))?;
+            for text in &data.archived_session_texts {
+                if let Some(id)=session_text_id(text) {
+                    atomic_write(&sessions_staging.join(format!("{}.session",id.chars().map(|c|if c.is_ascii_alphanumeric()||c=='-'||c=='_'{c}else{'_'}).collect::<String>())),text.as_bytes())?;
+                }
+            }
             for (relative, bytes) in &data.practical_files {
                 // relative = exam_practical/... -> ghi vào staging tương ứng
                 let suffix = relative
@@ -2057,6 +2112,7 @@ impl ExamManager {
         if let Err(e) = write_result {
             let _ = std::fs::remove_dir_all(&staging);
             let _ = std::fs::remove_dir_all(&practical_staging);
+            let _ = std::fs::remove_dir_all(&sessions_staging);
             return Err(format!(
                 "Khôi phục bị dừng trước khi thay dữ liệu hiện tại: {e}"
             ));
@@ -2074,6 +2130,10 @@ impl ExamManager {
         let practical_old = inner
             .data_dir
             .join(format!("exam_practical_before_restore_{stamp}"));
+        let sessions_dir = inner.data_dir.join(SESSIONS_DIR);
+        let sessions_old = inner
+            .data_dir
+            .join(format!("exam_sessions_before_restore_{stamp}"));
         let swap_result = (|| -> Result<(), String> {
             if exams_dir.exists() {
                 std::fs::rename(&exams_dir, &old_dir)
@@ -2090,6 +2150,12 @@ impl ExamManager {
                     format!("Không đưa file thực hành đã khôi phục vào vị trí: {e}")
                 })?;
             }
+            if sessions_dir.exists() {
+                std::fs::rename(&sessions_dir, &sessions_old)
+                    .map_err(|e| format!("Không đổi được thư mục ca thi hiện tại: {e}"))?;
+            }
+            std::fs::rename(&sessions_staging, &sessions_dir)
+                .map_err(|e| format!("Không đưa ca thi đã khôi phục vào vị trí: {e}"))?;
             persist_usage(&inner.data_dir, &data.usage)?;
             match &data.session_text {
                 Some(text) => atomic_write(&inner.data_dir.join(SESSION_FILE), text.as_bytes()),
@@ -2110,6 +2176,10 @@ impl ExamManager {
             if practical_old.exists() {
                 let _ = std::fs::rename(&practical_old, &practical_root);
             }
+            let _ = std::fs::remove_dir_all(&sessions_dir);
+            if sessions_old.exists() {
+                let _ = std::fs::rename(&sessions_old, &sessions_dir);
+            }
             match &old_usage_text {
                 Some(text) => {
                     let _ = atomic_write(&inner.data_dir.join(USAGE_FILE), text.as_bytes());
@@ -2128,6 +2198,7 @@ impl ExamManager {
             }
             let _ = std::fs::remove_dir_all(&staging);
             let _ = std::fs::remove_dir_all(&practical_staging);
+            let _ = std::fs::remove_dir_all(&sessions_staging);
             return Err(format!(
                 "Khôi phục lỗi giữa chừng ({e}); đã hoàn nguyên dữ liệu trước khôi phục, bản an toàn giữ tại server_data\\{safety_name}."
             ));
@@ -2147,6 +2218,9 @@ impl ExamManager {
             .collect();
         inner.usage = data.usage.clone();
         inner.session = load_session(&inner.data_dir.join(SESSION_FILE), &inner.exams);
+        if let Some(active)=&inner.session { persist_archived_session(&inner.data_dir,active)?; }
+        inner.archived_sessions=load_archived_sessions(&inner.data_dir,&inner.exams);
+        if let Some(active)=&inner.session { let id=active.id.clone(); inner.archived_sessions.retain(|x|x.id!=id); }
         Ok(format!(
             "Đã khôi phục toàn bộ: {} bộ đề, {} ca trong lịch sử{}{}. Bản trước khi khôi phục được giữ tại server_data\\{} (và thư mục exams_before_restore_*), thầy kiểm tra xong có thể xóa.",
             data.exams.len(),

@@ -27,7 +27,7 @@
     if (typeof POPUP_PANEL_IDS !== "undefined" && !POPUP_PANEL_IDS.includes("exam-panel")) {
       POPUP_PANEL_IDS.push("exam-panel");
     }
-    let examState = { exams: [], roster: [], session: null, essayItems: [], practicalItems: [], practicalStarterFiles: [], practicalFolder: "", images: [], violations: [], sessionQuestions: [], keyHistory: [], stats: null, bankFilterIds: null, bankPackageB64: "", bankPackageName: "", bankPreview: null, transferSelections: {}, drafts: {} };
+    let examState = { exams: [], roster: [], session: null, essayItems: [], practicalItems: [], practicalStarterFiles: [], practicalFolder: "", images: [], violations: [], sessionQuestions: [], keyHistory: [], stats: null, bankFilterIds: null, bankPackageB64: "", bankPackageName: "", bankPreview: null, transferSelections: {}, drafts: {}, editingExamId: "", sessions: [] };
     function examDraft(key, fallback) { return Object.prototype.hasOwnProperty.call(examState.drafts, key) ? examState.drafts[key] : fallback; }
     function examSaveDraft(key, value) { examState.drafts[key] = value; }
     let examPollTimer = null;
@@ -113,7 +113,7 @@
       if (!examRequireLive()) return;
       await loadExamList();
       await examBankRefreshFilters();
-      await loadExamStatus();
+      await loadExamStatus(); await loadExamSessions();
       if (examState.session) { await loadExamEssay(); await loadExamPractical(); }
       if (examPollTimer) clearInterval(examPollTimer);
       examPollTimer = setInterval(() => {
@@ -178,7 +178,8 @@
         }
         const groups = Array.isArray(data.groups) ? data.groups : [];
         const images = Array.isArray(data.images) ? data.images : examCurrentImages(examFormValues().text);
-        let lastGroup = "";
+        let lastGroup = ""; let lastSection = "";
+        const sections = Array.isArray(data.sections) ? data.sections : [];
         html += questions.map((q, idx) => {
           const correct = Array.isArray(q.correct) ? q.correct : [];
           let detail = "";
@@ -209,7 +210,9 @@
               groupHtml = `<div style="border:1px solid #e8c96a;background:#fff8e6;border-radius:.7rem;padding:.45rem .6rem;margin-top:.35rem"><strong>Đoạn văn / dữ kiện dùng chung</strong><br>${examRichText(group.text, images)}</div>`;
             }
           }
-          return groupHtml + `<div style="border:1px solid #d9ebf0;border-radius:.7rem;padding:.45rem .6rem;margin-top:.35rem">` +
+          let sectionHtml = "";
+          if (q.section_id && q.section_id !== lastSection) { lastSection=q.section_id; const sec=sections.find(x=>x.id===q.section_id); if(sec) sectionHtml=`<div style="font-weight:800;margin-top:.5rem">${escapeHtml(sec.title)} — ${sec.points_milli/1000} điểm</div>`; }
+          return sectionHtml + groupHtml + `<div style="border:1px solid #d9ebf0;border-radius:.7rem;padding:.45rem .6rem;margin-top:.35rem">` +
             `<strong>Câu ${idx + 1}</strong> · ${escapeHtml(EXAM_KIND_LABELS[q.kind] || q.kind)} · ${q.points} điểm<br>${examRichText(q.text, images)}${detail}</div>`;
         }).join("");
         if (data.needs_v2) {
@@ -222,15 +225,29 @@
       }
     }
 
-    async function examSave() {
+    async function examDownloadTemplate() {
+      if (!examRequireLive()) return;
+      try {
+        const res=await fetch(`${API_BASE}/api/exam/template.docx`,{cache:"no-store",headers:authHeaders()});
+        if(!res.ok) throw new Error(`HTTP ${res.status}`);
+        const blob=await res.blob(); const url=URL.createObjectURL(blob); const a=document.createElement("a");
+        a.href=url; a.download="Mau-de-kiem-tra-QLPM-AI.docx"; document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(()=>URL.revokeObjectURL(url),4000);
+        examSetStatus("Đã tải file Word mẫu chuẩn. Thầy sửa nội dung trong Word rồi nhập lại ở ô File đề.");
+      } catch(err){ examSetStatus(`Không tải được Word mẫu: ${err.message}`,true); }
+    }
+    async function examSave(update=false) {
       if (!examRequireLive()) return;
       const values = examFormValues();
       if (!values.title) { examSetStatus("Thầy nhập tên bài kiểm tra trước khi lưu bộ đề.", true); return; }
       if (!values.text.trim()) { examSetStatus("Nội dung đề đang trống.", true); return; }
       try {
-        const data = await examApi("/api/exam/save", values);
-        examSetStatus("Đã lưu bộ đề. Thầy chọn đề ở mục 2 rồi nhập danh sách lớp ở mục 3.");
-        addLog("info", ` Đã lưu bộ đề kiểm tra “${values.title}”`);
+        const payload = update ? {...values,id:examState.editingExamId || (document.getElementById("exam-select")||{}).value || ""} : values;
+        if(update && !payload.id){examSetStatus("Chưa chọn bộ đề đang sửa để cập nhật.",true);return;}
+        const data = await examApi("/api/exam/save", payload);
+        examState.editingExamId=data.id||payload.id||"";
+        examSetStatus(update ? "Đã cập nhật đúng bộ đề đang sửa, không tạo bản trùng." : "Đã lưu bộ đề mới. Thầy chọn đề ở mục 2 rồi nhập danh sách lớp ở mục 3.");
+        addLog("info", ` ${update?"Đã cập nhật":"Đã lưu"} bộ đề kiểm tra “${values.title}”`);
         await loadExamList(data.id || "");
       } catch (err) {
         examSetStatus(`Không lưu được bộ đề: ${err.message}`, true);
@@ -826,7 +843,7 @@
     function examRowsToRoster(rows) {
       const clean = rows.map(r => r.map(v => String(v ?? "").trim())).filter(r => r.some(v => v !== ""));
       if (!clean.length) return [];
-      let idCol = 0, nameCol = 1, machineCol = 2, start = 0;
+      let idCol = 0, nameCol = 1, machineCol = 2, attendanceCol = -1, start = 0;
       // Tiêu đề có thể không ở dòng đầu (dòng tên trường/lớp phía trên)
       // và "Mã học sinh" chứa cả chữ "học sinh" nên cột tên phải ưu
       // tiên "họ tên" và loại cột mã.
@@ -845,6 +862,7 @@
         nameCol = header.findIndex(v => /họ\s*(và\s*)?tên|họ tên/.test(v));
         if (nameCol < 0) nameCol = header.findIndex((v, idx) => idx !== idCol && /tên|học sinh|^name$/.test(v) && !/mã/.test(v));
         machineCol = header.findIndex(v => /máy/.test(v));
+        attendanceCol = header.findIndex(v => /trạng thái|vắng|miễn/.test(v));
         if (nameCol < 0) nameCol = idCol === 0 ? 1 : 0;
       } else if (clean[0].length === 1) {
         idCol = -1; nameCol = 0; machineCol = -1;
@@ -860,6 +878,7 @@
           student_id: (idCol >= 0 && r[idCol]) ? r[idCol] : `HS${String(roster.length + 1).padStart(2, "0")}`,
           name,
           machine_id: machineCol >= 0 ? (r[machineCol] || "") : "",
+          attendance_status: (()=>{const v=attendanceCol>=0?String(r[attendanceCol]||"").toLowerCase():""; return /miễn|exempt/.test(v)?"exempt":(/vắng|absent/.test(v)?"absent":"present");})(),
         });
       }
       return roster;
@@ -910,19 +929,28 @@
     function examAssignMachines() {
       if (!examState.roster.length) { examSetStatus("Chưa có danh sách lớp để gán máy.", true); return; }
       const online = examOnlineStations();
-      examState.roster.forEach((student, idx) => {
-        student.machine_id = online[idx] ? online[idx].machineId : "";
+      let next=0;
+      examState.roster.forEach(student => {
+        if((student.attendance_status||"present")==="present"){ student.machine_id = online[next] ? online[next].machineId : ""; next++; }
+        else student.machine_id="";
       });
       renderExamRoster();
-      const missing = examState.roster.length - online.length;
+      const presentCount=examState.roster.filter(st=>(st.attendance_status||"present")==="present").length;
+      const missing = presentCount - online.length;
       examSetStatus(missing > 0
-        ? `Chỉ có ${online.length} máy đang trực tuyến cho ${examState.roster.length} học sinh: ${missing} em cuối chưa có máy. Thầy bật thêm máy hoặc bỏ bớt dòng (học sinh vắng).`
-        : `Đã gán ${examState.roster.length} học sinh vào máy theo thứ tự số máy.`,
+        ? `Chỉ có ${online.length} máy đang trực tuyến cho ${presentCount} học sinh có mặt: ${missing} em chưa có máy. Thầy bật thêm máy hoặc đánh dấu Vắng/Miễn thi, không xóa dòng.`
+        : `Đã gán ${presentCount} học sinh có mặt vào máy theo thứ tự số máy; vắng/miễn thi giữ nguyên dòng.`,
         missing > 0);
     }
 
     function examRosterMachineChanged(idx, select) {
       if (examState.roster[idx]) examState.roster[idx].machine_id = select.value;
+    }
+    function examRosterAttendanceChanged(idx, select) {
+      const st=examState.roster[idx]; if(!st)return;
+      st.attendance_status=select.value;
+      if(select.value!=="present") st.machine_id="";
+      renderExamRoster();
     }
 
     function examRosterRemove(idx) {
@@ -952,15 +980,16 @@
       };
       box.innerHTML =
         `<table style="width:100%;border-collapse:collapse;font-size:.78rem"><thead><tr>` +
-        ["STT", "Mã HS", "Họ tên", "Máy", ""].map(h =>
+        ["STT", "Mã HS", "Họ tên", "Trạng thái", "Máy", ""].map(h =>
           `<th style="text-align:left;border-bottom:1px solid #cde3e9;padding:.25rem .4rem">${h}</th>`).join("") +
         `</tr></thead><tbody>` +
         examState.roster.map((student, idx) =>
           `<tr><td style="padding:.2rem .4rem">${idx + 1}</td>` +
           `<td style="padding:.2rem .4rem">${escapeHtml(student.student_id)}</td>` +
           `<td style="padding:.2rem .4rem">${escapeHtml(student.name)}</td>` +
-          `<td style="padding:.2rem .4rem"><select onchange="examRosterMachineChanged(${idx}, this)" title="Máy của học sinh này" style="border:1px solid #cde3e9;border-radius:.45rem;background:#f8fbfc;padding:.25rem .4rem">${optionsFor(student.machine_id)}</select></td>` +
-          `<td style="padding:.2rem .4rem"><button class="panel-btn" onclick="examRosterRemove(${idx})" title="Bỏ học sinh này khỏi ca (ví dụ học sinh vắng)">Bỏ</button></td></tr>`).join("") +
+          `<td style="padding:.2rem .4rem"><select onchange="examRosterAttendanceChanged(${idx}, this)" title="Có mặt, vắng hoặc miễn thi; vắng/miễn thi giữ dòng và thứ tự bảng điểm" style="border:1px solid #cde3e9;border-radius:.45rem;background:#f8fbfc;padding:.25rem .4rem"><option value="present"${(student.attendance_status||"present")==="present"?" selected":""}>Có mặt</option><option value="absent"${student.attendance_status==="absent"?" selected":""}>Vắng</option><option value="exempt"${student.attendance_status==="exempt"?" selected":""}>Miễn thi</option></select></td>` +
+          `<td style="padding:.2rem .4rem"><select onchange="examRosterMachineChanged(${idx}, this)" ${(student.attendance_status||"present")!=="present"?"disabled":""} title="Máy của học sinh này" style="border:1px solid #cde3e9;border-radius:.45rem;background:#f8fbfc;padding:.25rem .4rem">${optionsFor(student.machine_id)}</select></td>` +
+          `<td style="padding:.2rem .4rem"><button class="panel-btn" onclick="examRosterRemove(${idx})" title="Xóa dòng nhập sai khỏi danh sách (học sinh vắng thì chọn Vắng, không xóa)">Bỏ dòng sai</button></td></tr>`).join("") +
         `</tbody></table>`;
     }
 
@@ -1240,6 +1269,7 @@
       for (const student of examState.roster) {
         if (seenStudents.has(student.student_id)) problems.push(`Mã học sinh ${student.student_id} bị trùng.`);
         seenStudents.add(student.student_id);
+        if ((student.attendance_status||"present")!=="present") continue;
         if (!student.machine_id) {
           problems.push(`${student.name} chưa được gán máy.`);
           continue;
@@ -1252,8 +1282,8 @@
           problems.push(`Máy ${student.machine_id} của ${student.name} còn bản cũ chưa hỗ trợ kiểm tra, cần cập nhật máy học sinh.`);
         }
       }
-      if (examState.session && examState.session.state !== "finished") {
-        problems.push("Đang có ca kiểm tra chưa kết thúc; thầy kết thúc ca hiện tại trước khi phát ca mới.");
+      if (examState.session && ["running","paused","closing"].includes(examState.session.state)) {
+        problems.push("Phòng đang có ca chạy/chưa thu xong; thầy kết thúc ca đó trước khi phát ca mới. Ca đã thu được lưu riêng, không bị ghi đè.");
       }
       problems.push(...examPracticalProblems());
       return problems;
@@ -1276,7 +1306,7 @@
       const problems = examReadinessProblems();
       const box = document.getElementById("exam-readiness");
       const sel = document.getElementById("exam-select");
-      const roster = examState.roster.filter(st => st.machine_id);
+      const roster = examState.roster.filter(st => st.machine_id && (st.attendance_status||"present")==="present");
       let data = null;
       if (sel && sel.value && roster.length && liveMode && !forceDemoPreview) {
         if (box) box.innerHTML = `<div class="panel-note">Đang dò từng máy (kết nối, phiên bản, nhận đề/ảnh, khóa, danh tính, đồng hồ)...</div>`;
@@ -1314,9 +1344,9 @@
       return ready;
     }
 
-    async function examStart() {
+    async function examStart(waiting=false) {
       if (!examRequireLive()) return;
-      if (!(await examCheckReadiness())) {
+      if (!waiting && !(await examCheckReadiness())) {
         examSetStatus("Chưa phát đề được, thầy xử lý các mục chưa sẵn sàng ở trên.", true);
         return;
       }
@@ -1324,16 +1354,22 @@
       const exam = examState.exams.find(e => e.id === sel.value);
       const className = document.getElementById("exam-class").value.trim();
       const duration = parseInt(document.getElementById("exam-duration").value, 10);
-      const overwrite = examState.session && examState.session.state === "finished";
+      if(waiting){
+        const basic=[];
+        if(!sel.value)basic.push("Chưa chọn bộ đề.");
+        if(!className)basic.push("Chưa nhập tên lớp.");
+        if(!examState.roster.length)basic.push("Chưa có danh sách lớp.");
+        if(basic.length){examSetStatus(basic.join(" "),true);return;}
+      }
       const ok = await showConfirmModal({
-        title: "Phát đề kiểm tra",
-        message: `Phát đề “${exam ? exam.title : ""}” cho lớp ${className}: ${examState.roster.length} học sinh, ${duration} phút, ` +
+        title: waiting ? "Tạo ca chờ mở" : "Phát đề kiểm tra",
+        message: `${waiting?"Tạo ca chờ mở":"Phát đề"} “${exam ? exam.title : ""}” cho lớp ${className}: ${examState.roster.length} học sinh (${examState.roster.filter(s=>(s.attendance_status||"present")==="present").length} có mặt, ${examState.roster.filter(s=>s.attendance_status==="absent").length} vắng, ${examState.roster.filter(s=>s.attendance_status==="exempt").length} miễn thi), ${duration} phút, ` +
           (examPracticalConfig() ? `thi hỗn hợp lý thuyết ${examPracticalConfig().theory_points_milli / 1000} điểm + thực hành ${examPracticalConfig().practical_points_milli / 1000} điểm, ` : "") +
           `${document.getElementById("exam-lock-internet").checked ? "khóa Internet, " : "không khóa Internet, "}` +
           `${document.getElementById("exam-show-score").checked ? "hiện điểm sau khi nộp" : "không hiện điểm cho học sinh"}. ` +
           `Danh sách lớp và gán máy bị khóa từ lúc phát.` +
-          (overwrite ? " Ca trước đã kết thúc sẽ bị thay bằng ca mới — thầy xuất Excel ca trước nếu chưa xuất." : ""),
-        confirmText: "Phát đề",
+          " Ca trước được lưu riêng theo mã ca, không bị ghi đè.",
+        confirmText: waiting ? "Tạo ca chờ mở" : "Phát đề",
         cancelText: "Hủy",
       });
       if (!ok) return;
@@ -1344,22 +1380,40 @@
           duration_mins: duration,
           show_score: document.getElementById("exam-show-score").checked,
           lock_internet: document.getElementById("exam-lock-internet").checked,
-          practical: examPracticalConfig(),
+          practical: examPracticalConfig(), waiting,
           roster: examState.roster.map(s => ({
-            student_id: s.student_id, name: s.name, machine_id: s.machine_id,
+            student_id: s.student_id, name: s.name, machine_id: (s.attendance_status||"present")==="present"?s.machine_id:"", attendance_status:s.attendance_status||"present",
           })),
         });
         const notReady = Array.isArray(data.not_ready) ? data.not_ready : [];
-        examSetStatus(`Đã phát đề cho lớp ${className}${data.sent !== undefined ? ` (${data.sent} máy nhận đề)` : ""}.` +
+        examSetStatus(waiting ? `Đã tạo ca chờ mở cho lớp ${className}. Thầy mở ca ở mục 4 khi lớp vào phòng máy.` : `Đã phát đề cho lớp ${className}${data.sent !== undefined ? ` (${data.sent} máy nhận đề)` : ""}.` +
           (notReady.length ? ` Máy chưa nhận được: ${notReady.join(", ")} — máy kết nối lại sẽ tự nhận đề và bài làm cũ.` : ""),
           !!notReady.length);
         addLog("info", ` Đã phát đề kiểm tra lớp ${className} (${examState.roster.length} học sinh, ${duration} phút)`);
-        await loadExamStatus();
+        await loadExamStatus(); await loadExamSessions();
       } catch (err) {
-        examSetStatus(`Không phát được đề: ${err.message}`, true);
+        examSetStatus(`Không ${waiting?"tạo được ca chờ mở":"phát được đề"}: ${err.message}`, true);
       }
     }
 
+    async function loadExamSessions(){
+      if(!liveMode||forceDemoPreview)return;
+      try{
+        const data=await examApi("/api/exam/sessions"); examState.sessions=Array.isArray(data.sessions)?data.sessions:[];
+        const sel=document.getElementById("exam-session-select"); if(!sel)return;
+        const labels={waiting:"Chờ mở",running:"Đang làm",paused:"Tạm dừng",expired:"Hết giờ/chờ thu",closing:"Đang thu",finished:"Đã thu/chờ chấm hoặc hoàn tất"};
+        sel.innerHTML=examState.sessions.length?examState.sessions.map(x=>`<option value="${escapeHtml(x.id)}"${x.active?" selected":""}>${escapeHtml(x.class_name)} · ${escapeHtml(x.title||"")} · ${labels[x.state]||escapeHtml(x.state)} · ${x.submitted}/${x.roster_count} nộp${x.absent?` · ${x.absent} vắng`:""}${x.exempt?` · ${x.exempt} miễn thi`:""}${x.pending_essay?` · chờ chấm ${x.pending_essay}`:""}${x.active?" · đang chọn":""}</option>`).join(""):`<option value="">Chưa có ca thi nào đã lưu</option>`;
+      }catch(err){examSetStatus(`Không tải được danh sách ca thi: ${err.message}`,true);}
+    }
+    async function examSelectSession(startWaiting=false){
+      if(!examRequireLive())return;
+      const sel=document.getElementById("exam-session-select"); if(!sel||!sel.value){examSetStatus("Chưa chọn ca thi đã lưu.",true);return;}
+      try{
+        const data=await examApi("/api/exam/session-select",{session_id:sel.value,start_waiting:!!startWaiting});
+        examSetStatus(data.started?`Đã mở ca chờ và phát đề (${data.sent||0} máy nhận đề)${(data.not_ready||[]).length?`; máy chưa nhận: ${data.not_ready.join(", ")}`:""}.`:"Đã chọn ca thi để xem/chấm. Ca khác vẫn được lưu riêng.");
+        await loadExamStatus(); await loadExamSessions(); await loadExamEssay(); await loadExamPractical();
+      }catch(err){examSetStatus(`Không chọn/mở được ca thi: ${err.message}`,true);}
+    }
     // ---------- Trạng thái ca + thao tác ----------
     async function loadExamStatus(silent = false) {
       if (!liveMode || forceDemoPreview) return;
@@ -1388,7 +1442,7 @@
         if (box) box.innerHTML = "";
         return;
       }
-      const stateLabel = { running: "Đang làm bài", paused: "ĐANG TẠM DỪNG (ứng dụng thực hành đóng băng)", expired: "Hết giờ - đang thu bài", closing: "ĐANG THU VÀ KIỂM CHỨNG BÀI - máy vẫn giữ khóa", finished: "Đã kết thúc" }[session.state] || session.state;
+      const stateLabel = { waiting: "Chờ mở ca", running: "Đang làm bài", paused: "ĐANG TẠM DỪNG (ứng dụng thực hành đóng băng)", expired: "Hết giờ - đang thu bài", closing: "ĐANG THU VÀ KIỂM CHỨNG BÀI - máy vẫn giữ khóa", finished: "Đã kết thúc" }[session.state] || session.state;
       const sum = session.summary || {};
       if (summaryEl) {
         summaryEl.innerHTML =
@@ -2037,10 +2091,11 @@
         const tagsEl = document.getElementById("exam-tags");
         if (tagsEl) tagsEl.value = (data.tags || []).join(", ");
         document.getElementById("exam-text").value = data.text || "";
+        examState.editingExamId = exam.id;
         examState.images = Array.isArray(data.images) ? data.images : [];
         examSetStatus(includeAnswers
-          ? "Đã đưa đề kèm đáp án vào ô soạn mục 1. Thầy sửa xong bấm Xem trước rồi Lưu bộ đề (lưu thành bộ đề mới, đề gốc giữ nguyên)."
-          : `Đã đưa đề không kèm đáp án vào ô soạn mục 1${data.missing_answers ? ` (còn ${data.missing_answers} câu thiếu đáp án — thầy đánh dấu * / điền [[đáp án]])` : ""}. Bổ sung xong bấm Xem trước rồi Lưu bộ đề.`);
+          ? "Đã đưa đề kèm đáp án vào ô soạn mục 1. Thầy sửa xong bấm Xem trước rồi Cập nhật bộ đề đang sửa để giữ nguyên mã đề, không sinh bản trùng; bấm Lưu bộ đề mới nếu muốn tạo bản riêng."
+          : `Đã đưa đề không kèm đáp án vào ô soạn mục 1${data.missing_answers ? ` (còn ${data.missing_answers} câu thiếu đáp án — thầy đánh dấu * / điền [[đáp án]])` : ""}. Bổ sung xong bấm Xem trước rồi Cập nhật bộ đề đang sửa.`);
         document.getElementById("exam-text").scrollIntoView({ behavior: "smooth", block: "center" });
       } catch (err) {
         examSetStatus(`Không đưa được đề vào ô soạn: ${err.message}`, true);

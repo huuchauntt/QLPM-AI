@@ -39,13 +39,13 @@ const harness = `
 `;
 const api = new Function(
   "document", "closeAllPopups", "renderExamRoster", "examRequireLive",
-  "loadExamList", "examBankRefreshFilters", "loadExamStatus",
+  "loadExamList", "examBankRefreshFilters", "loadExamStatus", "loadExamSessions",
   "loadExamEssay", "loadExamPractical",
   harness,
 )(
   { getElementById: () => panel },
   () => {}, () => {}, () => true,
-  async () => {}, async () => {}, async () => {},
+  async () => {}, async () => {}, async () => {}, async () => {},
   async () => {}, async () => {},
 );
 

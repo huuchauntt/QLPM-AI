@@ -136,3 +136,15 @@ Dùng đề mẫu không chứa đáp án thật của kì thi sắp tới khi t
 | G6 | Đang chiếu khóa, giáo viên gửi lệnh điểm danh | Máy giáo viên báo phiếu đã xếp hàng ẩn dưới màn hình chiếu; tắt chiếu phiếu hiện để nhập | ☐ |
 | G7 | Tắt QLPM_AI_Server, chạy bộ cài máy học sinh bấm Kiểm tra kết nối; mở lại server, kiểm tra lại và cài/ghép nối như thường | Kiểm tra báo rõ bước không nghe thấy/không nối được trong ít giây, không treo lâu; mở lại server thì kiểm tra + ghép nối đạt bình thường | ☐ |
 | G8 | (Nếu làm được) Nhiều máy cùng mở QLPM_AI/máy giáo viên đang bận, máy học sinh kết nối lại | Máy trạm chờ tối đa khoảng 30 giây cho bắt tay rồi tự thử lại, nhật ký ghi rõ quá hạn giai đoạn nào; không báo sai mã phòng oan | ☐ |
+
+## Phần H — v1.8.0 đợt 1: nhiều ca, vắng/miễn thi, điểm phần
+
+| Bước | Thao tác | Dấu hiệu đạt | Kết quả |
+|---|---|---|---|
+| H1 | Cập nhật máy giáo viên + 1 máy học sinh, mở panel Kiểm tra | Tiêu đề QLPM-AI v1.8.0; đề/ca cũ còn đủ; mục 4 có danh sách ca đã lưu | ☐ |
+| H2 | Mục 1 bấm Tải file Word mẫu chuẩn, mở bằng Word, sửa 1 câu rồi nhập lại | File mở đúng, Xem trước hiện Phần I 6 điểm + Phần II 4 điểm, tự luận cuối | ☐ |
+| H3 | Đưa 1 đề đã lưu vào ô soạn, sửa tên, bấm Cập nhật bộ đề đang sửa | Danh sách không tăng số đề; tên mới hiện đúng | ☐ |
+| H4 | Danh sách 3 em: 1 Có mặt gán máy, 1 Vắng, 1 Miễn thi; phát ca ngắn, nộp, kết thúc | Phát/thu/kết thúc không bị chặn; Excel giữ thứ tự, ghi Vắng/Miễn thi, điểm trống | ☐ |
+| H5 | Chưa chấm tự luận ca H4, tạo/phát ca lớp khác, thu xong chọn lại ca H4 ở mục 4 | Bài tự luận ca trước còn nguyên để chấm; ca mới không ghi đè | ☐ |
+| H6 | Tạo ca chờ mở cho lớp thứ ba, đóng/mở lại chương trình, chọn ca và Mở ca chờ | Ca chờ còn sau khởi động lại; bấm mở mới tính giờ/phát đề | ☐ |
+| H7 | Đề chia phần tổng 9 điểm bấm Xem trước/Lưu | Báo lệch tổng phần so với 10 điểm, không lưu lặng lẽ | ☐ |
