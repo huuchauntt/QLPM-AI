@@ -24,3 +24,4 @@
   thử, rồi 5–10 máy, rồi cả phòng không lấy điểm thật trước khi gộp
   PR #3/gắn thẻ. Đợt 4 tiếp theo: chia giao diện Kiểm tra 5 tab,
   phổ điểm và phúc khảo cả lớp.
+
