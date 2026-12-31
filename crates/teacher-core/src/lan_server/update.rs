@@ -165,12 +165,28 @@ const UPDATE_PACKAGE_CONF: &str = "update_package.conf";
 const MAX_UPDATE_ZIP_BYTES: u64 = 72 * 1024 * 1024;
 
 fn selected_package_path(data_dir: &Path) -> Option<PathBuf> {
+    selected_package_metadata(data_dir).map(|(path, _, _)| path)
+}
+
+fn selected_package_metadata(data_dir: &Path) -> Option<(PathBuf, Option<String>, Option<u64>)> {
     let text = fs::read_to_string(data_dir.join(UPDATE_PACKAGE_CONF)).ok()?;
-    text.lines().find_map(|line| {
-        let (key, value) = line.split_once('=')?;
-        (key.trim() == "source_path" && !value.trim().is_empty())
-            .then(|| PathBuf::from(value.trim()))
-    })
+    let mut path = None;
+    let mut sha256 = None;
+    let mut size = None;
+    for line in text.lines() {
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        match key.trim() {
+            "source_path" if !value.trim().is_empty() => {
+                path = Some(PathBuf::from(value.trim()))
+            }
+            "sha256" if !value.trim().is_empty() => sha256 = Some(value.trim().to_string()),
+            "size" => size = value.trim().parse::<u64>().ok(),
+            _ => {}
+        }
+    }
+    path.map(|path| (path, sha256, size))
 }
 
 fn validate_update_package(
@@ -319,8 +335,19 @@ fn load_package_from_path_uncached(
 }
 
 pub(super) fn load_package(shared: &ServerShared) -> Result<UpdatePackage, String> {
-    let package = match selected_package_path(&shared.data_dir) {
-        Some(path) => load_package_from_path(&path, true)?,
+    let package = match selected_package_metadata(&shared.data_dir) {
+        Some((path, expected_sha, expected_size)) => {
+            let package = load_package_from_path(&path, true)?;
+            if expected_sha.as_deref().is_some_and(|sha| sha != package.sha256)
+                || expected_size.is_some_and(|size| size != package.data.len() as u64)
+            {
+                return Err(format!(
+                    "File cập nhật đã chọn ({}) đã bị thay đổi sau khi thầy chọn. Thầy bấm Chọn file cập nhật để kiểm tra và chọn lại, tránh phát nhầm gói khác.",
+                    path.display()
+                ));
+            }
+            package
+        }
         None => {
             let path = package_path();
             load_package_from_path(&path, false).map_err(|e| {
@@ -614,9 +641,9 @@ impl TeacherServerHandle {
     /// bản/file hỏng không ghi đè lựa chọn cũ và không chạm dữ liệu
     /// phòng, cấu hình giáo viên hay máy học sinh.
     pub fn select_update_package(&self, path: &Path) -> Result<UpdateStatusSnapshot, String> {
-        if update_running(&self.shared) {
+        if update_job_unfinished(&self.shared) {
             return Err(
-                "Đang phát gói cập nhật, thầy chờ đợt này xong hoặc hủy đợt rồi chọn file khác."
+                "Đang có đợt cập nhật chưa xong, thầy chờ đợt này xong hoặc hủy đợt rồi chọn file khác."
                     .into(),
             );
         }
@@ -665,9 +692,9 @@ impl TeacherServerHandle {
     }
 
     pub fn use_adjacent_update_package(&self) -> Result<UpdateStatusSnapshot, String> {
-        if update_running(&self.shared) {
+        if update_job_unfinished(&self.shared) {
             return Err(
-                "Đang phát gói cập nhật, thầy chờ đợt này xong hoặc hủy đợt rồi đổi nguồn gói."
+                "Đang có đợt cập nhật chưa xong, thầy chờ đợt này xong hoặc hủy đợt rồi đổi nguồn gói."
                     .into(),
             );
         }
@@ -1142,6 +1169,26 @@ pub(super) fn cancel_job_on_room_switch(shared: &ServerShared) {
     *job = None;
     drop(job);
     let _ = fs::remove_file(queue_file(shared));
+}
+
+fn update_job_unfinished(shared: &ServerShared) -> bool {
+    shared
+        .update_job
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map(|job| {
+            !job.cancelled
+                && (job.running
+                    || job.paused
+                    || job.targets.values().any(|target| {
+                        matches!(
+                            target.state.as_str(),
+                            "queued" | "downloading" | "staged" | "applying" | "paused"
+                        )
+                    }))
+        })
+        .unwrap_or(false)
 }
 
 pub(super) fn update_running(shared: &ServerShared) -> bool {
