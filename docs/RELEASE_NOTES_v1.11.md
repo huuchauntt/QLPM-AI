@@ -17,7 +17,9 @@
   từng học sinh theo thư mục `STT_MaHS_HoTen`; vắng/miễn thi vẫn có
   phiếu trạng thái.
 - Chỉ máy giáo viên cần cập nhật cho đợt này; máy học sinh không đổi
-  giao thức.
+  giao thức. Gói Windows của bản này là
+  `QLPM-AI-v1.11.0-windows-x64`; tiêu đề chương trình máy giáo viên
+  phải hiện v1.11.0.
 - Chưa kiểm chứng trên Windows/máy thật (bấm chuyển 5 tab trên màn
   hình thật, mở gói phúc khảo/in phiếu). Thử một máy cô lập theo
   Phần K phiếu thử, rồi 5–10 máy, rồi cả phòng không lấy điểm thật
