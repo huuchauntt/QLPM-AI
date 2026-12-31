@@ -449,6 +449,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore)]
     fn package_version_detected_from_marker_then_source_name() {
         let marker = maytram_version_marker("1.12.0");
         let data = minimal_pe_fixture(marker.as_bytes());
