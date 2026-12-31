@@ -80,6 +80,12 @@ pub const AGENT_CAP_EXAM_V2: u32 = 1 << 8;
 /// theo đoạn và xóa hai pha. Teacher chỉ gửi gói đợt 3 cho agent quảng
 /// bá cờ này; máy v1.5.0 vẫn thi lý thuyết đợt 1/2 như cũ.
 pub const AGENT_CAP_EXAM_V3: u32 = 1 << 9;
+/// Agent hỗ trợ phòng chờ ca thi kiểu B (tags 17/142): hiện danh sách
+/// lớp để học sinh tự chọn mã/tên, xác nhận danh tính rồi chờ lệnh bắt
+/// đầu; gửi `ExamLobbyClaim` về máy giáo viên khóa trùng tên/máy.
+/// Teacher chỉ gửi `ExamLobby` cho agent quảng bá cờ này; máy cũ vẫn
+/// thi theo cách giáo viên gán máy + phát đề trực tiếp như trước.
+pub const AGENT_CAP_EXAM_V4: u32 = 1 << 10;
 /// Mọi khả năng bản agent hiện tại có thể quảng bá trong Hello. Cờ
 /// H.264 chỉ được bật khi `qlpm_common::h264::h264_decoder_available`
 /// đúng trên máy đó (xem phía agent), nên hằng này là trần khả năng.
@@ -92,7 +98,8 @@ pub const AGENT_CAPABILITIES_CURRENT: u32 = AGENT_CAP_DELETE_COLLECTED_CHECKS
     | AGENT_CAP_SELF_UPDATE_ED25519
     | AGENT_CAP_EXAM
     | AGENT_CAP_EXAM_V2
-    | AGENT_CAP_EXAM_V3;
+    | AGENT_CAP_EXAM_V3
+    | AGENT_CAP_EXAM_V4;
 
 /// Giới hạn gói kiểm tra lý thuyết: payload đề gửi học sinh (JSON không
 /// đáp án, xem `crate::exam::student_payload_json`) và bài làm gửi về
@@ -112,6 +119,17 @@ pub const MAX_PRACTICAL_CONFIG_BYTES: usize = 256 * 1024;
 pub const MAX_PRACTICAL_MANIFEST_BYTES: usize = 512 * 1024;
 pub const MAX_PRACTICAL_CHUNK_BYTES: usize = 1024 * 1024;
 pub const MAX_PRACTICAL_PATH_CHARS: usize = 512;
+/// Giới hạn gói phòng chờ kiểu B: payload JSON danh sách lớp (không
+/// đáp án, không đề) tối đa 256 KiB; mã học sinh tối đa 128 ký tự.
+pub const MAX_EXAM_LOBBY_PAYLOAD_BYTES: usize = 256 * 1024;
+pub const MAX_EXAM_STUDENT_ID_CHARS: usize = 128;
+/// ExamLobby.action: 1 mở/cập nhật danh sách chọn tên, 2 đã xác nhận
+/// danh tính (màn chờ bắt đầu), 3 bị từ chối/mở khóa chọn lại,
+/// 4 đóng phòng chờ trên máy này.
+pub const EXAM_LOBBY_OPEN: u8 = 1;
+pub const EXAM_LOBBY_CONFIRMED: u8 = 2;
+pub const EXAM_LOBBY_REJECTED: u8 = 3;
+pub const EXAM_LOBBY_CLOSE: u8 = 4;
 
 /// ExamViolation.kind_code (đợt 2).
 pub const EXAM_VIOLATION_FOCUS_LOST: u8 = 1;
@@ -333,6 +351,16 @@ pub enum AgentPacket {
         complete: bool,
         files_text: String,
         message: String,
+    },
+    /// Học sinh tự chọn danh tính trong phòng chờ kiểu B (tag 17, chỉ
+    /// agent quảng bá `AGENT_CAP_EXAM_V4`). Máy giáo viên là nơi quyết
+    /// định cuối: khóa trùng hai máy một tên, vắng/miễn thi không chọn
+    /// được, rồi trả `ExamLobby` xác nhận hoặc từ chối kèm danh sách
+    /// mới. `student_id` là mã trong danh sách lớp của ca, không phải
+    /// tên học sinh tự gõ.
+    ExamLobbyClaim {
+        session_id: String,
+        student_id: String,
     },
 }
 
@@ -697,6 +725,20 @@ pub enum TeacherPacket {
         remaining_secs: u32,
         message: String,
         payload: String,
+    },
+    /// Phòng chờ ca thi kiểu B (tag 142, chỉ agent quảng bá
+    /// `AGENT_CAP_EXAM_V4`). `action` là hằng `EXAM_LOBBY_*`; `payload`
+    /// là JSON trạng thái phòng chờ riêng cho máy này (lớp, số máy,
+    /// gợi ý điểm danh, tên đã xác nhận/gán trước nếu có, danh sách
+    /// lớp kèm trạng thái chọn được/đã có máy/vắng/miễn thi), không
+    /// chứa đề hay đáp án. Bắt đầu ca vẫn dùng `ExamStart` như cũ nên
+    /// mọi máy đã xác nhận nhận đề đồng loạt theo một lệnh giáo viên.
+    ExamLobby {
+        request_id: u64,
+        session_id: String,
+        action: u8,
+        payload: String,
+        message: String,
     },
 }
 
@@ -1063,6 +1105,15 @@ impl AgentPacket {
                 e.str(message);
                 e.finish()
             }
+            Self::ExamLobbyClaim {
+                session_id,
+                student_id,
+            } => {
+                let mut e = Enc::new(17);
+                e.str(session_id);
+                e.str(student_id);
+                e.finish()
+            }
         }
     }
 
@@ -1286,6 +1337,24 @@ impl AgentPacket {
                     }
                 }
                 d.finish("ExamPracticalManifest")?;
+                Ok(packet)
+            }
+            17 => {
+                let packet = Self::ExamLobbyClaim {
+                    session_id: d.str_limit("ExamLobbyClaim.session_id", MAX_EXAM_SESSION_CHARS)?,
+                    student_id: d
+                        .str_limit("ExamLobbyClaim.student_id", MAX_EXAM_STUDENT_ID_CHARS)?,
+                };
+                if let Self::ExamLobbyClaim {
+                    session_id,
+                    student_id,
+                } = &packet
+                {
+                    if session_id.trim().is_empty() || student_id.trim().is_empty() {
+                        return Err("ExamLobbyClaim không hợp lệ".to_string());
+                    }
+                }
+                d.finish("ExamLobbyClaim")?;
                 Ok(packet)
             }
             tag => Err(format!("Mã gói AgentPacket không hợp lệ: {tag}")),
@@ -1948,6 +2017,21 @@ impl TeacherPacket {
                 e.u32(*remaining_secs);
                 e.str(message);
                 e.str(payload);
+                e.finish()
+            }
+            Self::ExamLobby {
+                request_id,
+                session_id,
+                action,
+                payload,
+                message,
+            } => {
+                let mut e = Enc::new(142);
+                e.u64(*request_id);
+                e.str(session_id);
+                e.u8(*action);
+                e.str(payload);
+                e.str(message);
                 e.finish()
             }
         }
@@ -2622,6 +2706,27 @@ impl TeacherPacket {
                     }
                 }
                 d.finish("ExamPracticalControl")?;
+                Ok(packet)
+            }
+            142 => {
+                let packet = Self::ExamLobby {
+                    request_id: d.u64()?,
+                    session_id: d.str_limit("ExamLobby.session_id", MAX_EXAM_SESSION_CHARS)?,
+                    action: d.u8()?,
+                    payload: d.str_bytes_limit("ExamLobby.payload", MAX_EXAM_LOBBY_PAYLOAD_BYTES)?,
+                    message: d.str_limit("ExamLobby.message", MAX_EXAM_MESSAGE_CHARS)?,
+                };
+                if let Self::ExamLobby {
+                    session_id, action, ..
+                } = &packet
+                {
+                    if session_id.trim().is_empty()
+                        || !(EXAM_LOBBY_OPEN..=EXAM_LOBBY_CLOSE).contains(action)
+                    {
+                        return Err("ExamLobby không hợp lệ".to_string());
+                    }
+                }
+                d.finish("ExamLobby")?;
                 Ok(packet)
             }
             tag => Err(format!("Mã gói TeacherPacket không hợp lệ: {tag}")),
@@ -3794,6 +3899,48 @@ mod tests {
         };
         assert_eq!(receipt.encode()[0], 137);
         assert_eq!(TeacherPacket::decode(&receipt.encode()).unwrap(), receipt);
+
+        // Phòng chờ kiểu B đợt 2 (v1.9.0): cờ V4 + tags 17/142.
+        assert_eq!(AGENT_CAP_EXAM_V4, 1 << 10);
+        assert_ne!(AGENT_CAPABILITIES_CURRENT & AGENT_CAP_EXAM_V4, 0);
+        let claim = AgentPacket::ExamLobbyClaim {
+            session_id: "phien-7a9-001".into(),
+            student_id: "HS01".into(),
+        };
+        assert_eq!(claim.encode()[0], 17);
+        assert_eq!(AgentPacket::decode(&claim.encode()).unwrap(), claim);
+        let lobby = TeacherPacket::ExamLobby {
+            request_id: 903,
+            session_id: "phien-7a9-001".into(),
+            action: EXAM_LOBBY_OPEN,
+            payload: "{\"class_name\":\"7A9\",\"students\":[]}".into(),
+            message: String::new(),
+        };
+        assert_eq!(lobby.encode()[0], 142);
+        assert_eq!(TeacherPacket::decode(&lobby.encode()).unwrap(), lobby);
+        for bad_action in [0u8, 5] {
+            let bad = TeacherPacket::ExamLobby {
+                request_id: 1,
+                session_id: "s".into(),
+                action: bad_action,
+                payload: String::new(),
+                message: String::new(),
+            };
+            assert!(TeacherPacket::decode(&bad.encode()).is_err());
+        }
+        let big_lobby = TeacherPacket::ExamLobby {
+            request_id: 1,
+            session_id: "s".into(),
+            action: EXAM_LOBBY_OPEN,
+            payload: "p".repeat(MAX_EXAM_LOBBY_PAYLOAD_BYTES + 1),
+            message: String::new(),
+        };
+        assert!(TeacherPacket::decode(&big_lobby.encode()).is_err());
+        let empty_claim = AgentPacket::ExamLobbyClaim {
+            session_id: "s".into(),
+            student_id: " ".into(),
+        };
+        assert!(AgentPacket::decode(&empty_claim.encode()).is_err());
     }
 
     #[test]

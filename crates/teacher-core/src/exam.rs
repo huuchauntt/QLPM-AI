@@ -536,6 +536,13 @@ pub struct StationInfo {
     pub exam_cap: bool,
     pub exam_v2_cap: bool,
     pub exam_v3_cap: bool,
+    /// Agent hỗ trợ phòng chờ kiểu B (AGENT_CAP_EXAM_V4).
+    pub exam_v4_cap: bool,
+    /// Số máy giáo viên đặt (hiện trên màn xác nhận danh tính).
+    pub machine_number: String,
+    /// Tên điểm danh đầu tiết dạng "Họ tên (Lớp)" nếu đã điểm danh;
+    /// chỉ dùng gợi ý chọn tên trong phòng chờ, không tự xác nhận.
+    pub checkin_name: String,
     pub version: String,
     pub locked: bool,
     pub internet_lock: bool,
@@ -656,6 +663,15 @@ pub struct PracticalRecordOutcome {
     pub session_finished: bool,
 }
 
+/// Kết quả một lượt học sinh tự chọn danh tính trong phòng chờ.
+#[derive(Debug, Clone)]
+pub struct LobbyClaimOutcome {
+    pub accepted: bool,
+    pub message: String,
+    pub student_id: String,
+    pub student_name: String,
+}
+
 #[derive(Debug, Clone)]
 struct StudentState {
     student_id: String,
@@ -663,6 +679,16 @@ struct StudentState {
     machine_id: String,
     /// present | absent | exempt. Vắng/miễn thi giữ dòng, không gán máy.
     attendance_status: String,
+    /// Nguồn gắn máy trong phòng chờ kiểu B: "" chưa gắn |
+    /// preassigned giáo viên gán trước | self học sinh tự chọn |
+    /// teacher giáo viên gán/chuyển trong phòng chờ |
+    /// teacher_confirmed giáo viên xác nhận thay (máy cũ/hỏng).
+    identity_source: String,
+    /// Học sinh đã bấm xác nhận đúng họ tên/lớp/số máy trên chính máy
+    /// được gắn (hoặc giáo viên xác nhận thay, có ghi nhật ký).
+    /// Gán trước/chuyển máy chưa xác nhận thì chưa bắt đầu ca được.
+    identity_confirmed: bool,
+    identity_unix: Option<i64>,
     /// Seed xáo trộn riêng của học sinh này (thứ tự câu/đáp án khác nhau).
     seed: u64,
     /// Số thứ tự gói bài làm mới nhất đã nhận; gói cũ hơn bị bỏ qua.
@@ -723,6 +749,61 @@ impl StudentState {
     }
 }
 
+/// Trạng thái danh tính một dòng danh sách lớp trong phòng chờ:
+/// absent|exempt|unclaimed|preassigned|claimed|teacher_assigned|
+/// teacher_confirmed. Giao diện giáo viên và payload học sinh dùng
+/// chung một cách gọi này.
+fn identity_status(student: &StudentState) -> &'static str {
+    if student.attendance_status == "absent" {
+        return "absent";
+    }
+    if student.attendance_status == "exempt" {
+        return "exempt";
+    }
+    if student.machine_id.trim().is_empty() {
+        return "unclaimed";
+    }
+    if student.identity_confirmed {
+        return if student.identity_source == "teacher_confirmed" {
+            "teacher_confirmed"
+        } else {
+            "claimed"
+        };
+    }
+    if student.identity_source == "teacher" {
+        "teacher_assigned"
+    } else {
+        "preassigned"
+    }
+}
+
+/// Gấp dấu tiếng Việt + thường hóa để đối chiếu gợi ý điểm danh với
+/// danh sách lớp (học sinh gõ thiếu dấu vẫn gợi ý đúng, nhưng chỉ gợi
+/// ý khi khớp duy nhất một học sinh có mặt).
+fn fold_vn_name(raw: &str) -> String {
+    let mut out = String::new();
+    for ch in raw.trim().to_lowercase().chars() {
+        let folded = match ch {
+            'à' | 'á' | 'ả' | 'ã' | 'ạ' | 'ă' | 'ằ' | 'ắ' | 'ẳ' | 'ẵ' | 'ặ' | 'â' | 'ầ'
+            | 'ấ' | 'ẩ' | 'ẫ' | 'ậ' => 'a',
+            'è' | 'é' | 'ẻ' | 'ẽ' | 'ẹ' | 'ê' | 'ề' | 'ế' | 'ể' | 'ễ' | 'ệ' => 'e',
+            'ì' | 'í' | 'ỉ' | 'ĩ' | 'ị' => 'i',
+            'ò' | 'ó' | 'ỏ' | 'õ' | 'ọ' | 'ô' | 'ồ' | 'ố' | 'ổ' | 'ỗ' | 'ộ' | 'ơ' | 'ờ'
+            | 'ớ' | 'ở' | 'ỡ' | 'ợ' => 'o',
+            'ù' | 'ú' | 'ủ' | 'ũ' | 'ụ' | 'ư' | 'ừ' | 'ứ' | 'ử' | 'ữ' | 'ự' => 'u',
+            'ỳ' | 'ý' | 'ỷ' | 'ỹ' | 'ỵ' => 'y',
+            'đ' => 'd',
+            other => other,
+        };
+        if folded.is_alphanumeric() {
+            out.push(folded);
+        } else if !out.ends_with(' ') && !out.is_empty() {
+            out.push(' ');
+        }
+    }
+    out.trim().to_string()
+}
+
 #[derive(Debug, Clone)]
 struct Session {
     id: String,
@@ -764,7 +845,16 @@ struct Session {
     starter_data: Vec<PracticalFileData>,
     /// Chuyển máy hai pha đang chờ thu/kiểm chứng máy cũ:
     /// (máy cũ, máy đích, lý do, thời điểm yêu cầu).
-    pending_transfer: Option<(String, String, String, i64, bool)>,
+        pending_transfer: Option<(String, String, String, i64, bool)>,
+    /// Phòng chờ kiểu B đang mở cho ca chờ này: học sinh tự chọn tên
+    /// trên máy bất kỳ, giáo viên gán/chuyển/mở khóa song song.
+    /// Chỉ đúng khi state=Waiting; bắt đầu ca thì tắt.
+    lobby_open: bool,
+    lobby_opened_unix: i64,
+    /// Nhật ký danh tính phòng chờ: (unix, loại, chi tiết) — mở/đóng
+    /// phòng chờ, tự chọn, trùng tên bị từ chối, gán trước, chuyển
+    /// máy, mở khóa chọn nhầm, vắng/miễn thi, bắt đầu đồng loạt.
+    identity_log: Vec<(i64, String, String)>,
     /// Mốc bản ghi nhật ký tự lưu mới nhất đã áp dụng vào trạng thái
     /// này. Bản chụp đầy đủ ghi mốc này; khi khôi phục chỉ phát lại
     /// bản ghi có số thứ tự lớn hơn mốc của bản chụp.
@@ -790,6 +880,16 @@ impl Session {
     }
     fn student(&self, machine_id: &str) -> Option<&StudentState> {
         self.roster.iter().find(|s| s.machine_id == machine_id)
+    }
+    fn log_identity(&mut self, kind: &str, detail: String) {
+        self.identity_log
+            .push((now_unix(), kind.to_string(), detail));
+        // Nhật ký danh tính một ca lớp thường vài trăm dòng; giữ trần
+        // để học sinh bấm chọn lặp lại không phình file ca vô hạn.
+        if self.identity_log.len() > 2000 {
+            let excess = self.identity_log.len() - 2000;
+            self.identity_log.drain(0..excess);
+        }
     }
 }
 
@@ -1600,6 +1700,185 @@ fn checks_ready(checks: &[ReadinessCheck]) -> bool {
     !checks.iter().any(|(_, _, status, _)| *status == "fail")
 }
 
+/// Gợi ý chọn tên từ điểm danh đầu tiết: tên điểm danh dạng
+/// "Họ tên (Lớp)" khớp duy nhất một học sinh có mặt (gấp dấu, không
+/// phân biệt hoa thường) và lớp điểm danh (nếu có) khớp lớp của ca.
+/// Khớp nhiều tên trùng họ tên hoặc đã gắn máy khác thì không gợi ý
+/// để tránh chọn nhầm người; học sinh vẫn tự chọn trong danh sách.
+fn lobby_suggested_student_id(
+    session: &Session,
+    machine_id: &str,
+    stations: &[StationInfo],
+) -> String {
+    let Some(station) = stations.iter().find(|st| st.machine_id == machine_id) else {
+        return String::new();
+    };
+    let raw = station.checkin_name.trim();
+    if raw.is_empty() {
+        return String::new();
+    }
+    let (name_part, class_part) = match raw.rsplit_once('(') {
+        Some((name, rest)) if rest.trim_end().ends_with(')') => (
+            name.trim(),
+            rest.trim_end().trim_end_matches(')').trim(),
+        ),
+        _ => (raw, ""),
+    };
+    if !class_part.is_empty()
+        && fold_vn_name(class_part) != fold_vn_name(&session.class_name)
+    {
+        return String::new();
+    }
+    let folded = fold_vn_name(name_part);
+    if folded.is_empty() {
+        return String::new();
+    }
+    let matches: Vec<&StudentState> = session
+        .roster
+        .iter()
+        .filter(|st| {
+            !st.is_absent_or_exempt()
+                && (st.machine_id.trim().is_empty() || st.machine_id == machine_id)
+                && (fold_vn_name(&st.name) == folded
+                    || fold_vn_name(&st.student_id) == folded)
+        })
+        .collect();
+    if matches.len() == 1 {
+        matches[0].student_id.clone()
+    } else {
+        String::new()
+    }
+}
+
+/// JSON trạng thái phòng chờ riêng cho một máy học sinh. Tên đã gắn
+/// máy khác hiện "đã có máy số X" và không bấm được; vắng/miễn thi
+/// hiện rõ và không bấm được; máy này đã xác nhận/gán trước thì
+/// payload mang danh tính đó để hiện màn xác nhận/chờ bắt đầu.
+fn lobby_payload_json(session: &Session, machine_id: &str, stations: &[StationInfo]) -> String {
+    let machine_number_of = |id: &str| -> String {
+        stations
+            .iter()
+            .find(|st| st.machine_id == id)
+            .map(|st| st.machine_number.trim().to_string())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| id.to_string())
+    };
+    let own = session
+        .roster
+        .iter()
+        .find(|st| st.machine_id == machine_id && !st.is_absent_or_exempt());
+    let confirmed_json = match own.filter(|st| st.identity_confirmed) {
+        Some(st) => format!(
+            "{{\"student_id\":{},\"name\":{}}}",
+            jstr(&st.student_id),
+            jstr(&st.name)
+        ),
+        None => "null".to_string(),
+    };
+    let assigned_json = match own.filter(|st| !st.identity_confirmed) {
+        Some(st) => format!(
+            "{{\"student_id\":{},\"name\":{},\"source\":{}}}",
+            jstr(&st.student_id),
+            jstr(&st.name),
+            jstr(&st.identity_source)
+        ),
+        None => "null".to_string(),
+    };
+    let present = session
+        .roster
+        .iter()
+        .filter(|st| !st.is_absent_or_exempt())
+        .count();
+    let confirmed = session
+        .roster
+        .iter()
+        .filter(|st| !st.is_absent_or_exempt() && st.identity_confirmed)
+        .count();
+    let students: Vec<String> = session
+        .roster
+        .iter()
+        .map(|st| {
+            let status = identity_status(st);
+            let selectable = status == "unclaimed"
+                || (st.machine_id == machine_id && !st.identity_confirmed);
+            let taken_number = if st.machine_id.trim().is_empty() {
+                String::new()
+            } else {
+                machine_number_of(&st.machine_id)
+            };
+            format!(
+                "{{\"student_id\":{},\"name\":{},\"attendance_status\":{},\"status\":{},\"selectable\":{},\"taken_machine_number\":{},\"mine\":{}}}",
+                jstr(&st.student_id),
+                jstr(&st.name),
+                jstr(&st.attendance_status),
+                jstr(status),
+                selectable,
+                jstr(&taken_number),
+                st.machine_id == machine_id && !st.machine_id.trim().is_empty()
+            )
+        })
+        .collect();
+    format!(
+        "{{\"session_id\":{},\"title\":{},\"class_name\":{},\"duration_mins\":{},\"machine_id\":{},\"machine_number\":{},\"suggested_student_id\":{},\"confirmed\":{},\"assigned\":{},\"present_count\":{},\"confirmed_count\":{},\"students\":[{}]}}",
+        jstr(&session.id),
+        jstr(&session.exam.title),
+        jstr(&session.class_name),
+        session.duration_mins,
+        jstr(machine_id),
+        jstr(&machine_number_of(machine_id)),
+        jstr(&lobby_suggested_student_id(session, machine_id, stations)),
+        confirmed_json,
+        assigned_json,
+        present,
+        confirmed,
+        students.join(",")
+    )
+}
+
+/// Kiểm tra ca chờ đủ điều kiện bắt đầu đồng loạt: mọi học sinh có
+/// mặt đã gắn đúng một máy (không trùng), vắng/miễn thi không giữ
+/// máy; khi bắt đầu từ phòng chờ thì phải đã xác nhận danh tính trên
+/// máy (gán trước/chuyển máy chưa xác nhận bị chặn, nêu tên rõ).
+fn validate_waiting_start(session: &Session, require_confirmed: bool) -> Result<(), String> {
+    let mut seen_machines = HashSet::new();
+    let mut problems: Vec<String> = Vec::new();
+    for student in &session.roster {
+        if student.is_absent_or_exempt() {
+            if !student.machine_id.trim().is_empty() {
+                problems.push(format!(
+                    "{} đang Vắng/Miễn thi nhưng vẫn giữ máy {}",
+                    student.name, student.machine_id
+                ));
+            }
+            continue;
+        }
+        if student.machine_id.trim().is_empty() {
+            problems.push(format!("{} chưa chọn/gán máy", student.name));
+            continue;
+        }
+        if !seen_machines.insert(student.machine_id.clone()) {
+            problems.push(format!(
+                "máy {} bị gắn cho hai học sinh",
+                student.machine_id
+            ));
+        }
+        if require_confirmed && !student.identity_confirmed {
+            problems.push(format!(
+                "{} đã gán máy {} nhưng chưa xác nhận danh tính trên máy",
+                student.name, student.machine_id
+            ));
+        }
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "Chưa bắt đầu ca được: {}. Thầy chờ học sinh chọn/xác nhận, gán/chuyển máy, mở khóa chọn nhầm hoặc đánh dấu Vắng/Miễn thi rồi bắt đầu lại.",
+            problems.join("; ")
+        ))
+    }
+}
+
 impl ExamManager {
     /// Nạp `data_dir/exams/*.exam` và khôi phục ca thi từ
     /// `data_dir/exam_session.txt` (nếu có). File hỏng bị bỏ qua kèm log,
@@ -2048,6 +2327,12 @@ impl ExamManager {
         let mut inner = self.lock();
         expire_locked(&mut inner);
         if let Some(session) = &inner.session {
+            if session.lobby_open {
+                return Err(format!(
+                    "Phòng chờ ca lớp {} đang mở. Thầy đóng phòng chờ hoặc bắt đầu ca đó trước khi tạo ca mới.",
+                    session.class_name
+                ));
+            }
             let active = matches!(
                 session.state,
                 SessionState::Running | SessionState::Paused | SessionState::Closing
@@ -2130,6 +2415,23 @@ impl ExamManager {
                     |(student_id, name, machine_id, attendance_status)| StudentState {
                         student_id,
                         name,
+                        identity_source: if attendance_status != "present"
+                            || machine_id.trim().is_empty()
+                        {
+                            String::new()
+                        } else if waiting {
+                            "preassigned".to_string()
+                        } else {
+                            "teacher".to_string()
+                        },
+                        // Phát đề trực tiếp (không phòng chờ) coi như
+                        // giáo viên đã chốt danh tính theo gán máy;
+                        // ca chờ gán trước vẫn cần học sinh xác nhận
+                        // trên máy khi phòng chờ mở.
+                        identity_confirmed: !waiting
+                            && attendance_status == "present"
+                            && !machine_id.trim().is_empty(),
+                        identity_unix: None,
                         machine_id: if attendance_status == "present" {
                             machine_id
                         } else {
@@ -2162,8 +2464,30 @@ impl ExamManager {
             practical_folder,
             starter_data,
             pending_transfer: None,
+            lobby_open: false,
+            lobby_opened_unix: 0,
+            identity_log: Vec::new(),
             journal_watermark: 0,
         };
+        let mut session = session;
+        if waiting {
+            let preassigned: Vec<String> = session
+                .roster
+                .iter()
+                .filter(|st| {
+                    !st.is_absent_or_exempt() && !st.machine_id.trim().is_empty()
+                })
+                .map(|st| {
+                    format!(
+                        "Giáo viên gán trước {} ({}) vào máy {}; học sinh xác nhận trên máy khi phòng chờ mở.",
+                        st.name, st.student_id, st.machine_id
+                    )
+                })
+                .collect();
+            for detail in preassigned {
+                session.log_identity("preassign", detail);
+            }
+        }
         let id = session.id.clone();
         // Tạo ca chờ trong lúc ca khác đang chạy: lưu riêng, không
         // chuyển ca đang chọn để không làm mất điều khiển ca đang chạy.
@@ -2218,8 +2542,8 @@ impl ExamManager {
             let absent=x.roster.iter().filter(|r|r.attendance_status=="absent").count();
             let exempt=x.roster.iter().filter(|r|r.attendance_status=="exempt").count();
             let pending=x.roster.iter().map(|r|grade_student(x,r).pending_qids.len()).sum::<usize>();
-            format!("{{\"id\":{},\"exam_id\":{},\"title\":{},\"class_name\":{},\"room_name\":{},\"state\":{},\"started_unix\":{},\"ends_unix\":{},\"duration_mins\":{},\"roster_count\":{},\"submitted\":{},\"absent\":{},\"exempt\":{},\"pending_essay\":{},\"active\":{}}}",
-            jstr(&x.id),jstr(&x.exam.id),jstr(&x.exam.title),jstr(&x.class_name),jstr(&x.room_name),jstr(x.state.as_str()),x.started_unix,x.ends_unix,x.duration_mins,x.roster.len(),submitted,absent,exempt,pending,x.id==active_id)
+            format!("{{\"id\":{},\"exam_id\":{},\"title\":{},\"class_name\":{},\"room_name\":{},\"state\":{},\"lobby_open\":{},\"started_unix\":{},\"ends_unix\":{},\"duration_mins\":{},\"roster_count\":{},\"submitted\":{},\"absent\":{},\"exempt\":{},\"pending_essay\":{},\"active\":{}}}",
+            jstr(&x.id),jstr(&x.exam.id),jstr(&x.exam.title),jstr(&x.class_name),jstr(&x.room_name),jstr(x.state.as_str()),x.lobby_open,x.started_unix,x.ends_unix,x.duration_mins,x.roster.len(),submitted,absent,exempt,pending,x.id==active_id)
         }).collect();
         format!("{{\"ok\":true,\"sessions\":[{}]}}", rows.join(","))
     }
@@ -2237,10 +2561,21 @@ impl ExamManager {
         {
             let session = inner.session.as_mut().unwrap();
             if session.state == SessionState::Waiting && start_waiting {
+                // Phòng chờ đang mở thì chỉ bắt đầu qua cổng phòng
+                // chờ (đủ xác nhận danh tính); nút mở ca chờ thường
+                // không được vòng qua khóa trùng/xác nhận.
+                validate_waiting_start(session, session.lobby_open)?;
                 let now = now_unix();
                 session.started_unix = now;
                 session.ends_unix = now + session.duration_mins as i64 * 60;
                 session.state = SessionState::Running;
+                if session.lobby_open {
+                    session.lobby_open = false;
+                    session.log_identity(
+                        "lobby_start",
+                        "Giáo viên bắt đầu ca đồng loạt từ phòng chờ; mọi học sinh có mặt đã xác nhận danh tính.".to_string(),
+                    );
+                }
                 let clone = session.clone();
                 persist_session(&inner.data_dir, Some(&clone))?;
                 return Ok(true);
@@ -2248,11 +2583,28 @@ impl ExamManager {
             return Ok(false);
         }
         if let Some(current) = &inner.session {
+            if current.lobby_open {
+                return Err(format!(
+                    "Phòng chờ ca lớp {} đang mở. Thầy đóng phòng chờ hoặc bắt đầu ca đó trước khi chọn ca khác.",
+                    current.class_name
+                ));
+            }
             if matches!(
                 current.state,
                 SessionState::Running | SessionState::Paused | SessionState::Closing
             ) {
                 return Err(format!("Ca lớp {} đang chạy/chưa thu xong. Thầy kết thúc ca đó trước khi chọn ca khác.",current.class_name));
+            }
+        }
+        if start_waiting {
+            if let Some(candidate) = inner
+                .archived_sessions
+                .iter()
+                .find(|x| x.id == session_id)
+            {
+                if candidate.state == SessionState::Waiting {
+                    validate_waiting_start(candidate, candidate.lobby_open)?;
+                }
             }
         }
         let pos = inner
@@ -2272,12 +2624,639 @@ impl ExamManager {
             selected.started_unix = now;
             selected.ends_unix = now + selected.duration_mins as i64 * 60;
             selected.state = SessionState::Running;
+            if selected.lobby_open {
+                selected.lobby_open = false;
+                selected.log_identity(
+                    "lobby_start",
+                    "Giáo viên bắt đầu ca đồng loạt từ phòng chờ; mọi học sinh có mặt đã xác nhận danh tính.".to_string(),
+                );
+            }
         }
         persist_session(&inner.data_dir, Some(&selected))?;
         inner.session = Some(selected);
         upsert_usage_locked(&mut inner);
         Ok(started)
     }
+    // ---------- Phòng chờ kiểu B (v1.9.0) ----------
+    // Giáo viên mở phòng chờ cho ca đang chờ; học sinh ngồi máy tốt
+    // bất kỳ tự chọn mã/tên trong danh sách lớp, máy giáo viên khóa
+    // trùng (một tên một máy, một máy một tên) ngay trong khóa trạng
+    // thái nên hai máy bấm cùng tên một lúc chỉ một máy được nhận.
+    // Giáo viên gán máy trước/chuyển máy/mở khóa chọn nhầm/đánh dấu
+    // vắng-miễn thi song song; mọi biến cố ghi nhật ký danh tính.
+
+    /// Ca đang chọn có đang mở phòng chờ không (+ mã ca).
+    pub fn lobby_state(&self) -> Option<(String, bool)> {
+        let inner = self.lock();
+        inner
+            .session
+            .as_ref()
+            .map(|s| (s.id.clone(), s.lobby_open))
+    }
+
+    /// Phòng chờ đang mở ở đúng phòng này không (mọi máy V4 của
+    /// phòng đều đang hiện màn chọn tên, kể cả máy chưa gắn tên).
+    pub fn lobby_open_in_room(&self, room_name: &str) -> bool {
+        let inner = self.lock();
+        inner
+            .session
+            .as_ref()
+            .map(|s| {
+                s.lobby_open
+                    && s.state == SessionState::Waiting
+                    && s.matches_room(room_name)
+            })
+            .unwrap_or(false)
+    }
+
+    /// Mở phòng chờ cho ca chờ đang chọn ở đúng phòng đang phục vụ.
+    /// Trả mã ca. Mở lại khi đang mở là idempotent (gửi lại danh sách
+    /// cho máy mới kết nối/máy vừa cập nhật).
+    pub fn open_lobby(&self, room_name: &str) -> Result<String, String> {
+        let mut inner = self.lock();
+        expire_locked(&mut inner);
+        let session = inner
+            .session
+            .as_mut()
+            .ok_or_else(|| "Chưa có ca thi nào. Thầy tạo ca chờ mở ở mục 3 trước nhé.".to_string())?;
+        if !session.matches_room(room_name) {
+            return Err(format!(
+                "Ca lớp {} thuộc phòng {}, không mở phòng chờ ở phòng {} được.",
+                session.class_name, session.room_name, room_name
+            ));
+        }
+        if session.state != SessionState::Waiting {
+            return Err(format!(
+                "Ca lớp {} không ở trạng thái chờ mở nên không mở phòng chờ được.",
+                session.class_name
+            ));
+        }
+        if !session.lobby_open {
+            session.lobby_open = true;
+            session.lobby_opened_unix = now_unix();
+            let present = session
+                .roster
+                .iter()
+                .filter(|st| !st.is_absent_or_exempt())
+                .count();
+            let absent = session
+                .roster
+                .iter()
+                .filter(|st| st.attendance_status == "absent")
+                .count();
+            let exempt = session
+                .roster
+                .iter()
+                .filter(|st| st.attendance_status == "exempt")
+                .count();
+            session.log_identity(
+                "lobby_open",
+                format!(
+                    "Giáo viên mở phòng chờ lớp {} ({present} có mặt, {absent} vắng, {exempt} miễn thi). Học sinh tự chọn tên trên máy bất kỳ; tên đã chọn bị khóa, máy khác không chọn trùng được.",
+                    session.class_name
+                ),
+            );
+        }
+        let id = session.id.clone();
+        let clone = session.clone();
+        persist_session(&inner.data_dir, Some(&clone))?;
+        Ok(id)
+    }
+
+    /// Đóng phòng chờ, giữ nguyên gắn máy/xác nhận đã có (mở lại vẫn
+    /// tiếp tục được). Trả mã ca để gửi lệnh đóng màn hình học sinh.
+    pub fn close_lobby(&self) -> Result<String, String> {
+        let mut inner = self.lock();
+        let session = inner
+            .session
+            .as_mut()
+            .ok_or_else(|| "Chưa có ca thi nào.".to_string())?;
+        if session.state != SessionState::Waiting || !session.lobby_open {
+            return Err("Phòng chờ chưa mở nên không đóng được.".to_string());
+        }
+        session.lobby_open = false;
+        session.log_identity(
+            "lobby_close",
+            "Giáo viên đóng phòng chờ; gắn máy và xác nhận danh tính đã có được giữ nguyên.".to_string(),
+        );
+        let id = session.id.clone();
+        let clone = session.clone();
+        persist_session(&inner.data_dir, Some(&clone))?;
+        Ok(id)
+    }
+
+    /// Payload phòng chờ riêng cho một máy: lớp, số máy, gợi ý điểm
+    /// danh (khớp duy nhất), danh tính đã xác nhận/gán trước cho máy
+    /// này, và danh sách lớp kèm trạng thái từng tên. Không chứa đề
+    /// hay đáp án. `None` khi phòng chờ chưa mở/khác phòng.
+    pub fn lobby_payload_for(
+        &self,
+        room_name: &str,
+        machine_id: &str,
+        stations: &[StationInfo],
+    ) -> Option<String> {
+        let inner = self.lock();
+        let session = inner.session.as_ref()?;
+        if !session.lobby_open
+            || session.state != SessionState::Waiting
+            || !session.matches_room(room_name)
+        {
+            return None;
+        }
+        Some(lobby_payload_json(session, machine_id, stations))
+    }
+
+    /// Học sinh tự chọn danh tính. Toàn bộ kiểm tra + gắn máy diễn ra
+    /// trong một lần giữ khóa: hai máy chọn cùng tên đồng thời chỉ
+    /// máy tới trước được nhận, máy sau bị từ chối kèm số máy đã giữ
+    /// tên. Vắng/miễn thi không chọn được; máy đã gắn tên khác cũng
+    /// không chọn thêm được (giáo viên mở khóa/chuyển máy trước).
+    pub fn claim_identity(
+        &self,
+        room_name: &str,
+        machine_id: &str,
+        session_id: &str,
+        student_id: &str,
+        stations: &[StationInfo],
+    ) -> LobbyClaimOutcome {
+        let machine_number = |id: &str| -> String {
+            stations
+                .iter()
+                .find(|st| st.machine_id == id)
+                .map(|st| st.machine_number.trim().to_string())
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| id.to_string())
+        };
+        let mut inner = self.lock();
+        expire_locked(&mut inner);
+        let reject = |message: String| LobbyClaimOutcome {
+            accepted: false,
+            message,
+            student_id: student_id.trim().to_string(),
+            student_name: String::new(),
+        };
+        let Some(session) = inner.session.as_mut() else {
+            return reject("Chưa có ca thi nào đang mở phòng chờ.".to_string());
+        };
+        if session.id != session_id
+            || !session.lobby_open
+            || session.state != SessionState::Waiting
+            || !session.matches_room(room_name)
+        {
+            return reject(
+                "Phòng chờ của ca này đã đóng hoặc không thuộc phòng máy này. Em chờ thầy cô hướng dẫn nhé."
+                    .to_string(),
+            );
+        }
+        let Some(pos) = session
+            .roster
+            .iter()
+            .position(|st| st.student_id == student_id.trim())
+        else {
+            session.log_identity(
+                "claim_rejected",
+                format!(
+                    "Máy {} ({}) chọn mã {} không có trong danh sách lớp {}, đã từ chối.",
+                    machine_number(machine_id),
+                    machine_id,
+                    student_id.trim(),
+                    session.class_name
+                ),
+            );
+            let clone = session.clone();
+            let _ = persist_session(&inner.data_dir, Some(&clone));
+            return reject("Mã học sinh này không có trong danh sách lớp của ca thi.".to_string());
+        };
+        let student = session.roster[pos].clone();
+        if student.is_absent_or_exempt() {
+            let label = if student.attendance_status == "absent" {
+                "Vắng"
+            } else {
+                "Miễn thi"
+            };
+            session.log_identity(
+                "claim_rejected",
+                format!(
+                    "Máy {} ({}) chọn {} ({}) đang {label}, đã từ chối: vắng/miễn thi không chọn tên được.",
+                    machine_number(machine_id),
+                    machine_id,
+                    student.name,
+                    student.student_id
+                ),
+            );
+            let clone = session.clone();
+            let _ = persist_session(&inner.data_dir, Some(&clone));
+            return LobbyClaimOutcome {
+                accepted: false,
+                message: format!(
+                    "Tên {} đang được đánh dấu {label} nên không chọn được. Nếu em có mặt, em báo thầy cô sửa danh sách nhé.",
+                    student.name
+                ),
+                student_id: student.student_id.clone(),
+                student_name: student.name.clone(),
+            };
+        }
+        if !student.machine_id.trim().is_empty() && student.machine_id != machine_id {
+            let holder = student.machine_id.clone();
+            session.log_identity(
+                "claim_rejected",
+                format!(
+                    "Máy {} ({}) chọn trùng {} ({}) đã gắn máy {} ({}), đã từ chối khóa trùng tên.",
+                    machine_number(machine_id),
+                    machine_id,
+                    student.name,
+                    student.student_id,
+                    machine_number(&holder),
+                    holder
+                ),
+            );
+            let clone = session.clone();
+            let _ = persist_session(&inner.data_dir, Some(&clone));
+            return LobbyClaimOutcome {
+                accepted: false,
+                message: format!(
+                    "Tên {} đã được chọn ở máy số {}. Nếu đó là em bị chọn nhầm máy, em báo thầy cô mở khóa/chuyển máy nhé.",
+                    student.name,
+                    machine_number(&holder)
+                ),
+                student_id: student.student_id.clone(),
+                student_name: student.name.clone(),
+            };
+        }
+        if let Some(other) = session
+            .roster
+            .iter()
+            .find(|st| st.machine_id == machine_id && st.student_id != student.student_id)
+            .cloned()
+        {
+            session.log_identity(
+                "claim_rejected",
+                format!(
+                    "Máy {} ({}) đã gắn {} ({}) nhưng lại chọn {} ({}), đã từ chối: một máy chỉ một tên.",
+                    machine_number(machine_id),
+                    machine_id,
+                    other.name,
+                    other.student_id,
+                    student.name,
+                    student.student_id
+                ),
+            );
+            let clone = session.clone();
+            let _ = persist_session(&inner.data_dir, Some(&clone));
+            return LobbyClaimOutcome {
+                accepted: false,
+                message: format!(
+                    "Máy số {} đã gắn với tên {}. Em báo thầy cô mở khóa nếu chọn nhầm nhé.",
+                    machine_number(machine_id),
+                    other.name
+                ),
+                student_id: student.student_id.clone(),
+                student_name: student.name.clone(),
+            };
+        }
+        let already = student.identity_confirmed && student.machine_id == machine_id;
+        let source_before = student.identity_source.clone();
+        {
+            let entry = &mut session.roster[pos];
+            entry.machine_id = machine_id.to_string();
+            if entry.identity_source.is_empty() {
+                entry.identity_source = "self".to_string();
+            }
+            entry.identity_confirmed = true;
+            entry.identity_unix = Some(now_unix());
+            entry.last_seen_unix = Some(now_unix());
+        }
+        if !already {
+            let how = match source_before.as_str() {
+                "preassigned" => "xác nhận tên giáo viên đã gán trước",
+                "teacher" => "xác nhận tên giáo viên đã gán/chuyển máy",
+                _ => "tự chọn tên",
+            };
+            session.log_identity(
+                "claim",
+                format!(
+                    "{} ({}) {how} ở máy số {} ({}), đã khóa tên cho máy này.",
+                    student.name,
+                    student.student_id,
+                    machine_number(machine_id),
+                    machine_id
+                ),
+            );
+        }
+        let class_name = session.class_name.clone();
+        let clone = session.clone();
+        let _ = persist_session(&inner.data_dir, Some(&clone));
+        LobbyClaimOutcome {
+            accepted: true,
+            message: format!(
+                "Đã xác nhận {} · lớp {} · máy số {}. Em chờ thầy cô bắt đầu ca thi nhé.",
+                student.name,
+                class_name,
+                machine_number(machine_id)
+            ),
+            student_id: student.student_id.clone(),
+            student_name: student.name.clone(),
+        }
+    }
+
+    /// Giáo viên gán máy trước (ca chờ chưa mở phòng chờ) hoặc
+    /// gán/chuyển máy trong phòng chờ. Học sinh vẫn phải xác nhận
+    /// trên máy đích, trừ khi `confirm_now` (xác nhận thay cho máy
+    /// cũ/hỏng, ghi nhật ký rõ). Trả máy cũ nếu vừa chuyển.
+    pub fn teacher_assign_identity(
+        &self,
+        student_id: &str,
+        machine_id: &str,
+        confirm_now: bool,
+    ) -> Result<Option<String>, String> {
+        let machine_id = machine_id.trim();
+        if machine_id.is_empty() {
+            return Err("Thầy chọn máy đích trước nhé.".to_string());
+        }
+        let mut inner = self.lock();
+        expire_locked(&mut inner);
+        let session = inner
+            .session
+            .as_mut()
+            .ok_or_else(|| "Chưa có ca thi nào.".to_string())?;
+        if session.state != SessionState::Waiting {
+            return Err(
+                "Chỉ gán/chuyển máy trong phòng chờ khi ca đang chờ mở; ca đang làm bài thầy dùng Chuyển máy ở bảng ca thi."
+                    .to_string(),
+            );
+        }
+        let pos = session
+            .roster
+            .iter()
+            .position(|st| st.student_id == student_id.trim())
+            .ok_or_else(|| "Không tìm thấy học sinh này trong danh sách lớp.".to_string())?;
+        if session.roster[pos].is_absent_or_exempt() {
+            return Err(format!(
+                "{} đang Vắng/Miễn thi nên không gán máy được. Thầy đổi trạng thái thành Có mặt trước nếu học sinh có mặt.",
+                session.roster[pos].name
+            ));
+        }
+        if let Some(other) = session
+            .roster
+            .iter()
+            .find(|st| st.machine_id == machine_id && st.student_id != student_id.trim())
+        {
+            return Err(format!(
+                "Máy {machine_id} đã gắn với {} ({}). Thầy mở khóa/chuyển máy cho học sinh đó trước, hoặc chọn máy trống khác.",
+                other.name, other.student_id
+            ));
+        }
+        let old_machine = session.roster[pos].machine_id.clone();
+        let was_confirmed = session.roster[pos].identity_confirmed;
+        let name = session.roster[pos].name.clone();
+        let lobby_open = session.lobby_open;
+        {
+            let entry = &mut session.roster[pos];
+            entry.machine_id = machine_id.to_string();
+            entry.identity_source = if confirm_now {
+                "teacher_confirmed".to_string()
+            } else if lobby_open {
+                "teacher".to_string()
+            } else {
+                "preassigned".to_string()
+            };
+            entry.identity_confirmed = confirm_now;
+            entry.identity_unix = if confirm_now { Some(now_unix()) } else { None };
+        }
+        let detail = if !old_machine.trim().is_empty() && old_machine != machine_id {
+            format!(
+                "Giáo viên chuyển {} ({}) từ máy {old_machine} sang máy {machine_id}{}.",
+                name,
+                student_id.trim(),
+                if confirm_now {
+                    " và xác nhận danh tính thay học sinh"
+                } else if was_confirmed {
+                    "; học sinh xác nhận lại trên máy mới"
+                } else {
+                    "; chờ học sinh xác nhận trên máy mới"
+                }
+            )
+        } else if confirm_now {
+            format!(
+                "Giáo viên gán {} ({}) vào máy {machine_id} và xác nhận danh tính thay học sinh (máy cũ/hỏng không tự xác nhận được).",
+                name,
+                student_id.trim()
+            )
+        } else if lobby_open {
+            format!(
+                "Giáo viên gán {} ({}) vào máy {machine_id}; chờ học sinh xác nhận trên máy.",
+                name,
+                student_id.trim()
+            )
+        } else {
+            format!(
+                "Giáo viên gán trước {} ({}) vào máy {machine_id}; học sinh xác nhận trên máy khi phòng chờ mở.",
+                name,
+                student_id.trim()
+            )
+        };
+        session.log_identity(
+            if confirm_now {
+                "teacher_confirm"
+            } else if !old_machine.trim().is_empty() && old_machine != machine_id {
+                "teacher_transfer"
+            } else if lobby_open {
+                "teacher_assign"
+            } else {
+                "preassign"
+            },
+            detail,
+        );
+        let clone = session.clone();
+        persist_session(&inner.data_dir, Some(&clone))?;
+        Ok(if old_machine.trim().is_empty() || old_machine == machine_id {
+            None
+        } else {
+            Some(old_machine)
+        })
+    }
+
+    /// Mở khóa chọn nhầm: gỡ gắn máy + xác nhận của một học sinh để
+    /// em chọn lại trên máy tốt khác (tên hết bị khóa trùng). Trả máy
+    /// vừa gỡ để gửi lại màn chọn tên cho máy đó.
+    pub fn unlock_identity(&self, student_id: &str) -> Result<Option<String>, String> {
+        let mut inner = self.lock();
+        expire_locked(&mut inner);
+        let session = inner
+            .session
+            .as_mut()
+            .ok_or_else(|| "Chưa có ca thi nào.".to_string())?;
+        if session.state != SessionState::Waiting {
+            return Err(
+                "Ca đã bắt đầu nên không mở khóa danh tính được; thầy dùng Chuyển máy nếu máy hỏng giữa giờ."
+                    .to_string(),
+            );
+        }
+        let pos = session
+            .roster
+            .iter()
+            .position(|st| st.student_id == student_id.trim())
+            .ok_or_else(|| "Không tìm thấy học sinh này trong danh sách lớp.".to_string())?;
+        let old_machine = session.roster[pos].machine_id.clone();
+        if old_machine.trim().is_empty() && !session.roster[pos].identity_confirmed {
+            return Err(format!(
+                "{} chưa gắn máy nào nên không cần mở khóa.",
+                session.roster[pos].name
+            ));
+        }
+        let name = session.roster[pos].name.clone();
+        {
+            let entry = &mut session.roster[pos];
+            entry.machine_id = String::new();
+            entry.identity_source = String::new();
+            entry.identity_confirmed = false;
+            entry.identity_unix = None;
+        }
+        session.log_identity(
+            "unlock",
+            format!(
+                "Giáo viên mở khóa chọn nhầm cho {} ({}) khỏi máy {old_machine}; học sinh chọn lại tên trên máy khác được.",
+                name,
+                student_id.trim()
+            ),
+        );
+        let clone = session.clone();
+        persist_session(&inner.data_dir, Some(&clone))?;
+        Ok(if old_machine.trim().is_empty() {
+            None
+        } else {
+            Some(old_machine)
+        })
+    }
+
+    /// Đổi Có mặt/Vắng/Miễn thi trong lúc ca chờ (kể cả đang mở phòng
+    /// chờ): vắng/miễn thi gỡ gắn máy ngay và không chọn tên được nữa;
+    /// đổi lại Có mặt thì học sinh chọn tên như thường.
+    pub fn set_lobby_attendance(
+        &self,
+        student_id: &str,
+        status: &str,
+    ) -> Result<Option<String>, String> {
+        if !matches!(status, "present" | "absent" | "exempt") {
+            return Err("Trạng thái phải là Có mặt, Vắng hoặc Miễn thi.".to_string());
+        }
+        let mut inner = self.lock();
+        expire_locked(&mut inner);
+        let session = inner
+            .session
+            .as_mut()
+            .ok_or_else(|| "Chưa có ca thi nào.".to_string())?;
+        if session.state != SessionState::Waiting {
+            return Err("Ca đã bắt đầu nên không đổi Vắng/Miễn thi trong phòng chờ được nữa.".to_string());
+        }
+        let pos = session
+            .roster
+            .iter()
+            .position(|st| st.student_id == student_id.trim())
+            .ok_or_else(|| "Không tìm thấy học sinh này trong danh sách lớp.".to_string())?;
+        let old_machine = session.roster[pos].machine_id.clone();
+        let name = session.roster[pos].name.clone();
+        {
+            let entry = &mut session.roster[pos];
+            entry.attendance_status = status.to_string();
+            if status != "present" {
+                entry.machine_id = String::new();
+                entry.identity_source = String::new();
+                entry.identity_confirmed = false;
+                entry.identity_unix = None;
+            }
+        }
+        let label = match status {
+            "absent" => "Vắng",
+            "exempt" => "Miễn thi",
+            _ => "Có mặt",
+        };
+        session.log_identity(
+            "attendance",
+            format!(
+                "Giáo viên đánh dấu {} ({}) là {label}{}.",
+                name,
+                student_id.trim(),
+                if status != "present" && !old_machine.trim().is_empty() {
+                    format!("; đã gỡ gắn máy {old_machine}, tên không chọn được nữa")
+                } else {
+                    String::new()
+                }
+            ),
+        );
+        let clone = session.clone();
+        persist_session(&inner.data_dir, Some(&clone))?;
+        Ok(if old_machine.trim().is_empty() {
+            None
+        } else {
+            Some(old_machine)
+        })
+    }
+
+    /// Máy đã xác nhận danh tính trong phòng chờ (để API kiểm tra
+    /// trực tuyến/đủ khả năng trước khi bắt đầu đồng loạt).
+    pub fn lobby_confirmed_machines(&self) -> Vec<String> {
+        let inner = self.lock();
+        inner
+            .session
+            .as_ref()
+            .filter(|s| s.lobby_open && s.state == SessionState::Waiting)
+            .map(|s| {
+                s.roster
+                    .iter()
+                    .filter(|st| !st.is_absent_or_exempt() && st.identity_confirmed)
+                    .map(|st| st.machine_id.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Bắt đầu ca đồng loạt từ phòng chờ: chỉ khi mọi học sinh có mặt
+    /// đã xác nhận danh tính trên đúng một máy, vắng/miễn thi không
+    /// giữ máy. Trả (mã ca, danh sách máy nhận đề). Đồng hồ tính từ
+    /// lệnh này cho cả lớp; máy kết nối lại sau đó nhận đề như cũ.
+    pub fn start_lobby(&self, room_name: &str) -> Result<(String, Vec<String>), String> {
+        let mut inner = self.lock();
+        expire_locked(&mut inner);
+        let session = inner
+            .session
+            .as_mut()
+            .ok_or_else(|| "Chưa có ca thi nào.".to_string())?;
+        if !session.matches_room(room_name) {
+            return Err(format!(
+                "Ca lớp {} thuộc phòng {}, không bắt đầu ở phòng {} được.",
+                session.class_name, session.room_name, room_name
+            ));
+        }
+        if session.state != SessionState::Waiting || !session.lobby_open {
+            return Err("Phòng chờ chưa mở nên chưa bắt đầu ca từ phòng chờ được.".to_string());
+        }
+        validate_waiting_start(session, true)?;
+        let now = now_unix();
+        session.started_unix = now;
+        session.ends_unix = now + session.duration_mins as i64 * 60;
+        session.state = SessionState::Running;
+        session.lobby_open = false;
+        let machines: Vec<String> = session
+            .roster
+            .iter()
+            .filter(|st| !st.is_absent_or_exempt())
+            .map(|st| st.machine_id.clone())
+            .collect();
+        session.log_identity(
+            "lobby_start",
+            format!(
+                "Giáo viên bắt đầu ca đồng loạt từ phòng chờ: {} học sinh có mặt đã xác nhận danh tính nhận đề cùng lúc, đồng hồ {} phút tính từ lệnh này.",
+                machines.len(),
+                session.duration_mins
+            ),
+        );
+        let id = session.id.clone();
+        let clone = session.clone();
+        persist_session(&inner.data_dir, Some(&clone))?;
+        Ok((id, machines))
+    }
+
     /// Trạng thái ca thi cho giao diện giáo viên, kèm kiểm tra sẵn sàng
     /// chi tiết từng máy (đợt 2). Chưa có ca: `{"ok":true,"session":null}`.
     pub fn session_json(&self, stations: &[StationInfo]) -> String {
@@ -2353,6 +3332,8 @@ impl ExamManager {
                 };
                 format!(
                     "{{\"student_id\":{},\"name\":{},\"machine_id\":{},\"attendance_status\":{},\
+                     \"identity_status\":{},\"identity_source\":{},\"identity_confirmed\":{},\
+                     \"identity_unix\":{},\"machine_number\":{},\"exam_v4_cap\":{},\
                      \"online\":{},\"exam_cap\":{},\"version\":{},\"ready\":{},\
                      \"readiness\":{},\"checks\":[{}],\"seq\":{},\"answered\":{},\
                      \"total_questions\":{},\"submitted\":{},\"submitted_unix\":{},\
@@ -2371,6 +3352,12 @@ impl ExamManager {
                     jstr(&student.name),
                     jstr(&student.machine_id),
                     jstr(&student.attendance_status),
+                    jstr(identity_status(student)),
+                    jstr(&student.identity_source),
+                    student.identity_confirmed,
+                    jopt_i64(student.identity_unix),
+                    jstr(station.map(|st| st.machine_number.as_str()).unwrap_or("")),
+                    station.map(|st| st.exam_v4_cap).unwrap_or(false),
                     online,
                     exam_cap,
                     jstr(version),
@@ -2427,6 +3414,36 @@ impl ExamManager {
                 )
             })
             .collect();
+        let identity_log_json: Vec<String> = session
+            .identity_log
+            .iter()
+            .map(|(unix, kind, detail)| {
+                format!(
+                    "{{\"unix\":{},\"time_text\":{},\"kind\":{},\"detail\":{}}}",
+                    unix,
+                    jstr(&fmt_unix_vn(*unix)),
+                    jstr(kind),
+                    jstr(detail)
+                )
+            })
+            .collect();
+        let lobby_present = session
+            .roster
+            .iter()
+            .filter(|st| !st.is_absent_or_exempt())
+            .count();
+        let lobby_confirmed = session
+            .roster
+            .iter()
+            .filter(|st| !st.is_absent_or_exempt() && st.identity_confirmed)
+            .count();
+        let lobby_unclaimed = session
+            .roster
+            .iter()
+            .filter(|st| {
+                !st.is_absent_or_exempt() && st.machine_id.trim().is_empty()
+            })
+            .count();
         let max_milli: i64 = if session.practical.enabled {
             session.practical.theory_points_milli + session.practical.practical_points_milli
         } else {
@@ -2440,9 +3457,12 @@ impl ExamManager {
              \"question_count\":{},\"image_count\":{},\"max_milli\":{},\
              \"key_changes\":{},\"practical_enabled\":{},\"practical_folder\":{},\
              \"theory_points_milli\":{},\"practical_points_milli\":{},\
+             \"lobby_open\":{},\"lobby_opened_unix\":{},\
              \"summary\":{{\"total\":{},\"ready\":{},\"submitted\":{},\
              \"pending_essay\":{},\"violations_new\":{},\
-             \"practical_collected\":{},\"practical_pending\":{}}},\"students\":[{}]}}}}",
+             \"practical_collected\":{},\"practical_pending\":{},\
+             \"lobby_present\":{},\"lobby_confirmed\":{},\"lobby_unclaimed\":{}}},\
+             \"identity_log\":[{}],\"students\":[{}]}}}}",
             jstr(&session.id),
             jstr(&session.exam.id),
             jstr(&session.exam.title),
@@ -2465,6 +3485,8 @@ impl ExamManager {
             jstr(&session.practical_folder),
             session.practical.theory_points_milli,
             session.practical.practical_points_milli,
+            session.lobby_open,
+            session.lobby_opened_unix,
             session.roster.len(),
             ready,
             submitted,
@@ -2472,6 +3494,10 @@ impl ExamManager {
             violations_new,
             practical_collected,
             practical_pending_total,
+            lobby_present,
+            lobby_confirmed,
+            lobby_unclaimed,
+            identity_log_json.join(","),
             students.join(",")
         )
     }
@@ -2637,13 +3663,14 @@ impl ExamManager {
             .session
             .as_ref()
             .map(|s| {
-                matches!(
-                    s.state,
-                    SessionState::Running
-                        | SessionState::Paused
-                        | SessionState::Closing
-                        | SessionState::Expired
-                )
+                s.lobby_open
+                    || matches!(
+                        s.state,
+                        SessionState::Running
+                            | SessionState::Paused
+                            | SessionState::Closing
+                            | SessionState::Expired
+                    )
             })
             .unwrap_or(false)
     }
@@ -2659,10 +3686,13 @@ impl ExamManager {
         let Some(session) = &inner.session else {
             return Vec::new();
         };
-        if matches!(
-            session.state,
-            SessionState::Finished | SessionState::Waiting
-        ) || !session.matches_room(room_name)
+        // Phòng chờ đang mở cũng là màn hình kiosk danh tính: chiếu/
+        // khóa/điểm danh lên máy đã gắn tên sẽ chiếm màn xác nhận.
+        let lobby_active =
+            session.state == SessionState::Waiting && session.lobby_open;
+        if (matches!(session.state, SessionState::Finished)
+            || (session.state == SessionState::Waiting && !lobby_active))
+            || !session.matches_room(room_name)
             || session.exam.questions.is_empty()
         {
             return Vec::new();
@@ -3174,6 +4204,12 @@ impl ExamManager {
             ));
         }
         self.mutate_session(|session| {
+            if session.state == SessionState::Waiting {
+                return Err(
+                    "Ca đang chờ mở/phòng chờ, chưa tính giờ nên không gia hạn được. Thầy bắt đầu ca trước nhé."
+                        .to_string(),
+                );
+            }
             if matches!(
                 session.state,
                 SessionState::Closing | SessionState::Finished
@@ -3201,6 +4237,15 @@ impl ExamManager {
     pub fn finish(&self, force: bool) -> Result<(bool, usize), String> {
         let mut result = (false, 0usize);
         self.mutate_session(|session| {
+            if session.state == SessionState::Waiting {
+                return Err(if session.lobby_open {
+                    "Phòng chờ đang mở: thầy đóng phòng chờ hoặc bắt đầu ca đồng loạt, chưa kết thúc ca chờ được."
+                        .to_string()
+                } else {
+                    "Ca đang chờ mở, chưa bắt đầu nên không kết thúc được. Thầy mở phòng chờ/bắt đầu ca hoặc chọn ca khác."
+                        .to_string()
+                });
+            }
             if session.state == SessionState::Finished {
                 result = (true, 0);
                 return Ok(());
@@ -3315,6 +4360,12 @@ impl ExamManager {
         }
         let mut student_name = String::new();
         self.mutate_session(|session| {
+            if session.state == SessionState::Waiting {
+                return Err(
+                    "Ca đang chờ/phòng chờ: thầy dùng gán/chuyển máy trong mục Phòng chờ, chưa chuyển bài được vì chưa phát đề."
+                        .to_string(),
+                );
+            }
             if matches!(session.state, SessionState::Closing | SessionState::Finished) {
                 return Err("Ca kiểm tra đang đóng/đã kết thúc, không chuyển máy được.".to_string());
             }
@@ -3503,6 +4554,12 @@ impl ExamManager {
     /// giờ/kết thúc thì ca chạy lại với tối thiểu [`REOPEN_MIN_SECS`] giây.
     pub fn reopen(&self, machine_id: &str) -> Result<(), String> {
         self.mutate_session(|session| {
+            if session.state == SessionState::Waiting {
+                return Err(
+                    "Ca đang chờ/phòng chờ, chưa phát đề nên không mở lại bài được."
+                        .to_string(),
+                );
+            }
             let practical_enabled = session.practical.enabled;
             let student = session.student_mut(machine_id).ok_or_else(|| {
                 format!("Máy {machine_id} không nằm trong danh sách lớp của ca này.")
@@ -3544,6 +4601,12 @@ impl ExamManager {
     /// [`ExamManager::collect_requested_machines`] để gửi lệnh niêm phong.
     pub fn collect_one(&self, machine_id: &str) -> Result<(), String> {
         self.mutate_session(|session| {
+            if session.state == SessionState::Waiting {
+                return Err(
+                    "Ca đang chờ/phòng chờ, chưa phát đề nên không thu bài được."
+                        .to_string(),
+                );
+            }
             let practical_enabled = session.practical.enabled;
             let student = session.student_mut(machine_id).ok_or_else(|| {
                 format!("Máy {machine_id} không nằm trong danh sách lớp của ca này.")
@@ -3561,6 +4624,12 @@ impl ExamManager {
     /// Đánh dấu yêu cầu thu bài mọi máy chưa nộp (nút "Thu cả lớp").
     pub fn collect_all(&self) -> Result<(), String> {
         self.mutate_session(|session| {
+            if session.state == SessionState::Waiting {
+                return Err(
+                    "Ca đang chờ/phòng chờ, chưa phát đề nên không thu bài được."
+                        .to_string(),
+                );
+            }
             let practical_enabled = session.practical.enabled;
             for student in &mut session.roster {
                 if student.is_absent_or_exempt() {
@@ -5889,7 +6958,7 @@ fn persist_session(data_dir: &Path, session: Option<&Session>) -> Result<(), Str
 fn serialize_session(session: &Session) -> String {
     let mut out = String::from("QLPM_EXAM_SESSION_V1\n");
     out.push_str(&format!(
-        "session\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+        "session\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
         esc(&session.id),
         esc(&session.exam.id),
         esc(&session.class_name),
@@ -5906,7 +6975,12 @@ fn serialize_session(session: &Session) -> String {
         // (phòng rỗng = phòng hiện tại khi khôi phục, cờ suy từ trạng
         // thái hết giờ/chờ thu).
         esc(&session.room_name),
-        session.expire_broadcast_pending as u8
+        session.expire_broadcast_pending as u8,
+        // Hai cột cuối thêm ở v1.9.0: phòng chờ kiểu B đang mở +
+        // thời điểm mở. File ca cũ thiếu hai cột này vẫn đọc được
+        // (phòng chờ đóng).
+        session.lobby_open as u8,
+        session.lobby_opened_unix
     ));
     out.push_str(&format!(
         "exam_snapshot\t{}\n",
@@ -5953,6 +7027,20 @@ fn serialize_session(session: &Session) -> String {
             "attendance\t{}\t{}\n",
             esc(&student.student_id),
             esc(&student.attendance_status)
+        ));
+        // Danh tính phòng chờ khóa theo mã học sinh (không theo máy):
+        // máy thật có thể rỗng khi chưa chọn, khác cột máy ở dòng
+        // student vốn dùng mã học sinh làm chỗ giữ chỗ cho file cũ.
+        out.push_str(&format!(
+            "identity\t{}\t{}\t{}\t{}\t{}\n",
+            esc(&student.student_id),
+            esc(&student.machine_id),
+            esc(&student.identity_source),
+            student.identity_confirmed as u8,
+            student
+                .identity_unix
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "-".to_string())
         ));
         for (qid, points, comment) in &student.essay_scores {
             out.push_str(&format!(
@@ -6046,6 +7134,14 @@ fn serialize_session(session: &Session) -> String {
             ));
         }
     }
+    for (unix, kind, detail) in &session.identity_log {
+        out.push_str(&format!(
+            "identity_log\t{}\t{}\t{}\n",
+            unix,
+            esc(kind),
+            esc(detail)
+        ));
+    }
     if let Some((from, to, reason, unix, was_submitted)) = &session.pending_transfer {
         out.push_str(&format!(
             "pending_transfer\t{}\t{}\t{}\t{}\t{}\n",
@@ -6103,6 +7199,8 @@ fn load_session(path: &Path, exams: &[Exam]) -> Option<Session> {
     let mut practical_score_rows: Vec<(String, String, i64, String)> = Vec::new();
     let mut pending_transfer: Option<(String, String, String, i64, bool)> = None;
     let mut attendance_rows: Vec<(String, String)> = Vec::new();
+    let mut identity_rows: Vec<(String, String, String, bool, Option<i64>)> = Vec::new();
+    let mut identity_log: Vec<(i64, String, String)> = Vec::new();
     for line in lines {
         if line.is_empty() {
             continue;
@@ -6119,6 +7217,9 @@ fn load_session(path: &Path, exams: &[Exam]) -> Option<Session> {
                     name: fields[2].clone(),
                     machine_id: fields[3].clone(),
                     attendance_status: "present".to_string(),
+                    identity_source: String::new(),
+                    identity_confirmed: false,
+                    identity_unix: None,
                     seed: fields[4].parse().unwrap_or(1),
                     seq: fields[5].parse().unwrap_or(0),
                     submitted: fields[6] == "1",
@@ -6142,6 +7243,22 @@ fn load_session(path: &Path, exams: &[Exam]) -> Option<Session> {
             }
             Some("attendance") if fields.len() >= 3 => {
                 attendance_rows.push((fields[1].clone(), fields[2].clone()))
+            }
+            Some("identity") if fields.len() >= 6 => {
+                identity_rows.push((
+                    fields[1].clone(),
+                    fields[2].clone(),
+                    fields[3].clone(),
+                    fields[4] == "1",
+                    fields[5].parse().ok(),
+                ));
+            }
+            Some("identity_log") if fields.len() >= 4 => {
+                identity_log.push((
+                    fields[1].parse().unwrap_or(0),
+                    fields[2].clone(),
+                    fields[3].clone(),
+                ));
             }
             Some("essay") if fields.len() >= 5 => {
                 essay_rows.push((
@@ -6272,33 +7389,81 @@ fn load_session(path: &Path, exams: &[Exam]) -> Option<Session> {
             };
         }
     }
+    if identity_rows.is_empty() {
+        // File ca cũ: cột máy dùng mã học sinh làm chỗ giữ chỗ khi
+        // chưa gán máy/vắng-miễn thi. Gỡ chỗ giữ chỗ đó để phòng chờ
+        // không tưởng học sinh đã gắn máy trùng mã của mình; máy gán
+        // thật khác mã học sinh giữ nguyên, coi như gán trước chưa
+        // xác nhận (ca đang chạy cũ thì coi như đã chốt danh tính).
+        let waiting_old = header
+            .as_ref()
+            .map(|h| h.get(9).map(|v| v == "waiting").unwrap_or(false))
+            .unwrap_or(false);
+        for student in &mut roster {
+            if student.machine_id == student.student_id
+                || student.is_absent_or_exempt()
+            {
+                student.machine_id = String::new();
+            } else if !student.machine_id.trim().is_empty() {
+                student.identity_source = if waiting_old {
+                    "preassigned".to_string()
+                } else {
+                    "teacher".to_string()
+                };
+                student.identity_confirmed = !waiting_old;
+            }
+        }
+    } else {
+        for (student_id, machine_id, source, confirmed, unix) in identity_rows {
+            if let Some(student) = roster.iter_mut().find(|st| st.student_id == student_id) {
+                student.machine_id = if student.is_absent_or_exempt() {
+                    String::new()
+                } else {
+                    machine_id
+                };
+                student.identity_source = source;
+                student.identity_confirmed = confirmed && !student.machine_id.trim().is_empty();
+                student.identity_unix = unix;
+            }
+        }
+    }
+    let lobby_open_saved = header
+        .as_ref()
+        .and_then(|h| h.get(14))
+        .map(|v| v == "1")
+        .unwrap_or(false);
+    let lobby_opened_unix = header
+        .as_ref()
+        .and_then(|h| h.get(15))
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
     let header = header?;
     let exam_id = header[2].clone();
     let exam = snapshot.or_else(|| exams.iter().find(|e| e.id == exam_id).cloned())?;
     for (machine_id, qid, points, comment) in essay_rows {
         if let Some(student) = roster.iter_mut().find(|s| {
-            s.machine_id == machine_id || (s.machine_id.is_empty() && s.student_id == machine_id)
+            s.machine_id == machine_id || s.student_id == machine_id
         }) {
             student.essay_scores.push((qid, points, comment));
         }
     }
     for (machine_id, violation) in violation_rows {
         if let Some(student) = roster.iter_mut().find(|s| {
-            s.machine_id == machine_id || (s.machine_id.is_empty() && s.student_id == machine_id)
+            s.machine_id == machine_id || s.student_id == machine_id
         }) {
             student.violations.push(violation);
         }
     }
     for (machine_id, unix, kind, detail) in event_rows {
         if let Some(student) = roster.iter_mut().find(|s| {
-            s.machine_id == machine_id || (s.machine_id.is_empty() && s.student_id == machine_id)
+            s.machine_id == machine_id || s.student_id == machine_id
         }) {
             student.events.push((unix, kind, detail));
         }
     }
     for (machine_id, status, message, last, collect, warning) in practical_state_rows {
         if let Some(student) = roster.iter_mut().find(|s| {
-            s.machine_id == machine_id || (s.machine_id.is_empty() && s.student_id == machine_id)
+            s.machine_id == machine_id || s.student_id == machine_id
         }) {
             student.practical_status = status;
             student.practical_message = message;
@@ -6309,14 +7474,14 @@ fn load_session(path: &Path, exams: &[Exam]) -> Option<Session> {
     }
     for (machine_id, file) in practical_file_rows {
         if let Some(student) = roster.iter_mut().find(|s| {
-            s.machine_id == machine_id || (s.machine_id.is_empty() && s.student_id == machine_id)
+            s.machine_id == machine_id || s.student_id == machine_id
         }) {
             student.practical_files.push(file);
         }
     }
     for (machine_id, criterion_id, points, comment) in practical_score_rows {
         if let Some(student) = roster.iter_mut().find(|s| {
-            s.machine_id == machine_id || (s.machine_id.is_empty() && s.student_id == machine_id)
+            s.machine_id == machine_id || s.student_id == machine_id
         }) {
             student
                 .practical_scores
@@ -6422,6 +7587,10 @@ fn load_session(path: &Path, exams: &[Exam]) -> Option<Session> {
         practical_folder,
         starter_data,
         pending_transfer,
+        lobby_open: lobby_open_saved
+            && SessionState::parse(&header[9]) == SessionState::Waiting,
+        lobby_opened_unix,
+        identity_log,
         // File ca cũ chưa có cột mốc nhật ký: mặc định 0.
         journal_watermark: header.get(11).and_then(|v| v.parse().ok()).unwrap_or(0),
     };
@@ -6945,6 +8114,143 @@ A. Huế  *B. Hà Nội
                 .collect(),
             text: String::new(),
         }
+    }
+
+    #[test]
+    fn lobby_claim_duplicate_unlock_preassign_absent_and_start_together() {
+        let (manager, dir) = temp_manager("lobby-b");
+        let exam_id = manager
+            .save_exam("Kiểm tra phòng chờ", "Tin học", "7", EXAM2_TEXT, Vec::new())
+            .unwrap();
+        let session_id = manager
+            .create_session_with_attendance_in_room(
+                "Phòng 1",
+                &exam_id,
+                "7A9",
+                15,
+                true,
+                false,
+                vec![
+                    ("HS01".into(), "Nguyễn Văn A".into(), "MAY01".into(), "present".into()),
+                    ("HS02".into(), "Trần Thị B".into(), "".into(), "present".into()),
+                    ("HS03".into(), "Vắng Mặt".into(), "".into(), "absent".into()),
+                    ("HS04".into(), "Miễn Thi".into(), "".into(), "exempt".into()),
+                    ("HS05".into(), "Lê Văn E".into(), "".into(), "present".into()),
+                ],
+                PracticalConfig::default(),
+                Vec::new(),
+                true,
+            )
+            .unwrap();
+        let station = |machine_id: &str, number: &str, checkin: &str| StationInfo {
+            machine_id: machine_id.to_string(),
+            online: true,
+            exam_cap: true,
+            exam_v2_cap: true,
+            exam_v3_cap: true,
+            exam_v4_cap: true,
+            machine_number: number.to_string(),
+            checkin_name: checkin.to_string(),
+            ..StationInfo::default()
+        };
+        let stations = vec![
+            station("MAY01", "1", ""),
+            station("MAY02", "2", "Tran Thi B (7A9)"),
+            station("MAY03", "3", ""),
+            station("MAY05", "5", ""),
+            station("MAY06", "6", ""),
+            station("MAY07", "7", ""),
+        ];
+        // Sai phòng không mở được; đúng phòng mở, gán trước giữ chỗ.
+        assert!(manager.open_lobby("Phòng 2").is_err());
+        assert_eq!(manager.open_lobby("Phòng 1").unwrap(), session_id);
+        let payload_may01 = manager
+            .lobby_payload_for("Phòng 1", "MAY01", &stations)
+            .unwrap();
+        assert!(payload_may01.contains("\"assigned\":{\"student_id\":\"HS01\""), "{payload_may01}");
+        assert!(payload_may01.contains("\"machine_number\":\"1\""), "{payload_may01}");
+        // Gợi ý điểm danh gấp dấu khớp duy nhất; vắng/miễn không chọn được.
+        let payload_may02 = manager
+            .lobby_payload_for("Phòng 1", "MAY02", &stations)
+            .unwrap();
+        assert!(payload_may02.contains("\"suggested_student_id\":\"HS02\""), "{payload_may02}");
+        assert!(payload_may02.contains("\"student_id\":\"HS03\",\"name\":\"Vắng Mặt\",\"attendance_status\":\"absent\",\"status\":\"absent\",\"selectable\":false"), "{payload_may02}");
+        assert!(payload_may02.contains("\"status\":\"exempt\",\"selectable\":false"), "{payload_may02}");
+        // Vắng/miễn thi bấm chọn đều bị từ chối, có ghi nhật ký.
+        for absent_id in ["HS03", "HS04"] {
+            let outcome = manager.claim_identity("Phòng 1", "MAY03", &session_id, absent_id, &stations);
+            assert!(!outcome.accepted, "{absent_id}: {}", outcome.message);
+        }
+        // Hai máy chọn cùng một tên đồng thời: chỉ một máy được nhận.
+        let shared = std::sync::Arc::new(manager);
+        let mut handles = Vec::new();
+        for machine in ["MAY02", "MAY03"] {
+            let shared = std::sync::Arc::clone(&shared);
+            let session_id = session_id.clone();
+            let stations = stations.clone();
+            handles.push(std::thread::spawn(move || {
+                let outcome = shared.claim_identity(
+                    "Phòng 1",
+                    machine,
+                    &session_id,
+                    "HS02",
+                    &stations,
+                );
+                (machine.to_string(), outcome.accepted, outcome.message)
+            }));
+        }
+        let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        assert_eq!(results.iter().filter(|(_, accepted, _)| *accepted).count(), 1, "{results:?}");
+        assert!(results.iter().any(|(_, accepted, message)| !accepted && message.contains("đã được chọn ở máy số")), "{results:?}");
+        let manager = std::sync::Arc::try_unwrap(shared).unwrap_or_else(|_| panic!("manager còn tham chiếu"));
+        // Tên gán trước bị khóa cho máy khác; đúng máy xác nhận được.
+        let wrong = manager.claim_identity("Phòng 1", "MAY06", &session_id, "HS01", &stations);
+        assert!(!wrong.accepted && wrong.message.contains("máy số 1"), "{}", wrong.message);
+        let confirmed = manager.claim_identity("Phòng 1", "MAY01", &session_id, "HS01", &stations);
+        assert!(confirmed.accepted, "{}", confirmed.message);
+        // Giáo viên chuyển HS02 sang máy tốt MAY07: phải xác nhận lại.
+        let old = manager.teacher_assign_identity("HS02", "MAY07", false).unwrap();
+        assert!(matches!(old.as_deref(), Some("MAY02" | "MAY03")), "{old:?}");
+        assert!(manager.start_lobby("Phòng 1").is_err(), "HS02 chưa xác nhận lại + HS05 chưa chọn");
+        let payload_may07 = manager.lobby_payload_for("Phòng 1", "MAY07", &stations).unwrap();
+        assert!(payload_may07.contains("\"assigned\":{\"student_id\":\"HS02\""), "{payload_may07}");
+        assert!(manager.claim_identity("Phòng 1", "MAY07", &session_id, "HS02", &stations).accepted);
+        // Gán HS05 vào máy đã có người bị chặn; gán máy trống chưa xác
+        // nhận thì chưa bắt đầu được; mở khóa chọn nhầm rồi chọn lại.
+        assert!(manager.teacher_assign_identity("HS05", "MAY01", false).is_err());
+        manager.teacher_assign_identity("HS05", "MAY05", false).unwrap();
+        assert!(manager.start_lobby("Phòng 1").unwrap_err().contains("chưa xác nhận"));
+        assert_eq!(manager.unlock_identity("HS05").unwrap().as_deref(), Some("MAY05"));
+        assert!(manager.claim_identity("Phòng 1", "MAY06", &session_id, "HS05", &stations).accepted);
+        // Chọn nhầm máy: giáo viên mở khóa, tên hết khóa trùng.
+        assert_eq!(manager.unlock_identity("HS05").unwrap().as_deref(), Some("MAY06"));
+        // Đánh dấu vắng gỡ gắn máy + không chọn được; có mặt lại chọn được.
+        assert!(manager.claim_identity("Phòng 1", "MAY05", &session_id, "HS05", &stations).accepted);
+        manager.set_lobby_attendance("HS05", "absent").unwrap();
+        assert!(!manager.claim_identity("Phòng 1", "MAY05", &session_id, "HS05", &stations).accepted);
+        manager.set_lobby_attendance("HS05", "present").unwrap();
+        assert!(manager.claim_identity("Phòng 1", "MAY05", &session_id, "HS05", &stations).accepted);
+        // Khôi phục sau khởi động lại máy giáo viên: phòng chờ + xác
+        // nhận + nhật ký danh tính còn nguyên.
+        let restored = ExamManager::new(dir.clone());
+        assert_eq!(restored.lobby_state(), Some((session_id.clone(), true)));
+        let restored_json = restored.session_json(&stations);
+        assert!(restored_json.contains("\"lobby_open\":true"), "{restored_json}");
+        assert!(restored_json.contains("\"identity_status\":\"claimed\""), "{restored_json}");
+        assert!(restored_json.contains("Nhật ký") || restored_json.contains("identity_log"), "{restored_json}");
+        drop(restored);
+        // Bắt đầu đồng loạt: đủ xác nhận mới chạy, vắng/miễn không chặn.
+        let (started_id, machines) = manager.start_lobby("Phòng 1").unwrap();
+        assert_eq!(started_id, session_id);
+        assert_eq!(machines.len(), 3, "{machines:?}");
+        assert_eq!(manager.session_state().as_deref(), Some("running"));
+        assert_eq!(manager.lobby_state(), Some((session_id.clone(), false)));
+        assert_eq!(manager.start_payloads_for_room(Some("Phòng 1")).len(), 3);
+        let json = manager.session_json(&stations);
+        for kind in ["lobby_open", "claim_rejected", "teacher_transfer", "unlock", "attendance", "lobby_start"] {
+            assert!(json.contains(&format!("\"kind\":\"{kind}\"")), "thiếu nhật ký {kind}: {json}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -435,7 +435,7 @@
         <button class="panel-btn" onclick="examRosterFromPaste()" title="Đọc danh sách lớp từ ô dán phía trên">Đọc danh sách đã dán</button>
         <button class="panel-btn" onclick="examAssignMachines()" title="Gán học sinh theo thứ tự danh sách vào các máy đang trực tuyến theo số máy tăng dần">Gán máy theo thứ tự máy online</button>
         <button class="panel-btn" onclick="examCheckReadiness()" title="Kiểm tra bộ đề, danh sách lớp, máy được gán có trực tuyến và đủ khả năng kiểm tra không">Kiểm tra sẵn sàng</button>
-        <button class="panel-btn" onclick="examStart(true)" title="Tạo sẵn ca cho lớp này, chưa tính giờ và chưa phát đề; mở ca ở mục 4 khi lớp vào phòng">Tạo ca chờ mở</button>
+        <button class="panel-btn" onclick="examStart(true)" title="Tạo sẵn ca cho lớp này, chưa tính giờ và chưa phát đề; khi lớp vào phòng, mở phòng chờ ở mục 4A để học sinh tự chọn tên (gán máy trước không bắt buộc) hoặc mở ca chờ đã chọn">Tạo ca chờ mở</button>
         <button class="panel-btn panel-btn-primary" onclick="examStart(false)" title="Khóa danh sách lớp, bắt đầu tính giờ và phát đề xuống các máy học sinh có mặt đã gán">Phát đề</button>
       </div>
 
@@ -501,6 +501,15 @@
         <button class="panel-btn panel-btn-primary" onclick="examSelectSession(true)" title="Mở ca chờ đã chọn: bắt đầu tính giờ, khóa máy và phát đề">Mở ca chờ đã chọn</button>
       </div>
       <div id="exam-session-summary" class="panel-note" style="margin-top:0">Chưa có ca kiểm tra nào.</div>
+      <h2 style="margin-top:.7rem">4A · Phòng chờ học sinh tự chọn tên (kiểu B)</h2>
+      <p class="panel-note" style="margin-top:0">Dùng cho ca chờ mở: học sinh ngồi máy tốt bất kỳ, tự chọn mã/tên trong danh sách lớp (có gợi ý từ điểm danh đầu tiết), xác nhận họ tên + lớp + số máy rồi chờ. Tên đã chọn bị khóa, hai máy không chọn trùng một tên; vắng/miễn thi không chọn được. Thầy gán máy trước, chuyển máy, mở khóa chọn nhầm hoặc đổi Vắng/Miễn thi ngay ở bảng ca bên dưới, đủ xác nhận thì bắt đầu ca đồng loạt. Máy học sinh cần bản v1.9.0 để hiện phòng chờ.</p>
+      <div class="panel-actions" style="margin-top:0">
+        <button id="exam-lobby-open" class="panel-btn panel-btn-primary" onclick="examLobbyOpen()" title="Mở màn chọn tên trên mọi máy học sinh đang kết nối của phòng">Mở phòng chờ</button>
+        <button id="exam-lobby-start" class="panel-btn panel-btn-primary" onclick="examLobbyStart()" title="Chỉ bắt đầu khi mọi học sinh có mặt đã xác nhận danh tính; phát đề đồng loạt và tính giờ từ lệnh này">Bắt đầu ca đồng loạt</button>
+        <button id="exam-lobby-close" class="panel-btn panel-btn-warn" onclick="examLobbyClose()" title="Đóng màn chọn tên trên máy học sinh, giữ nguyên gắn máy/xác nhận đã có">Đóng phòng chờ</button>
+        <span id="exam-lobby-summary" class="panel-note" style="margin-top:0"></span>
+      </div>
+      <div id="exam-identity-log" style="margin-top:.35rem"></div>
       <div class="panel-actions">
         <label style="flex-direction:row;align-items:center;gap:.35rem">Gia hạn
           <input id="exam-extend-mins" type="number" min="1" max="600" value="5" style="width:70px" title="Số phút cộng thêm cho cả lớp" /> phút

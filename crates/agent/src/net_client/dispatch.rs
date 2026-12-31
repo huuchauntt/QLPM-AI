@@ -424,6 +424,48 @@ pub(super) fn run_command_loop(
                 }
                 commands_handled += 1;
             }
+            TeacherPacket::ExamLobby {
+                request_id,
+                session_id,
+                action,
+                payload,
+                message,
+            } => {
+                // Phòng chờ kiểu B: hiện danh sách lớp chọn tên/xác
+                // nhận danh tính; học sinh bấm xác nhận thì gửi
+                // ExamLobbyClaim, máy giáo viên khóa trùng và trả
+                // xác nhận/từ chối qua gói ExamLobby tiếp theo.
+                let claim_writer = Arc::clone(&writer);
+                let claim_session = session_id.clone();
+                let claim_send: crate::exam_ui::LobbyClaimFn =
+                    Arc::new(move |student_id: String| {
+                        let _ = write_packet_blocking(
+                            &claim_writer,
+                            &AgentPacket::ExamLobbyClaim {
+                                session_id: claim_session.clone(),
+                                student_id,
+                            },
+                        );
+                    });
+                if options.execute_os_actions {
+                    crate::exam_ui::lobby_exam(
+                        action,
+                        session_id,
+                        payload,
+                        message,
+                        claim_send,
+                    );
+                }
+                write_packet(
+                    &writer,
+                    &AgentPacket::ActionAck {
+                        request_id,
+                        ok: true,
+                        summary: "Đã cập nhật phòng chờ ca kiểm tra".to_string(),
+                    },
+                )?;
+                commands_handled += 1;
+            }
             TeacherPacket::ExamProbe { probe_id, .. } => {
                 // Dò sẵn sàng đợt 2: báo phiên bản, đề/ảnh đang giữ,
                 // WebView2, đồng hồ máy, danh tính và trạng thái khóa.

@@ -240,6 +240,13 @@ fn stations_info(server: &TeacherServerHandle) -> Vec<crate::exam::StationInfo> 
             exam_cap: st.exam_supported,
             exam_v2_cap: st.exam_v2_supported,
             exam_v3_cap: st.exam_v3_supported,
+            exam_v4_cap: st.exam_v4_supported,
+            machine_number: st.machine_number.clone(),
+            checkin_name: if st.student_name.contains('(') {
+                st.student_name.clone()
+            } else {
+                String::new()
+            },
             version: st.agent_version.clone(),
             locked: st.locked,
             internet_lock: st.internet_lock,
@@ -1087,6 +1094,188 @@ pub(super) fn handle_exam_api(
                                 json_escape(&session_id),
                                 sent,
                                 not_ready_json
+                            ),
+                        );
+                    }
+                    Err(e) => respond_err(stream, &e),
+                }
+            }
+        }
+        ("POST", "/api/exam/lobby-open") => {
+            // Phòng chờ kiểu B: mở màn chọn tên trên mọi máy V4 đang
+            // kết nối của phòng; máy bản cũ được báo riêng để thầy
+            // cập nhật hoặc gán + xác nhận thay.
+            match manager.open_lobby(&server.room_name()) {
+                Ok(session_id) => {
+                    let (sent, unsupported) = server.broadcast_exam_lobby(
+                        qlpm_common::wire::EXAM_LOBBY_OPEN,
+                        "",
+                    );
+                    let unsupported_json = unsupported
+                        .iter()
+                        .map(|m| format!("\"{}\"", json_escape(m)))
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    respond_json(
+                        stream,
+                        "200 OK",
+                        &format!(
+                            r#"{{"ok":true,"session_id":"{}","sent":{sent},"unsupported":[{unsupported_json}]}}"#,
+                            json_escape(&session_id)
+                        ),
+                    );
+                }
+                Err(e) => respond_err(stream, &e),
+            }
+        }
+        ("POST", "/api/exam/lobby-close") => match manager.close_lobby() {
+            Ok(session_id) => {
+                let sent = server.close_exam_lobby_screens(&session_id);
+                respond_json(
+                    stream,
+                    "200 OK",
+                    &format!(r#"{{"ok":true,"sent":{sent}}}"#),
+                );
+            }
+            Err(e) => respond_err(stream, &e),
+        },
+        ("POST", "/api/exam/lobby-assign") => {
+            if let Some(v) = json_body(stream) {
+                match manager.teacher_assign_identity(
+                    &v.s("student_id"),
+                    &v.s("machine_id"),
+                    v.b("confirm", false),
+                ) {
+                    Ok(_) => {
+                        let (sent, _) = server.broadcast_exam_lobby(
+                            qlpm_common::wire::EXAM_LOBBY_OPEN,
+                            "",
+                        );
+                        respond_json(
+                            stream,
+                            "200 OK",
+                            &format!(r#"{{"ok":true,"sent":{sent}}}"#),
+                        );
+                    }
+                    Err(e) => respond_err(stream, &e),
+                }
+            }
+        }
+        ("POST", "/api/exam/lobby-unlock") => {
+            if let Some(v) = json_body(stream) {
+                match manager.unlock_identity(&v.s("student_id")) {
+                    Ok(old_machine) => {
+                        // Máy vừa gỡ nhận thông báo chọn lại; mọi máy
+                        // khác chỉ cập nhật danh sách (tên vừa mở khóa
+                        // chọn được trở lại).
+                        if let Some(old_machine) = &old_machine {
+                            if let Some((session_id, true)) = manager.lobby_state() {
+                                if let Some(payload) = manager.lobby_payload_for(
+                                    &server.room_name(),
+                                    old_machine,
+                                    &stations_info(server),
+                                ) {
+                                    let packet = TeacherPacket::ExamLobby {
+                                        request_id: next_req_id
+                                            .fetch_add(1, Ordering::SeqCst),
+                                        session_id,
+                                        action: qlpm_common::wire::EXAM_LOBBY_REJECTED,
+                                        payload,
+                                        message: "Giáo viên đã mở khóa chọn nhầm. Em chọn lại đúng tên của mình nhé.".to_string(),
+                                    };
+                                    let _ = server.send_to_station(old_machine, &packet);
+                                }
+                            }
+                        }
+                        let (sent, _) = server.broadcast_exam_lobby_except(
+                            qlpm_common::wire::EXAM_LOBBY_OPEN,
+                            "",
+                            old_machine.as_deref(),
+                        );
+                        respond_json(
+                            stream,
+                            "200 OK",
+                            &format!(r#"{{"ok":true,"sent":{sent}}}"#),
+                        );
+                    }
+                    Err(e) => respond_err(stream, &e),
+                }
+            }
+        }
+        ("POST", "/api/exam/lobby-attendance") => {
+            if let Some(v) = json_body(stream) {
+                match manager.set_lobby_attendance(
+                    &v.s("student_id"),
+                    &v.s("attendance_status"),
+                ) {
+                    Ok(_) => {
+                        let (sent, _) = server.broadcast_exam_lobby(
+                            qlpm_common::wire::EXAM_LOBBY_OPEN,
+                            "",
+                        );
+                        respond_json(
+                            stream,
+                            "200 OK",
+                            &format!(r#"{{"ok":true,"sent":{sent}}}"#),
+                        );
+                    }
+                    Err(e) => respond_err(stream, &e),
+                }
+            }
+        }
+        ("POST", "/api/exam/lobby-start") => {
+            // Bắt đầu đồng loạt: mọi máy đã xác nhận phải đang trực
+            // tuyến và đủ khả năng nhận đề; máy hỏng/ngoại tuyến thì
+            // chặn và nêu rõ để thầy chuyển máy/mở khóa/đánh dấu vắng
+            // trước, không bắt đầu thiếu máy lặng lẽ.
+            let confirmed = manager.lobby_confirmed_machines();
+            let stations = server.connected_stations();
+            let needs_v2 = manager.session_needs_v2();
+            let needs_v3 = manager.session_needs_v3();
+            let blockers: Vec<String> = confirmed
+                .iter()
+                .filter(|machine_id| {
+                    !stations.iter().any(|st| {
+                        &st.machine_id == *machine_id
+                            && st.exam_supported
+                            && (!needs_v2 || st.exam_v2_supported)
+                            && (!needs_v3 || st.exam_v3_supported)
+                    })
+                })
+                .cloned()
+                .collect();
+            if !blockers.is_empty() {
+                respond_err(
+                    stream,
+                    &format!(
+                        "Chưa bắt đầu ca được: máy {} đã xác nhận danh tính nhưng đang ngoại tuyến hoặc bản cũ chưa đủ khả năng nhận đề. Thầy chờ máy kết nối lại, chuyển học sinh sang máy tốt khác, hoặc mở khóa/đánh dấu Vắng rồi bắt đầu lại.",
+                        blockers.join(", ")
+                    ),
+                );
+            } else {
+                match manager.start_lobby(&server.room_name()) {
+                    Ok((session_id, ids)) => {
+                        let applied = exam_applied_locks(server, None);
+                        capture_and_apply_exam_locks(
+                            server,
+                            next_req_id,
+                            &ids,
+                            &session_id,
+                            applied,
+                        );
+                        let (sent, not_ready) = send_start_payloads(server, next_req_id);
+                        send_practical_start(server, next_req_id, None);
+                        let not_ready_json = not_ready
+                            .iter()
+                            .map(|m| format!("\"{}\"", json_escape(m)))
+                            .collect::<Vec<_>>()
+                            .join(",");
+                        respond_json(
+                            stream,
+                            "200 OK",
+                            &format!(
+                                r#"{{"ok":true,"session_id":"{}","sent":{sent},"not_ready":[{not_ready_json}]}}"#,
+                                json_escape(&session_id)
                             ),
                         );
                     }

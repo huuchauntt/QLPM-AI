@@ -785,6 +785,20 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
             apply_exam_locks_to_machine(&shared, &room.name, &machine_id, applied, 0);
         }
     }
+    // Phòng chờ kiểu B đang mở: máy kết nối lại (hoặc vừa vào phòng)
+    // nhận ngay màn chọn tên/xác nhận danh tính của chính máy này;
+    // tên đã xác nhận trước khi mất mạng vẫn khóa cho máy này.
+    if exam_in_this_room
+        && agent_capabilities & qlpm_common::wire::AGENT_CAP_EXAM_V4 != 0
+    {
+        send_exam_lobby_to_machine(
+            &shared,
+            &room.name,
+            &machine_id,
+            qlpm_common::wire::EXAM_LOBBY_OPEN,
+            "",
+        );
+    }
     // Ca kiểm tra đang chạy: máy kết nối lại nhận đúng đề đã đảo + bài
     // đã lưu + thời gian còn lại theo đồng hồ máy giáo viên.
     if exam_in_this_room
@@ -1954,6 +1968,58 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                     }
                 }
             }
+            AgentPacket::ExamLobbyClaim {
+                session_id,
+                student_id,
+            } => {
+                // Phòng chờ kiểu B: máy giáo viên quyết định khóa
+                // trùng tên/máy, vắng/miễn thi; kết quả gửi riêng cho
+                // máy vừa chọn (xác nhận hoặc từ chối kèm danh sách
+                // mới), rồi phát trạng thái mới cho mọi máy để tên
+                // vừa khóa hiện mờ ngay, không chọn trùng được nữa.
+                let infos = lobby_station_infos(&shared);
+                let outcome = shared.exam.claim_identity(
+                    &room.name,
+                    &machine_id,
+                    &session_id,
+                    &student_id,
+                    &infos,
+                );
+                let action = if outcome.accepted {
+                    qlpm_common::wire::EXAM_LOBBY_CONFIRMED
+                } else {
+                    qlpm_common::wire::EXAM_LOBBY_REJECTED
+                };
+                send_exam_lobby_to_machine(
+                    &shared,
+                    &room.name,
+                    &machine_id,
+                    action,
+                    &outcome.message,
+                );
+                broadcast_exam_lobby_except(
+                    &shared,
+                    &room.name,
+                    qlpm_common::wire::EXAM_LOBBY_OPEN,
+                    "",
+                    Some(&machine_id),
+                );
+                let (number, _name) =
+                    station_log_identity(&shared, &room.name, &machine_id);
+                log_activity(
+                    &shared,
+                    &room.name,
+                    &machine_id,
+                    &number,
+                    &outcome.student_name,
+                    if outcome.accepted {
+                        "exam-lobby-claim"
+                    } else {
+                        "exam-lobby-rejected"
+                    },
+                    outcome.message.clone(),
+                );
+            }
             AgentPacket::StudentCheckIn {
                 student_name,
                 class_name,
@@ -2049,6 +2115,15 @@ pub(super) fn handle_client(stream: TcpStream, shared: Arc<ServerShared>) {
                         }
                     }
                 }
+                // Vừa điểm danh xong mà phòng chờ đang mở: gửi lại
+                // màn chọn tên kèm gợi ý đúng tên vừa điểm danh.
+                send_exam_lobby_to_machine(
+                    &shared,
+                    &room.name,
+                    &machine_id,
+                    qlpm_common::wire::EXAM_LOBBY_OPEN,
+                    "",
+                );
             }
             AgentPacket::StudentEvent { kind, text } => {
                 let text = clean_display_text(&text, 500);

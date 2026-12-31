@@ -18,6 +18,8 @@
     //   POST /api/exam/collect {machine_id?} -> {ok}   (thiếu machine_id = thu cả lớp)
     //   POST /api/exam/finish  {}      -> {ok}
     //   POST /api/exam/reopen  {machine_id} -> {ok}
+    //   POST /api/exam/lobby-open|close|start {} ; lobby-assign {student_id,machine_id,confirm}
+    //   POST /api/exam/lobby-unlock {student_id} ; lobby-attendance {student_id,attendance_status}
     //   GET  /api/exam/essay-queue     -> {ok, items:[{machine_id,student_id,name,qid,question_text,max_milli,
     //                                        answer_text,points_milli,comment,submitted}]}
     //   POST /api/exam/essay-score {machine_id,qid,points_milli,comment} -> {ok}
@@ -27,7 +29,7 @@
     if (typeof POPUP_PANEL_IDS !== "undefined" && !POPUP_PANEL_IDS.includes("exam-panel")) {
       POPUP_PANEL_IDS.push("exam-panel");
     }
-    let examState = { exams: [], roster: [], session: null, essayItems: [], practicalItems: [], practicalStarterFiles: [], practicalFolder: "", images: [], violations: [], sessionQuestions: [], keyHistory: [], stats: null, bankFilterIds: null, bankPackageB64: "", bankPackageName: "", bankPreview: null, transferSelections: {}, drafts: {}, editingExamId: "", sessions: [] };
+    let examState = { exams: [], roster: [], session: null, essayItems: [], practicalItems: [], practicalStarterFiles: [], practicalFolder: "", images: [], violations: [], sessionQuestions: [], keyHistory: [], stats: null, bankFilterIds: null, bankPackageB64: "", bankPackageName: "", bankPreview: null, transferSelections: {}, lobbySelections: {}, drafts: {}, editingExamId: "", sessions: [] };
     function examDraft(key, fallback) { return Object.prototype.hasOwnProperty.call(examState.drafts, key) ? examState.drafts[key] : fallback; }
     function examSaveDraft(key, value) { examState.drafts[key] = value; }
     let examPollTimer = null;
@@ -1401,7 +1403,7 @@
       try{
         const data=await examApi("/api/exam/sessions"); examState.sessions=Array.isArray(data.sessions)?data.sessions:[];
         const sel=document.getElementById("exam-session-select"); if(!sel)return;
-        const labels={waiting:"Chờ mở",running:"Đang làm",paused:"Tạm dừng",expired:"Hết giờ/chờ thu",closing:"Đang thu",finished:"Đã thu/chờ chấm hoặc hoàn tất"};
+        const labels={waiting:"Chờ mở/phòng chờ",running:"Đang làm",paused:"Tạm dừng",expired:"Hết giờ/chờ thu",closing:"Đang thu",finished:"Đã thu/chờ chấm hoặc hoàn tất"};
         sel.innerHTML=examState.sessions.length?examState.sessions.map(x=>`<option value="${escapeHtml(x.id)}"${x.active?" selected":""}>${escapeHtml(x.class_name)} · ${escapeHtml(x.title||"")} · ${labels[x.state]||escapeHtml(x.state)} · ${x.submitted}/${x.roster_count} nộp${x.absent?` · ${x.absent} vắng`:""}${x.exempt?` · ${x.exempt} miễn thi`:""}${x.pending_essay?` · chờ chấm ${x.pending_essay}`:""}${x.active?" · đang chọn":""}</option>`).join(""):`<option value="">Chưa có ca thi nào đã lưu</option>`;
       }catch(err){examSetStatus(`Không tải được danh sách ca thi: ${err.message}`,true);}
     }
@@ -1410,9 +1412,122 @@
       const sel=document.getElementById("exam-session-select"); if(!sel||!sel.value){examSetStatus("Chưa chọn ca thi đã lưu.",true);return;}
       try{
         const data=await examApi("/api/exam/session-select",{session_id:sel.value,start_waiting:!!startWaiting});
-        examSetStatus(data.started?`Đã mở ca chờ và phát đề (${data.sent||0} máy nhận đề)${(data.not_ready||[]).length?`; máy chưa nhận: ${data.not_ready.join(", ")}`:""}.`:"Đã chọn ca thi để xem/chấm. Ca khác vẫn được lưu riêng.");
+        examSetStatus(data.started?`Đã mở ca chờ và phát đề (${data.sent||0} máy nhận đề)${(data.not_ready||[]).length?`; máy chưa nhận: ${data.not_ready.join(", ")}`:""}.`:"Đã chọn ca thi để xem/chấm hoặc mở phòng chờ ở mục 4A. Ca khác vẫn được lưu riêng.");
         await loadExamStatus(); await loadExamSessions(); await loadExamEssay(); await loadExamPractical();
       }catch(err){examSetStatus(`Không chọn/mở được ca thi: ${err.message}`,true);}
+    }
+    // ---------- Phòng chờ kiểu B ----------
+    async function examLobbyOpen() {
+      if (!examRequireLive()) return;
+      try {
+        const data = await examApi("/api/exam/lobby-open", {});
+        const unsupported = Array.isArray(data.unsupported) ? data.unsupported : [];
+        examSetStatus(`Đã mở phòng chờ trên ${data.sent || 0} máy. Học sinh tự chọn mã/tên, xác nhận họ tên + lớp + số máy rồi chờ thầy bắt đầu ca.` +
+          (unsupported.length ? ` Máy bản cũ chưa hiện được phòng chờ: ${unsupported.join(", ")} — thầy cập nhật máy học sinh lên v1.9.0, hoặc gán máy + bấm Xác nhận thay cho các em ngồi máy đó.` : ""),
+          !!unsupported.length);
+        await loadExamStatus(); await loadExamSessions();
+      } catch (err) {
+        examSetStatus(`Không mở được phòng chờ: ${err.message}`, true);
+      }
+    }
+    async function examLobbyClose() {
+      if (!examRequireLive()) return;
+      const ok = await showConfirmModal({
+        title: "Đóng phòng chờ",
+        message: "Đóng màn chọn tên trên máy học sinh? Gắn máy và xác nhận danh tính đã có vẫn giữ nguyên, thầy mở lại phòng chờ vẫn tiếp tục được.",
+        confirmText: "Đóng phòng chờ",
+        cancelText: "Hủy",
+      });
+      if (!ok) return;
+      try {
+        const data = await examApi("/api/exam/lobby-close", {});
+        examSetStatus(`Đã đóng phòng chờ trên ${data.sent || 0} máy.`);
+        await loadExamStatus(); await loadExamSessions();
+      } catch (err) {
+        examSetStatus(`Không đóng được phòng chờ: ${err.message}`, true);
+      }
+    }
+    async function examLobbyStart() {
+      if (!examRequireLive()) return;
+      const session = examState.session;
+      const sum = (session && session.summary) || {};
+      const ok = await showConfirmModal({
+        title: "Bắt đầu ca đồng loạt",
+        message: `Phát đề đồng loạt cho ${sum.lobby_confirmed || 0}/${sum.lobby_present || 0} học sinh có mặt đã xác nhận danh tính và tính giờ ${session ? session.duration_mins : ""} phút từ lệnh này? Học sinh chưa xác nhận/chưa chọn máy sẽ bị chặn và nêu tên rõ.`,
+        confirmText: "Bắt đầu ca",
+        cancelText: "Hủy",
+      });
+      if (!ok) return;
+      try {
+        const data = await examApi("/api/exam/lobby-start", {});
+        const notReady = Array.isArray(data.not_ready) ? data.not_ready : [];
+        examSetStatus(`Đã bắt đầu ca đồng loạt (${data.sent || 0} máy nhận đề).` +
+          (notReady.length ? ` Máy chưa nhận được: ${notReady.join(", ")} — máy kết nối lại sẽ tự nhận đề.` : ""),
+          !!notReady.length);
+        addLog("info", ` Đã bắt đầu ca kiểm tra đồng loạt từ phòng chờ (${data.sent || 0} máy nhận đề)`);
+        await loadExamStatus(); await loadExamSessions();
+      } catch (err) {
+        examSetStatus(`Chưa bắt đầu ca được: ${err.message}`, true);
+        await loadExamStatus(true);
+      }
+    }
+    async function examLobbyAssign(studentId, idx, confirmNow) {
+      if (!examRequireLive()) return;
+      const sel = document.getElementById(`exam-lobby-machine-${idx}`);
+      const machineId = sel ? sel.value : "";
+      if (!machineId) { examSetStatus("Thầy chọn máy đích trước nhé.", true); return; }
+      if (confirmNow) {
+        const ok = await showConfirmModal({
+          title: "Xác nhận danh tính thay học sinh",
+          message: `Gán học sinh này vào máy ${machineId} và xác nhận danh tính thay em (dùng khi máy cũ/hỏng không tự xác nhận được)? Việc này ghi rõ trong nhật ký danh tính.`,
+          confirmText: "Gán + xác nhận thay",
+          cancelText: "Hủy",
+        });
+        if (!ok) return;
+      }
+      try {
+        await examApi("/api/exam/lobby-assign", { student_id: studentId, machine_id: machineId, confirm: !!confirmNow });
+        examSetStatus(confirmNow
+          ? `Đã gán máy ${machineId} và xác nhận danh tính thay học sinh.`
+          : `Đã gán máy ${machineId}; học sinh bấm xác nhận danh tính trên máy đó để khóa tên.`);
+        await loadExamStatus(true);
+      } catch (err) {
+        examSetStatus(`Không gán/chuyển máy được: ${err.message}`, true);
+      }
+    }
+    async function examLobbyUnlock(studentId) {
+      if (!examRequireLive()) return;
+      try {
+        await examApi("/api/exam/lobby-unlock", { student_id: studentId });
+        examSetStatus("Đã mở khóa chọn nhầm; học sinh chọn lại đúng tên trên máy tốt khác được.");
+        await loadExamStatus(true);
+      } catch (err) {
+        examSetStatus(`Không mở khóa được: ${err.message}`, true);
+      }
+    }
+    async function examLobbyAttendance(studentId, status) {
+      if (!examRequireLive()) return;
+      try {
+        await examApi("/api/exam/lobby-attendance", { student_id: studentId, attendance_status: status });
+        examSetStatus(status === "present"
+          ? "Đã đổi thành Có mặt; học sinh chọn tên trong phòng chờ được."
+          : "Đã đánh dấu Vắng/Miễn thi: tên không chọn được và gắn máy đã gỡ.");
+        await loadExamStatus(true);
+      } catch (err) {
+        examSetStatus(`Không đổi trạng thái được: ${err.message}`, true);
+        await loadExamStatus(true);
+      }
+    }
+    function examIdentityLabel(s) {
+      return {
+        absent: "Vắng — không chọn được",
+        exempt: "Miễn thi — không chọn được",
+        unclaimed: "Chưa chọn máy",
+        preassigned: "Đã gán trước, chờ xác nhận",
+        teacher_assigned: "Giáo viên đã gán, chờ xác nhận",
+        claimed: "Đã xác nhận danh tính",
+        teacher_confirmed: "Giáo viên xác nhận thay",
+      }[s.identity_status] || s.identity_status || "";
     }
     // ---------- Trạng thái ca + thao tác ----------
     async function loadExamStatus(silent = false) {
@@ -1440,15 +1555,24 @@
       if (!session) {
         if (summaryEl) summaryEl.textContent = "Chưa có ca kiểm tra nào.";
         if (box) box.innerHTML = "";
+        const lobbySummary = document.getElementById("exam-lobby-summary");
+        if (lobbySummary) lobbySummary.textContent = "Chưa có ca chờ nào.";
+        const identityLog = document.getElementById("exam-identity-log");
+        if (identityLog) identityLog.innerHTML = "";
+        ["exam-lobby-open", "exam-lobby-start", "exam-lobby-close"].forEach(id => {
+          const btn = document.getElementById(id);
+          if (btn) btn.disabled = true;
+        });
         return;
       }
-      const stateLabel = { waiting: "Chờ mở ca", running: "Đang làm bài", paused: "ĐANG TẠM DỪNG (ứng dụng thực hành đóng băng)", expired: "Hết giờ - đang thu bài", closing: "ĐANG THU VÀ KIỂM CHỨNG BÀI - máy vẫn giữ khóa", finished: "Đã kết thúc" }[session.state] || session.state;
+      const stateLabel = { waiting: session.lobby_open ? "PHÒNG CHỜ ĐANG MỞ — học sinh chọn tên/xác nhận danh tính" : "Chờ mở ca", running: "Đang làm bài", paused: "ĐANG TẠM DỪNG (ứng dụng thực hành đóng băng)", expired: "Hết giờ - đang thu bài", closing: "ĐANG THU VÀ KIỂM CHỨNG BÀI - máy vẫn giữ khóa", finished: "Đã kết thúc" }[session.state] || session.state;
       const sum = session.summary || {};
       if (summaryEl) {
         summaryEl.innerHTML =
           `<strong>${escapeHtml(session.title || "")}</strong> · Lớp ${escapeHtml(session.class_name || "")} · ${stateLabel}` +
           ` · Còn <strong>${examClock(session.remaining_secs)}</strong> / ${session.duration_mins} phút` +
           ` · Đã nộp ${sum.submitted ?? 0}/${sum.total ?? 0} · Máy sẵn sàng ${sum.ready ?? 0}/${sum.total ?? 0}` +
+          (session.state === "waiting" ? ` · Danh tính đã xác nhận ${sum.lobby_confirmed ?? 0}/${sum.lobby_present ?? 0} có mặt${sum.lobby_unclaimed ? ` · ${sum.lobby_unclaimed} chưa chọn máy` : ""}` : "") +
           (sum.pending_essay ? ` · Chờ chấm ${sum.pending_essay} câu tự luận` : "") +
           (sum.violations_new ? ` · <strong style="color:#b91c1c">${sum.violations_new} vi phạm chưa xử lí (mục 5)</strong>` : "") +
           (session.key_changes ? ` · Đã sửa đáp án ${session.key_changes} lần (mục 7)` : "") +
@@ -1459,6 +1583,30 @@
               (sum.practical_pending ? ` · chờ chấm ${sum.practical_pending} tiêu chí thực hành (tổng tạm tính)` : "")
             : "");
       }
+      const lobbySummary = document.getElementById("exam-lobby-summary");
+      if (lobbySummary) {
+        lobbySummary.textContent = session.state !== "waiting"
+          ? "Ca không ở trạng thái chờ nên không dùng phòng chờ."
+          : session.lobby_open
+            ? `Phòng chờ đang mở: đã xác nhận ${sum.lobby_confirmed ?? 0}/${sum.lobby_present ?? 0} học sinh có mặt.`
+            : "Ca đang chờ: bấm Mở phòng chờ để học sinh tự chọn tên, hoặc gán máy trước ở bảng dưới rồi mở.";
+      }
+      const lobbyOpenBtn = document.getElementById("exam-lobby-open");
+      if (lobbyOpenBtn) lobbyOpenBtn.disabled = !(session.state === "waiting" && !session.lobby_open);
+      const lobbyStartBtn = document.getElementById("exam-lobby-start");
+      if (lobbyStartBtn) lobbyStartBtn.disabled = !(session.state === "waiting" && session.lobby_open);
+      const lobbyCloseBtn = document.getElementById("exam-lobby-close");
+      if (lobbyCloseBtn) lobbyCloseBtn.disabled = !(session.state === "waiting" && session.lobby_open);
+      const identityLog = document.getElementById("exam-identity-log");
+      if (identityLog) {
+        const rows = Array.isArray(session.identity_log) ? session.identity_log.slice().reverse() : [];
+        identityLog.innerHTML = rows.length
+          ? `<details ${session.lobby_open ? "open" : ""}><summary style="font-weight:800;cursor:pointer">Nhật ký danh tính phòng chờ (${rows.length} dòng)</summary>` +
+            `<div style="max-height:180px;overflow:auto;margin-top:.3rem;border:1px solid #cde3e9;border-radius:.6rem;padding:.45rem .6rem;background:#f8fbfc">` +
+            rows.map(r => `<div><span class="panel-note">${escapeHtml(r.time_text || "")}</span> ${escapeHtml(r.detail || "")}</div>`).join("") +
+            `</div></details>`
+          : "";
+      }
       if (!box) return;
       const readinessLabel = {
         ready: "Sẵn sàng", offline: "Ngoại tuyến", unsupported: "Bản cũ chưa hỗ trợ", submitted: "Đã nộp", not_ready: "Chưa đạt (xem chi tiết)",
@@ -1468,9 +1616,28 @@
         ["Học sinh", "Máy", "Sẵn sàng chi tiết", "Đã làm", "Nộp bài", "Mất tập trung / vi phạm", "Điểm tự động", "Tự luận", "Thực hành", "Thang 10", "Thao tác"].map(h =>
           `<th style="text-align:left;border-bottom:1px solid #cde3e9;padding:.25rem .4rem;white-space:nowrap">${h}</th>`).join("") +
         `</tr></thead><tbody>` +
-        (session.students || []).map(s => {
+        (session.students || []).map((s, idx) => {
           const assigned = new Set((session.students || []).map(x => x.machine_id));
           const freeMachines = examOnlineStations().filter(st => !assigned.has(st.machineId));
+          const waiting = session.state === "waiting";
+          const lobbyMachines = examOnlineStations().filter(st => !assigned.has(st.machineId) || st.machineId === s.machine_id);
+          const lobbySelected = examState.lobbySelections[s.student_id] || s.machine_id || "";
+          const lobbyHtml = waiting
+            ? `<span style="display:inline-flex;gap:.25rem;flex-wrap:wrap;margin-top:.25rem">` +
+              `<select onchange="examLobbyAttendance(decodeURIComponent('${encodeURIComponent(s.student_id)}'), this.value)" title="Có mặt/Vắng/Miễn thi trong phòng chờ; vắng/miễn thi không chọn tên được và gỡ gắn máy">` +
+              ["present", "absent", "exempt"].map(v => `<option value="${v}"${(s.attendance_status || "present") === v ? " selected" : ""}>${{ present: "Có mặt", absent: "Vắng", exempt: "Miễn thi" }[v]}</option>`).join("") +
+              `</select>` +
+              ((s.attendance_status || "present") === "present"
+                ? `<select id="exam-lobby-machine-${idx}" onchange="examState.lobbySelections[decodeURIComponent('${encodeURIComponent(s.student_id)}')] = this.value" title="Máy đích gán trước/chuyển máy trong phòng chờ">` +
+                  `<option value="">— chọn máy —</option>` +
+                  lobbyMachines.map(st => `<option value="${escapeHtml(st.machineId)}"${lobbySelected === st.machineId ? " selected" : ""}>${escapeHtml(st.machine_number ? `Máy số ${st.machine_number} (${st.machineId})` : st.machineId)}${st.exam_v4_supported === false ? " · bản cũ" : ""}</option>`).join("") +
+                  `</select>` +
+                  `<button class="panel-btn" onclick="examLobbyAssign(decodeURIComponent('${encodeURIComponent(s.student_id)}'), ${idx}, false)" title="Gán trước/chuyển học sinh sang máy đã chọn; học sinh xác nhận danh tính trên máy đó">${s.machine_id ? "Chuyển máy" : "Gán máy"}</button>` +
+                  `<button class="panel-btn" onclick="examLobbyAssign(decodeURIComponent('${encodeURIComponent(s.student_id)}'), ${idx}, true)" title="Gán máy và xác nhận danh tính thay học sinh khi máy cũ/hỏng không tự xác nhận được; ghi nhật ký danh tính">Xác nhận thay</button>` +
+                  (s.machine_id ? `<button class="panel-btn panel-btn-warn" onclick="examLobbyUnlock(decodeURIComponent('${encodeURIComponent(s.student_id)}'))" title="Mở khóa chọn nhầm: gỡ gắn máy để học sinh chọn lại tên trên máy khác">Mở khóa chọn nhầm</button>` : "")
+                : "") +
+              `</span>`
+            : "";
           const failChecks = (s.checks || []).filter(c => c.status === "fail");
           const warnChecks = (s.checks || []).filter(c => c.status === "warn");
           const readyHtml = failChecks.length
@@ -1484,8 +1651,8 @@
             : "";
           return `<tr style="${s.submitted ? "background:#f0fdf4" : ""}">` +
           `<td style="padding:.2rem .4rem">${escapeHtml(s.name)}<br><span class="panel-note">${escapeHtml(s.student_id)}</span></td>` +
-          `<td style="padding:.2rem .4rem">${escapeHtml(s.machine_id)}${s.version ? `<br><span class="panel-note">${escapeHtml(s.version)}</span>` : ""}</td>` +
-          `<td style="padding:.2rem .4rem">${readyHtml}</td>` +
+          `<td style="padding:.2rem .4rem">${s.machine_id ? escapeHtml(s.machine_number ? `Máy số ${s.machine_number} (${s.machine_id})` : s.machine_id) : "— chưa gắn máy —"}${s.version ? `<br><span class="panel-note">${escapeHtml(s.version)}</span>` : ""}</td>` +
+          `<td style="padding:.2rem .4rem">${waiting ? `<strong style="color:${s.identity_confirmed ? "#15803d" : (s.attendance_status !== "present" ? "#991b1b" : "#92400e")}">${escapeHtml(examIdentityLabel(s))}</strong>${s.online ? "" : (s.machine_id ? `<br><span style="color:#b91c1c">Máy đang ngoại tuyến</span>` : "")}${s.machine_id && s.exam_v4_cap === false && s.online ? `<br><span style="color:#b45309">Máy bản cũ chưa hiện phòng chờ</span>` : ""}` : readyHtml}</td>` +
           `<td style="padding:.2rem .4rem">${s.answered}/${s.total_questions}</td>` +
           `<td style="padding:.2rem .4rem">${s.submitted ? "Đã nộp" : (s.collect_requested ? "Đang thu…" : "Chưa nộp")}</td>` +
           `<td style="padding:.2rem .4rem">${s.seq ? `${s.focus || 0} lần` : "—"}` +
@@ -1497,11 +1664,12 @@
             : "—"}</td>` +
           `<td style="padding:.2rem .4rem;font-weight:800">${Number(s.score10 || 0).toFixed(2)}</td>` +
           `<td style="padding:.2rem .4rem">` +
+          (waiting ? lobbyHtml :
           (s.submitted
             ? `<button class="panel-btn" onclick="examReopen(decodeURIComponent('${encodeURIComponent(s.machine_id)}'))" title="Mở lại bài đã nộp để học sinh sửa và nộp lại">Mở lại</button>`
             : `<button class="panel-btn" onclick="examCollectOne(decodeURIComponent('${encodeURIComponent(s.machine_id)}'))" title="Yêu cầu máy này niêm phong và gửi bài về ngay">Thu bài</button>`) +
           ` <button class="panel-btn" onclick="examAppeal(decodeURIComponent('${encodeURIComponent(s.machine_id)}'))" title="Phiếu phúc khảo in được: đề, bài làm, đáp án, điểm, lịch sử sửa đáp án và vi phạm">Phiếu phúc khảo</button>` +
-          transferHtml +
+          transferHtml) +
           `</td></tr>`;
         }).join("") +
         `</tbody></table>`;

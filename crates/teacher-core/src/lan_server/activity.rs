@@ -213,7 +213,9 @@ pub(super) fn teacher_command_activity(packet: &TeacherPacket) -> Option<(&'stat
             format!("Giáo viên điều khiển phần thực hành (lệnh {action})"),
         )),
         TeacherPacket::ExamPracticalFileChunk { .. } => None,
-        TeacherPacket::ExamReceipt { .. } | TeacherPacket::ExamProbe { .. } => None,
+        TeacherPacket::ExamReceipt { .. }
+        | TeacherPacket::ExamProbe { .. }
+        | TeacherPacket::ExamLobby { .. } => None,
         TeacherPacket::UpdateChunk { .. } | TeacherPacket::UpdateCommit { .. } => None,
         TeacherPacket::Challenge { .. }
         | TeacherPacket::Welcome { .. }

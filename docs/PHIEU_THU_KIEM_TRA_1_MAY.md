@@ -148,3 +148,22 @@ Dùng đề mẫu không chứa đáp án thật của kì thi sắp tới khi t
 | H5 | Chưa chấm tự luận ca H4, tạo/phát ca lớp khác, thu xong chọn lại ca H4 ở mục 4 | Bài tự luận ca trước còn nguyên để chấm; ca mới không ghi đè | ☐ |
 | H6 | Tạo ca chờ mở cho lớp thứ ba, đóng/mở lại chương trình, chọn ca và Mở ca chờ | Ca chờ còn sau khởi động lại; bấm mở mới tính giờ/phát đề | ☐ |
 | H7 | Đề chia phần tổng 9 điểm bấm Xem trước/Lưu | Báo lệch tổng phần so với 10 điểm, không lưu lặng lẽ | ☐ |
+
+## Phần I — v1.9.0 đợt 2: phòng chờ tự chọn tên kiểu B (cập nhật cả máy giáo viên và máy học sinh)
+
+| Bước | Thao tác | Dấu hiệu đạt | Kết quả |
+|---|---|---|---|
+| I1 | Cập nhật máy giáo viên + máy học sinh, mở panel Kiểm tra | Tiêu đề QLPM-AI v1.9.0; mục 4A Phòng chờ; đề/ca cũ còn đủ | ☐ |
+| I2 | Danh sách 4 em: 2 Có mặt chưa gán máy, 1 Vắng, 1 Miễn thi; Tạo ca chờ mở rồi Mở phòng chờ | Máy học sinh hiện danh sách lớp + số máy; Vắng/Miễn thi mờ, không bấm được; chưa có đề, chưa tính giờ | ☐ |
+| I3 | Điểm danh đầu tiết đúng họ tên + lớp một em trước khi mở phòng chờ, rồi mở phòng chờ trên máy đó | Tên em được tô xanh kèm dòng gợi ý điểm danh; vẫn phải tự bấm chọn + xác nhận | ☐ |
+| I4 | Học sinh tìm mã/tên, bấm chọn, đọc màn xác nhận rồi bấm Đúng là em | Màn chờ hiện họ tên + mã + lớp + số máy; bảng giáo viên hiện Đã xác nhận danh tính | ☐ |
+| I5 | Hai máy cùng bấm chọn một tên gần như đồng thời | Chỉ một máy được xác nhận; máy còn lại báo tên đã chọn ở máy số nào, không vào được màn chờ của tên đó | ☐ |
+| I6 | Giáo viên bấm Mở khóa chọn nhầm cho em ở I4, em chọn lại tên trên máy khác | Máy cũ về màn chọn tên kèm thông báo mở khóa; tên chọn lại được; nhật ký danh tính ghi đủ hai lượt | ☐ |
+| I7 | Gán trước một em vào một máy trước khi mở phòng chờ; mở phòng chờ, thử chọn tên em đó ở máy khác | Máy khác báo tên đã gán máy số đó; đúng máy gán hiện banner giáo viên đã gán, bấm xác nhận mới khóa tên | ☐ |
+| I8 | Trong phòng chờ, giáo viên chuyển một em đã xác nhận sang máy trống khác | Máy cũ về màn chọn tên; máy mới hiện banner gán/chuyển và phải xác nhận lại; chưa xác nhận thì Bắt đầu ca bị chặn nêu tên | ☐ |
+| I9 | Đổi một em Có mặt thành Vắng trong phòng chờ, thử chọn tên em đó; đổi lại Có mặt | Vắng: gắn máy bị gỡ, tên không chọn được; Có mặt lại: chọn/xác nhận như thường | ☐ |
+| I10 | Còn một em chưa xác nhận, bấm Bắt đầu ca đồng loạt | Bị chặn, nêu rõ em/máy chưa đủ; ca chưa tính giờ, chưa phát đề | ☐ |
+| I11 | Đủ xác nhận, tắt mạng/rút dây một máy đã xác nhận rồi Bắt đầu ca; nối lại máy | Lần đầu bị chặn nêu máy ngoại tuyến; nối lại máy tự hiện lại màn chờ đã xác nhận, bắt đầu được | ☐ |
+| I12 | Bắt đầu ca đồng loạt khi đủ xác nhận | Mọi máy đã xác nhận nhận đề cùng lúc, đồng hồ cùng mốc; vắng/miễn thi không chặn; nhật ký danh tính có dòng bắt đầu | ☐ |
+| I13 | Máy học sinh bản cũ chưa cập nhật trong lúc mở phòng chờ | Máy giáo viên báo rõ máy bản cũ; máy cũ không bị ngắt kết nối; gán + Xác nhận thay dùng được | ☐ |
+| I14 | Đóng/mở lại chương trình giáo viên giữa phòng chờ | Phòng chờ, xác nhận và nhật ký danh tính còn nguyên; máy học sinh nhận lại đúng màn của mình | ☐ |

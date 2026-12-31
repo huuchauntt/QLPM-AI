@@ -317,6 +317,21 @@ where
 /// Máy đang làm phần lý thuyết của ca chưa kết thúc ở phòng hiện tại.
 fn theory_exam_active_set(shared: &ServerShared) -> HashSet<String> {
     let room = active_room_snapshot(shared).name;
+    // Phòng chờ đang mở: mọi máy V4 của phòng đều hiện màn chọn tên
+    // kiosk, kể cả máy chưa gắn tên học sinh nào, nên chiếu/khóa/
+    // điểm danh phải né tất cả các máy đang kết nối của phòng.
+    if shared.exam.lobby_open_in_room(&room) {
+        let generation = active_room_snapshot(shared).generation;
+        let guard = shared
+            .stations
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        return guard
+            .values()
+            .filter(|st| st.ready && st.room_generation == generation)
+            .map(|st| st.machine_id.clone())
+            .collect();
+    }
     shared
         .exam
         .theory_exam_active_machines(&room)
@@ -1040,6 +1055,141 @@ fn ensure_packet_allowed(
     Ok(())
 }
 
+/// Thông tin máy cho payload phòng chờ (số máy + tên điểm danh gợi ý
+/// + khả năng V4), chụp từ các máy đang kết nối sẵn sàng của phòng.
+pub(super) fn lobby_station_infos(shared: &Arc<ServerShared>) -> Vec<crate::exam::StationInfo> {
+    let generation = active_room_snapshot(shared).generation;
+    let guard = shared
+        .stations
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    guard
+        .values()
+        .filter(|st| st.ready && st.room_generation == generation)
+        .map(|st| {
+            let snap = st.snapshot();
+            crate::exam::StationInfo {
+                machine_id: snap.machine_id,
+                online: true,
+                exam_cap: snap.exam_supported,
+                exam_v2_cap: snap.exam_v2_supported,
+                exam_v3_cap: snap.exam_v3_supported,
+                exam_v4_cap: snap.exam_v4_supported,
+                machine_number: snap.machine_number,
+                // Chỉ tên điểm danh "Họ tên (Lớp)" mới gợi ý; tên tài
+                // khoản Windows ban đầu không phải họ tên học sinh.
+                checkin_name: if snap.student_name.contains('(') {
+                    snap.student_name
+                } else {
+                    String::new()
+                },
+                version: snap.agent_version,
+                locked: snap.locked,
+                internet_lock: snap.internet_lock,
+                usb_locked: snap.usb_locked,
+                usb_lock_error: snap.usb_lock_error,
+                active_app: snap.active_app,
+                window_title: snap.window_title,
+                user_name: snap.user_name,
+                hostname: snap.hostname,
+                last_seen_unix: snap.last_seen_unix,
+            }
+        })
+        .collect()
+}
+
+/// Gửi trạng thái phòng chờ mới nhất tới một máy V4 (kết nối lại,
+/// vừa điểm danh xong, vừa bị mở khóa/chuyển máy). Trả true khi gửi
+/// được; phòng chờ chưa mở/máy bản cũ thì không gửi gì (gói lạ làm
+/// agent cũ ngắt phiên).
+pub(super) fn send_exam_lobby_to_machine(
+    shared: &Arc<ServerShared>,
+    room_name: &str,
+    machine_id: &str,
+    action: u8,
+    message: &str,
+) -> bool {
+    let infos = lobby_station_infos(shared);
+    let Some(info) = infos.iter().find(|st| st.machine_id == machine_id) else {
+        return false;
+    };
+    if !info.exam_v4_cap {
+        return false;
+    }
+    let Some((session_id, true)) = shared.exam.lobby_state() else {
+        return false;
+    };
+    let Some(payload) = shared
+        .exam
+        .lobby_payload_for(room_name, machine_id, &infos)
+    else {
+        return false;
+    };
+    let writer = {
+        let generation = active_room_snapshot(shared).generation;
+        let guard = shared
+            .stations
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard
+            .get(machine_id)
+            .filter(|st| st.ready && st.room_generation == generation)
+            .map(|st| Arc::clone(&st.writer))
+    };
+    let Some(writer) = writer else {
+        return false;
+    };
+    let packet = TeacherPacket::ExamLobby {
+        request_id: 0,
+        session_id,
+        action,
+        payload,
+        message: message.to_string(),
+    };
+    write_teacher_packet(&writer, &packet).is_ok()
+}
+
+/// Phát trạng thái phòng chờ tới mọi máy V4 đang kết nối của phòng
+/// (mở phòng chờ, sau mỗi lượt chọn tên/gán/chuyển/mở khóa/vắng để
+/// tên đã khóa hiện mờ ngay trên mọi máy). Trả (số máy nhận, máy
+/// online bản cũ chưa hỗ trợ phòng chờ).
+pub(super) fn broadcast_exam_lobby(
+    shared: &Arc<ServerShared>,
+    room_name: &str,
+    action: u8,
+    message: &str,
+) -> (usize, Vec<String>) {
+    broadcast_exam_lobby_except(shared, room_name, action, message, None)
+}
+
+/// Như `broadcast_exam_lobby` nhưng bỏ qua một máy đã nhận gói riêng
+/// (máy vừa chọn tên nhận xác nhận/từ chối kèm thông báo, bản phát
+/// chung không ghi đè mất thông báo đó).
+pub(super) fn broadcast_exam_lobby_except(
+    shared: &Arc<ServerShared>,
+    room_name: &str,
+    action: u8,
+    message: &str,
+    except_machine: Option<&str>,
+) -> (usize, Vec<String>) {
+    let infos = lobby_station_infos(shared);
+    let unsupported: Vec<String> = infos
+        .iter()
+        .filter(|st| !st.exam_v4_cap)
+        .map(|st| st.machine_id.clone())
+        .collect();
+    let mut sent = 0usize;
+    for info in infos
+        .iter()
+        .filter(|st| st.exam_v4_cap && Some(st.machine_id.as_str()) != except_machine)
+    {
+        if send_exam_lobby_to_machine(shared, room_name, &info.machine_id, action, message) {
+            sent += 1;
+        }
+    }
+    (sent, unsupported)
+}
+
 impl TeacherServerHandle {
     /// Chụp lease khóa trước ca cho các máy (gọi trước mọi lệnh khóa
     /// của ca). `applied` = (Internet, USB, ứng dụng) ca thi sẽ khóa.
@@ -1123,6 +1273,50 @@ impl TeacherServerHandle {
         }
     }
 
+    /// Phát trạng thái phòng chờ tới mọi máy V4 của phòng đang phục
+    /// vụ. Trả (số máy nhận, máy online bản cũ chưa hỗ trợ phòng chờ
+    /// để giao diện báo thầy cập nhật/gán + xác nhận thay).
+    pub fn broadcast_exam_lobby(&self, action: u8, message: &str) -> (usize, Vec<String>) {
+        broadcast_exam_lobby(&self.shared, &self.room_name(), action, message)
+    }
+
+    /// Phát trạng thái phòng chờ trừ một máy đã nhận gói riêng kèm
+    /// thông báo (mở khóa chọn nhầm).
+    pub fn broadcast_exam_lobby_except(
+        &self,
+        action: u8,
+        message: &str,
+        except_machine: Option<&str>,
+    ) -> (usize, Vec<String>) {
+        broadcast_exam_lobby_except(
+            &self.shared,
+            &self.room_name(),
+            action,
+            message,
+            except_machine,
+        )
+    }
+
+    /// Đóng màn hình phòng chờ trên mọi máy V4 (sau khi manager đã
+    /// đóng phòng chờ nên payload không còn; gửi gói đóng theo mã ca).
+    pub fn close_exam_lobby_screens(&self, session_id: &str) -> usize {
+        let infos = lobby_station_infos(&self.shared);
+        let mut sent = 0usize;
+        for info in infos.iter().filter(|st| st.exam_v4_cap) {
+            let packet = TeacherPacket::ExamLobby {
+                request_id: 0,
+                session_id: session_id.to_string(),
+                action: qlpm_common::wire::EXAM_LOBBY_CLOSE,
+                payload: String::new(),
+                message: "Giáo viên đã đóng phòng chờ.".to_string(),
+            };
+            if self.send_to_station(&info.machine_id, &packet).is_ok() {
+                sent += 1;
+            }
+        }
+        sent
+    }
+
     pub fn send_to_station(&self, machine_id: &str, packet: &TeacherPacket) -> Result<(), String> {
         ensure_packet_allowed(&self.shared, Some(&[machine_id.to_string()]), packet)?;
         // Máy nguồn Chiếu bài bạn giữ nguyên thông số chiếu: bỏ qua
@@ -1145,6 +1339,13 @@ impl TeacherServerHandle {
                 .map(|st| (Arc::clone(&st.writer), st.agent_capabilities))
                 .ok_or_else(|| format!("Máy trạm '{machine_id}' không đang kết nối"))?
         };
+        if matches!(packet, TeacherPacket::ExamLobby { .. })
+            && agent_capabilities & qlpm_common::wire::AGENT_CAP_EXAM_V4 == 0
+        {
+            return Err(format!(
+                "Máy {machine_id} còn bản cũ chưa hỗ trợ phòng chờ, cần cập nhật máy học sinh."
+            ));
+        }
         let packet = &packet_for_agent_capabilities(packet, agent_capabilities);
         // Lệnh thu gửi trực tiếp: đăng ký phiên chờ TRƯỚC khi ghi
         // socket, nếu không máy học sinh trả tệp rất nhanh có thể tới

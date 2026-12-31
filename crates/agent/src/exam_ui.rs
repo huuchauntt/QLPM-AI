@@ -136,6 +136,8 @@ pub const ACTION_EXTEND_TIME: u8 = 6;
 pub const ACTION_REOPEN: u8 = 7;
 
 type SendFn = Arc<dyn Fn(String, bool, u32) + Send + Sync>;
+/// Gửi yêu cầu chọn danh tính phòng chờ (mã học sinh) về máy giáo viên.
+pub type LobbyClaimFn = Arc<dyn Fn(String) + Send + Sync>;
 /// Báo một vi phạm (mã loại theo `qlpm_common::wire::EXAM_VIOLATION_*`,
 /// chi tiết ngắn) về máy giáo viên ngay khi xảy ra.
 pub type ViolationFn = Arc<dyn Fn(u8, String) + Send + Sync>;
@@ -172,6 +174,12 @@ struct ExamState {
     /// Bản sao niêm phong trong bộ nhớ: dự phòng khi ghi tệp thất
     /// bại, để `pending_sealed` vẫn trả được bài mới nhất.
     sealed_mirror: Option<(String, String, bool, u32)>,
+    /// Đang ở màn phòng chờ kiểu B (chưa phát đề): cửa sổ kiosk hiện
+    /// danh sách lớp chọn tên/xác nhận danh tính thay vì bài thi.
+    lobby: bool,
+    lobby_payload_json: String,
+    lobby_message: String,
+    lobby_claim_send: Option<LobbyClaimFn>,
 }
 
 fn state() -> &'static Mutex<ExamState> {
@@ -377,7 +385,10 @@ pub fn start_exam(
     let (generation, same_session, prev_generation) = {
         let mut st = state().lock().unwrap_or_else(|e| e.into_inner());
         let prev_generation = if st.active { Some(st.generation) } else { None };
-        let same_session = st.active && st.session_id == session_id;
+        // Đang ở phòng chờ của đúng ca này mà nhận ExamStart nghĩa là
+        // giáo viên bắt đầu đồng loạt: dựng cửa sổ làm bài mới thay
+        // màn chờ, không coi là khôi phục bài đang làm.
+        let same_session = st.active && !st.lobby && st.session_id == session_id;
         if same_session {
             st.send = Some(send);
             st.violation_send = Some(violation_send);
@@ -399,6 +410,10 @@ pub fn start_exam(
         } else {
             st.generation = st.generation.wrapping_add(1);
             st.active = true;
+            st.lobby = false;
+            st.lobby_payload_json = String::new();
+            st.lobby_message = String::new();
+            st.lobby_claim_send = None;
             st.session_id = session_id;
             st.student_name = student_name;
             st.class_name = class_name;
@@ -474,6 +489,7 @@ pub fn control_exam(action: u8, remaining_secs: u32, message: String) {
             }
             ACTION_CLOSE => {
                 st.active = false;
+                st.lobby = false;
                 st.paused = false;
             }
             ACTION_REOPEN => {
@@ -539,6 +555,105 @@ pub fn control_exam(action: u8, remaining_secs: u32, message: String) {
             )));
         }
     }
+}
+
+/// Mở/cập nhật/đóng phòng chờ kiểu B trên máy này. `action` là hằng
+/// `EXAM_LOBBY_*` của wire. Cập nhật danh sách (máy khác vừa chọn
+/// tên) chỉ vẽ lại màn hình, không giành tiêu điểm; xác nhận/từ chối
+/// của chính máy này mới đưa cửa sổ lên trước. Đang làm bài thi thì
+/// bỏ qua gói phòng chờ để không chiếm màn hình làm bài.
+pub fn lobby_exam(
+    action: u8,
+    session_id: String,
+    payload_json: String,
+    message: String,
+    claim_send: LobbyClaimFn,
+) {
+    use qlpm_common::wire::{
+        EXAM_LOBBY_CLOSE, EXAM_LOBBY_CONFIRMED, EXAM_LOBBY_OPEN, EXAM_LOBBY_REJECTED,
+    };
+    if action == EXAM_LOBBY_CLOSE {
+        let should_close = {
+            let mut st = state().lock().unwrap_or_else(|e| e.into_inner());
+            if st.active && st.lobby && st.session_id == session_id {
+                st.active = false;
+                st.lobby = false;
+                st.lobby_claim_send = None;
+                true
+            } else {
+                false
+            }
+        };
+        if should_close {
+            queue_ui(UiCmd::Close);
+            crate::classroom_ui::notify_zorder_changed();
+        }
+        return;
+    }
+    if !matches!(action, EXAM_LOBBY_OPEN | EXAM_LOBBY_CONFIRMED | EXAM_LOBBY_REJECTED) {
+        return;
+    }
+    let (generation, prev_generation, is_new_window) = {
+        let mut st = state().lock().unwrap_or_else(|e| e.into_inner());
+        if st.active && !st.lobby {
+            // Đang làm bài: gói phòng chờ đến muộn không được đè kiosk thi.
+            return;
+        }
+        if st.active && st.lobby && st.session_id == session_id {
+            st.lobby_payload_json = payload_json.clone();
+            st.lobby_message = message.clone();
+            st.lobby_claim_send = Some(claim_send);
+            (st.generation, None, false)
+        } else {
+            let prev = if st.active { Some(st.generation) } else { None };
+            st.generation = st.generation.wrapping_add(1);
+            st.active = true;
+            st.lobby = true;
+            st.session_id = session_id;
+            st.student_name = String::new();
+            st.class_name = String::new();
+            st.payload_json = String::new();
+            st.practical_enabled = false;
+            st.send = None;
+            st.violation_send = None;
+            st.payload_images = 0;
+            st.payload_image_bytes = 0;
+            st.answers_encoded = String::new();
+            st.submitted = false;
+            st.submitted_confirmed = false;
+            st.emergency_unlocked = false;
+            st.focus_warnings = 0;
+            st.paused = false;
+            st.lobby_payload_json = payload_json.clone();
+            st.lobby_message = message.clone();
+            st.lobby_claim_send = Some(claim_send);
+            (st.generation, prev, true)
+        }
+    };
+    crate::classroom_ui::notify_zorder_changed();
+    if is_new_window {
+        #[cfg(windows)]
+        win::spawn_ui_thread(generation, prev_generation);
+        #[cfg(not(windows))]
+        {
+            let _ = (generation, prev_generation);
+        }
+    } else {
+        queue_ui(UiCmd::Eval(format!(
+            "window.__lobbyUpdate&&window.__lobbyUpdate({},{},{action})",
+            js_string(&payload_json),
+            js_string(&message)
+        )));
+        if action != EXAM_LOBBY_OPEN {
+            queue_ui(UiCmd::BringFront);
+        }
+    }
+}
+
+/// Đang ở màn phòng chờ kiểu B hay không (kiểm thử/chẩn đoán).
+pub fn is_lobby_active() -> bool {
+    let st = state().lock().unwrap_or_else(|e| e.into_inner());
+    st.active && st.lobby
 }
 
 /// Xác nhận từ máy giáo viên cho một lần gửi. `submitted=true`:
@@ -691,9 +806,15 @@ fn attempt_exam_emergency_unlock_with(
     };
     match verify(candidate) {
         EmergencyVerify::Matched => {
-            // Niêm phong TRƯỚC khi thoát, đúng phiên đã kiểm chứng:
-            // mất LAN/máy giáo viên sập vẫn còn bài để gửi lại.
-            if !seal_current_if_generation(generation) {
+            // Phòng chờ chưa có bài làm: không niêm phong/gửi bài
+            // rỗng, chỉ đóng màn chờ. Bài thi thì niêm phong TRƯỚC
+            // khi thoát, đúng phiên đã kiểm chứng: mất LAN/máy giáo
+            // viên sập vẫn còn bài để gửi lại.
+            let in_lobby = state()
+                .lock()
+                .map(|st| st.active && st.lobby && st.generation == generation)
+                .unwrap_or(false);
+            if !in_lobby && !seal_current_if_generation(generation) {
                 return ExamEmergencyOutcome::NotActive;
             }
             let (answers, submitted, focus, send) = {
@@ -702,6 +823,7 @@ fn attempt_exam_emergency_unlock_with(
                     return ExamEmergencyOutcome::NotActive;
                 }
                 st.active = false;
+                st.lobby = false;
                 st.paused = false;
                 st.emergency_unlocked = true;
                 (
@@ -970,6 +1092,28 @@ fn handle_ipc(body: &str) {
                     queue_ui(UiCmd::Minimize);
                 });
         }
+        Some("lobby-claim") => {
+            let student_id = parts.next().unwrap_or("").trim().to_string();
+            let claim_send = {
+                let st = state().lock().unwrap_or_else(|e| e.into_inner());
+                if st.active && st.lobby && !student_id.is_empty() {
+                    st.lobby_claim_send.clone()
+                } else {
+                    None
+                }
+            };
+            if let Some(send) = claim_send {
+                // Gửi mạng có thể chặn: chạy luồng riêng, giao diện
+                // chờ gói xác nhận/từ chối của máy giáo viên.
+                let _ = std::thread::Builder::new()
+                    .name("qlpm-exam-lobby-claim".to_string())
+                    .spawn(move || {
+                        let _ = std::panic::catch_unwind(
+                            std::panic::AssertUnwindSafe(|| send(student_id)),
+                        );
+                    });
+            }
+        }
         Some("practical-minimize") => queue_ui(UiCmd::Minimize),
         Some("close") => on_close_from_ui(),
         // "ready" và lệnh lạ: không cần làm gì phía Rust, giao diện
@@ -1175,7 +1319,198 @@ fn escape_answer_text(text: &str) -> String {
     out
 }
 
+/// Màn phòng chờ kiểu B trên máy học sinh: chọn mã/tên trong danh
+/// sách lớp (gợi ý từ điểm danh đầu tiết), xác nhận họ tên + lớp +
+/// số máy, rồi chờ giáo viên bắt đầu ca đồng loạt. Tên đã có máy
+/// khác/vắng/miễn thi hiện rõ và không bấm được; máy giáo viên vẫn
+/// là nơi khóa trùng cuối cùng khi hai máy bấm cùng lúc.
+fn build_lobby_html(st: &ExamState) -> String {
+    let payload = js_string(&st.lobby_payload_json);
+    let message = js_string(&st.lobby_message);
+    format!(
+        r##"<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<title>QLPM-AI — Phòng chờ ca kiểm tra</title>
+<style>
+*{{box-sizing:border-box}} body{{margin:0;font-family:"Segoe UI",Arial,sans-serif;background:#eef6f8;color:#12303a}}
+.wrap{{max-width:980px;margin:0 auto;padding:28px 22px 40px}}
+.card{{background:#fff;border:1px solid #cde3e9;border-radius:18px;padding:22px 24px;box-shadow:0 10px 30px rgba(18,48,58,.10)}}
+h1{{margin:0 0 6px;font-size:30px}} .sub{{color:#47636d;font-size:17px;margin:0 0 14px}}
+.machine{{display:inline-block;background:#0e7490;color:#fff;border-radius:999px;padding:6px 14px;font-weight:800;font-size:17px}}
+.msg{{display:none;margin:14px 0;padding:12px 14px;border-radius:12px;background:#fffbeb;border:1px solid #fcd34d;color:#92400e;font-weight:700}}
+.msg.ok{{background:#f0fdf4;border-color:#86efac;color:#14532d}}
+input[type=search]{{width:100%;font-size:19px;padding:13px 15px;border:2px solid #9fc9d6;border-radius:13px;margin:8px 0 14px}}
+.grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:10px;max-height:52vh;overflow:auto;padding-right:4px}}
+button.student{{text-align:left;border:2px solid #cde3e9;background:#f8fbfc;border-radius:13px;padding:12px 14px;font-size:17px;cursor:pointer;color:#12303a}}
+button.student:hover:not(:disabled){{border-color:#0e7490;background:#ecfeff}}
+button.student:disabled{{opacity:.55;cursor:not-allowed}}
+button.student.suggested{{border-color:#16a34a;background:#f0fdf4}}
+button.student.mine{{border-color:#0e7490;background:#ecfeff}}
+.name{{font-weight:800}} .meta{{display:block;color:#47636d;font-size:14px;margin-top:3px}}
+.badge{{display:inline-block;border-radius:999px;padding:2px 9px;font-size:13px;font-weight:800;margin-top:6px;background:#e2e8f0;color:#334155}}
+.badge.ok{{background:#dcfce7;color:#14532d}} .badge.warn{{background:#fef3c7;color:#92400e}} .badge.bad{{background:#fee2e2;color:#991b1b}}
+.banner{{margin:14px 0;padding:16px;border-radius:14px;background:#ecfeff;border:2px solid #67e8f9}}
+.banner.suggest{{background:#f0fdf4;border-color:#86efac}}
+.big{{font-size:34px;font-weight:900;margin:8px 0}} .waiting{{text-align:center;padding:26px 10px}}
+.primary{{background:#0e7490;color:#fff;border:0;border-radius:12px;padding:13px 22px;font-size:18px;font-weight:800;cursor:pointer}}
+.secondary{{background:#fff;color:#12303a;border:2px solid #9fc9d6;border-radius:12px;padding:12px 20px;font-size:17px;font-weight:700;cursor:pointer}}
+.modal{{display:none;position:fixed;inset:0;background:rgba(10,35,45,.55);align-items:center;justify-content:center;padding:20px}}
+.modal .box{{background:#fff;border-radius:18px;max-width:560px;width:100%;padding:26px;text-align:center}}
+.note{{color:#47636d;margin-top:14px}}
+</style></head><body>
+<div class="wrap"><div class="card">
+<h1>Phòng chờ ca kiểm tra</h1>
+<p class="sub" id="subtitle"></p>
+<span class="machine" id="machine"></span>
+<div class="msg" id="msg"></div>
+<div id="main"></div>
+<p class="note">Em chọn đúng mã và họ tên của mình. Tên đã có bạn chọn ở máy khác sẽ bị khóa; nếu chọn nhầm, em báo thầy cô mở khóa/chuyển máy. Giáo viên mở khóa khẩn cấp: Ctrl+Alt+Shift+U.</p>
+</div></div>
+<div class="modal" id="confirmModal"><div class="box">
+<h1>Xác nhận danh tính</h1>
+<div class="big" id="confirmName"></div>
+<p class="sub" id="confirmMeta"></p>
+<p>Đây có đúng là em không? Bấm xác nhận xong tên của em sẽ khóa cho máy này và chờ thầy cô bắt đầu ca thi.</p>
+<button class="secondary" id="confirmCancel">Chưa đúng, chọn lại</button>
+<button class="primary" id="confirmOk">Đúng là em, xác nhận</button>
+</div></div>
+<div class="modal" id="emergencyModal"><div class="box">
+<h1>Mở khóa khẩn cấp</h1>
+<p class="sub">Giáo viên nhập mật khẩu để đóng phòng chờ trên máy này.</p>
+<input type="password" id="emergencyPassword" autocomplete="off" style="width:100%;font-size:19px;padding:12px;border:2px solid #9fc9d6;border-radius:12px">
+<div class="msg" id="emergencyMsg"></div>
+<button class="secondary" id="emergencyCancel">Hủy</button>
+<button class="primary" id="emergencyOk">Mở khóa</button>
+</div></div>
+<script>
+"use strict";
+let payload = JSON.parse({payload});
+let pendingStudent = null;
+let claimSent = false;
+let searchQuery = "";
+const $ = id => document.getElementById(id);
+function esc(s){{return String(s==null?"":s).replace(/[&<>"']/g,c=>({{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}}[c]));}}
+function fold(s){{return String(s||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/đ/g,"d").replace(/Đ/g,"D").toLowerCase().trim();}}
+function ipc(body){{if(window.ipc&&window.ipc.postMessage)window.ipc.postMessage(body);}}
+function showMsg(text, ok){{const m=$("msg"); if(!text){{m.style.display="none";return;}} m.textContent=text; m.className="msg"+(ok?" ok":""); m.style.display="block";}}
+function statusBadge(st){{
+  if(st.status==="absent")return '<span class="badge bad">Vắng — không chọn được</span>';
+  if(st.status==="exempt")return '<span class="badge bad">Miễn thi — không chọn được</span>';
+  if(st.mine&&st.status==="claimed")return '<span class="badge ok">Đã xác nhận ở máy này</span>';
+  if(st.mine)return '<span class="badge warn">Giáo viên đã gán máy này — bấm để xác nhận</span>';
+  if(st.status==="claimed"||st.status==="teacher_confirmed")return '<span class="badge">Đã chọn ở máy số '+esc(st.taken_machine_number)+'</span>';
+  if(st.status==="preassigned"||st.status==="teacher_assigned")return '<span class="badge warn">Đã gán máy số '+esc(st.taken_machine_number)+'</span>';
+  return '<span class="badge ok">Chưa ai chọn</span>';
+}}
+function render(){{
+  $("subtitle").textContent = (payload.title||"Ca kiểm tra")+" · Lớp "+(payload.class_name||"")+" · "+(payload.duration_mins||"")+" phút";
+  $("machine").textContent = "Máy số "+(payload.machine_number||payload.machine_id||"");
+  const main=$("main");
+  if(payload.confirmed){{
+    main.innerHTML='<div class="waiting"><div class="badge ok" style="font-size:16px">Đã xác nhận danh tính</div>'
+      +'<div class="big">'+esc(payload.confirmed.name)+'</div>'
+      +'<p class="sub">Mã '+esc(payload.confirmed.student_id)+' · Lớp '+esc(payload.class_name)+' · Máy số '+esc(payload.machine_number)+'</p>'
+      +'<p style="font-size:19px">Em ngồi yên chờ thầy cô bắt đầu ca thi nhé. Đề sẽ hiện đồng loạt trên máy này.</p>'
+      +'<p class="note">Đã xác nhận '+esc(payload.confirmed_count)+'/'+esc(payload.present_count)+' học sinh có mặt.</p></div>';
+    return;
+  }}
+  let html="";
+  if(payload.assigned){{
+    html+='<div class="banner"><strong>Giáo viên đã gán máy này cho:</strong><div class="big">'+esc(payload.assigned.name)+'</div>'
+      +'<p class="sub">Mã '+esc(payload.assigned.student_id)+' · Lớp '+esc(payload.class_name)+' · Máy số '+esc(payload.machine_number)+'</p>'
+      +'<button class="primary" id="assignedConfirm">Đúng là em, xác nhận danh tính</button> '
+      +'<span class="note">Nếu không đúng tên em, em báo thầy cô chuyển máy/mở khóa nhé.</span></div>';
+  }} else if(payload.suggested_student_id){{
+    const sug=(payload.students||[]).find(s=>s.student_id===payload.suggested_student_id);
+    if(sug)html+='<div class="banner suggest"><strong>Gợi ý từ điểm danh đầu tiết:</strong> '+esc(sug.name)+' ('+esc(sug.student_id)+') — tên này được tô xanh trong danh sách, em kiểm tra đúng rồi bấm chọn nhé.</div>';
+  }}
+  html+='<label style="font-weight:800;font-size:17px">Tìm mã hoặc họ tên của em</label>'
+    +'<input type="search" id="search" placeholder="Ví dụ: HS01 hoặc Nguyễn Văn A" autocomplete="off">'
+    +'<div class="grid" id="grid"></div>'
+    +'<p class="note">Đã xác nhận '+esc(payload.confirmed_count)+'/'+esc(payload.present_count)+' học sinh có mặt.</p>';
+  main.innerHTML=html;
+  const assignedBtn=$("assignedConfirm");
+  if(assignedBtn)assignedBtn.onclick=()=>openConfirm(payload.assigned);
+  const search=$("search");
+  search.value=searchQuery;
+  search.oninput=()=>{{searchQuery=search.value;renderGrid(search.value);}};
+  renderGrid(searchQuery);
+  if(document.activeElement!==search&&!pendingStudent)search.focus();
+}}
+function renderGrid(query){{
+  const grid=$("grid"); if(!grid)return;
+  const q=fold(query);
+  const rows=(payload.students||[]).filter(st=>!q||fold(st.student_id).includes(q)||fold(st.name).includes(q));
+  grid.innerHTML=rows.length?rows.map(st=>
+    '<button type="button" class="student'+(st.student_id===payload.suggested_student_id?" suggested":"")+(st.mine?" mine":"")+'" data-id="'+esc(st.student_id)+'" '+(st.selectable&&!claimSent?"":"disabled")+'>'
+    +'<span class="name">'+esc(st.name)+'</span><span class="meta">Mã '+esc(st.student_id)+'</span>'+statusBadge(st)+'</button>'
+  ).join(""):'<p class="note">Không tìm thấy tên nào khớp. Em xóa bớt chữ tìm kiếm hoặc báo thầy cô nhé.</p>';
+  grid.querySelectorAll("button.student").forEach(btn=>{{
+    btn.onclick=()=>{{
+      const st=(payload.students||[]).find(s=>s.student_id===btn.dataset.id);
+      if(st)openConfirm(st);
+    }};
+  }});
+}}
+function openConfirm(st){{
+  pendingStudent=st;
+  $("confirmName").textContent=st.name;
+  $("confirmMeta").textContent="Mã "+st.student_id+" · Lớp "+payload.class_name+" · Máy số "+payload.machine_number;
+  $("confirmModal").style.display="flex";
+  $("confirmOk").focus();
+}}
+$("confirmCancel").onclick=()=>{{pendingStudent=null;$("confirmModal").style.display="none";}};
+$("confirmOk").onclick=()=>{{
+  if(!pendingStudent||claimSent)return;
+  claimSent=true;
+  $("confirmModal").style.display="none";
+  showMsg("Đang gửi xác nhận danh tính về máy giáo viên…", true);
+  ipc("lobby-claim\t"+pendingStudent.student_id);
+  render();
+}};
+window.__lobbyUpdate=function(payloadJson,message,action){{
+  try{{payload=JSON.parse(payloadJson);}}catch(e){{return;}}
+  claimSent=false;
+  // Máy khác vừa chọn tên làm danh sách cập nhật: giữ chữ đang tìm
+  // và hộp xác nhận đang mở nếu tên đó vẫn chọn được, tránh học
+  // sinh bị đóng hộp xác nhận giữa chừng khi cả lớp chọn cùng lúc.
+  const wasSearching=document.activeElement&&document.activeElement.id==="search";
+  let keepConfirm=false;
+  if(pendingStudent&&!payload.confirmed){{
+    const fresh=(payload.students||[]).find(s=>s.student_id===pendingStudent.student_id);
+    if(fresh&&fresh.selectable){{pendingStudent=fresh;keepConfirm=true;}}
+  }}
+  if(!keepConfirm){{pendingStudent=null;$("confirmModal").style.display="none";}}
+  showMsg(message||"", action===2);
+  render();
+  if(wasSearching){{const search=$("search");if(search){{search.focus();search.setSelectionRange(search.value.length,search.value.length);}}}}
+}};
+window.__examEmergencyResult=function(ok,message){{
+  const m=$("emergencyMsg"); m.textContent=message; m.className="msg"+(ok?" ok":""); m.style.display="block";
+  if(ok)setTimeout(()=>{{$("emergencyModal").style.display="none";}},900);
+}};
+document.addEventListener("keydown",e=>{{
+  if(e.ctrlKey&&e.altKey&&e.shiftKey&&(e.key==="U"||e.key==="u")){{
+    e.preventDefault();
+    $("emergencyModal").style.display="flex";
+    $("emergencyPassword").value=""; $("emergencyPassword").focus();
+  }}
+  if(e.key==="Escape"){{$("confirmModal").style.display="none";$("emergencyModal").style.display="none";}}
+}});
+$("emergencyCancel").onclick=()=>{{$("emergencyModal").style.display="none";}};
+$("emergencyOk").onclick=()=>ipc("emergency-unlock\t"+$("emergencyPassword").value);
+$("emergencyPassword").addEventListener("keydown",e=>{{if(e.key==="Enter")$("emergencyOk").click();}});
+showMsg({message}, false);
+render();
+ipc("ready");
+</script></body></html>"##
+    )
+}
+
 fn build_html(st: &ExamState) -> String {
+    if st.lobby {
+        return build_lobby_html(st);
+    }
     let meta = format!(
         "{{\"sessionId\":{},\"studentName\":{},\"className\":{},\"remainingSecs\":{},\"showScore\":{}}}",
         js_string(&st.session_id),
@@ -3153,12 +3488,14 @@ mod tests {
         // Controller mới chưa bị throttle (tương đương đã chờ hết):
         // đúng mật khẩu thì thoát và bài được niêm phong nguyên vẹn.
         let ctrl = ScreenLockController::new(hash, false);
-        assert_eq!(
+        // Thế hệ phiên tăng toàn cục qua các test dùng chung trạng
+        // thái (kể cả phòng chờ), không chốt cứng một con số.
+        assert!(matches!(
             attempt_exam_emergency_unlock_with("GV_Unlock#1", |pwd| {
                 ctrl.verify_emergency_password_for(pwd, "kiosk thi")
             }),
-            ExamEmergencyOutcome::Unlocked { generation: 3 }
-        );
+            ExamEmergencyOutcome::Unlocked { .. }
+        ));
         assert!(!is_exam_active());
         assert_eq!(
             pending_sealed(),
@@ -3183,5 +3520,104 @@ mod tests {
 
         std::env::remove_var("QLPM_EXAM_SEALED_PATH");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lobby_lifecycle_claim_confirm_and_start_transition() {
+        let _guard = test_state_guard();
+        assert!(!is_exam_active() && !is_lobby_active());
+        let claims: Arc<StdMutex<Vec<String>>> = Arc::new(StdMutex::new(Vec::new()));
+        let recorder = Arc::clone(&claims);
+        let claim_send: LobbyClaimFn = Arc::new(move |student_id| {
+            recorder.lock().unwrap().push(student_id);
+        });
+        let payload = "{\"session_id\":\"lobby-1\",\"title\":\"Kiểm tra\",\"class_name\":\"7A9\",\"duration_mins\":15,\"machine_id\":\"MAY02\",\"machine_number\":\"2\",\"suggested_student_id\":\"HS02\",\"confirmed\":null,\"assigned\":null,\"present_count\":2,\"confirmed_count\":0,\"students\":[{\"student_id\":\"HS02\",\"name\":\"Trần Thị B\",\"attendance_status\":\"present\",\"status\":\"unclaimed\",\"selectable\":true,\"taken_machine_number\":\"\",\"mine\":false},{\"student_id\":\"HS03\",\"name\":\"Vắng Mặt\",\"attendance_status\":\"absent\",\"status\":\"absent\",\"selectable\":false,\"taken_machine_number\":\"\",\"mine\":false}]}";
+        lobby_exam(
+            qlpm_common::wire::EXAM_LOBBY_OPEN,
+            "lobby-1".to_string(),
+            payload.to_string(),
+            String::new(),
+            Arc::clone(&claim_send),
+        );
+        assert!(is_exam_active() && is_lobby_active());
+        // HTML phòng chờ: chọn tên, gợi ý điểm danh, vắng không chọn
+        // được, xác nhận họ tên/lớp/số máy, chờ bắt đầu.
+        let html = {
+            let st = state().lock().unwrap_or_else(|e| e.into_inner());
+            build_html(&st)
+        };
+        for needle in [
+            "Phòng chờ ca kiểm tra",
+            "Gợi ý từ điểm danh đầu tiết",
+            "Vắng — không chọn được",
+            "Xác nhận danh tính",
+            "Máy số ",
+            "lobby-claim",
+            "__lobbyUpdate",
+        ] {
+            assert!(html.contains(needle), "thiếu {needle}");
+        }
+        // Học sinh bấm xác nhận: mã học sinh gửi về máy giáo viên.
+        handle_ipc("lobby-claim\tHS02");
+        let deadline = StdInstant::now() + Duration::from_secs(5);
+        while claims.lock().unwrap().is_empty() && StdInstant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(claims.lock().unwrap().clone(), vec!["HS02".to_string()]);
+        // Máy giáo viên xác nhận: payload mang danh tính đã khóa.
+        let confirmed_payload = payload.replace(
+            "\"confirmed\":null",
+            "\"confirmed\":{\"student_id\":\"HS02\",\"name\":\"Trần Thị B\"}",
+        );
+        lobby_exam(
+            qlpm_common::wire::EXAM_LOBBY_CONFIRMED,
+            "lobby-1".to_string(),
+            confirmed_payload,
+            "Đã xác nhận".to_string(),
+            Arc::clone(&claim_send),
+        );
+        assert!(is_lobby_active());
+        // Bắt đầu đồng loạt: ExamStart cùng ca thay màn chờ bằng bài thi.
+        let send: SendFn = Arc::new(|_, _, _| {});
+        let violation_send: ViolationFn = Arc::new(|_, _| {});
+        start_exam(
+            "lobby-1".to_string(),
+            "Trần Thị B".to_string(),
+            "7A9".to_string(),
+            900,
+            false,
+            "{\"exam_id\":\"e1\",\"questions\":[]}".to_string(),
+            send,
+            violation_send,
+        );
+        assert!(is_exam_active() && !is_lobby_active());
+        // Gói phòng chờ đến muộn không đè màn làm bài.
+        lobby_exam(
+            qlpm_common::wire::EXAM_LOBBY_OPEN,
+            "lobby-1".to_string(),
+            payload.to_string(),
+            String::new(),
+            Arc::clone(&claim_send),
+        );
+        assert!(is_exam_active() && !is_lobby_active());
+        control_exam(ACTION_CLOSE, 0, String::new());
+        assert!(!is_exam_active());
+        // Đóng phòng chờ theo lệnh giáo viên.
+        lobby_exam(
+            qlpm_common::wire::EXAM_LOBBY_OPEN,
+            "lobby-2".to_string(),
+            payload.to_string(),
+            String::new(),
+            Arc::clone(&claim_send),
+        );
+        assert!(is_lobby_active());
+        lobby_exam(
+            qlpm_common::wire::EXAM_LOBBY_CLOSE,
+            "lobby-2".to_string(),
+            String::new(),
+            String::new(),
+            claim_send,
+        );
+        assert!(!is_exam_active() && !is_lobby_active());
     }
 }
