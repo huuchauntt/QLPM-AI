@@ -1398,7 +1398,7 @@ mod win {
                 font,
             );
             step(
-                "Bước 2 · Mã phòng (mã dài thầy tự đặt khi thiết lập phòng)",
+                "Bước 2 · Mã phòng 4 ký tự thầy đã đặt trên máy giáo viên",
                 262,
                 ID_STEP2,
             );
@@ -1544,9 +1544,9 @@ mod win {
             let initial_status = if !is_elevated() {
                 "Chương trình chưa có quyền quản trị. Hãy đóng cửa sổ này, bấm chuột phải vào CaiDat_QLPM_AI.exe và chọn \"Run as administrator\", hoặc nhấp đúp lại và bấm Yes ở hộp thoại xin quyền."
             } else if existing.is_some() {
-                "Máy này đã cài QLPM-AI trước đó. Chọn đúng tên phòng, nhập mã phòng, rồi ghép nối bằng mã 6 số mới (hoặc nhập mật khẩu thủ công) và bấm CÀI ĐẶT để cập nhật. Nếu máy giáo viên vừa đổi mã phòng/mật khẩu, ghép nối lại bằng mã mới. Gỡ cài đặt cần mật khẩu hiện tại của máy này."
+                "Máy này đã cài QLPM-AI trước đó. Chọn đúng tên phòng, nhập mã phòng 4 ký tự, để trống ô mã ghép nối rồi bấm CÀI ĐẶT để cập nhật. Gỡ cài đặt cần mật khẩu hiện tại của máy này."
             } else {
-                "Sẵn sàng cài đặt. Bấm Quét phòng, chọn tên phòng, nhập mã phòng do thầy đặt, tạo mã ghép nối 6 số trên máy giáo viên rồi nhập vào Bước 3 và bấm CÀI ĐẶT. Hai máy cần cùng mạng LAN."
+                "Sẵn sàng cài đặt. Bấm Quét phòng, chọn tên phòng, nhập mã phòng 4 ký tự, để trống ô mã ghép nối ở Bước 3 rồi bấm CÀI ĐẶT. Hai máy cần cùng mạng LAN."
             };
             let status_edit = control_ex(
                 hwnd,

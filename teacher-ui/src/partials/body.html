@@ -18,14 +18,14 @@
       <span style="flex:1"></span>
       <button id="btn-mobile-cols" type="button" onclick="toggleMobileGridCols()" title="Đổi số cột lưới màn hình trên điện thoại (2 cột / 1 cột)">2 cột</button>
       <button id="btn-mobile-lan" type="button" onclick="openMobileLanModal()" class="pill-btn" title="Bật/tắt điều khiển phòng máy từ Điện thoại cùng mạng Wi-Fi/LAN bằng QR + mã PIN"><span id="mobile-lan-dot"></span><svg class="ic " aria-hidden="true"><use href="#i-smartphone"></use></svg>Kết nối Điện thoại</button>
-      <button id="btn-install-student" type="button" onclick="togglePairingPanel()" class="pill-btn" title="Cài máy học sinh: đặt mật khẩu giáo viên một lần trên máy này, rồi tạo mã ghép nối 6 số dùng một lần cho từng máy học sinh"><svg class="ic " aria-hidden="true"><use href="#i-plus"></use></svg>Cài máy HS</button>
+      <button id="btn-install-student" type="button" onclick="togglePairingPanel()" class="pill-btn" title="Cài máy học sinh: chọn tên phòng, nhập mã phòng 4 ký tự là tự vào; mã ghép nối 6 số chỉ là dự phòng"><svg class="ic " aria-hidden="true"><use href="#i-plus"></use></svg>Cài máy HS</button>
       <button id="btn-exam-panel" type="button" onclick="toggleExamPanel()" class="pill-btn" title="Kiểm tra trên phòng máy: nhập đề Word/text, gán danh sách lớp vào máy, phát đề, thu bài, chấm tự luận và xuất điểm"><svg class="ic" aria-hidden="true"><use href="#i-clipboard-check"></use></svg>Kiểm tra</button>
       <button id="btn-rooms" onclick="toggleRoomsPanel()" class="pill-btn" title="Hồ sơ nhiều phòng: bấm tên phòng để chuyển phòng không cần khởi động lại"><svg class="ic " aria-hidden="true"><use href="#i-building"></use></svg>Hồ sơ phòng</button>
       <div class="menu-wrap">
         <button id="btn-settings" data-menu-btn="settings-menu" aria-haspopup="true" aria-expanded="false" class="pill-btn" title="Cài đặt phòng và hiển thị"><svg class="ic " aria-hidden="true"><use href="#i-sliders"></use></svg>Cài đặt<svg class="ic ic-sm" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
         <div id="settings-menu" class="menu-panel menu-right hidden" role="menu" aria-label="Cài đặt">
           <button id="btn-room-secret" onclick="copyRoomSecret()" class="menu-item" title="Tên phòng và mã phòng do thầy tự chọn"><svg class="ic " aria-hidden="true"><use href="#i-key"></use></svg>Mã phòng</button>
-          <button id="btn-pairing" onclick="togglePairingPanel()" class="menu-item" title="Đặt mật khẩu giáo viên một lần trên máy này và tạo mã ghép nối 6 số để cài máy học sinh không cần gõ mật khẩu"><svg class="ic " aria-hidden="true"><use href="#i-key"></use></svg>Mật khẩu GV &amp; cài máy HS</button>
+          <button id="btn-pairing" onclick="togglePairingPanel()" class="menu-item" title="Đặt mật khẩu giáo viên một lần trên máy này; cài máy học sinh chỉ cần mã phòng 4 ký tự"><svg class="ic " aria-hidden="true"><use href="#i-key"></use></svg>Mật khẩu GV &amp; cài máy HS</button>
           <button id="btn-student-update" onclick="toggleUpdatePanel()" class="menu-item" title="Cập nhật chương trình máy học sinh từ máy giáo viên, không đi từng máy"><svg class="ic" aria-hidden="true"><use href="#i-refresh"></use></svg>Cập nhật máy HS</button>
           <button id="btn-firewall-repair" onclick="repairFirewall()" class="menu-item" title="Mở cổng điều khiển trên tường lửa Windows của máy giáo viên (có thể hiện hộp thoại quyền UAC, hãy bấm Yes)"><svg class="ic " aria-hidden="true"><use href="#i-shield"></use></svg>Sửa tường lửa</button>
           <div class="menu-sep"></div>
@@ -76,35 +76,35 @@
       <p id="rooms-status" role="status"></p>
     </section>
 
-    <!-- Mật khẩu giáo viên + mã ghép nối một lần để cài máy học sinh -->
-    <section id="pairing-panel" class="overlay-panel hidden" aria-label="Cài máy học sinh: mật khẩu giáo viên và mã ghép nối">
+    <!-- Mật khẩu giáo viên + cài máy học sinh bằng mã phòng; mã ghép nối chỉ dự phòng -->
+    <section id="pairing-panel" class="overlay-panel hidden" aria-label="Cài máy học sinh: mật khẩu giáo viên và mã phòng">
       <div class="pairing-hero">
         <strong><svg class="ic" aria-hidden="true"><use href="#i-key"></use></svg> Cài máy HS — Mật khẩu GV &amp; cài máy HS</strong>
-        <span>Đặt mật khẩu một lần tại máy giáo viên, cài máy học sinh bằng mã 6 số — không gõ mật khẩu tại máy học sinh.</span>
+        <span>Đặt mật khẩu một lần tại máy giáo viên. Cài máy học sinh chỉ cần chọn tên phòng + mã phòng 4 ký tự — không cần mã 6 số, không gõ mật khẩu tại máy học sinh.</span>
         <span style="flex:1"></span>
         <button class="overlay-close" onclick="togglePairingPanel()" title="Đóng bảng mật khẩu và ghép nối"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-x"></use></svg>Đóng</button>
       </div>
       <div class="pairing-card pairing-legend-card">
-        <div class="pairing-card-title">Hai mã khác nhau — đừng nhầm</div>
+        <div class="pairing-card-title">Cài máy học sinh chỉ cần mã phòng</div>
         <div class="pairing-legend">
           <div class="pairing-legend-item">
             <strong>1 · Mã phòng</strong>
-            <span>Mã dài hạn của phòng (thầy tự đặt ở <strong>Hồ sơ phòng</strong>). Nhập trên máy học sinh khi cài để máy biết kết nối về đúng phòng này; dùng lại cho mọi máy trong phòng.</span>
+            <span>Mã 4 ký tự của phòng (thầy tự đặt ở <strong>Hồ sơ phòng</strong>). Chọn đúng tên phòng, nhập mã này trên máy học sinh rồi bấm CÀI ĐẶT là máy tự vào phòng; dùng lại cho mọi máy trong phòng.</span>
           </div>
           <div class="pairing-legend-item">
             <strong>2 · Mật khẩu giáo viên</strong>
             <span>Chỉ đặt và gõ tại <strong>máy giáo viên</strong> (mục 1 dưới đây). Dùng để mở khóa khẩn cấp và gỡ cài đặt trên máy học sinh. <strong>Không bao giờ gõ mật khẩu này trên máy học sinh.</strong></span>
           </div>
           <div class="pairing-legend-item">
-            <strong>3 · Mã ghép nối 6 số</strong>
-            <span>Mã tạm thời tạo ở mục 2 dưới đây: <strong>dùng một lần cho đúng một máy</strong>, hiệu lực khoảng 10 phút. Nhập mã này (cùng mã phòng) trên máy học sinh khi cài; cài xong mã tự hủy.</span>
+            <strong>3 · Mã ghép nối 6 số (dự phòng, không bắt buộc)</strong>
+            <span>Chỉ dùng khi thầy muốn cài theo cách cũ. Bình thường <strong>không cần tạo, không cần nhập</strong> mã này.</span>
           </div>
         </div>
         <ol class="pairing-steps">
           <li><strong>Một lần duy nhất:</strong> đặt mật khẩu giáo viên ở mục 1 (nếu chưa đặt).</li>
-          <li>Bấm <strong>Tạo mã ghép nối</strong> ở mục 2 để lấy mã 6 số.</li>
-          <li>Trên máy học sinh: nhấp đúp <code>CaiDat_QLPM_AI.exe</code>, bấm <strong>Quét phòng</strong>, chọn đúng tên phòng, nhập <strong>mã phòng</strong> + <strong>mã ghép nối 6 số</strong>, rồi bấm <strong>CÀI ĐẶT</strong>.</li>
-          <li>Giữ bảng này mở: mã được dùng xong, bảng tự báo và <strong>tự tạo mã mới</strong> cho máy tiếp theo. Cài đủ máy thì bấm <strong>Hủy mã</strong> rồi đóng bảng.</li>
+          <li>Trên máy học sinh: nhấp đúp <code>CaiDat_QLPM_AI.exe</code>, bấm <strong>Quét phòng</strong>, chọn đúng tên phòng.</li>
+          <li>Nhập <strong>mã phòng 4 ký tự</strong>, để trống ô mã ghép nối, rồi bấm <strong>CÀI ĐẶT</strong>. Đúng phòng, đúng mã là máy tự kết nối.</li>
+          <li>Lặp lại cho từng máy học sinh với cùng mã phòng. Chỉ khi cần cách dự phòng mới tạo mã ghép nối ở mục 2.</li>
         </ol>
       </div>
       <div class="pairing-card">
@@ -122,10 +122,10 @@
           </label>
           <button id="btn-teacher-password-save" class="pairing-btn-primary" onclick="setTeacherPassword()" title="Lưu mật khẩu giáo viên trên máy này và đẩy mật khẩu mới cho các máy học sinh đang kết nối">Lưu mật khẩu</button>
         </div>
-        <p class="pairing-warn">Khi đặt lại mật khẩu: máy học sinh <strong>đang kết nối</strong> nhận mật khẩu mới ngay cho mở khóa khẩn cấp. Máy đang tắt, agent cũ, và việc gỡ cài đặt/khởi động lại vẫn dùng mật khẩu cũ cho tới khi ghép nối hoặc cài lại bằng mã ghép nối mới.</p>
+        <p class="pairing-warn">Khi đặt lại mật khẩu: máy học sinh <strong>đang kết nối</strong> nhận mật khẩu mới ngay cho mở khóa khẩn cấp. Máy đang tắt, agent cũ, và việc gỡ cài đặt/khởi động lại vẫn dùng mật khẩu cũ cho tới khi cài lại bằng mã phòng (hoặc mã ghép nối dự phòng).</p>
       </div>
       <div class="pairing-card">
-        <div class="pairing-card-title">2 · Mã ghép nối cài máy học sinh</div>
+        <div class="pairing-card-title">2 · Mã ghép nối 6 số (dự phòng — bình thường không cần)</div>
         <div class="pairing-code-row">
           <div id="pairing-code-display" class="pairing-code" aria-live="polite">— — —</div>
           <div class="pairing-code-meta">
@@ -137,8 +137,8 @@
           </div>
         </div>
         <ol class="pairing-steps">
-          <li>Trên máy học sinh, nhấp đúp <code>CaiDat_QLPM_AI.exe</code>, bấm <strong>Quét phòng</strong> và chọn đúng tên phòng.</li>
-          <li>Nhập <strong>mã phòng</strong> do thầy đặt, nhập <strong>mã ghép nối 6 số</strong> ở trên, rồi bấm <strong>CÀI ĐẶT</strong>.</li>
+          <li>Bình thường thầy <strong>không cần mục này</strong>: máy học sinh chọn đúng tên phòng, nhập mã phòng 4 ký tự, để trống ô mã ghép nối rồi bấm <strong>CÀI ĐẶT</strong>.</li>
+          <li>Chỉ khi dùng cách dự phòng: bấm <strong>Tạo mã ghép nối</strong>, rồi nhập mã 6 số đó kèm mã phòng trên máy học sinh.</li>
           <li>Mỗi mã chỉ dùng cho <strong>một máy</strong> trong khoảng 10 phút; giữ bảng này mở thì mã dùng xong bảng tự tạo mã mới cho máy tiếp theo. Nhập sai quá 5 lần mã tự hủy (khi đó bấm Tạo mã ghép nối để lấy mã khác).</li>
         </ol>
       </div>

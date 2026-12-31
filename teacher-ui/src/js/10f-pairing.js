@@ -94,7 +94,7 @@
         stopPairingCountdown();
         display.textContent = "— — —";
         display.classList.remove("pairing-code-live");
-        el.textContent = "Chưa có mã đang hoạt động. Bấm Tạo mã ghép nối khi chuẩn bị cài một máy học sinh.";
+        el.textContent = "Chưa có mã dự phòng. Bình thường không cần mã này: máy học sinh chỉ nhập mã phòng 4 ký tự.";
         return;
       }
       const leftSecs = Math.ceil(leftMs / 1000);
@@ -172,7 +172,7 @@
         }
         pairingSuppressUsed = false;
         if (!pairingPasswordSet && !fromPoll) {
-          setPairingStatus("Thầy đặt mật khẩu giáo viên trước, rồi mới tạo mã ghép nối để cài máy học sinh.");
+          setPairingStatus("Thầy đặt mật khẩu giáo viên trước. Cài máy học sinh chỉ cần mã phòng 4 ký tự; mã ghép nối chỉ là dự phòng.");
         }
         return data;
       } catch (e) {

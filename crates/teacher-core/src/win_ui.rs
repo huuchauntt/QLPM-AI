@@ -1067,7 +1067,7 @@ mod win {
                 label("Lưu ý: máy này đã có mã phòng cũ. Để trống ô mã phòng sẽ giữ mã cũ, máy học sinh đã cài vẫn kết nối. Đặt mã mới thì cần cài lại máy học sinh bằng mã mới.", 384, 60);
             }
             label(
-                "Bước tiếp theo trong giao diện giám sát: Cài đặt > Mật khẩu GV & ghép nối — đặt mật khẩu giáo viên một lần, rồi tạo mã ghép nối 6 số để cài từng máy học sinh mà không gõ mật khẩu tại máy học sinh.",
+                "Bước tiếp theo: đặt mật khẩu giáo viên một lần trong Cài máy HS. Cài máy học sinh chỉ cần chọn tên phòng và nhập mã phòng 4 ký tự, không cần mã ghép nối 6 số.",
                 if legacy { 452 } else { 392 },
                 58,
             );

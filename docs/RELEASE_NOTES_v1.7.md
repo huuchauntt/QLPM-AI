@@ -136,3 +136,9 @@
   luận oan sai mã phòng khi máy giáo viên bận.
 - Chưa kiểm chứng trên Windows/máy thật; thử một máy cô lập theo
   Phần G phiếu thử trước khi gộp PR #3 và gắn thẻ.
+
+## v1.7.5 — Cài máy học sinh chỉ cần mã phòng
+
+- Giao diện Cài máy HS, bộ cài và hướng dẫn đồng bộ quy tắc: chọn đúng
+  tên phòng, nhập mã phòng 4 ký tự, để trống ô mã ghép nối là máy tự
+  vào. Mã ghép nối 6 số chỉ còn là tùy chọn dự phòng, không bắt buộc.
