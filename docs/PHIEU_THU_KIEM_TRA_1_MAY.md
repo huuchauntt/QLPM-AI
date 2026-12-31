@@ -239,3 +239,4 @@ Dùng đề mẫu không chứa đáp án thật của kì thi sắp tới khi t
 4. Ca hết giờ chưa kết thúc: bấm Cập nhật máy HS phải thấy lớp/trạng thái/số chưa thu và nút mở đúng ca.
 5. Đặt file giả tên công cụ hệ thống cạnh chương trình giáo viên trong thư mục thử cô lập, bấm sửa tường lửa/mở thư mục: chương trình chỉ dùng công cụ thật trong System32.
 6. Kiểm tra thanh công cụ 5 nhóm, không trùng Khóa, Cập nhật máy HS cạnh Cài máy HS.
+7. Thu một file thực hành tên chứa dấu nháy đơn, khoảng trắng và tiếng Việt (ví dụ `Bài làm của O'Brien.docx`), bấm **Tải / xem file này**: tải đúng file đó, không báo lỗi cú pháp và không tải nhầm file khác.

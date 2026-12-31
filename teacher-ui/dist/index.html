@@ -2606,6 +2606,16 @@
         .replace(/'/g, "&#39;");
     }
 
+    // Tham số dữ liệu nội suy vào handler inline dạng
+    // decodeURIComponent('...'): encodeURIComponent KHÔNG mã hóa dấu
+    // nháy đơn, nên tên file như O'Brien.docx sẽ đóng chuỗi JavaScript
+    // sớm và làm nút chết. Mã hóa thêm dấu nháy đơn; decodeURIComponent
+    // ở phía handler khôi phục đúng giá trị gốc (kể cả khoảng trắng,
+    // Unicode, dấu ngoặc kép và dấu gạch chéo ngược đã được mã hóa).
+    function encodeInlineArg(value) {
+      return encodeURIComponent(String(value ?? "")).replace(/'/g, "%27");
+    }
+
     function parseLiveMetaInto(raw) {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed.rows) && parsed.rows.length) liveMeta.rows = parsed.rows;
@@ -9476,8 +9486,8 @@
                 ${scheduleState.roomName === "Tất cả các phòng" ? `<div class="schedule-sub">${escapeHtml(occ.room_name)}</div>` : ""}
                 ${occ.note ? `<div class="schedule-sub">${escapeHtml(occ.note)}</div>` : ""}
                 <div class="schedule-cell-actions">
-                  <button type="button" title="Xóa riêng buổi ngày ${escapeHtml(occ.date)}, các tuần còn lại giữ nguyên" onclick="deleteScheduleOccurrence('${escapeHtml(occ.entry_id)}','${escapeHtml(occ.date)}','${escapeHtml(occ.class_name)}')">Xóa buổi này</button>
-                  <button type="button" title="Xóa toàn bộ chuỗi lịch lặp của lớp ${escapeHtml(occ.class_name)} trong học kỳ" onclick="deleteScheduleSeries('${escapeHtml(occ.entry_id)}','${escapeHtml(occ.class_name)}')">Xóa cả chuỗi</button>
+                  <button type="button" title="Xóa riêng buổi ngày ${escapeHtml(occ.date)}, các tuần còn lại giữ nguyên" onclick="deleteScheduleOccurrence(decodeURIComponent('${encodeInlineArg(occ.entry_id)}'),decodeURIComponent('${encodeInlineArg(occ.date)}'),decodeURIComponent('${encodeInlineArg(occ.class_name)}'))">Xóa buổi này</button>
+                  <button type="button" title="Xóa toàn bộ chuỗi lịch lặp của lớp ${escapeHtml(occ.class_name)} trong học kỳ" onclick="deleteScheduleSeries(decodeURIComponent('${encodeInlineArg(occ.entry_id)}'),decodeURIComponent('${encodeInlineArg(occ.class_name)}'))">Xóa cả chuỗi</button>
                 </div>
               </td>`;
             }
@@ -12213,7 +12223,7 @@
       box.innerHTML = examState.practicalItems.map((item, idx) => {
         const files = (item.files || []).map(f =>
           `<li>${escapeHtml(f.relative_path)} — ${f.size} byte ` +
-          `<button class="panel-btn" onclick="examDownloadPracticalFile(decodeURIComponent('${encodeURIComponent(item.machine_id)}'), decodeURIComponent('${encodeURIComponent(f.relative_path)}'))" title="Tải riêng file này của học sinh để mở chấm; app kiểm chứng dung lượng và SHA-256 trước khi tải">Tải / xem file này</button>` +
+          `<button class="panel-btn" onclick="examDownloadPracticalFile(decodeURIComponent('${encodeInlineArg(item.machine_id)}'), decodeURIComponent('${encodeInlineArg(f.relative_path)}'))" title="Tải riêng file này của học sinh để mở chấm; app kiểm chứng dung lượng và SHA-256 trước khi tải">Tải / xem file này</button>` +
           `<br><span class="panel-note">SHA-256 ${escapeHtml(f.sha256)}</span></li>`).join("");
         const checks = (item.checks || []).map(c => {
           // status phân biệt đạt / chưa đạt / không kết luận được;
@@ -12232,9 +12242,9 @@
           return `<div class="panel-actions" style="margin-top:.25rem;align-items:center">
             <span style="flex:1;min-width:220px"><strong>${escapeHtml(criterion.label)}</strong> · tối đa ${criterion.max_milli / 1000} · tự động gợi ý ${criterion.auto_milli / 1000}</span>
             <label style="flex-direction:row;align-items:center;gap:.3rem">Điểm
-              <input id="exam-practical-points-${idx}-${cidx}" type="number" min="0" max="${criterion.max_milli / 1000}" step="0.25" value="${escapeHtml(current)}" oninput="examSaveDraft(examDraftKey('practical-points', decodeURIComponent('${encodeURIComponent(item.machine_id)}'), decodeURIComponent('${encodeURIComponent(criterion.id)}')), this.value)" style="width:80px" title="Điểm giáo viên quyết định cho tiêu chí này" />
+              <input id="exam-practical-points-${idx}-${cidx}" type="number" min="0" max="${criterion.max_milli / 1000}" step="0.25" value="${escapeHtml(current)}" oninput="examSaveDraft(examDraftKey('practical-points', decodeURIComponent('${encodeInlineArg(item.machine_id)}'), decodeURIComponent('${encodeInlineArg(criterion.id)}')), this.value)" style="width:80px" title="Điểm giáo viên quyết định cho tiêu chí này" />
             </label>
-            <input id="exam-practical-comment-${idx}-${cidx}" type="text" maxlength="300" value="${escapeHtml(commentDraft)}" oninput="examSaveDraft(examDraftKey('practical-comment', decodeURIComponent('${encodeURIComponent(item.machine_id)}'), decodeURIComponent('${encodeURIComponent(criterion.id)}')), this.value)" placeholder="Nhận xét" style="flex:1;min-width:160px;border:1px solid #cde3e9;border-radius:.55rem;background:#f8fbfc;padding:.38rem .5rem" />
+            <input id="exam-practical-comment-${idx}-${cidx}" type="text" maxlength="300" value="${escapeHtml(commentDraft)}" oninput="examSaveDraft(examDraftKey('practical-comment', decodeURIComponent('${encodeInlineArg(item.machine_id)}'), decodeURIComponent('${encodeInlineArg(criterion.id)}')), this.value)" placeholder="Nhận xét" style="flex:1;min-width:160px;border:1px solid #cde3e9;border-radius:.55rem;background:#f8fbfc;padding:.38rem .5rem" />
             <button class="panel-btn panel-btn-primary" onclick="examSavePracticalScore(${idx},${cidx})" title="Lưu điểm tiêu chí này">Lưu tiêu chí</button>
           </div>`;
         }).join("");
@@ -12253,7 +12263,7 @@
           ${criteria}
           <div class="panel-actions">
             <button class="panel-btn" onclick="examAcceptPracticalAuto(${idx})" title="Điền điểm tự động gợi ý vào các tiêu chí chưa chấm; thầy vẫn sửa từng tiêu chí sau đó">Chấp nhận điểm tự động cho tiêu chí chưa chấm</button>
-            <button class="panel-btn" onclick="examPracticalAutosaveOne(decodeURIComponent('${encodeURIComponent(item.machine_id)}'))" title="Yêu cầu máy này gửi ngay bản sao lưu file thực hành; không xóa file học sinh">Tự sao lưu ngay máy này</button>
+            <button class="panel-btn" onclick="examPracticalAutosaveOne(decodeURIComponent('${encodeInlineArg(item.machine_id)}'))" title="Yêu cầu máy này gửi ngay bản sao lưu file thực hành; không xóa file học sinh">Tự sao lưu ngay máy này</button>
           </div>
         </div>`;
       }).join("");
@@ -12729,17 +12739,17 @@
           const lobbySelected = examState.lobbySelections[s.student_id] || s.machine_id || "";
           const lobbyHtml = waiting
             ? `<span style="display:inline-flex;gap:.25rem;flex-wrap:wrap;margin-top:.25rem">` +
-              `<select onchange="examLobbyAttendance(decodeURIComponent('${encodeURIComponent(s.student_id)}'), this.value)" title="Có mặt/Vắng/Miễn thi trong phòng chờ; vắng/miễn thi không chọn tên được và gỡ gắn máy">` +
+              `<select onchange="examLobbyAttendance(decodeURIComponent('${encodeInlineArg(s.student_id)}'), this.value)" title="Có mặt/Vắng/Miễn thi trong phòng chờ; vắng/miễn thi không chọn tên được và gỡ gắn máy">` +
               ["present", "absent", "exempt"].map(v => `<option value="${v}"${(s.attendance_status || "present") === v ? " selected" : ""}>${{ present: "Có mặt", absent: "Vắng", exempt: "Miễn thi" }[v]}</option>`).join("") +
               `</select>` +
               ((s.attendance_status || "present") === "present"
-                ? `<select id="exam-lobby-machine-${idx}" onchange="examState.lobbySelections[decodeURIComponent('${encodeURIComponent(s.student_id)}')] = this.value" title="Máy đích gán trước/chuyển máy trong phòng chờ">` +
+                ? `<select id="exam-lobby-machine-${idx}" onchange="examState.lobbySelections[decodeURIComponent('${encodeInlineArg(s.student_id)}')] = this.value" title="Máy đích gán trước/chuyển máy trong phòng chờ">` +
                   `<option value="">— chọn máy —</option>` +
                   lobbyMachines.map(st => `<option value="${escapeHtml(st.machineId)}"${lobbySelected === st.machineId ? " selected" : ""}>${escapeHtml(st.machine_number ? `Máy số ${st.machine_number} (${st.machineId})` : st.machineId)}${st.exam_v4_supported === false ? " · bản cũ" : ""}</option>`).join("") +
                   `</select>` +
-                  `<button class="panel-btn" onclick="examLobbyAssign(decodeURIComponent('${encodeURIComponent(s.student_id)}'), ${idx}, false)" title="Gán trước/chuyển học sinh sang máy đã chọn; học sinh xác nhận danh tính trên máy đó">${s.machine_id ? "Chuyển máy" : "Gán máy"}</button>` +
-                  `<button class="panel-btn" onclick="examLobbyAssign(decodeURIComponent('${encodeURIComponent(s.student_id)}'), ${idx}, true)" title="Gán máy và xác nhận danh tính thay học sinh khi máy cũ/hỏng không tự xác nhận được; ghi nhật ký danh tính">Xác nhận thay</button>` +
-                  (s.machine_id ? `<button class="panel-btn panel-btn-warn" onclick="examLobbyUnlock(decodeURIComponent('${encodeURIComponent(s.student_id)}'))" title="Mở khóa chọn nhầm: gỡ gắn máy để học sinh chọn lại tên trên máy khác">Mở khóa chọn nhầm</button>` : "")
+                  `<button class="panel-btn" onclick="examLobbyAssign(decodeURIComponent('${encodeInlineArg(s.student_id)}'), ${idx}, false)" title="Gán trước/chuyển học sinh sang máy đã chọn; học sinh xác nhận danh tính trên máy đó">${s.machine_id ? "Chuyển máy" : "Gán máy"}</button>` +
+                  `<button class="panel-btn" onclick="examLobbyAssign(decodeURIComponent('${encodeInlineArg(s.student_id)}'), ${idx}, true)" title="Gán máy và xác nhận danh tính thay học sinh khi máy cũ/hỏng không tự xác nhận được; ghi nhật ký danh tính">Xác nhận thay</button>` +
+                  (s.machine_id ? `<button class="panel-btn panel-btn-warn" onclick="examLobbyUnlock(decodeURIComponent('${encodeInlineArg(s.student_id)}'))" title="Mở khóa chọn nhầm: gỡ gắn máy để học sinh chọn lại tên trên máy khác">Mở khóa chọn nhầm</button>` : "")
                 : "") +
               `</span>`
             : "";
@@ -12751,8 +12761,8 @@
               ? `<details><summary style="color:#b45309">! ${warnChecks.length} lưu ý</summary>${examChecksHtml(s.checks)}</details>`
               : `<span style="color:#15803d">✓ ${escapeHtml(readinessLabel[s.readiness] || "Sẵn sàng")}</span>`);
           const transferHtml = !s.submitted && freeMachines.length
-            ? `<span style="display:inline-flex;gap:.25rem;margin-top:.25rem"><select id="exam-transfer-${escapeHtml(s.machine_id)}" onchange="examState.transferSelections[decodeURIComponent('${encodeURIComponent(s.machine_id)}')] = this.value" title="Máy trống nhận bài chuyển (giữ đề đã đảo, câu đã làm, thời gian)">${freeMachines.map(st => `<option value="${escapeHtml(st.machineId)}"${examState.transferSelections[s.machine_id] === st.machineId ? " selected" : ""}>${escapeHtml(st.machineId)}</option>`).join("")}</select>` +
-              `<button class="panel-btn" onclick="examTransfer(decodeURIComponent('${encodeURIComponent(s.machine_id)}'))" title="Chuyển bài học sinh này sang máy đã chọn">Chuyển máy</button></span>`
+            ? `<span style="display:inline-flex;gap:.25rem;margin-top:.25rem"><select id="exam-transfer-${escapeHtml(s.machine_id)}" onchange="examState.transferSelections[decodeURIComponent('${encodeInlineArg(s.machine_id)}')] = this.value" title="Máy trống nhận bài chuyển (giữ đề đã đảo, câu đã làm, thời gian)">${freeMachines.map(st => `<option value="${escapeHtml(st.machineId)}"${examState.transferSelections[s.machine_id] === st.machineId ? " selected" : ""}>${escapeHtml(st.machineId)}</option>`).join("")}</select>` +
+              `<button class="panel-btn" onclick="examTransfer(decodeURIComponent('${encodeInlineArg(s.machine_id)}'))" title="Chuyển bài học sinh này sang máy đã chọn">Chuyển máy</button></span>`
             : "";
           return `<tr style="${s.submitted ? "background:#f0fdf4" : ""}">` +
           `<td style="padding:.2rem .4rem">${escapeHtml(s.name)}<br><span class="panel-note">${escapeHtml(s.student_id)}</span></td>` +
@@ -12771,9 +12781,9 @@
           `<td style="padding:.2rem .4rem">` +
           (waiting ? lobbyHtml :
           (s.submitted
-            ? `<button class="panel-btn" onclick="examReopen(decodeURIComponent('${encodeURIComponent(s.machine_id)}'))" title="Mở lại bài đã nộp để học sinh sửa và nộp lại">Mở lại</button>`
-            : `<button class="panel-btn" onclick="examCollectOne(decodeURIComponent('${encodeURIComponent(s.machine_id)}'))" title="Yêu cầu máy này niêm phong và gửi bài về ngay">Thu bài</button>`) +
-          ` <button class="panel-btn" onclick="examAppeal(decodeURIComponent('${encodeURIComponent(s.machine_id)}'))" title="Phiếu phúc khảo in được: đề, bài làm, đáp án, điểm, lịch sử sửa đáp án và vi phạm">Phiếu phúc khảo</button>` +
+            ? `<button class="panel-btn" onclick="examReopen(decodeURIComponent('${encodeInlineArg(s.machine_id)}'))" title="Mở lại bài đã nộp để học sinh sửa và nộp lại">Mở lại</button>`
+            : `<button class="panel-btn" onclick="examCollectOne(decodeURIComponent('${encodeInlineArg(s.machine_id)}'))" title="Yêu cầu máy này niêm phong và gửi bài về ngay">Thu bài</button>`) +
+          ` <button class="panel-btn" onclick="examAppeal(decodeURIComponent('${encodeInlineArg(s.machine_id)}'))" title="Phiếu phúc khảo in được: đề, bài làm, đáp án, điểm, lịch sử sửa đáp án và vi phạm">Phiếu phúc khảo</button>` +
           transferHtml) +
           `</td></tr>`;
         }).join("") +
@@ -13218,8 +13228,8 @@
           (item.guide ? `<div style="background:#fff8e1;border:1px solid #f0dfae;border-radius:.55rem;padding:.4rem .55rem;margin:.3rem 0"><strong>Hướng dẫn chấm:</strong> ${escapeHtml(item.guide)}</div>` : "") +
           `<div style="white-space:pre-wrap;background:#f8fbfc;border:1px solid #e2eef2;border-radius:.55rem;padding:.45rem .55rem;margin:.35rem 0">${escapeHtml(item.answer_text || "(bỏ trống)")}</div>` +
           `<div class="panel-actions" style="margin-top:0">` +
-          `<label style="flex-direction:row;align-items:center;gap:.35rem">Điểm <input id="exam-essay-points-${idx}" type="number" min="0" max="${maxPoints}" step="0.25" value="${escapeHtml(current)}" oninput="examSaveDraft(examDraftKey('essay-points', decodeURIComponent('${encodeURIComponent(item.machine_id)}'), decodeURIComponent('${encodeURIComponent(item.qid)}')), this.value)" style="width:80px" title="Điểm câu tự luận, tối đa ${maxPoints}" /></label>` +
-          `<input id="exam-essay-comment-${idx}" type="text" maxlength="300" value="${escapeHtml(commentDraft)}" oninput="examSaveDraft(examDraftKey('essay-comment', decodeURIComponent('${encodeURIComponent(item.machine_id)}'), decodeURIComponent('${encodeURIComponent(item.qid)}')), this.value)" placeholder="Nhận xét (không bắt buộc)" style="flex:1;min-width:180px;border:1px solid #cde3e9;border-radius:.55rem;background:#f8fbfc;padding:.38rem .5rem" />` +
+          `<label style="flex-direction:row;align-items:center;gap:.35rem">Điểm <input id="exam-essay-points-${idx}" type="number" min="0" max="${maxPoints}" step="0.25" value="${escapeHtml(current)}" oninput="examSaveDraft(examDraftKey('essay-points', decodeURIComponent('${encodeInlineArg(item.machine_id)}'), decodeURIComponent('${encodeInlineArg(item.qid)}')), this.value)" style="width:80px" title="Điểm câu tự luận, tối đa ${maxPoints}" /></label>` +
+          `<input id="exam-essay-comment-${idx}" type="text" maxlength="300" value="${escapeHtml(commentDraft)}" oninput="examSaveDraft(examDraftKey('essay-comment', decodeURIComponent('${encodeInlineArg(item.machine_id)}'), decodeURIComponent('${encodeInlineArg(item.qid)}')), this.value)" placeholder="Nhận xét (không bắt buộc)" style="flex:1;min-width:180px;border:1px solid #cde3e9;border-radius:.55rem;background:#f8fbfc;padding:.38rem .5rem" />` +
           `<button class="panel-btn panel-btn-primary" onclick="examSaveEssayScore(${idx})" title="Lưu điểm câu tự luận này">Lưu điểm</button>` +
           `</div></div>`;
       }).join("");

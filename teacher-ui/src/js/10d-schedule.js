@@ -166,8 +166,8 @@
                 ${scheduleState.roomName === "Tất cả các phòng" ? `<div class="schedule-sub">${escapeHtml(occ.room_name)}</div>` : ""}
                 ${occ.note ? `<div class="schedule-sub">${escapeHtml(occ.note)}</div>` : ""}
                 <div class="schedule-cell-actions">
-                  <button type="button" title="Xóa riêng buổi ngày ${escapeHtml(occ.date)}, các tuần còn lại giữ nguyên" onclick="deleteScheduleOccurrence('${escapeHtml(occ.entry_id)}','${escapeHtml(occ.date)}','${escapeHtml(occ.class_name)}')">Xóa buổi này</button>
-                  <button type="button" title="Xóa toàn bộ chuỗi lịch lặp của lớp ${escapeHtml(occ.class_name)} trong học kỳ" onclick="deleteScheduleSeries('${escapeHtml(occ.entry_id)}','${escapeHtml(occ.class_name)}')">Xóa cả chuỗi</button>
+                  <button type="button" title="Xóa riêng buổi ngày ${escapeHtml(occ.date)}, các tuần còn lại giữ nguyên" onclick="deleteScheduleOccurrence(decodeURIComponent('${encodeInlineArg(occ.entry_id)}'),decodeURIComponent('${encodeInlineArg(occ.date)}'),decodeURIComponent('${encodeInlineArg(occ.class_name)}'))">Xóa buổi này</button>
+                  <button type="button" title="Xóa toàn bộ chuỗi lịch lặp của lớp ${escapeHtml(occ.class_name)} trong học kỳ" onclick="deleteScheduleSeries(decodeURIComponent('${encodeInlineArg(occ.entry_id)}'),decodeURIComponent('${encodeInlineArg(occ.class_name)}'))">Xóa cả chuỗi</button>
                 </div>
               </td>`;
             }

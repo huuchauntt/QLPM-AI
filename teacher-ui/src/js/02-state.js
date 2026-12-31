@@ -170,6 +170,16 @@
         .replace(/'/g, "&#39;");
     }
 
+    // Tham số dữ liệu nội suy vào handler inline dạng
+    // decodeURIComponent('...'): encodeURIComponent KHÔNG mã hóa dấu
+    // nháy đơn, nên tên file như O'Brien.docx sẽ đóng chuỗi JavaScript
+    // sớm và làm nút chết. Mã hóa thêm dấu nháy đơn; decodeURIComponent
+    // ở phía handler khôi phục đúng giá trị gốc (kể cả khoảng trắng,
+    // Unicode, dấu ngoặc kép và dấu gạch chéo ngược đã được mã hóa).
+    function encodeInlineArg(value) {
+      return encodeURIComponent(String(value ?? "")).replace(/'/g, "%27");
+    }
+
     function parseLiveMetaInto(raw) {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed.rows) && parsed.rows.length) liveMeta.rows = parsed.rows;
