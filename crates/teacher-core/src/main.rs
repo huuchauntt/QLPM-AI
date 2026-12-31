@@ -281,15 +281,16 @@ fn resolve_teacher_state(cfg: &mut ServeConfig, exe_dir: &Path, pointer: Option<
         return;
     }
     let adjacent_data = exe_dir.join("server_data");
-    let has_local_config =
-        exe_dir.join("teacher_rooms.conf").exists() || exe_dir.join("teacher_config.conf").exists();
-    if has_local_config || dir_has_meaningful_entries(&adjacent_data) {
+    if dir_has_meaningful_entries(&adjacent_data) {
         cfg.data_dir = adjacent_data;
         if let Some(pointer) = pointer {
             remember_teacher_state(pointer, exe_dir, &cfg.data_dir);
         }
         return;
     }
+    // Có file cấu hình phòng ở thư mục mới nhưng server_data mới còn
+    // trống (thầy chép cấu hình trước) thì vẫn nhận server_data cũ ở
+    // bước dưới, không ghi đè con trỏ sang thư mục trống làm mất khóa ký.
     if let Some(pointer) = pointer {
         if let Some((old_install, old_data)) = read_teacher_state_pointer(pointer) {
             if old_data.is_dir() && dir_has_entries(&old_data) {
@@ -917,7 +918,8 @@ mod tests {
             "07"
         );
 
-        // Thư mục mới đã có cấu hình riêng thì không bị dữ liệu cũ ghi đè.
+        // Thư mục mới đã có cấu hình riêng thì cấu hình không bị ghi đè,
+        // nhưng server_data mới còn trống nên vẫn dùng server_data cũ.
         std::fs::write(new_install.join("teacher_rooms.conf"), "new-rooms").unwrap();
         let mut cfg2 = ServeConfig {
             tray_mode: true,
@@ -925,7 +927,7 @@ mod tests {
             ..ServeConfig::default()
         };
         resolve_teacher_state(&mut cfg2, &new_install, Some(&pointer));
-        assert_eq!(cfg2.data_dir, new_install.join("server_data"));
+        assert_eq!(cfg2.data_dir, old_data);
         assert_eq!(
             std::fs::read_to_string(new_install.join("teacher_rooms.conf")).unwrap(),
             "new-rooms"
