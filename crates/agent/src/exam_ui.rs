@@ -1495,7 +1495,7 @@ document.addEventListener("keydown",e=>{{
     $("emergencyModal").style.display="flex";
     $("emergencyPassword").value=""; $("emergencyPassword").focus();
   }}
-  if(e.key==="Escape"){{$("confirmModal").style.display="none";$("emergencyModal").style.display="none";}}
+  if(e.key==="Escape"){{pendingStudent=null;$("confirmModal").style.display="none";$("emergencyModal").style.display="none";}}
 }});
 $("emergencyCancel").onclick=()=>{{$("emergencyModal").style.display="none";}};
 $("emergencyOk").onclick=()=>ipc("emergency-unlock\t"+$("emergencyPassword").value);
