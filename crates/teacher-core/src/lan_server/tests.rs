@@ -3728,6 +3728,11 @@ fn expire_watchdog_collects_without_status_poll_after_submit_at_expiry() {
     );
     // Gói khóa/SetRules lúc bắt đầu ca có thể còn xếp hàng trước lệnh
     // thu tùy nhịp luồng kết nối; bỏ qua các gói đó, chỉ chờ lệnh thu.
+    // CI Windows tải nặng: hạn đọc 5 giây của handshake có thể hết
+    // trước khi luồng nền phát lệnh thu, nên nới hạn chờ ở ca này.
+    client2
+        .set_read_timeout(Some(Duration::from_secs(30)))
+        .unwrap();
     loop {
         match recv_teacher(&mut client2, &mut session2) {
             TeacherPacket::ExamControl {
