@@ -14,7 +14,9 @@ pub(super) fn connect_with_timeout(server_addr: &str) -> Result<TcpStream, Strin
         .map_err(|e| format!("Không phân giải được địa chỉ máy chủ '{server_addr}': {e}"))?
         .collect();
     if addrs.is_empty() {
-        return Err(format!("Không phân giải được địa chỉ máy chủ '{server_addr}'."));
+        return Err(format!(
+            "Không phân giải được địa chỉ máy chủ '{server_addr}'."
+        ));
     }
     let mut last_err = String::new();
     for addr in addrs {
@@ -44,11 +46,15 @@ pub fn run_agent_session_with_options(
 ) -> Result<AgentSessionResult, String> {
     let mut read_stream = connect_with_timeout(server_addr)?;
     let _ = read_stream.set_nodelay(true);
+    // Tổng hạn bắt tay 30 giây tính từ lúc nối TCP xong, khớp hạn
+    // máy giáo viên chờ Hello (qlpm_common::timeouts). Trước đây mỗi
+    // gói chờ riêng 10 giây nên máy giáo viên bận trả lời chậm là
+    // máy trạm bỏ cuộc trước và báo lỗi lệch nguyên nhân.
+    let handshake_deadline = Instant::now() + HANDSHAKE_TIMEOUT;
     read_stream
-        .set_read_timeout(Some(HANDSHAKE_TIMEOUT))
-        .map_err(|e| format!("Không đặt được read timeout: {e}"))?;
-    read_stream
-        .set_write_timeout(Some(WRITE_TIMEOUT))
+        .set_write_timeout(qlpm_common::timeouts::handshake_write_timeout(
+            handshake_deadline,
+        ))
         .map_err(|e| format!("Không đặt được write timeout: {e}"))?;
     // Note: std TcpStream exposes no TCP keepalive switch; the session read
     // deadline below is the liveness mechanism (C12).
@@ -61,7 +67,23 @@ pub fn run_agent_session_with_options(
 
     // 1a. Teacher challenge first: proves nothing yet, binds our proof to a
     //     fresh server nonce.
-    let server_nonce = match TeacherPacket::read_from(&mut read_stream)? {
+    let challenge_frame = qlpm_common::timeouts::read_frame_before_deadline(
+        &mut read_stream,
+        handshake_deadline,
+    )
+    .map_err(|e| {
+        if qlpm_common::timeouts::is_timeout_error(&e) {
+            format!(
+                "Quá {} giây chờ máy giáo viên gửi thử thách xác thực (Challenge) sau khi đã nối TCP: máy giáo viên có thể đang bận hoặc treo. Máy trạm sẽ tự thử kết nối lại.",
+                HANDSHAKE_TIMEOUT.as_secs()
+            )
+        } else {
+            format!("Không đọc được thử thách xác thực (Challenge) từ máy giáo viên: {e}")
+        }
+    })?;
+    let server_nonce = match TeacherPacket::decode(&challenge_frame)
+        .map_err(|e| format!("Thử thách xác thực (Challenge) không hợp lệ: {e}"))?
+    {
         TeacherPacket::Challenge { server_nonce } => {
             if server_nonce.trim().is_empty() || server_nonce.len() > 256 {
                 return Err("Máy chủ gửi Challenge không hợp lệ.".to_string());
@@ -82,7 +104,9 @@ pub fn run_agent_session_with_options(
     let hello_student_name = student_name.chars().take(128).collect::<String>();
     let mac_address = if !mac_address.is_empty()
         && mac_address.len() <= 32
-        && mac_address.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'-' | b'.'))
+        && mac_address
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'-' | b'.'))
     {
         mac_address.to_string()
     } else {
@@ -100,15 +124,47 @@ pub fn run_agent_session_with_options(
     // H.264 khi có bộ giải mã Media Foundation thật) để teacher mới
     // gửi đúng dạng gói; teacher cũ bỏ qua 4 byte cuối, proof giữ
     // nguyên công thức cũ.
-    let hello_frame = qlpm_common::wire::encode_hello_with_device_version(&hello, advertised_capabilities(), &options.device_token, env!("CARGO_PKG_VERSION"))
-        .ok_or_else(|| "Không mã hóa được gói Hello kèm cờ khả năng".to_string())?;
-    write_frame(&mut read_stream, &hello_frame)?;
+    let hello_frame = qlpm_common::wire::encode_hello_with_device_version(
+        &hello,
+        advertised_capabilities(),
+        &options.device_token,
+        env!("CARGO_PKG_VERSION"),
+    )
+    .ok_or_else(|| "Không mã hóa được gói Hello kèm cờ khả năng".to_string())?;
+    // Ghi Hello cũng nằm trong tổng hạn 30 giây: hết hạn thì báo rõ
+    // thay vì ghi vào phiên máy giáo viên đã bỏ.
+    let Some(write_timeout) = qlpm_common::timeouts::handshake_write_timeout(handshake_deadline)
+    else {
+        return Err(format!(
+            "Quá {} giây bắt tay trước khi gửi được Hello xác thực. Máy trạm sẽ tự thử kết nối lại.",
+            HANDSHAKE_TIMEOUT.as_secs()
+        ));
+    };
+    let _ = read_stream.set_write_timeout(Some(write_timeout));
+    write_frame(&mut read_stream, &hello_frame)
+        .map_err(|e| format!("Lỗi gửi Hello xác thực tới máy giáo viên: {e}"))?;
     read_stream
         .flush()
         .map_err(|e| format!("Lỗi gửi Hello: {e}"))?;
 
     // 1c. Welcome: verify the teacher proof BEFORE trusting anything in it.
-    let server_thumb_interval_ms = match TeacherPacket::read_from(&mut read_stream)? {
+    let welcome_frame = qlpm_common::timeouts::read_frame_before_deadline(
+        &mut read_stream,
+        handshake_deadline,
+    )
+    .map_err(|e| {
+        if qlpm_common::timeouts::is_timeout_error(&e) {
+            format!(
+                "Đã gửi Hello nhưng quá {} giây (tổng hạn bắt tay) chưa nhận được Welcome từ máy giáo viên: máy giáo viên có thể đang bận xử lí nhiều máy cùng vào. Máy trạm sẽ tự thử kết nối lại.",
+                HANDSHAKE_TIMEOUT.as_secs()
+            )
+        } else {
+            format!("Không đọc được Welcome xác thực từ máy giáo viên: {e}")
+        }
+    })?;
+    let server_thumb_interval_ms = match TeacherPacket::decode(&welcome_frame)
+        .map_err(|e| format!("Welcome xác thực không hợp lệ: {e}"))?
+    {
         TeacherPacket::Welcome {
             accepted,
             message,
@@ -147,6 +203,9 @@ pub fn run_agent_session_with_options(
     };
 
     // 1d. Encrypted session from here on; writer thread + read deadline.
+    // Đặt lại hạn ghi phiên 10 giây (socket đang mang phần còn lại
+    // của tổng hạn bắt tay, có thể rất ngắn).
+    let _ = read_stream.set_write_timeout(Some(WRITE_TIMEOUT));
     let session = SecureSession::new(room_secret, &agent_nonce, &server_nonce, false);
     let mut recv_session = session.clone();
     let write_stream = read_stream
@@ -171,10 +230,9 @@ pub fn run_agent_session_with_options(
     // lại/học sinh khác đăng nhập có HKCU khác). Trạng thái thật được gửi
     // về máy giáo viên sau Heartbeat/ảnh đầu tiên ở dưới.
     let usb_state_path = usb_lock::usb_state_path(options.workdir_override.as_deref());
-    if let Some(outcome) = usb_lock::reapply_saved_usb_lock(
-        &usb_state_path,
-        options.execute_os_actions,
-    ) {
+    if let Some(outcome) =
+        usb_lock::reapply_saved_usb_lock(&usb_state_path, options.execute_os_actions)
+    {
         push_log(
             &mut log_lines,
             format!(
@@ -199,10 +257,13 @@ pub fn run_agent_session_with_options(
                 auto_locked: false,
             },
         )?;
-        push_log(&mut log_lines, format!(
-            "Đã gửi cảnh báo TamperAttempt (lần {}) về máy chủ giáo viên.",
-            options.initial_tamper_count
-        ));
+        push_log(
+            &mut log_lines,
+            format!(
+                "Đã gửi cảnh báo TamperAttempt (lần {}) về máy chủ giáo viên.",
+                options.initial_tamper_count
+            ),
+        );
     }
 
     // 4. Shared state & the ONE process-wide ScreenLock controller (C6):
@@ -338,10 +399,13 @@ pub fn run_agent_session_with_options(
         &init_cfg,
         options.execute_os_actions,
     )?;
-    push_log(&mut log_lines, format!(
-        "Đã gửi Heartbeat và ảnh màn hình JPEG ban đầu ({}x{}, {} bytes)",
-        init_cfg.width, init_cfg.height, init_bytes
-    ));
+    push_log(
+        &mut log_lines,
+        format!(
+            "Đã gửi Heartbeat và ảnh màn hình JPEG ban đầu ({}x{}, {} bytes)",
+            init_cfg.width, init_cfg.height, init_bytes
+        ),
+    );
     // Trạng thái khóa USB thật (đọc lại registry trên Windows) để lưới máy
     // giáo viên hiện đúng ngay khi máy kết nối, không chờ lệnh khóa/mở.
     {
@@ -395,8 +459,8 @@ pub fn run_agent_session_with_options(
                         .unwrap_or(DEFAULT_THUMB_INTERVAL_MS);
                     let next_stream_in = Duration::from_millis(u64::from(stream_interval_ms))
                         .saturating_sub(last_stream.elapsed());
-                    let next_refresh_in = Duration::from_millis(1200)
-                        .saturating_sub(last_refresh.elapsed());
+                    let next_refresh_in =
+                        Duration::from_millis(1200).saturating_sub(last_refresh.elapsed());
                     let sleep_for = next_stream_in
                         .min(next_refresh_in)
                         .min(Duration::from_millis(100))
@@ -438,14 +502,12 @@ pub fn run_agent_session_with_options(
                         // và không giết luồng nền.
                         let mut pending = bg_rules.drain_queued_violations().into_iter();
                         while let Some(violation) = pending.next() {
-                            match bg_writer.write_packet_classified(
-                                &AgentPacket::SafetyViolation {
-                                    category_code: violation.category_code,
-                                    matched_rule: violation.matched_rule.clone(),
-                                    detail: violation.detail.clone(),
-                                    auto_locked: violation.auto_locked,
-                                },
-                            ) {
+                            match bg_writer.write_packet_classified(&AgentPacket::SafetyViolation {
+                                category_code: violation.category_code,
+                                matched_rule: violation.matched_rule.clone(),
+                                detail: violation.detail.clone(),
+                                auto_locked: violation.auto_locked,
+                            }) {
                                 Ok(()) => {}
                                 Err(WriteQueueError::Full) => {
                                     let mut rest = vec![violation];
@@ -459,8 +521,7 @@ pub fn run_agent_session_with_options(
                     }
 
                     // Periodic JPEG screen stream + Heartbeat
-                    let (interval_ms, cfg, app, title, apps) = if let Ok(st) = bg_shared.lock()
-                    {
+                    let (interval_ms, cfg, app, title, apps) = if let Ok(st) = bg_shared.lock() {
                         (
                             st.stream_cfg.interval_ms,
                             st.stream_cfg.clone(),
@@ -480,23 +541,14 @@ pub fn run_agent_session_with_options(
                         // heartbeat/ảnh. Chỉ dừng luồng nền khi hàng đợi
                         // đã đóng thật (phiên mất).
                         match send_heartbeat_classified(
-                            &bg_writer,
-                            &app,
-                            &title,
-                            locked_now,
-                            &apps,
-                            execute_os,
+                            &bg_writer, &app, &title, locked_now, &apps, execute_os,
                         ) {
                             Ok(()) => {}
                             Err(WriteQueueError::Full) => continue,
                             Err(WriteQueueError::Closed(_)) => break,
                         }
                         match send_screen_jpeg_classified(
-                            &bg_writer,
-                            &app,
-                            locked_now,
-                            &cfg,
-                            execute_os,
+                            &bg_writer, &app, locked_now, &cfg, execute_os,
                         ) {
                             Ok(_) | Err(WriteQueueError::Full) => {}
                             Err(WriteQueueError::Closed(_)) => break,
@@ -511,7 +563,6 @@ pub fn run_agent_session_with_options(
 
     cleanup_guard.stop_bg = Some(Arc::clone(&stop_bg));
     cleanup_guard.bg_handle = bg_handle;
-
 
     let commands_handled = run_command_loop(
         &mut read_stream,

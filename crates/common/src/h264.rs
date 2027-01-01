@@ -212,7 +212,10 @@ pub fn annexb_extract_sps_pps(data: &[u8]) -> Vec<u8> {
     let (mut have_sps, mut have_pps) = (false, false);
     for (idx, &(kind, sc_pos, _)) in nals.iter().enumerate() {
         if (kind == 7 && !have_sps) || (kind == 8 && !have_pps) {
-            let end = nals.get(idx + 1).map(|&(_, next_sc, _)| next_sc).unwrap_or(data.len());
+            let end = nals
+                .get(idx + 1)
+                .map(|&(_, next_sc, _)| next_sc)
+                .unwrap_or(data.len());
             out.extend_from_slice(&data[sc_pos..end]);
             if kind == 7 {
                 have_sps = true;
@@ -248,8 +251,8 @@ pub fn normalize_to_annexb(data: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(data.len() + 16);
     let mut pos = 0usize;
     while pos + 4 <= data.len() {
-        let len = u32::from_be_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]])
-            as usize;
+        let len =
+            u32::from_be_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]]) as usize;
         if len == 0 || pos + 4 + len > data.len() {
             return None;
         }
@@ -393,63 +396,175 @@ mod win_mf {
 
     // CLSID/IID và GUID thuộc tính Media Foundation (đối chiếu với
     // mfapi.h/mftransform.h/codecapi.h qua bộ binding `windows`).
-    const CLSID_CMS_H264_ENCODER_MFT: Guid =
-        guid(0x6CA5_0344, 0x051A, 0x4DED, [0x97, 0x79, 0xA4, 0x33, 0x05, 0x16, 0x5E, 0x35]);
-    const CLSID_CMS_H264_DECODER_MFT: Guid =
-        guid(0x62CE_7E72, 0x4C71, 0x4D20, [0xB1, 0x5D, 0x45, 0x28, 0x31, 0xA8, 0x7D, 0x9D]);
-    const IID_IMF_TRANSFORM: Guid =
-        guid(0xBF94_C121, 0x5B05, 0x4E6F, [0x80, 0x00, 0xBA, 0x59, 0x89, 0x61, 0x41, 0x4D]);
-    const IID_ICODEC_API: Guid =
-        guid(0x901D_B4C7, 0x31CE, 0x41A2, [0x85, 0xDC, 0x8F, 0xA0, 0xBF, 0x41, 0xB8, 0xDA]);
-    const MF_MT_MAJOR_TYPE: Guid =
-        guid(0x48EB_A18E, 0xF8C9, 0x4687, [0xBF, 0x11, 0x0A, 0x74, 0xC9, 0xF9, 0x6A, 0x8F]);
-    const MF_MT_SUBTYPE: Guid =
-        guid(0xF7E3_4C9A, 0x42E8, 0x4714, [0xB7, 0x4B, 0xCB, 0x29, 0xD7, 0x2C, 0x35, 0xE5]);
-    const MF_MEDIA_TYPE_VIDEO: Guid =
-        guid(0x7364_6976, 0x0000, 0x0010, [0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71]);
-    const MF_VIDEO_FORMAT_H264: Guid =
-        guid(0x3436_3248, 0x0000, 0x0010, [0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71]);
-    const MF_VIDEO_FORMAT_NV12: Guid =
-        guid(0x3231_564E, 0x0000, 0x0010, [0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71]);
-    const MF_MT_AVG_BITRATE: Guid =
-        guid(0x2033_2624, 0xFB0D, 0x4D9E, [0xBD, 0x0D, 0xCB, 0xF6, 0x78, 0x6C, 0x10, 0x2E]);
-    const MF_MT_FRAME_SIZE: Guid =
-        guid(0x1652_C33D, 0xD6B2, 0x4012, [0xB8, 0x34, 0x72, 0x03, 0x08, 0x49, 0xA3, 0x7D]);
-    const MF_MT_FRAME_RATE: Guid =
-        guid(0xC459_A2E8, 0x3D2C, 0x4E44, [0xB1, 0x32, 0xFE, 0xE5, 0x15, 0x6C, 0x7B, 0xB0]);
-    const MF_MT_INTERLACE_MODE: Guid =
-        guid(0xE272_4BB8, 0xE676, 0x4806, [0xB4, 0xB2, 0xA8, 0xD6, 0xEF, 0xB4, 0x4C, 0xCD]);
-    const MF_MT_PIXEL_ASPECT_RATIO: Guid =
-        guid(0xC637_6A1E, 0x8D0A, 0x4027, [0xBE, 0x45, 0x6D, 0x9A, 0x0A, 0xD3, 0x9B, 0xB6]);
-    const MF_MT_MPEG2_PROFILE: Guid =
-        guid(0xAD76_A80B, 0x2D5C, 0x4E0B, [0xB3, 0x75, 0x64, 0xE5, 0x20, 0x13, 0x70, 0x36]);
-    const MF_MT_MPEG_SEQUENCE_HEADER: Guid =
-        guid(0x3C03_6DE7, 0x3AD0, 0x4C9E, [0x92, 0x16, 0xEE, 0x6D, 0x6A, 0xC2, 0x1C, 0xB3]);
-    const MF_MT_DEFAULT_STRIDE: Guid =
-        guid(0x644B_4E48, 0x1E02, 0x4516, [0xB0, 0xEB, 0xC0, 0x1C, 0xA9, 0xD4, 0x9A, 0xC6]);
-    const MF_MT_FIXED_SIZE_SAMPLES: Guid =
-        guid(0xB8EB_EFAF, 0xB718, 0x4E04, [0xB0, 0xA9, 0x11, 0x67, 0x75, 0xE3, 0x32, 0x1B]);
-    const MF_MT_SAMPLE_SIZE: Guid =
-        guid(0xDAD3_AB78, 0x1990, 0x408B, [0xBC, 0xE2, 0xEB, 0xA6, 0x73, 0xDA, 0xCC, 0x10]);
+    const CLSID_CMS_H264_ENCODER_MFT: Guid = guid(
+        0x6CA5_0344,
+        0x051A,
+        0x4DED,
+        [0x97, 0x79, 0xA4, 0x33, 0x05, 0x16, 0x5E, 0x35],
+    );
+    const CLSID_CMS_H264_DECODER_MFT: Guid = guid(
+        0x62CE_7E72,
+        0x4C71,
+        0x4D20,
+        [0xB1, 0x5D, 0x45, 0x28, 0x31, 0xA8, 0x7D, 0x9D],
+    );
+    const IID_IMF_TRANSFORM: Guid = guid(
+        0xBF94_C121,
+        0x5B05,
+        0x4E6F,
+        [0x80, 0x00, 0xBA, 0x59, 0x89, 0x61, 0x41, 0x4D],
+    );
+    const IID_ICODEC_API: Guid = guid(
+        0x901D_B4C7,
+        0x31CE,
+        0x41A2,
+        [0x85, 0xDC, 0x8F, 0xA0, 0xBF, 0x41, 0xB8, 0xDA],
+    );
+    const MF_MT_MAJOR_TYPE: Guid = guid(
+        0x48EB_A18E,
+        0xF8C9,
+        0x4687,
+        [0xBF, 0x11, 0x0A, 0x74, 0xC9, 0xF9, 0x6A, 0x8F],
+    );
+    const MF_MT_SUBTYPE: Guid = guid(
+        0xF7E3_4C9A,
+        0x42E8,
+        0x4714,
+        [0xB7, 0x4B, 0xCB, 0x29, 0xD7, 0x2C, 0x35, 0xE5],
+    );
+    const MF_MEDIA_TYPE_VIDEO: Guid = guid(
+        0x7364_6976,
+        0x0000,
+        0x0010,
+        [0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71],
+    );
+    const MF_VIDEO_FORMAT_H264: Guid = guid(
+        0x3436_3248,
+        0x0000,
+        0x0010,
+        [0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71],
+    );
+    const MF_VIDEO_FORMAT_NV12: Guid = guid(
+        0x3231_564E,
+        0x0000,
+        0x0010,
+        [0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71],
+    );
+    const MF_MT_AVG_BITRATE: Guid = guid(
+        0x2033_2624,
+        0xFB0D,
+        0x4D9E,
+        [0xBD, 0x0D, 0xCB, 0xF6, 0x78, 0x6C, 0x10, 0x2E],
+    );
+    const MF_MT_FRAME_SIZE: Guid = guid(
+        0x1652_C33D,
+        0xD6B2,
+        0x4012,
+        [0xB8, 0x34, 0x72, 0x03, 0x08, 0x49, 0xA3, 0x7D],
+    );
+    const MF_MT_FRAME_RATE: Guid = guid(
+        0xC459_A2E8,
+        0x3D2C,
+        0x4E44,
+        [0xB1, 0x32, 0xFE, 0xE5, 0x15, 0x6C, 0x7B, 0xB0],
+    );
+    const MF_MT_INTERLACE_MODE: Guid = guid(
+        0xE272_4BB8,
+        0xE676,
+        0x4806,
+        [0xB4, 0xB2, 0xA8, 0xD6, 0xEF, 0xB4, 0x4C, 0xCD],
+    );
+    const MF_MT_PIXEL_ASPECT_RATIO: Guid = guid(
+        0xC637_6A1E,
+        0x8D0A,
+        0x4027,
+        [0xBE, 0x45, 0x6D, 0x9A, 0x0A, 0xD3, 0x9B, 0xB6],
+    );
+    const MF_MT_MPEG2_PROFILE: Guid = guid(
+        0xAD76_A80B,
+        0x2D5C,
+        0x4E0B,
+        [0xB3, 0x75, 0x64, 0xE5, 0x20, 0x13, 0x70, 0x36],
+    );
+    const MF_MT_MPEG_SEQUENCE_HEADER: Guid = guid(
+        0x3C03_6DE7,
+        0x3AD0,
+        0x4C9E,
+        [0x92, 0x16, 0xEE, 0x6D, 0x6A, 0xC2, 0x1C, 0xB3],
+    );
+    const MF_MT_DEFAULT_STRIDE: Guid = guid(
+        0x644B_4E48,
+        0x1E02,
+        0x4516,
+        [0xB0, 0xEB, 0xC0, 0x1C, 0xA9, 0xD4, 0x9A, 0xC6],
+    );
+    const MF_MT_FIXED_SIZE_SAMPLES: Guid = guid(
+        0xB8EB_EFAF,
+        0xB718,
+        0x4E04,
+        [0xB0, 0xA9, 0x11, 0x67, 0x75, 0xE3, 0x32, 0x1B],
+    );
+    const MF_MT_SAMPLE_SIZE: Guid = guid(
+        0xDAD3_AB78,
+        0x1990,
+        0x408B,
+        [0xBC, 0xE2, 0xEB, 0xA6, 0x73, 0xDA, 0xCC, 0x10],
+    );
     /// `MF_LOW_LATENCY` và `CODECAPI_AVLowLatencyMode` dùng chung GUID.
-    const MF_LOW_LATENCY: Guid =
-        guid(0x9C27_891A, 0xED7A, 0x40E1, [0x88, 0xE8, 0xB2, 0x27, 0x27, 0xA0, 0x24, 0xEE]);
-    const CODECAPI_RATE_CONTROL_MODE: Guid =
-        guid(0x1C06_08E9, 0x370C, 0x4710, [0x8A, 0x58, 0xCB, 0x61, 0x81, 0xC4, 0x24, 0x23]);
-    const CODECAPI_MEAN_BITRATE: Guid =
-        guid(0xF722_2374, 0x2144, 0x4815, [0xB5, 0x50, 0xA3, 0x7F, 0x8E, 0x12, 0xEE, 0x52]);
-    const CODECAPI_MAX_BITRATE: Guid =
-        guid(0x9651_EAE4, 0x39B9, 0x4EBF, [0x85, 0xEF, 0xD7, 0xF4, 0x44, 0xEC, 0x74, 0x65]);
-    const CODECAPI_GOP_SIZE: Guid =
-        guid(0x95F3_1B26, 0x95A4, 0x41AA, [0x93, 0x03, 0x24, 0x6A, 0x7F, 0xC6, 0xEE, 0xF1]);
-    const CODECAPI_FORCE_KEY_FRAME: Guid =
-        guid(0x398C_1B98, 0x8353, 0x475A, [0x9E, 0xF2, 0x8F, 0x26, 0x5D, 0x26, 0x03, 0x45]);
-    const CODECAPI_CABAC_ENABLE: Guid =
-        guid(0xEE6C_AD62, 0xD305, 0x4248, [0xA5, 0x0E, 0xE1, 0xB2, 0x55, 0xF7, 0xCA, 0xF8]);
-    const CODECAPI_B_PICTURE_COUNT: Guid =
-        guid(0x8D39_0AAC, 0xDC5C, 0x4200, [0xB5, 0x7F, 0x81, 0x4D, 0x04, 0xBA, 0xBA, 0xB2]);
-    const CODECAPI_REAL_TIME: Guid =
-        guid(0x143A_0FF6, 0xA131, 0x43DA, [0xB8, 0x1E, 0x98, 0xFB, 0xB8, 0xEC, 0x37, 0x8E]);
+    const MF_LOW_LATENCY: Guid = guid(
+        0x9C27_891A,
+        0xED7A,
+        0x40E1,
+        [0x88, 0xE8, 0xB2, 0x27, 0x27, 0xA0, 0x24, 0xEE],
+    );
+    const CODECAPI_RATE_CONTROL_MODE: Guid = guid(
+        0x1C06_08E9,
+        0x370C,
+        0x4710,
+        [0x8A, 0x58, 0xCB, 0x61, 0x81, 0xC4, 0x24, 0x23],
+    );
+    const CODECAPI_MEAN_BITRATE: Guid = guid(
+        0xF722_2374,
+        0x2144,
+        0x4815,
+        [0xB5, 0x50, 0xA3, 0x7F, 0x8E, 0x12, 0xEE, 0x52],
+    );
+    const CODECAPI_MAX_BITRATE: Guid = guid(
+        0x9651_EAE4,
+        0x39B9,
+        0x4EBF,
+        [0x85, 0xEF, 0xD7, 0xF4, 0x44, 0xEC, 0x74, 0x65],
+    );
+    const CODECAPI_GOP_SIZE: Guid = guid(
+        0x95F3_1B26,
+        0x95A4,
+        0x41AA,
+        [0x93, 0x03, 0x24, 0x6A, 0x7F, 0xC6, 0xEE, 0xF1],
+    );
+    const CODECAPI_FORCE_KEY_FRAME: Guid = guid(
+        0x398C_1B98,
+        0x8353,
+        0x475A,
+        [0x9E, 0xF2, 0x8F, 0x26, 0x5D, 0x26, 0x03, 0x45],
+    );
+    const CODECAPI_CABAC_ENABLE: Guid = guid(
+        0xEE6C_AD62,
+        0xD305,
+        0x4248,
+        [0xA5, 0x0E, 0xE1, 0xB2, 0x55, 0xF7, 0xCA, 0xF8],
+    );
+    const CODECAPI_B_PICTURE_COUNT: Guid = guid(
+        0x8D39_0AAC,
+        0xDC5C,
+        0x4200,
+        [0xB5, 0x7F, 0x81, 0x4D, 0x04, 0xBA, 0xBA, 0xB2],
+    );
+    const CODECAPI_REAL_TIME: Guid = guid(
+        0x143A_0FF6,
+        0xA131,
+        0x43DA,
+        [0xB8, 0x1E, 0x98, 0xFB, 0xB8, 0xEC, 0x37, 0x8E],
+    );
 
     #[link(name = "ole32")]
     extern "system" {
@@ -693,10 +808,7 @@ mod win_mf {
         f(api.as_ptr(), key, value)
     }
 
-    unsafe fn make_media_type(
-        subtype: &Guid,
-        config: &H264Config,
-    ) -> Result<ComPtr, String> {
+    unsafe fn make_media_type(subtype: &Guid, config: &H264Config) -> Result<ComPtr, String> {
         let mut out: *mut c_void = null_mut();
         let hr = MFCreateMediaType(&mut out);
         if hr != S_OK || out.is_null() {
@@ -707,8 +819,14 @@ mod win_mf {
         let frame_rate = (u64::from(config.fps) << 32) | 1;
         let par = (1u64 << 32) | 1;
         for (key, hr) in [
-            (&MF_MT_MAJOR_TYPE, attr_set_guid(&media_type, &MF_MT_MAJOR_TYPE, &MF_MEDIA_TYPE_VIDEO)),
-            (&MF_MT_SUBTYPE, attr_set_guid(&media_type, &MF_MT_SUBTYPE, subtype)),
+            (
+                &MF_MT_MAJOR_TYPE,
+                attr_set_guid(&media_type, &MF_MT_MAJOR_TYPE, &MF_MEDIA_TYPE_VIDEO),
+            ),
+            (
+                &MF_MT_SUBTYPE,
+                attr_set_guid(&media_type, &MF_MT_SUBTYPE, subtype),
+            ),
         ] {
             let _ = key;
             if hr != S_OK {
@@ -718,15 +836,15 @@ mod win_mf {
         attr_set_u64(&media_type, &MF_MT_FRAME_SIZE, frame_size);
         attr_set_u64(&media_type, &MF_MT_FRAME_RATE, frame_rate);
         attr_set_u64(&media_type, &MF_MT_PIXEL_ASPECT_RATIO, par);
-        attr_set_u32(&media_type, &MF_MT_INTERLACE_MODE, MF_VIDEO_INTERLACE_PROGRESSIVE);
+        attr_set_u32(
+            &media_type,
+            &MF_MT_INTERLACE_MODE,
+            MF_VIDEO_INTERLACE_PROGRESSIVE,
+        );
         Ok(media_type)
     }
 
-    unsafe fn set_transform_type(
-        transform: &ComPtr,
-        output: bool,
-        media_type: &ComPtr,
-    ) -> HResult {
+    unsafe fn set_transform_type(transform: &ComPtr, output: bool, media_type: &ComPtr) -> HResult {
         let index = if output { 16 } else { 15 };
         let f: unsafe extern "system" fn(*mut c_void, u32, *mut c_void, u32) -> HResult =
             vtbl_fn(transform.as_ptr(), index);
@@ -760,8 +878,7 @@ mod win_mf {
             return Err(hr_err("Không khóa được bộ đệm Media Foundation", hr));
         }
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), data, bytes.len());
-        let unlock: unsafe extern "system" fn(*mut c_void) -> HResult =
-            vtbl_fn(buffer.as_ptr(), 4);
+        let unlock: unsafe extern "system" fn(*mut c_void) -> HResult = vtbl_fn(buffer.as_ptr(), 4);
         unlock(buffer.as_ptr());
         let set_len: unsafe extern "system" fn(*mut c_void, u32) -> HResult =
             vtbl_fn(buffer.as_ptr(), 6);
@@ -781,7 +898,10 @@ mod win_mf {
         }
         let set_time: unsafe extern "system" fn(*mut c_void, i64) -> HResult =
             vtbl_fn(sample.as_ptr(), 36);
-        set_time(sample.as_ptr(), (timestamp_ms as i64).saturating_mul(10_000));
+        set_time(
+            sample.as_ptr(),
+            (timestamp_ms as i64).saturating_mul(10_000),
+        );
         let set_duration: unsafe extern "system" fn(*mut c_void, i64) -> HResult =
             vtbl_fn(sample.as_ptr(), 38);
         set_duration(sample.as_ptr(), 10_000_000 / i64::from(fps.max(1)));
@@ -808,11 +928,8 @@ mod win_mf {
             size: 0,
             alignment: 0,
         };
-        let f: unsafe extern "system" fn(
-            *mut c_void,
-            u32,
-            *mut MftOutputStreamInfo,
-        ) -> HResult = vtbl_fn(transform.as_ptr(), 7);
+        let f: unsafe extern "system" fn(*mut c_void, u32, *mut MftOutputStreamInfo) -> HResult =
+            vtbl_fn(transform.as_ptr(), 7);
         if f(transform.as_ptr(), 0, &mut info) == S_OK {
             (
                 info.flags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES != 0,
@@ -923,8 +1040,7 @@ mod win_mf {
             return Err(hr_err("Không khóa được mẫu đầu ra Media Foundation", hr));
         }
         let bytes = std::slice::from_raw_parts(data, cur_len as usize).to_vec();
-        let unlock: unsafe extern "system" fn(*mut c_void) -> HResult =
-            vtbl_fn(buffer.as_ptr(), 4);
+        let unlock: unsafe extern "system" fn(*mut c_void) -> HResult = vtbl_fn(buffer.as_ptr(), 4);
         unlock(buffer.as_ptr());
         Ok(OutputOutcome::Sample { bytes, incomplete })
     }
@@ -1008,11 +1124,7 @@ mod win_mf {
                 }
                 // Bộ mã hóa yêu cầu đặt loại đầu ra trước loại đầu vào.
                 let output_type = make_media_type(&MF_VIDEO_FORMAT_H264, &config)?;
-                attr_set_u32(
-                    &output_type,
-                    &MF_MT_AVG_BITRATE,
-                    config.bitrate_kbps * 1000,
-                );
+                attr_set_u32(&output_type, &MF_MT_AVG_BITRATE, config.bitrate_kbps * 1000);
                 // Baseline (66): giải mã nhẹ nhất cho máy yếu, không B-frame.
                 attr_set_u32(&output_type, &MF_MT_MPEG2_PROFILE, 66);
                 let hr = set_transform_type(&transform, true, &output_type);
@@ -1023,11 +1135,7 @@ mod win_mf {
                     ));
                 }
                 let input_type = make_media_type(&MF_VIDEO_FORMAT_NV12, &config)?;
-                attr_set_u32(
-                    &input_type,
-                    &MF_MT_DEFAULT_STRIDE,
-                    u32::from(config.width),
-                );
+                attr_set_u32(&input_type, &MF_MT_DEFAULT_STRIDE, u32::from(config.width));
                 attr_set_u32(&input_type, &MF_MT_FIXED_SIZE_SAMPLES, 1);
                 attr_set_u32(
                     &input_type,
@@ -1072,11 +1180,19 @@ mod win_mf {
                 return Err("Bộ mã hóa H.264 không hỗ trợ đổi bitrate trực tiếp".to_string());
             };
             unsafe {
-                let hr = codec_api_set(api, &CODECAPI_MEAN_BITRATE, &Variant::ui4(bitrate_kbps * 1000));
+                let hr = codec_api_set(
+                    api,
+                    &CODECAPI_MEAN_BITRATE,
+                    &Variant::ui4(bitrate_kbps * 1000),
+                );
                 if hr != S_OK {
                     return Err(hr_err("Không đổi được bitrate H.264 trực tiếp", hr));
                 }
-                codec_api_set(api, &CODECAPI_MAX_BITRATE, &Variant::ui4(bitrate_kbps * 1500));
+                codec_api_set(
+                    api,
+                    &CODECAPI_MAX_BITRATE,
+                    &Variant::ui4(bitrate_kbps * 1500),
+                );
             }
             self.config.bitrate_kbps = bitrate_kbps;
             Ok(())
@@ -1139,8 +1255,7 @@ mod win_mf {
                                 self.sequence_header = extracted;
                             }
                             let keyframe = annexb_is_keyframe(&annexb);
-                            let data =
-                                ensure_keyframe_has_sps_pps(&annexb, &self.sequence_header);
+                            let data = ensure_keyframe_has_sps_pps(&annexb, &self.sequence_header);
                             if !data.is_empty() && data.len() <= MAX_BROADCAST_H264_BYTES {
                                 frames.push(EncodedH264Frame {
                                     data,
@@ -1206,11 +1321,7 @@ mod win_mf {
                     return Err(hr_err("Bộ giải mã H.264 không nhận cấu hình đầu vào", hr));
                 }
                 let output_type = make_media_type(&MF_VIDEO_FORMAT_NV12, &config)?;
-                attr_set_u32(
-                    &output_type,
-                    &MF_MT_DEFAULT_STRIDE,
-                    u32::from(config.width),
-                );
+                attr_set_u32(&output_type, &MF_MT_DEFAULT_STRIDE, u32::from(config.width));
                 let hr = set_transform_type(&transform, true, &output_type);
                 if hr != S_OK {
                     // Thử loại đầu ra NV12 mà MFT tự đề xuất.
@@ -1222,7 +1333,8 @@ mod win_mf {
                             u32,
                             u32,
                             *mut *mut c_void,
-                        ) -> HResult = vtbl_fn(transform.as_ptr(), 14);
+                        )
+                            -> HResult = vtbl_fn(transform.as_ptr(), 14);
                         if get_available(transform.as_ptr(), 0, index, &mut out) != S_OK
                             || out.is_null()
                         {
@@ -1239,7 +1351,8 @@ mod win_mf {
                             *mut c_void,
                             *const Guid,
                             *mut Guid,
-                        ) -> HResult = vtbl_fn(candidate.as_ptr(), 10);
+                        )
+                            -> HResult = vtbl_fn(candidate.as_ptr(), 10);
                         if get_guid(candidate.as_ptr(), &MF_MT_SUBTYPE, &mut subtype) == S_OK
                             && subtype == MF_VIDEO_FORMAT_NV12
                             && set_transform_type(&transform, true, &candidate) == S_OK
@@ -1249,10 +1362,7 @@ mod win_mf {
                         }
                     }
                     if !accepted {
-                        return Err(hr_err(
-                            "Bộ giải mã H.264 không cho đầu ra NV12",
-                            hr,
-                        ));
+                        return Err(hr_err("Bộ giải mã H.264 không cho đầu ra NV12", hr));
                     }
                 }
                 let (provides_samples, output_alloc_size) = output_stream_info(&transform);
@@ -1317,9 +1427,9 @@ mod win_mf {
                                 u32,
                                 u32,
                                 *mut *mut c_void,
-                            ) -> HResult = vtbl_fn(self.transform.as_ptr(), 14);
-                            if get_available(self.transform.as_ptr(), 0, index, &mut out)
-                                != S_OK
+                            )
+                                -> HResult = vtbl_fn(self.transform.as_ptr(), 14);
+                            if get_available(self.transform.as_ptr(), 0, index, &mut out) != S_OK
                                 || out.is_null()
                             {
                                 break;
@@ -1331,13 +1441,10 @@ mod win_mf {
                             }
                         }
                         if !accepted {
-                            return Err(
-                                "Bộ giải mã H.264 đổi định dạng đầu ra không tương thích"
-                                    .to_string(),
-                            );
+                            return Err("Bộ giải mã H.264 đổi định dạng đầu ra không tương thích"
+                                .to_string());
                         }
-                        self.output_stride =
-                            read_output_stride(&self.transform, self.config.width);
+                        self.output_stride = read_output_stride(&self.transform, self.config.width);
                         let (provides, size) = output_stream_info(&self.transform);
                         self.provides_samples = provides;
                         self.output_alloc_size = size;
@@ -1585,8 +1692,16 @@ mod tests {
         assert!(nv12_to_bgra_into(4, 2, 4, &nv12, &mut back));
         // Trắng/đen/xám (không màu) phải gần như nguyên vẹn; màu bão
         // hòa lệch do lấy mẫu màu 4:2:0 nhưng vẫn đúng tông trội.
-        assert!(back[12] > 235 && back[13] > 235 && back[14] > 235, "trắng: {:?}", &back[12..16]);
-        assert!(back[16] < 20 && back[17] < 20 && back[18] < 20, "đen: {:?}", &back[16..20]);
+        assert!(
+            back[12] > 235 && back[13] > 235 && back[14] > 235,
+            "trắng: {:?}",
+            &back[12..16]
+        );
+        assert!(
+            back[16] < 20 && back[17] < 20 && back[18] < 20,
+            "đen: {:?}",
+            &back[16..20]
+        );
         // Khối 2x2 đỏ/lục/lam/trắng bị lấy mẫu màu 4:2:0 trộn mạnh;
         // kiểm tra tông màu trên vùng đỏ đồng nhất riêng.
         let red: Vec<u8> = [0, 0, 255, 255].repeat(8);
@@ -1594,7 +1709,11 @@ mod tests {
         bgra_to_nv12_into(4, 2, &red, &mut nv12_red);
         let mut back_red = Vec::new();
         assert!(nv12_to_bgra_into(4, 2, 4, &nv12_red, &mut back_red));
-        assert!(back_red[2] > 200 && back_red[1] < 60 && back_red[0] < 60, "đỏ: {:?}", &back_red[0..4]);
+        assert!(
+            back_red[2] > 200 && back_red[1] < 60 && back_red[0] < 60,
+            "đỏ: {:?}",
+            &back_red[0..4]
+        );
     }
 
     #[test]
@@ -1672,15 +1791,30 @@ mod tests {
 
     #[test]
     fn config_validation_bounds() {
-        assert!(H264Config { width: 1280, height: 720, fps: 30, bitrate_kbps: 3000 }
-            .validate()
-            .is_ok());
-        assert!(H264Config { width: 1279, height: 720, fps: 30, bitrate_kbps: 3000 }
-            .validate()
-            .is_err());
-        assert!(H264Config { width: 1280, height: 720, fps: 31, bitrate_kbps: 3000 }
-            .validate()
-            .is_err());
+        assert!(H264Config {
+            width: 1280,
+            height: 720,
+            fps: 30,
+            bitrate_kbps: 3000
+        }
+        .validate()
+        .is_ok());
+        assert!(H264Config {
+            width: 1279,
+            height: 720,
+            fps: 30,
+            bitrate_kbps: 3000
+        }
+        .validate()
+        .is_err());
+        assert!(H264Config {
+            width: 1280,
+            height: 720,
+            fps: 31,
+            bitrate_kbps: 3000
+        }
+        .validate()
+        .is_err());
     }
 
     /// Vòng tròn thật qua Media Foundation trên Windows (CI Windows
@@ -1694,7 +1828,12 @@ mod tests {
         if !h264_encoder_available() || !h264_decoder_available() {
             return;
         }
-        let config = H264Config { width: 640, height: 360, fps: 24, bitrate_kbps: 1200 };
+        let config = H264Config {
+            width: 640,
+            height: 360,
+            fps: 24,
+            bitrate_kbps: 1200,
+        };
         let mut encoder = H264Encoder::new(config).expect("tạo bộ mã hóa H.264");
         let mut keyframe = None;
         for i in 0..60u64 {
@@ -1724,7 +1863,9 @@ mod tests {
             H264Decoder::new(config, &encoder.sequence_header()).expect("tạo bộ giải mã H.264");
         let mut decoded = Vec::new();
         for i in 0..10u64 {
-            decoded = decoder.decode(&keyframe.data, i * 42).expect("giải mã H.264");
+            decoded = decoder
+                .decode(&keyframe.data, i * 42)
+                .expect("giải mã H.264");
             if !decoded.is_empty() {
                 break;
             }
@@ -1738,12 +1879,19 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn non_windows_encoder_decoder_fail_clearly_for_jpeg_fallback() {
-        let config = H264Config { width: 1280, height: 720, fps: 24, bitrate_kbps: 2400 };
+        let config = H264Config {
+            width: 1280,
+            height: 720,
+            fps: 24,
+            bitrate_kbps: 2400,
+        };
         assert!(!h264_encoder_available());
         assert!(!h264_decoder_available());
         let err = H264Encoder::new(config).err().expect("encoder phải lỗi");
         assert!(err.contains("JPEG"), "{err}");
-        let err = H264Decoder::new(config, &[]).err().expect("decoder phải lỗi");
+        let err = H264Decoder::new(config, &[])
+            .err()
+            .expect("decoder phải lỗi");
         assert!(err.contains("JPEG"), "{err}");
     }
 }

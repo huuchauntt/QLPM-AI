@@ -128,19 +128,28 @@ pub(super) fn serialize_attendance_entry_json(e: &AttendanceEntry) -> String {
     )
 }
 
-pub fn serialize_attendance_json(date: &str, entries: &[AttendanceEntry]) -> String {
+pub fn serialize_attendance_json(
+    date: &str,
+    room_filter: Option<&str>,
+    entries: &[AttendanceEntry],
+) -> String {
     let rows: Vec<String> = entries
         .iter()
         .map(serialize_attendance_entry_json)
         .collect();
     format!(
-        r#"{{"date":"{}","entries":[{}]}}"#,
+        r#"{{"date":"{}","room_filter":"{}","entries":[{}]}}"#,
         json_escape(date),
+        json_escape(room_filter.unwrap_or("all")),
         rows.join(",")
     )
 }
 
-pub fn serialize_activity_json(date: &str, entries: &[ActivityEntry]) -> String {
+pub fn serialize_activity_json(
+    date: &str,
+    room_filter: Option<&str>,
+    entries: &[ActivityEntry],
+) -> String {
     let rows: Vec<String> = entries
         .iter()
         .map(|e| {
@@ -157,8 +166,9 @@ pub fn serialize_activity_json(date: &str, entries: &[ActivityEntry]) -> String 
         })
         .collect();
     format!(
-        r#"{{"date":"{}","entries":[{}]}}"#,
+        r#"{{"date":"{}","room_filter":"{}","entries":[{}]}}"#,
         json_escape(date),
+        json_escape(room_filter.unwrap_or("all")),
         rows.join(",")
     )
 }
@@ -172,7 +182,7 @@ pub fn serialize_station_json(st: &ConnectedStationSnapshot) -> String {
         None => "null".to_string(),
     };
     format!(
-        r#"{{"machine_id":"{}","hostname":"{}","student_name":"{}","user_name":"{}","mac_address":"{}","peer_addr":"{}","active_app":"{}","window_title":"{}","cpu_pct":{},"ram_pct":{},"locked":{},"running_apps":{},"has_thumb":{},"thumb_size":{},"thumb_format":"{}","thumb_seq":{},"violations_count":{},"collected_files":{},"last_ack":{},"hand":{},"help":{},"done":{},"student_message":"{}","student_event_at":"{}","checkin_pending":{},"collected_dir":"{}","last_collect_summary":"{}","machine_number":"{}","bubble_enabled":{},"bubble_locked":{},"chat_enabled":{},"internet_lock":{},"app_lock":{},"sensitive_keywords":{},"coccoc_lock":{},"usb_locked":{},"usb_lock_error":"{}","agent_version":"{}","update_supported":{},"update_state":"{}","update_percent":{},"update_message":"{}"}}"#,
+        r#"{{"machine_id":"{}","hostname":"{}","student_name":"{}","user_name":"{}","mac_address":"{}","peer_addr":"{}","active_app":"{}","window_title":"{}","cpu_pct":{},"ram_pct":{},"locked":{},"running_apps":{},"has_thumb":{},"thumb_size":{},"thumb_format":"{}","thumb_seq":{},"violations_count":{},"collected_files":{},"last_ack":{},"hand":{},"help":{},"done":{},"student_message":"{}","student_event_at":"{}","checkin_pending":{},"collected_dir":"{}","last_collect_summary":"{}","machine_number":"{}","bubble_enabled":{},"bubble_locked":{},"chat_enabled":{},"internet_lock":{},"app_lock":{},"sensitive_keywords":{},"coccoc_lock":{},"usb_locked":{},"usb_lock_error":"{}","agent_version":"{}","update_supported":{},"exam_supported":{},"exam_v2_supported":{},"exam_v3_supported":{},"exam_v4_supported":{},"update_state":"{}","update_percent":{},"update_message":"{}"}}"#,
         json_escape(&st.machine_id),
         json_escape(&st.hostname),
         json_escape(&st.student_name),
@@ -212,6 +222,10 @@ pub fn serialize_station_json(st: &ConnectedStationSnapshot) -> String {
         json_escape(&st.usb_lock_error),
         json_escape(&st.agent_version),
         st.update_supported,
+        st.exam_supported,
+        st.exam_v2_supported,
+        st.exam_v3_supported,
+        st.exam_v4_supported,
         json_escape(&st.update_state),
         st.update_percent,
         json_escape(&st.update_message),
@@ -230,12 +244,62 @@ pub fn serialize_stations_json(stations: &[ConnectedStationSnapshot]) -> String 
     out
 }
 
+/// Dữ liệu ca kiểm tra đang chặn lệnh/cập nhật cho giao diện: đủ để
+/// hiện lớp/trạng thái/số chưa thu và nút mở đúng ca (`session_id` +
+/// `open_action` + `room_name`), kể cả ca đã lưu riêng/phòng khác.
+pub(super) fn serialize_exam_blocker_json(
+    blocker: Option<&crate::lan_server::ExamBlockerInfo>,
+) -> String {
+    match blocker {
+        Some(blocker) => format!(
+            r#"{{"session_id":"{}","class_name":"{}","room_name":"{}","state":"{}","state_label":"{}","lobby_open":{},"active":{},"uncollected_count":{},"protected_machine_ids":{},"skipped_machine_ids":{},"current_room_name":"{}","open_action":"{}"}}"#,
+            json_escape(&blocker.session_id),
+            json_escape(&blocker.class_name),
+            json_escape(&blocker.room_name),
+            json_escape(&blocker.state),
+            json_escape(&blocker.state_label),
+            blocker.lobby_open,
+            blocker.active,
+            blocker.uncollected_count,
+            serialize_string_array(&blocker.protected_machine_ids),
+            serialize_string_array(&blocker.skipped_machine_ids),
+            json_escape(&blocker.current_room_name),
+            json_escape(&blocker.open_action),
+        ),
+        None => "null".to_string(),
+    }
+}
+
 pub fn serialize_update_status_json(snap: &crate::lan_server::UpdateStatusSnapshot) -> String {
-    let machines: Vec<String> = snap.machines.iter().map(|(id, state, percent, message)| {
-        format!(r#"{{"machine_id":"{}","state":"{}","percent":{},"message":"{}"}}"#,
-            json_escape(id), json_escape(state), percent, json_escape(message))
-    }).collect();
-    format!(r#"{{"active":{},"paused":{},"version":"{}","teacher_version":"{}","package_ready":{},"package_message":"{}","machines":[{}]}}"#,
-        snap.active, snap.paused, json_escape(&snap.version), json_escape(&snap.teacher_version),
-        snap.package_ready, json_escape(&snap.package_message), machines.join(","))
+    let machines: Vec<String> = snap
+        .machines
+        .iter()
+        .map(|(id, state, percent, message)| {
+            format!(
+                r#"{{"machine_id":"{}","state":"{}","percent":{},"message":"{}"}}"#,
+                json_escape(id),
+                json_escape(state),
+                percent,
+                json_escape(message)
+            )
+        })
+        .collect();
+    format!(
+        r#"{{"active":{},"paused":{},"version":"{}","teacher_version":"{}","package_ready":{},"package_message":"{}","package_source":"{}","package_path":"{}","package_version":"{}","package_size":{},"package_sha256":"{}","data_dir":"{}","machines":[{}],"exam_blocked":{},"exam_blocker":{}}}"#,
+        snap.active,
+        snap.paused,
+        json_escape(&snap.version),
+        json_escape(&snap.teacher_version),
+        snap.package_ready,
+        json_escape(&snap.package_message),
+        json_escape(&snap.package_source),
+        json_escape(&snap.package_path),
+        json_escape(&snap.package_version),
+        snap.package_size,
+        json_escape(&snap.package_sha256),
+        json_escape(&snap.data_dir),
+        machines.join(","),
+        snap.exam_blocker.is_some(),
+        serialize_exam_blocker_json(snap.exam_blocker.as_ref())
+    )
 }

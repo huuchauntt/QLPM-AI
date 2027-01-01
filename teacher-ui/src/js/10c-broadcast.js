@@ -39,6 +39,7 @@
     let broadcastBytesSample = null;
     let broadcastBusy = false;
     let broadcastPollTimer = null;
+    let demoBroadcastStopped = false;
 
     // Chuỗi trạng thái tiếng ngắn cho thanh đang chiếu / hộp thoại.
     function broadcastProfileText() {
@@ -98,10 +99,11 @@
       const el = document.getElementById("bc-scope-text");
       if (!el) return;
       const scope = broadcastScopePayload();
+      const demoBc = !liveMode || forceDemoPreview;
       if (broadcastTab === "student") {
-        el.textContent = `Phạm vi nhận: ${scope.label} (tự động loại trừ máy học sinh nguồn đang chiếu).`;
+        el.textContent = `${demoBc ? "Demo · dữ liệu giả · " : ""}Phạm vi nhận: ${scope.label} (tự động loại trừ máy học sinh nguồn đang chiếu).`;
       } else {
-        el.textContent = `Phạm vi nhận: ${scope.label}.`;
+        el.textContent = `${demoBc ? "Demo · dữ liệu giả · " : ""}Phạm vi nhận: ${scope.label}.`;
       }
     }
 
@@ -116,7 +118,8 @@
       }
       sel.innerHTML = online.map(s => {
         const num = String(s.machine_number || "").trim();
-        const label = num ? `Máy ${num} · ${stationDisplayName(s)} (${s.machineId})` : `${s.id || s.machineId} · ${stationDisplayName(s)}`;
+        const demoSuffix = (!liveMode || forceDemoPreview) ? " · mẫu" : "";
+        const label = num ? `Máy ${num} · ${stationDisplayName(s)} (${s.machineId}${demoSuffix})` : `${s.id || s.machineId} · ${stationDisplayName(s)}${demoSuffix}`;
         return `<option value="${escapeHtml(s.machineId)}">${escapeHtml(label)}</option>`;
       }).join("");
       const inspected = stations.find(s => s.uid === inspectedUid && s.status !== "offline" && s.machineId);
@@ -133,7 +136,7 @@
       const sel = document.getElementById("bc-monitor-select");
       if (!sel) return;
       if (!liveMode || forceDemoPreview) {
-        sel.innerHTML = `<option value="0">Màn hình 1 (Chính) · Xem thử Demo</option>`;
+        sel.innerHTML = `<option value="0">Màn hình 1 (Chính) · Demo · dữ liệu giả</option>`;
         return;
       }
       try {
@@ -174,7 +177,8 @@
         loadBroadcastMonitors();
       }
       syncBroadcastScopeText();
-      setBroadcastStatusText("");
+      setBroadcastStatusText((!liveMode || forceDemoPreview)
+        ? "Demo · dữ liệu giả: trạng thái chiếu mẫu, không chiếu thật tới máy học sinh." : "", (!liveMode || forceDemoPreview));
     }
 
     function openBroadcastModal(kind = "teacher") {
@@ -185,6 +189,10 @@
       switchBroadcastTab(kind);
       syncBroadcastProfile();
       applyBroadcastStatus(broadcastStatus);
+      if (!liveMode || forceDemoPreview) {
+        if (!broadcastStatus.active && !demoBroadcastStopped) seedDemoBroadcast();
+        setBroadcastStatusText("Demo · dữ liệu giả: đang hiện trạng thái chiếu mẫu (thanh Đang chiếu, codec, tiếng, thống kê); không chiếu thật tới máy học sinh.", true);
+      }
       if (liveMode && !forceDemoPreview) {
         refreshBroadcastStatus();
       }
@@ -358,6 +366,32 @@
     function resetBroadcastStatusInactive() {
       applyBroadcastStatus({ active: false });
     }
+    function demoBroadcastStatus(kind = "teacher") {
+      const profile = typeof syncBroadcastProfile === "function" ? syncBroadcastProfile() : "h264";
+      const fpsSel = document.getElementById("bc-fps-select");
+      const fps = Number((fpsSel && fpsSel.value) || (profile === "h264" ? 24 : profile === "video" ? 18 : 10));
+      const audio = kind === "teacher" && !!(document.getElementById("bc-audio-checkbox") || {}).checked;
+      return {
+        active: true, kind, mode: 1, monitor_index: 0,
+        source_machine_id: kind === "student" ? "MAY03" : "",
+        label: kind === "student" ? "[Demo] Bài mẫu Máy 03 (dữ liệu giả)" : "[Demo] Màn hình GV mẫu (dữ liệu giả)",
+        fps, current_fps: fps, target_count: 37, compatible_count: 36, unsupported_count: 1,
+        frames_sent: 12480, frames_dropped: 18, profile,
+        jpeg_quality: 72, max_width: 1280, max_height: 720, adaptive_level: 0,
+        machines: [{ machine_id: "MAY14 (mẫu)", codec: "jpeg", dropped: 7 }, { machine_id: "MAY27 (mẫu)", codec: "h264", dropped: 4 }],
+        audio_enabled: audio, audio_active: audio, audio_error: "",
+        audio_packets_sent: audio ? 8420 : 0, audio_packets_dropped: audio ? 12 : 0,
+        codec: profile === "h264" ? "h264" : "jpeg", codec_error: "",
+        bitrate_kbps: profile === "h264" ? 2400 : 0,
+        h264_count: profile === "h264" ? 34 : 0,
+        jpeg_fallback_count: profile === "h264" ? 2 : 36,
+        bytes_sent: 188743680, h264_bytes_sent: 150994944, jpeg_bytes_sent: 37748736, keyframes_sent: 520,
+      };
+    }
+    function seedDemoBroadcast() {
+      demoBroadcastStopped = false;
+      applyBroadcastStatus(demoBroadcastStatus("teacher"));
+    }
 
     async function refreshBroadcastStatus() {
       if (!liveMode || forceDemoPreview) return;
@@ -370,7 +404,11 @@
     async function startBroadcast() {
       if (broadcastBusy) return;
       if (!liveMode || forceDemoPreview) {
-        setBroadcastStatusText("Chế độ xem thử Demo: kết nối QLPM_AI_Server để chiếu thật tới máy học sinh.", true);
+        demoBroadcastStopped = false;
+        applyBroadcastStatus(demoBroadcastStatus(broadcastTab));
+        setBroadcastStatusText("[Demo] Đã mô phỏng bắt đầu chiếu mẫu tới 36/37 máy mẫu; không chiếu thật.", true);
+        addLog("info", "[Demo] Đã mô phỏng bắt đầu trình chiếu mẫu; không gửi hình tới máy thật");
+        closeBroadcastModal();
         return;
       }
       const modeInput = document.querySelector('input[name="bc-mode"]:checked');
@@ -416,9 +454,11 @@
         if (res.status === 401 && IS_MOBILE_LAN && typeof handleMobileUnauthorized === "function") { handleMobileUnauthorized(); return; }
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
+          if (data.exam_blocker && typeof refreshExamGuard === "function") refreshExamGuard();
           setBroadcastStatusText(data.error || `Không bắt đầu chiếu được (HTTP ${res.status}).`, true);
           return;
         }
+        if (Number(data.skipped_exam || 0) > 0 && data.message) addLog("alert", ` ${data.message}`);
         applyBroadcastStatus(data);
         addLog("info", `Bắt đầu chiếu: ${data.label || "Màn hình GV"} (${broadcastProfileText()}, ${data.compatible_count}/${data.target_count} máy tương thích, ${data.fps} fps, ${broadcastAudioStatusText()})`);
         setBroadcastStatusText(`Đang chiếu tới ${data.compatible_count}/${data.target_count} máy tương thích · ${broadcastAudioStatusText()}.`, !!data.audio_error);
@@ -428,11 +468,19 @@
       } finally {
         broadcastBusy = false;
         if (startBtn) startBtn.disabled = false;
+        if (typeof applyExamGuardUI === "function") applyExamGuardUI();
       }
     }
 
     async function stopBroadcast() {
       if (broadcastBusy) return;
+      if (!liveMode || forceDemoPreview) {
+        demoBroadcastStopped = true;
+        applyBroadcastStatus({ active: false });
+        setBroadcastStatusText("[Demo] Đã dừng chiếu mẫu; phiên chiếu thật ở nền (nếu có) không bị chạm tới.", true);
+        addLog("info", "[Demo] Đã dừng trình chiếu mẫu; không dừng phiên thật ở nền");
+        return;
+      }
       if (!liveMode) {
         // No server behind this UI (pure Demo/offline): just clear the
         // local display. But with liveMode on — even while previewing

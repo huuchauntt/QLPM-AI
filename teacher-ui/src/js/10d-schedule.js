@@ -4,6 +4,7 @@
     // các tuần còn lại giữ nguyên; xóa cả chuỗi có xác nhận riêng.
     // Điện thoại LAN chỉ xem (server chặn POST lịch từ mobile).
     let scheduleState = { rooms: [], entries: [], occurrences: [], weekStart: "", roomId: "", roomName: "" };
+    let demoScheduleCache = null;
     let scheduleBusy = false;
 
     function setScheduleStatus(text, isError = false) {
@@ -73,9 +74,47 @@
       return data;
     }
 
+    function demoScheduleState() {
+      const weekInput = document.getElementById("schedule-week");
+      const weekStart = scheduleMondayOf((weekInput && weekInput.value) || todayLocalDate());
+      const mk = (id, weekday, session, period, className, subject) => {
+        const d = new Date(weekStart + "T00:00:00");
+        d.setDate(d.getDate() + (weekday - 2));
+        const pad = n => String(n).padStart(2, "0");
+        return { entry_id: id, weekday, session, period, class_name: className,
+          subject, teacher: "Giáo viên mẫu", room_name: "Phòng Tin học mẫu (Demo)",
+          note: "Lịch mẫu · dữ liệu giả",
+          date: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` };
+      };
+      const occurrences = [
+        mk("demo-lich-1", 2, "morning", 1, "7A9", "Tin học"),
+        mk("demo-lich-2", 3, "morning", 2, "8A12", "Tin học"),
+        mk("demo-lich-3", 4, "afternoon", 1, "6A5", "Tin học"),
+        mk("demo-lich-4", 6, "morning", 3, "9A10", "Tin học")
+      ];
+      return { rooms: [{ id: "demo-phong-tin", name: "Phòng Tin học mẫu (Demo)", active: true }],
+        entries: occurrences.map(o => ({ id: o.entry_id })), occurrences,
+        weekStart, roomId: "demo-phong-tin", roomName: "Phòng Tin học mẫu (Demo)" };
+    }
     async function loadRoomSchedule() {
       if (!liveMode || forceDemoPreview) {
-        setScheduleStatus("Chưa kết nối Live Server nên chưa xem được lịch phòng. Thầy mở QLPM_AI_Server trên máy giáo viên rồi bấm lại.", true);
+        const weekInput = document.getElementById("schedule-week");
+        const wantedWeek = scheduleMondayOf((weekInput && weekInput.value) || todayLocalDate());
+        if (!demoScheduleCache) {
+          demoScheduleCache = demoScheduleState();
+        } else if (demoScheduleCache.weekStart !== wantedWeek) {
+          const deltaDays = Math.round((new Date(wantedWeek + "T00:00:00")
+            - new Date(demoScheduleCache.weekStart + "T00:00:00")) / 86400000);
+          demoScheduleCache.occurrences.forEach(o => {
+            const d = new Date(o.date + "T00:00:00");
+            d.setDate(d.getDate() + deltaDays);
+            const pad = n => String(n).padStart(2, "0");
+            o.date = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+          });
+          demoScheduleCache.weekStart = wantedWeek;
+        }
+        scheduleState = demoScheduleCache;
+        setScheduleStatus("Demo · dữ liệu giả: lịch phòng mẫu để xem giao diện; xếp/xóa lịch trong Demo chỉ mô phỏng tại chỗ, không lưu lịch thật.", true);
         renderRoomSchedule();
         return;
       }
@@ -166,8 +205,8 @@
                 ${scheduleState.roomName === "Tất cả các phòng" ? `<div class="schedule-sub">${escapeHtml(occ.room_name)}</div>` : ""}
                 ${occ.note ? `<div class="schedule-sub">${escapeHtml(occ.note)}</div>` : ""}
                 <div class="schedule-cell-actions">
-                  <button type="button" title="Xóa riêng buổi ngày ${escapeHtml(occ.date)}, các tuần còn lại giữ nguyên" onclick="deleteScheduleOccurrence('${escapeHtml(occ.entry_id)}','${escapeHtml(occ.date)}','${escapeHtml(occ.class_name)}')">Xóa buổi này</button>
-                  <button type="button" title="Xóa toàn bộ chuỗi lịch lặp của lớp ${escapeHtml(occ.class_name)} trong học kỳ" onclick="deleteScheduleSeries('${escapeHtml(occ.entry_id)}','${escapeHtml(occ.class_name)}')">Xóa cả chuỗi</button>
+                  <button type="button" title="Xóa riêng buổi ngày ${escapeHtml(occ.date)}, các tuần còn lại giữ nguyên" onclick="deleteScheduleOccurrence(decodeURIComponent('${encodeInlineArg(occ.entry_id)}'),decodeURIComponent('${encodeInlineArg(occ.date)}'),decodeURIComponent('${encodeInlineArg(occ.class_name)}'))">Xóa buổi này</button>
+                  <button type="button" title="Xóa toàn bộ chuỗi lịch lặp của lớp ${escapeHtml(occ.class_name)} trong học kỳ" onclick="deleteScheduleSeries(decodeURIComponent('${encodeInlineArg(occ.entry_id)}'),decodeURIComponent('${encodeInlineArg(occ.class_name)}'))">Xóa cả chuỗi</button>
                 </div>
               </td>`;
             }
@@ -197,7 +236,7 @@
       if (pr) pr.value = String(period);
       const cls = document.getElementById("schedule-class");
       if (cls) cls.focus();
-      setScheduleStatus(`Đã chọn thứ ${weekday}, tiết ${period} ${session === "afternoon" ? "chiều" : "sáng"}. Thầy nhập lớp rồi bấm Xếp lịch.`);
+      setScheduleStatus(`${(!liveMode || forceDemoPreview) ? "[Demo] " : ""}Đã chọn thứ ${weekday}, tiết ${period} ${session === "afternoon" ? "chiều" : "sáng"}. Thầy nhập lớp rồi bấm Xếp lịch.`);
     }
 
     async function createRoomSchedule() {
@@ -219,6 +258,27 @@
         setScheduleStatus("Thầy nhập lớp học cho buổi này giúp em, ví dụ: 7A9.", true);
         return;
       }
+      if (!liveMode || forceDemoPreview) {
+        const weekStart = scheduleState.weekStart || scheduleMondayOf(todayLocalDate());
+        const d = new Date(weekStart + "T00:00:00");
+        d.setDate(d.getDate() + (body.weekday - 2));
+        const pad = n => String(n).padStart(2, "0");
+        const occ = { entry_id: `demo-lich-${Date.now()}`, weekday: body.weekday,
+          session: body.session, period: body.period, class_name: body.class_name,
+          subject: body.subject, teacher: body.teacher, note: body.note || "Lịch mẫu · dữ liệu giả",
+          room_name: "Phòng Tin học mẫu (Demo)",
+          date: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` };
+        if (scheduleState.occurrences.some(o => o.weekday === occ.weekday && o.session === occ.session && o.period === occ.period)) {
+          setScheduleStatus("[Demo] Ô lịch mẫu đã có lớp; lịch thật cũng chặn xếp trùng. Thầy xóa buổi cũ hoặc chọn ô khác.", true);
+          return;
+        }
+        scheduleState.occurrences.push(occ);
+        scheduleState.entries.push({ id: occ.entry_id });
+        renderRoomSchedule();
+        setScheduleStatus(`[Demo] Đã xếp lịch mẫu lớp ${body.class_name} (dữ liệu giả, không lưu lịch thật).`);
+        addLog("info", `[Demo] Xếp lịch mẫu lớp ${body.class_name} — chỉ mô phỏng, không lưu lịch thật`);
+        return;
+      }
       scheduleBusy = true;
       try {
         const data = await scheduleRequest("/api/room-schedule", body);
@@ -235,6 +295,15 @@
     }
 
     async function deleteScheduleOccurrence(entryId, date, className) {
+      if (!liveMode || forceDemoPreview) {
+        const ok = await showConfirmModal({ title: "Xóa một buổi trong chuỗi lặp", message: `Xóa riêng buổi ngày ${date} của lớp ${className}? Các tuần còn lại vẫn giữ nguyên.`, confirmText: "Xóa buổi này", danger: true });
+        if (!ok) return;
+        scheduleState.occurrences = scheduleState.occurrences.filter(o => o.entry_id !== entryId);
+        scheduleState.entries = scheduleState.entries.filter(e => e.id !== entryId);
+        renderRoomSchedule();
+        setScheduleStatus(`[Demo] Đã xóa buổi lịch mẫu lớp ${className} (dữ liệu giả, không xóa lịch thật).`);
+        return;
+      }
       if (IS_MOBILE_LAN) {
         setScheduleStatus("Điện thoại chỉ xem lịch. Thầy xóa lịch trên máy giáo viên giúp em.", true);
         return;
@@ -256,6 +325,15 @@
     }
 
     async function deleteScheduleSeries(entryId, className) {
+      if (!liveMode || forceDemoPreview) {
+        const ok = await showConfirmModal({ title: "Xóa toàn bộ chuỗi lịch", message: `Xóa toàn bộ lịch lặp hằng tuần của lớp ${className} trong học kỳ?`, confirmText: "Xóa cả chuỗi", danger: true });
+        if (!ok) return;
+        scheduleState.occurrences = scheduleState.occurrences.filter(o => o.entry_id !== entryId);
+        scheduleState.entries = scheduleState.entries.filter(e => e.id !== entryId);
+        renderRoomSchedule();
+        setScheduleStatus(`[Demo] Đã xóa chuỗi lịch mẫu lớp ${className} (dữ liệu giả, không xóa lịch thật).`);
+        return;
+      }
       if (IS_MOBILE_LAN) {
         setScheduleStatus("Điện thoại chỉ xem lịch. Thầy xóa lịch trên máy giáo viên giúp em.", true);
         return;

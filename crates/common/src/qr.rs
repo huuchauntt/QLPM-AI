@@ -277,9 +277,8 @@ fn build_interleaved_codewords(data: &[u8], spec: &VersionSpec) -> Vec<u8> {
         ec_blocks.push(rs_compute_ec(block, spec.ec_cw_per_block));
         data_blocks.push(block);
     }
-    let mut out = Vec::with_capacity(
-        spec.num_blocks * (spec.data_cw_per_block + spec.ec_cw_per_block),
-    );
+    let mut out =
+        Vec::with_capacity(spec.num_blocks * (spec.data_cw_per_block + spec.ec_cw_per_block));
     for i in 0..spec.data_cw_per_block {
         for block in &data_blocks {
             out.push(block[i]);
@@ -293,13 +292,26 @@ fn build_interleaved_codewords(data: &[u8], spec: &VersionSpec) -> Vec<u8> {
     out
 }
 
-fn set_func(modules: &mut [bool], is_func: &mut [bool], size: usize, x: usize, y: usize, dark: bool) {
+fn set_func(
+    modules: &mut [bool],
+    is_func: &mut [bool],
+    size: usize,
+    x: usize,
+    y: usize,
+    dark: bool,
+) {
     let idx = y * size + x;
     modules[idx] = dark;
     is_func[idx] = true;
 }
 
-fn draw_finder(modules: &mut [bool], is_func: &mut [bool], size: usize, origin_x: usize, origin_y: usize) {
+fn draw_finder(
+    modules: &mut [bool],
+    is_func: &mut [bool],
+    size: usize,
+    origin_x: usize,
+    origin_y: usize,
+) {
     for dy in -1isize..=7 {
         for dx in -1isize..=7 {
             let x = origin_x as isize + dx;
@@ -529,8 +541,12 @@ fn compute_penalty(modules: &[bool], size: usize) -> usize {
     }
 
     // Rule 3: Finder-like 1:1:3:1:1 patterns preceded/followed by 4 light modules
-    const PAT_A: [bool; 11] = [true, false, true, true, true, false, true, false, false, false, false];
-    const PAT_B: [bool; 11] = [false, false, false, false, true, false, true, true, true, false, true];
+    const PAT_A: [bool; 11] = [
+        true, false, true, true, true, false, true, false, false, false, false,
+    ];
+    const PAT_B: [bool; 11] = [
+        false, false, false, false, true, false, true, true, true, false, true,
+    ];
     for y in 0..size {
         for x in 0..=(size - 11) {
             let mut a = true;
@@ -786,7 +802,7 @@ mod tests {
     #[test]
     fn format_info_matches_iso_reference_vectors() {
         assert_eq!(format_info_bits(0), 0x5412); // EC M, mask 0
-        // EC M, mask 5: 0b00101 = 5 -> shifted 0x1400
+                                                 // EC M, mask 5: 0b00101 = 5 -> shifted 0x1400
         let fmt5 = format_info_bits(5);
         assert_eq!(bch_remainder(fmt5 ^ FORMAT_MASK), 0);
         assert_eq!((fmt5 ^ FORMAT_MASK) >> 10, 0b00101);
@@ -806,7 +822,11 @@ mod tests {
             let qr = encode_bytes(payload).expect("encode ok");
             assert_eq!(qr.version, expected_ver);
             let decoded = decode_and_verify_iso(&qr);
-            assert_eq!(decoded.as_slice(), payload, "roundtrip failed for v{expected_ver}");
+            assert_eq!(
+                decoded.as_slice(),
+                payload,
+                "roundtrip failed for v{expected_ver}"
+            );
         }
     }
 

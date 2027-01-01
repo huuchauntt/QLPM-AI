@@ -26,6 +26,52 @@ pub(super) fn run_command_loop(
     let mut browser_lock_subnet = derived_subnet.to_string();
     let mut pending_update: Option<crate::self_update::PendingUpdate> = None;
 
+    // Agent (MayTram) khởi động/kết nối lại giữa ca thực hành: khôi
+    // phục trạng thái tạm dừng/đã nộp/kết thúc + danh sách ứng dụng
+    // đóng băng từ đĩa ngay khi có phiên giáo viên, trước mọi gói
+    // lệnh, để giám sát/đóng băng chạy lại đúng trạng thái ca.
+    {
+        let send_writer = Arc::clone(writer);
+        let send: crate::exam_practical::PacketFn =
+            Arc::new(move |packet| write_packet_blocking(&send_writer, &packet));
+        let violation_writer = Arc::clone(writer);
+        let violation_shared = Arc::clone(shared);
+        let violation: crate::exam_practical::ViolationFn =
+            Arc::new(move |kind_code: u8, detail: String| {
+                let Some(session_id) = crate::exam_practical::current_session_id() else {
+                    return;
+                };
+                let (active_app, window_title) = violation_shared
+                    .lock()
+                    .map(|st| (st.active_app.clone(), st.window_title.clone()))
+                    .unwrap_or_default();
+                let _ = write_packet(
+                    &violation_writer,
+                    &AgentPacket::ExamViolation {
+                        session_id,
+                        kind_code,
+                        detail,
+                        active_app,
+                        window_title,
+                    },
+                );
+            });
+        if let Some(session_id) = crate::exam_practical::restore_persisted(
+            &paths.desktop,
+            paths.archive.join("exam-practical-state.txt"),
+            options.execute_os_actions,
+            send,
+            violation,
+        ) {
+            push_log(
+                log_lines,
+                format!(
+                    "Đã khôi phục trạng thái thực hành của ca {session_id} sau khi kết nối lại."
+                ),
+            );
+        }
+    }
+
     'command_loop: loop {
         if let Some(limit) = max_commands {
             if commands_handled >= limit {
@@ -79,26 +125,88 @@ pub(super) fn run_command_loop(
         };
 
         match packet {
-            TeacherPacket::UpdateBegin { request_id, version, total_size, sha256_hex, signature, mode, apply_after_unix } => {
+            TeacherPacket::UpdateBegin {
+                request_id,
+                version,
+                total_size,
+                sha256_hex,
+                signature,
+                mode,
+                apply_after_unix,
+            } => {
                 let dir = crate::self_update::update_dir(options.workdir_override.as_deref());
-                let (state, percent, message) = match crate::self_update::PendingUpdate::begin(dir, Some(options.update_public_key.as_str()), request_id, version.clone(), total_size, sha256_hex, signature, mode, apply_after_unix) {
-                    Ok(p) => { pending_update = Some(p); (qlpm_common::update::UPDATE_STATE_DOWNLOADING, 0, format!("Bắt đầu tải bản {version}")) }
+                let (state, percent, message) = match crate::self_update::PendingUpdate::begin(
+                    dir,
+                    Some(options.update_public_key.as_str()),
+                    request_id,
+                    version.clone(),
+                    total_size,
+                    sha256_hex,
+                    signature,
+                    mode,
+                    apply_after_unix,
+                ) {
+                    Ok(p) => {
+                        pending_update = Some(p);
+                        (
+                            qlpm_common::update::UPDATE_STATE_DOWNLOADING,
+                            0,
+                            format!("Bắt đầu tải bản {version}"),
+                        )
+                    }
                     Err(e) => (qlpm_common::update::UPDATE_STATE_FAILED, 0, e),
                 };
-                write_packet(&writer, &AgentPacket::UpdateStatus { request_id, state, percent, version, message: message.clone() })?;
-                push_log(log_lines, format!("[#{request_id}] UpdateBegin -> {message}"));
+                write_packet(
+                    &writer,
+                    &AgentPacket::UpdateStatus {
+                        request_id,
+                        state,
+                        percent,
+                        version,
+                        message: message.clone(),
+                    },
+                )?;
+                push_log(
+                    log_lines,
+                    format!("[#{request_id}] UpdateBegin -> {message}"),
+                );
                 commands_handled += 1;
             }
-            TeacherPacket::UpdateChunk { request_id, offset, data } => {
-                if let Some(p) = pending_update.as_mut().filter(|p| p.request_id == request_id) {
+            TeacherPacket::UpdateChunk {
+                request_id,
+                offset,
+                data,
+            } => {
+                if let Some(p) = pending_update
+                    .as_mut()
+                    .filter(|p| p.request_id == request_id)
+                {
                     match p.chunk(offset, &data) {
                         Ok(percent) => {
                             let version = p.version.clone();
-                            write_packet(&writer, &AgentPacket::UpdateStatus { request_id, state: qlpm_common::update::UPDATE_STATE_DOWNLOADING, percent, version, message: format!("Đang tải {percent}%") })?;
+                            write_packet(
+                                &writer,
+                                &AgentPacket::UpdateStatus {
+                                    request_id,
+                                    state: qlpm_common::update::UPDATE_STATE_DOWNLOADING,
+                                    percent,
+                                    version,
+                                    message: format!("Đang tải {percent}%"),
+                                },
+                            )?;
                         }
                         Err(e) => {
                             let version = p.version.clone();
-                            write_packet(&writer, &AgentPacket::UpdateStatus { request_id, state: qlpm_common::update::UPDATE_STATE_FAILED, percent: 0, version, message: e })?;
+                            write_packet(
+                                &writer,
+                                &AgentPacket::UpdateStatus {
+                                    request_id,
+                                    state: qlpm_common::update::UPDATE_STATE_FAILED,
+                                    percent: 0,
+                                    version,
+                                    message: e,
+                                },
+                            )?;
                             pending_update = None;
                         }
                     }
@@ -106,23 +214,471 @@ pub(super) fn run_command_loop(
                 commands_handled += 1;
             }
             TeacherPacket::UpdateCommit { request_id } => {
-                let (state, percent, version, message) = match pending_update.take().filter(|p| p.request_id == request_id) {
-                    Some(p) => {
-                        let version = p.version.clone();
-                        match p.commit() {
-                            Ok(msg) => (qlpm_common::update::UPDATE_STATE_STAGED, 100, version, msg),
-                            Err(e) => (qlpm_common::update::UPDATE_STATE_FAILED, 0, version, e),
+                let (state, percent, version, message) =
+                    match pending_update.take().filter(|p| p.request_id == request_id) {
+                        Some(p) => {
+                            let version = p.version.clone();
+                            match p.commit() {
+                                Ok(msg) => {
+                                    (qlpm_common::update::UPDATE_STATE_STAGED, 100, version, msg)
+                                }
+                                Err(e) => (qlpm_common::update::UPDATE_STATE_FAILED, 0, version, e),
+                            }
                         }
-                    }
-                    None => (qlpm_common::update::UPDATE_STATE_FAILED, 0, String::new(), "Không có gói cập nhật đang tải".into()),
-                };
-                write_packet(&writer, &AgentPacket::UpdateStatus { request_id, state, percent, version, message: message.clone() })?;
-                push_log(log_lines, format!("[#{request_id}] UpdateCommit -> {message}"));
+                        None => (
+                            qlpm_common::update::UPDATE_STATE_FAILED,
+                            0,
+                            String::new(),
+                            "Không có gói cập nhật đang tải".into(),
+                        ),
+                    };
+                write_packet(
+                    &writer,
+                    &AgentPacket::UpdateStatus {
+                        request_id,
+                        state,
+                        percent,
+                        version,
+                        message: message.clone(),
+                    },
+                )?;
+                push_log(
+                    log_lines,
+                    format!("[#{request_id}] UpdateCommit -> {message}"),
+                );
                 commands_handled += 1;
             }
             TeacherPacket::UpdateCancel { request_id } => {
-                if let Some(p) = pending_update.take().filter(|p| p.request_id == request_id) { p.cancel(); }
-                write_packet(&writer, &AgentPacket::UpdateStatus { request_id, state: qlpm_common::update::UPDATE_STATE_CANCELLED, percent: 0, version: String::new(), message: "Đã hủy cập nhật".into() })?;
+                if let Some(p) = pending_update.take().filter(|p| p.request_id == request_id) {
+                    p.cancel();
+                }
+                write_packet(
+                    &writer,
+                    &AgentPacket::UpdateStatus {
+                        request_id,
+                        state: qlpm_common::update::UPDATE_STATE_CANCELLED,
+                        percent: 0,
+                        version: String::new(),
+                        message: "Đã hủy cập nhật".into(),
+                    },
+                )?;
+                commands_handled += 1;
+            }
+            TeacherPacket::ExamStart {
+                request_id,
+                session_id,
+                student_name,
+                class_name,
+                remaining_secs,
+                show_score,
+                payload,
+            } => {
+                // Bài niêm phong chưa gửi của đúng ca này đi trước, để
+                // máy giáo viên chốt bản mới nhất khi mất mạng/khởi động lại.
+                let seq_counter = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis() as u64)
+                        .unwrap_or(1),
+                ));
+                if let Some((sealed_session, answers, submitted, focus)) =
+                    crate::exam_ui::pending_sealed()
+                {
+                    if sealed_session == session_id && !answers.is_empty() {
+                        let seq = seq_counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        // Bài niêm phong là gói quan trọng: hàng đợi đầy
+                        // thì chờ có hạn, không rớt bài lý thuyết.
+                        let _ = write_packet_blocking(
+                            &writer,
+                            &AgentPacket::ExamAnswer {
+                                session_id: session_id.clone(),
+                                seq,
+                                answers,
+                                submitted,
+                                focus_warnings: focus,
+                            },
+                        );
+                    }
+                }
+                let send_writer = Arc::clone(&writer);
+                let send_session = session_id.clone();
+                let send_seq = Arc::clone(&seq_counter);
+                let send: Arc<dyn Fn(String, bool, u32) + Send + Sync> =
+                    Arc::new(move |answers: String, submitted: bool, focus: u32| {
+                        let seq = send_seq.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        let _ = write_packet_blocking(
+                            &send_writer,
+                            &AgentPacket::ExamAnswer {
+                                session_id: send_session.clone(),
+                                seq,
+                                answers,
+                                submitted,
+                                focus_warnings: focus,
+                            },
+                        );
+                    });
+                let violation_writer = Arc::clone(&writer);
+                let violation_session = session_id.clone();
+                let violation_shared = Arc::clone(shared);
+                let violation_send: crate::exam_ui::ViolationFn =
+                    Arc::new(move |kind_code: u8, detail: String| {
+                        // Bằng chứng kèm theo: ứng dụng/cửa sổ đang mở
+                        // trên máy học sinh tại thời điểm vi phạm.
+                        let (active_app, window_title) = violation_shared
+                            .lock()
+                            .map(|st| (st.active_app.clone(), st.window_title.clone()))
+                            .unwrap_or_default();
+                        let _ = write_packet(
+                            &violation_writer,
+                            &AgentPacket::ExamViolation {
+                                session_id: violation_session.clone(),
+                                kind_code,
+                                detail,
+                                active_app,
+                                window_title,
+                            },
+                        );
+                    });
+                if options.execute_os_actions {
+                    crate::exam_ui::start_exam(
+                        session_id,
+                        student_name,
+                        class_name,
+                        remaining_secs,
+                        show_score,
+                        payload,
+                        send,
+                        violation_send,
+                    );
+                }
+                write_packet(
+                    &writer,
+                    &AgentPacket::ActionAck {
+                        request_id,
+                        ok: true,
+                        summary: "Đã mở bài kiểm tra trên máy học sinh".to_string(),
+                    },
+                )?;
+                commands_handled += 1;
+            }
+            TeacherPacket::ExamControl {
+                request_id,
+                session_id,
+                action,
+                remaining_secs,
+                message,
+            } => {
+                // Ánh xạ lệnh máy giáo viên sang hằng giao diện học sinh:
+                // 1 gia hạn, 2 thu bài, 3 kết thúc/đóng, 4 tạm dừng ca,
+                // 5 tiếp tục ca, 6 đóng để chuyển máy, 7 mở lại bài.
+                let ui_action = match action {
+                    1 => crate::exam_ui::ACTION_EXTEND_TIME,
+                    2 => crate::exam_ui::ACTION_FORCE_SUBMIT,
+                    3 | 6 => crate::exam_ui::ACTION_CLOSE,
+                    4 => crate::exam_ui::ACTION_PAUSE,
+                    5 => crate::exam_ui::ACTION_RESUME,
+                    7 => crate::exam_ui::ACTION_REOPEN,
+                    other => other,
+                };
+                if options.execute_os_actions {
+                    crate::exam_ui::control_exam(ui_action, remaining_secs, message);
+                }
+                // Đồng bộ phần thực hành theo cùng lệnh ca, kể cả khi
+                // giáo viên chỉ gửi lệnh lý thuyết (kết nối lại lúc ca
+                // đang tạm dừng, thu bài, mở lại bài): tạm dừng đóng
+                // băng, tiếp tục/mở lại giữ đúng trạng thái đã nộp/tạm
+                // dừng trong exam_practical. Lệnh thực hành riêng gửi
+                // kèm sau đó là idempotent.
+                match action {
+                    2 => crate::exam_practical::freeze_for_submit(&session_id),
+                    4 => {
+                        let _ = crate::exam_practical::control_for_session(&session_id, 3, "");
+                    }
+                    5 => {
+                        let _ = crate::exam_practical::control_for_session(&session_id, 4, "");
+                    }
+                    7 => {
+                        let _ = crate::exam_practical::control_for_session(&session_id, 5, "");
+                    }
+                    _ => {}
+                }
+                write_packet(
+                    &writer,
+                    &AgentPacket::ActionAck {
+                        request_id,
+                        ok: true,
+                        summary: "Đã áp dụng lệnh điều khiển ca kiểm tra".to_string(),
+                    },
+                )?;
+                commands_handled += 1;
+            }
+            TeacherPacket::ExamReceipt {
+                seq,
+                submitted,
+                message,
+                ..
+            } => {
+                crate::exam_ui::receipt(seq, submitted, message);
+                if submitted {
+                    crate::exam_ui::clear_sealed();
+                }
+                commands_handled += 1;
+            }
+            TeacherPacket::ExamLobby {
+                request_id,
+                session_id,
+                action,
+                payload,
+                message,
+            } => {
+                // Phòng chờ kiểu B: hiện danh sách lớp chọn tên/xác
+                // nhận danh tính; học sinh bấm xác nhận thì gửi
+                // ExamLobbyClaim, máy giáo viên khóa trùng và trả
+                // xác nhận/từ chối qua gói ExamLobby tiếp theo.
+                let claim_writer = Arc::clone(&writer);
+                let claim_session = session_id.clone();
+                let claim_send: crate::exam_ui::LobbyClaimFn =
+                    Arc::new(move |student_id: String| {
+                        let _ = write_packet_blocking(
+                            &claim_writer,
+                            &AgentPacket::ExamLobbyClaim {
+                                session_id: claim_session.clone(),
+                                student_id,
+                            },
+                        );
+                    });
+                if options.execute_os_actions {
+                    crate::exam_ui::lobby_exam(
+                        action,
+                        session_id,
+                        payload,
+                        message,
+                        claim_send,
+                    );
+                }
+                write_packet(
+                    &writer,
+                    &AgentPacket::ActionAck {
+                        request_id,
+                        ok: true,
+                        summary: "Đã cập nhật phòng chờ ca kiểm tra".to_string(),
+                    },
+                )?;
+                commands_handled += 1;
+            }
+            TeacherPacket::ExamProbe { probe_id, .. } => {
+                // Dò sẵn sàng đợt 2: báo phiên bản, đề/ảnh đang giữ,
+                // WebView2, đồng hồ máy, danh tính và trạng thái khóa.
+                let (exam_active, session_id, payload_images, payload_image_bytes, webview_ok) =
+                    crate::exam_ui::probe_info();
+                let (usb_locked, _usb_error) =
+                    usb_lock::current_status(usb_state_path, options.execute_os_actions);
+                write_packet(
+                    &writer,
+                    &AgentPacket::ExamReadiness {
+                        probe_id,
+                        agent_version: env!("CARGO_PKG_VERSION").to_string(),
+                        exam_active,
+                        session_id,
+                        payload_images,
+                        payload_image_bytes,
+                        webview_ok,
+                        clock_unix: std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_secs() as i64)
+                            .unwrap_or(0),
+                        user_name: win_os::detect_student_name(),
+                        hostname: win_os::detect_machine_id(),
+                        internet_locked: shared_rules.desired_rules().internet_lock,
+                        usb_locked,
+                        screen_locked: screen_lock.is_locked(),
+                    },
+                )?;
+                commands_handled += 1;
+            }
+            TeacherPacket::ExamPracticalStart {
+                request_id,
+                session_id,
+                config_text,
+                folder_name,
+                ..
+            } => {
+                let send_writer = Arc::clone(&writer);
+                let send: crate::exam_practical::PacketFn =
+                    Arc::new(move |packet| write_packet_blocking(&send_writer, &packet));
+                let violation_writer = Arc::clone(&writer);
+                let violation_session = session_id.clone();
+                let violation_shared = Arc::clone(shared);
+                let violation: crate::exam_practical::ViolationFn =
+                    Arc::new(move |kind_code: u8, detail: String| {
+                        let (active_app, window_title) = violation_shared
+                            .lock()
+                            .map(|st| (st.active_app.clone(), st.window_title.clone()))
+                            .unwrap_or_default();
+                        let _ = write_packet(
+                            &violation_writer,
+                            &AgentPacket::ExamViolation {
+                                session_id: violation_session.clone(),
+                                kind_code,
+                                detail,
+                                active_app,
+                                window_title,
+                            },
+                        );
+                    });
+                let state_path = paths.archive.join("exam-practical-state.txt");
+                let start_session = session_id.clone();
+                let (ok, summary) = match crate::exam_practical::start(
+                    &paths.desktop,
+                    state_path,
+                    session_id,
+                    config_text,
+                    folder_name,
+                    options.execute_os_actions,
+                    send,
+                    violation,
+                ) {
+                    Ok(summary) => {
+                        // Áp dụng khóa Internet/USB theo cấu hình ca ngay
+                        // trên máy học sinh, không chỉ chờ gói khóa riêng.
+                        // Ca đã kết thúc (gói bắt đầu gửi lại khi kết nối
+                        // lại) thì không khóa lại: hoàn nguyên thuộc về
+                        // lệnh của giáo viên theo lease.
+                        let mut notes = vec![summary];
+                        if crate::exam_practical::is_active_for(&start_session) {
+                            if let Some(config) = crate::exam_practical::config() {
+                                if config.lock_internet {
+                                    shared_rules.set_desired_internet_lock(true);
+                                    let (lock_ok, detail) = shared_rules
+                                        .reconcile_desired_browser_lock(
+                                            &browser_lock_subnet,
+                                            options.execute_os_actions,
+                                            true,
+                                        );
+                                    notes.push(format!(
+                                        "Khóa Internet: {} ({detail})",
+                                        if lock_ok {
+                                            "đã áp dụng"
+                                        } else {
+                                            "chưa đạt"
+                                        }
+                                    ));
+                                }
+                                if config.lock_usb {
+                                    let outcome = usb_lock::apply_usb_lock(
+                                        &usb_state_path,
+                                        true,
+                                        options.execute_os_actions,
+                                    );
+                                    let _ = write_packet(
+                                        &writer,
+                                        &AgentPacket::UsbLockStatus {
+                                            locked: outcome.locked,
+                                            error: outcome.error.clone(),
+                                        },
+                                    );
+                                    notes.push(format!(
+                                        "Khóa USB: {} ({})",
+                                        if outcome.ok {
+                                            "đã áp dụng"
+                                        } else {
+                                            "chưa đạt"
+                                        },
+                                        outcome.summary
+                                    ));
+                                }
+                            }
+                        }
+                        (true, notes.join("; "))
+                    }
+                    Err(e) => (false, e),
+                };
+                write_packet(
+                    &writer,
+                    &AgentPacket::ActionAck {
+                        request_id,
+                        ok,
+                        summary,
+                    },
+                )?;
+                commands_handled += 1;
+            }
+            TeacherPacket::ExamPracticalFileChunk {
+                request_id,
+                session_id,
+                transfer_id,
+                relative_path,
+                offset,
+                total_size,
+                sha256_hex,
+                data,
+            } => {
+                match crate::exam_practical::receive_chunk(
+                    &session_id,
+                    &transfer_id,
+                    &relative_path,
+                    offset,
+                    total_size,
+                    &sha256_hex,
+                    &data,
+                ) {
+                    Ok(Some(summary)) => {
+                        write_packet(
+                            &writer,
+                            &AgentPacket::ActionAck {
+                                request_id,
+                                ok: true,
+                                summary,
+                            },
+                        )?;
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        write_packet(
+                            &writer,
+                            &AgentPacket::ActionAck {
+                                request_id,
+                                ok: false,
+                                summary: e,
+                            },
+                        )?;
+                    }
+                }
+                commands_handled += 1;
+            }
+            TeacherPacket::ExamPracticalControl {
+                request_id,
+                session_id,
+                action,
+                payload,
+                ..
+            } => {
+                let result =
+                    crate::exam_practical::control_for_session(&session_id, action, &payload);
+                let (ok, mut summary) = match result {
+                    Ok(summary) => (true, summary),
+                    Err(e) => (false, e),
+                };
+                // Kết thúc ca KHÔNG tự mở khóa Internet/USB tại agent:
+                // giáo viên giữ lease chụp trước ca và gửi lệnh hoàn
+                // nguyên (SetRules/SetUsbLock) ngay sau lệnh kết thúc,
+                // chỉ hoàn nguyên phần ca thi đã áp dụng và giao diện
+                // giáo viên cập nhật theo chính lệnh đó. Agent tự mở
+                // khóa ở đây sẽ làm lệch trạng thái giáo viên đang hiện
+                // và có thể mở khóa đã có từ trước ca.
+                if action == 2 && ok {
+                    summary.push_str(
+                        "; khóa Internet/USB/ứng dụng chờ lệnh hoàn nguyên của giáo viên theo trạng thái trước ca",
+                    );
+                }
+                write_packet(
+                    &writer,
+                    &AgentPacket::ActionAck {
+                        request_id,
+                        ok,
+                        summary,
+                    },
+                )?;
                 commands_handled += 1;
             }
             TeacherPacket::Challenge { .. }
@@ -200,7 +756,10 @@ pub(super) fn run_command_loop(
                         summary: summary.clone(),
                     },
                 )?;
-                push_log(log_lines, format!("[#{request_id}] RequestThumb -> {summary}"));
+                push_log(
+                    log_lines,
+                    format!("[#{request_id}] RequestThumb -> {summary}"),
+                );
                 commands_handled += 1;
             }
 
@@ -244,7 +803,10 @@ pub(super) fn run_command_loop(
                         summary: summary.clone(),
                     },
                 )?;
-                push_log(log_lines, format!("[#{request_id}] SetStreamMode -> {summary}"));
+                push_log(
+                    log_lines,
+                    format!("[#{request_id}] SetStreamMode -> {summary}"),
+                );
                 commands_handled += 1;
             }
 
@@ -269,13 +831,15 @@ pub(super) fn run_command_loop(
                         summary: summary.clone(),
                     },
                 )?;
-                push_log(log_lines, format!("[#{request_id}] RequestCheckIn -> {summary}"));
+                push_log(
+                    log_lines,
+                    format!("[#{request_id}] RequestCheckIn -> {summary}"),
+                );
                 commands_handled += 1;
             }
 
             TeacherPacket::CancelCheckIn { request_id } => {
-                let (ok, summary) = match classroom_ui::cancel_checkin(options.execute_os_actions)
-                {
+                let (ok, summary) = match classroom_ui::cancel_checkin(options.execute_os_actions) {
                     Ok(summary) => (true, summary),
                     Err(err) => (false, err),
                 };
@@ -287,7 +851,10 @@ pub(super) fn run_command_loop(
                         summary: summary.clone(),
                     },
                 )?;
-                push_log(log_lines, format!("[#{request_id}] CancelCheckIn -> {summary}"));
+                push_log(
+                    log_lines,
+                    format!("[#{request_id}] CancelCheckIn -> {summary}"),
+                );
                 commands_handled += 1;
             }
 
@@ -305,37 +872,36 @@ pub(super) fn run_command_loop(
                 // Move không ack (request_id=0) để tránh ngập; down/up/wheel/
                 // key/text ack khi có request_id. Đang khóa màn hình: từ chối
                 // mọi thao tác, ack nêu rõ lý do (move chỉ ghi log).
-                let (ok, summary) =
-                    match remote_input::plan_remote_input(
-                        kind, x, y, button, wheel, key_code, modifiers, &text,
-                    ) {
-                        Err(err) => (false, err),
-                        Ok(plan) => {
-                            // Xét desired HOẶC actual, chụp một lần:
-                            // SafeGuard/giáo viên vừa khóa (desired
-                            // bật đồng bộ) mà overlay chưa kịp hiện
-                            // (is_locked còn false) thì gói này vẫn
-                            // phải bị từ chối, không chui qua
-                            // SendInput xuống ứng dụng bên dưới.
-                            let screen_locked = remote_input::screen_locked_for_remote(
-                                screen_lock.desired_locked(),
-                                screen_lock.is_locked(),
-                            );
-                            if screen_locked || options.execute_os_actions {
-                                match remote_input::execute_remote_input_checked(&plan, || {
-                                    remote_input::screen_locked_for_remote(
-                                        screen_lock.desired_locked(),
-                                        screen_lock.is_locked(),
-                                    )
-                                }) {
-                                    Ok(summary) => (true, summary),
-                                    Err(err) => (false, err),
-                                }
-                            } else {
-                                (true, format!("{} (chế độ mô phỏng)", plan.summary()))
+                let (ok, summary) = match remote_input::plan_remote_input(
+                    kind, x, y, button, wheel, key_code, modifiers, &text,
+                ) {
+                    Err(err) => (false, err),
+                    Ok(plan) => {
+                        // Xét desired HOẶC actual, chụp một lần:
+                        // SafeGuard/giáo viên vừa khóa (desired
+                        // bật đồng bộ) mà overlay chưa kịp hiện
+                        // (is_locked còn false) thì gói này vẫn
+                        // phải bị từ chối, không chui qua
+                        // SendInput xuống ứng dụng bên dưới.
+                        let screen_locked = remote_input::screen_locked_for_remote(
+                            screen_lock.desired_locked(),
+                            screen_lock.is_locked(),
+                        );
+                        if screen_locked || options.execute_os_actions {
+                            match remote_input::execute_remote_input_checked(&plan, || {
+                                remote_input::screen_locked_for_remote(
+                                    screen_lock.desired_locked(),
+                                    screen_lock.is_locked(),
+                                )
+                            }) {
+                                Ok(summary) => (true, summary),
+                                Err(err) => (false, err),
                             }
+                        } else {
+                            (true, format!("{} (chế độ mô phỏng)", plan.summary()))
                         }
-                    };
+                    }
+                };
                 if remote_input::ack_needed(kind, request_id) {
                     write_packet(
                         &writer,
@@ -405,7 +971,10 @@ pub(super) fn run_command_loop(
                         summary: summary.clone(),
                     },
                 )?;
-                push_log(log_lines, format!("[#{request_id}] ShowMessage -> {summary}"));
+                push_log(
+                    log_lines,
+                    format!("[#{request_id}] ShowMessage -> {summary}"),
+                );
                 commands_handled += 1;
             }
 
@@ -538,8 +1107,7 @@ pub(super) fn run_command_loop(
                                 })
                                 .cloned()
                                 .unwrap_or_else(|| "Desktop sạch".to_string());
-                            st.window_title =
-                                format!("{} — {}", st.active_app, st.student_name);
+                            st.window_title = format!("{} — {}", st.active_app, st.student_name);
                         }
                         (
                             st.active_app.clone(),
@@ -567,11 +1135,10 @@ pub(super) fn run_command_loop(
                     commands_handled += 1;
                     continue 'command_loop;
                 }
-                let close_res = actions::build_close_app_command(&alias_resolved, force)
-                    .and_then(|cmd| {
+                let close_res =
+                    actions::build_close_app_command(&alias_resolved, force).and_then(|cmd| {
                         if options.execute_os_actions {
-                            win_os::run_hidden_command(&cmd[0], &cmd[1..])
-                                .map(|_| cmd.join(" "))
+                            win_os::run_hidden_command(&cmd[0], &cmd[1..]).map(|_| cmd.join(" "))
                         } else {
                             Ok(cmd.join(" "))
                         }
@@ -650,32 +1217,9 @@ pub(super) fn run_command_loop(
                 extra_preserve,
                 force,
             } => {
-                let candidates: Vec<actions::CloseCandidate> =
-                    if options.execute_os_actions {
-                        let live = win_os::enumerate_live_processes();
-                        if live.is_empty() {
-                            shared
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .running_apps
-                                .iter()
-                                .map(|name| actions::CloseCandidate {
-                                    pid: None,
-                                    exe_name: name.clone(),
-                                    exe_path: String::new(),
-                                })
-                                .collect()
-                        } else {
-                            live.into_iter()
-                                .filter(|p| !p.window_title.trim().is_empty())
-                                .map(|p| actions::CloseCandidate {
-                                    pid: Some(p.pid),
-                                    exe_name: p.exe_name,
-                                    exe_path: p.exe_path,
-                                })
-                                .collect()
-                        }
-                    } else {
+                let candidates: Vec<actions::CloseCandidate> = if options.execute_os_actions {
+                    let live = win_os::enumerate_live_processes();
+                    if live.is_empty() {
                         shared
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
@@ -687,13 +1231,32 @@ pub(super) fn run_command_loop(
                                 exe_path: String::new(),
                             })
                             .collect()
-                    };
+                    } else {
+                        live.into_iter()
+                            .filter(|p| !p.window_title.trim().is_empty())
+                            .map(|p| actions::CloseCandidate {
+                                pid: Some(p.pid),
+                                exe_name: p.exe_name,
+                                exe_path: p.exe_path,
+                            })
+                            .collect()
+                    }
+                } else {
+                    shared
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .running_apps
+                        .iter()
+                        .map(|name| actions::CloseCandidate {
+                            pid: None,
+                            exe_name: name.clone(),
+                            exe_path: String::new(),
+                        })
+                        .collect()
+                };
 
-                let plan = actions::plan_close_all_student_apps_at(
-                    &candidates,
-                    &extra_preserve,
-                    force,
-                );
+                let plan =
+                    actions::plan_close_all_student_apps_at(&candidates, &extra_preserve, force);
                 let closed_count = plan.processes_to_close.len();
 
                 let mut close_failures: Vec<String> = Vec::new();
@@ -708,8 +1271,7 @@ pub(super) fn run_command_loop(
                             actions::own_exe_name().as_deref(),
                         ) {
                             close_failures.push(
-                                "đã chặn một lệnh đóng chạm chính MayTram đang chạy"
-                                    .to_string(),
+                                "đã chặn một lệnh đóng chạm chính MayTram đang chạy".to_string(),
                             );
                             continue;
                         }
@@ -768,8 +1330,7 @@ pub(super) fn run_command_loop(
                     options.execute_os_actions,
                 )?;
 
-                let explorer_remaining =
-                    explorer_report.map_or(0, |report| report.remaining);
+                let explorer_remaining = explorer_report.map_or(0, |report| report.remaining);
                 let mut summary = if close_failures.is_empty() {
                     format!(
                         "Đã đóng {} ứng dụng học sinh, giữ lại {} tiến trình hệ thống ({})",
@@ -797,7 +1358,10 @@ pub(super) fn run_command_loop(
                         summary: summary.clone(),
                     },
                 )?;
-                push_log(log_lines, format!("[#{request_id}] CloseAllStudentApps -> {summary}"));
+                push_log(
+                    log_lines,
+                    format!("[#{request_id}] CloseAllStudentApps -> {summary}"),
+                );
                 commands_handled += 1;
             }
 
@@ -832,7 +1396,10 @@ pub(super) fn run_command_loop(
                                 summary: summary.clone(),
                             },
                         )?;
-                        push_log(log_lines, format!("[#{request_id}] ClearDesktop -> {summary}"));
+                        push_log(
+                            log_lines,
+                            format!("[#{request_id}] ClearDesktop -> {summary}"),
+                        );
                     }
                     Err(err) => {
                         write_packet(
@@ -843,7 +1410,10 @@ pub(super) fn run_command_loop(
                                 summary: err.clone(),
                             },
                         )?;
-                        push_log(log_lines, format!("[#{request_id}] ClearDesktop FAILED -> {err}"));
+                        push_log(
+                            log_lines,
+                            format!("[#{request_id}] ClearDesktop FAILED -> {err}"),
+                        );
                     }
                 }
                 commands_handled += 1;
@@ -910,14 +1480,11 @@ pub(super) fn run_command_loop(
                                         let open_res = match &folder_root {
                                             Some(sub) => resolve_student_folder(&paths, sub)
                                                 .and_then(|dir| {
-                                                    let root =
-                                                        student_folder_root(&paths, sub);
+                                                    let root = student_folder_root(&paths, sub);
                                                     actions::ensure_dir_under(&root, &dir)?;
                                                     win_os::open_folder(&dir)
                                                 }),
-                                            None => {
-                                                win_os::open_folder_select_file(&saved_path)
-                                            }
+                                            None => win_os::open_folder_select_file(&saved_path),
                                         };
                                         match open_res {
                                             Ok(msg) => notes.push(msg),
@@ -995,7 +1562,10 @@ pub(super) fn run_command_loop(
                                 summary: err.clone(),
                             },
                         )?;
-                        push_log(log_lines, format!("[#{request_id}] PushFile FAILED -> {err}"));
+                        push_log(
+                            log_lines,
+                            format!("[#{request_id}] PushFile FAILED -> {err}"),
+                        );
                     }
                 }
                 commands_handled += 1;
@@ -1018,7 +1588,11 @@ pub(super) fn run_command_loop(
                         // 0 tệp: ack ok=false cảnh báo rõ, đồng thời nhắc học
                         // sinh đặt file vào Desktop\NopBai.
                         let is_nopbai = src_path == paths.nopbai;
-                        let summary = if is_nopbai {
+                        // Chỉ còn file khóa: chưa có file chính để thu,
+                        // cảnh báo rõ ứng dụng đang mở thay vì chỉ nói
+                        // thư mục trống.
+                        let lock_warning = office_lock_warning(&report.lock_files);
+                        let mut summary = if is_nopbai {
                             format!(
                                 "Học sinh chưa đặt file vào Desktop\\NopBai (thư mục '{}' đang trống) — chưa thu được tệp nào",
                                 src_path.display()
@@ -1029,9 +1603,12 @@ pub(super) fn run_command_loop(
                                 src_path.display()
                             )
                         };
+                        if let Some(warning) = &lock_warning {
+                            summary.push_str(&format!(". {warning}"));
+                        }
                         if options.execute_os_actions && !screen_lock.is_locked() {
                             win_os::notify_explorer_changed(&paths.nopbai);
-                            let notice = if is_nopbai {
+                            let mut notice = if is_nopbai {
                                 format!(
                                     "Giáo viên đang thu bài nhưng thư mục Desktop\\NopBai ({}) đang trống.                                      Em đặt file bài làm vào thư mục đó rồi báo giáo viên thu lại nhé.",
                                     paths.nopbai.display()
@@ -1042,6 +1619,9 @@ pub(super) fn run_command_loop(
                                     src_path.display()
                                 )
                             };
+                            if lock_warning.is_some() {
+                                notice.push_str(" Nếu em đang mở Word/Excel/PowerPoint/LibreOffice, hãy lưu file và đóng ứng dụng rồi báo giáo viên thu lại nhé.");
+                            }
                             let _ = classroom_ui::show_message(
                                 "Giáo viên đang thu bài",
                                 &notice,
@@ -1057,7 +1637,10 @@ pub(super) fn run_command_loop(
                                 summary: summary.clone(),
                             },
                         )?;
-                        push_log(log_lines, format!("[#{request_id}] CollectFiles EMPTY -> {summary}"));
+                        push_log(
+                            log_lines,
+                            format!("[#{request_id}] CollectFiles EMPTY -> {summary}"),
+                        );
                     }
                     Ok((src_path, mut report)) => {
                         report.files.sort_by(|a, b| a.0.cmp(&b.0));
@@ -1140,8 +1723,7 @@ pub(super) fn run_command_loop(
                                         },
                                     ) {
                                         Ok(()) => {
-                                            sent_bytes =
-                                                sent_bytes.saturating_add(byte_len);
+                                            sent_bytes = sent_bytes.saturating_add(byte_len);
                                             sent_files += 1;
                                         }
                                         Err(e) => {
@@ -1154,15 +1736,13 @@ pub(super) fn run_command_loop(
                                     }
                                 }
                                 Err(e) => {
-                                    problems.push(format!(
-                                        "chưa thu được tệp '{relative_path}': {e}"
-                                    ));
+                                    problems
+                                        .push(format!("chưa thu được tệp '{relative_path}': {e}"));
                                 }
                             }
                         }
 
-                        let collect_ok =
-                            !report.truncated_by_500mb_cap && problems.is_empty();
+                        let collect_ok = !report.truncated_by_500mb_cap && problems.is_empty();
                         let mut summary = format!(
                             "Đã thu {} tệp ({} bytes) từ '{}'{}",
                             sent_files,
@@ -1185,11 +1765,14 @@ pub(super) fn run_command_loop(
                                     .join("; ")
                             ));
                             if problems.len() > 5 {
-                                summary.push_str(&format!(
-                                    "; và {} vấn đề nữa",
-                                    problems.len() - 5
-                                ));
+                                summary
+                                    .push_str(&format!("; và {} vấn đề nữa", problems.len() - 5));
                             }
+                        }
+                        // Cảnh báo file khóa tách khỏi lỗi: file chính đã
+                        // thu vẫn trọn, ack vẫn ok nếu không có lỗi thật.
+                        if let Some(warning) = office_lock_warning(&report.lock_files) {
+                            summary.push_str(&format!(". {warning}"));
                         }
                         // Thu thiếu (vượt giới hạn/tệp quá lớn/lỗi đọc) là
                         // thất bại một phần (ok=false): máy giáo viên
@@ -1216,7 +1799,13 @@ pub(super) fn run_command_loop(
                                 },
                             )?;
                         }
-                        push_log(log_lines, format!("[#{request_id}] CollectFiles{} -> {summary}", if collect_ok { "" } else { " PARTIAL" }));
+                        push_log(
+                            log_lines,
+                            format!(
+                                "[#{request_id}] CollectFiles{} -> {summary}",
+                                if collect_ok { "" } else { " PARTIAL" }
+                            ),
+                        );
                     }
                     Err(err) => {
                         write_packet(
@@ -1227,7 +1816,10 @@ pub(super) fn run_command_loop(
                                 summary: err.clone(),
                             },
                         )?;
-                        push_log(log_lines, format!("[#{request_id}] CollectFiles FAILED -> {err}"));
+                        push_log(
+                            log_lines,
+                            format!("[#{request_id}] CollectFiles FAILED -> {err}"),
+                        );
                     }
                 }
                 commands_handled += 1;
@@ -1275,7 +1867,10 @@ pub(super) fn run_command_loop(
                                         summary: err.clone(),
                                     },
                                 )?;
-                                push_log(log_lines, format!("[#{request_id}] Power FAILED -> {err}"));
+                                push_log(
+                                    log_lines,
+                                    format!("[#{request_id}] Power FAILED -> {err}"),
+                                );
                             }
                         }
                     }
@@ -1371,12 +1966,11 @@ pub(super) fn run_command_loop(
                 // (explicit teacher transition closes the browser), with
                 // no confirmation asked on the student machine.
                 shared_rules.set_desired_rules(rules);
-                let (browser_ok, browser_detail) = shared_rules
-                    .reconcile_desired_browser_lock(
-                        &browser_lock_subnet,
-                        options.execute_os_actions,
-                        true,
-                    );
+                let (browser_ok, browser_detail) = shared_rules.reconcile_desired_browser_lock(
+                    &browser_lock_subnet,
+                    options.execute_os_actions,
+                    true,
+                );
                 let (ok, summary) = set_rules_ack_summary(
                     rules,
                     shared_rules.applied_browser_lock(),
@@ -1470,7 +2064,10 @@ pub(super) fn run_command_loop(
                         summary: summary.clone(),
                     },
                 )?;
-                push_log(log_lines, format!("[#{request_id}] SetScreenLock -> {summary}"));
+                push_log(
+                    log_lines,
+                    format!("[#{request_id}] SetScreenLock -> {summary}"),
+                );
                 commands_handled += 1;
             }
 
@@ -1478,11 +2075,8 @@ pub(super) fn run_command_loop(
                 // Khóa/mở USB thật: ghi policy + sao lưu + đọc lại kiểm
                 // chứng trong usb_lock; lỗi/thiếu quyền ack ok=false kèm
                 // lý do thật, trạng thái gửi về là trạng thái đã kiểm chứng.
-                let outcome = usb_lock::apply_usb_lock(
-                    &usb_state_path,
-                    locked,
-                    options.execute_os_actions,
-                );
+                let outcome =
+                    usb_lock::apply_usb_lock(&usb_state_path, locked, options.execute_os_actions);
                 write_packet(
                     &writer,
                     &AgentPacket::UsbLockStatus {
@@ -1544,13 +2138,24 @@ pub(super) fn run_command_loop(
                                 let details: Vec<String> = report
                                     .failed
                                     .iter()
+                                    .filter(|(_, why)| !report.warnings.contains(why))
                                     .take(5)
                                     .map(|(p, why)| format!("'{p}': {why}"))
                                     .collect();
                                 summary.push_str(&format!(
-                                    "; chưa xóa được {} tệp: {}",
+                                    "; chưa xóa được {} tệp{}",
                                     report.failed.len(),
-                                    details.join("; ")
+                                    if details.is_empty() {
+                                        String::new()
+                                    } else {
+                                        format!(": {}", details.join("; "))
+                                    }
+                                ));
+                            }
+                            if !report.warnings.is_empty() {
+                                summary.push_str(&format!(
+                                    "; {}",
+                                    report.warnings.join("; ")
                                 ));
                             }
                             (report.failed.is_empty(), summary)
@@ -1596,8 +2201,9 @@ pub(super) fn run_command_loop(
                         &AgentPacket::ActionAck {
                             request_id: 0,
                             ok: true,
-                            summary: "Giáo viên đã dừng chiếu khẩn cấp trên máy trạm (Ctrl+Alt+Shift+U)"
-                                .to_string(),
+                            summary:
+                                "Giáo viên đã dừng chiếu khẩn cấp trên máy trạm (Ctrl+Alt+Shift+U)"
+                                    .to_string(),
                         },
                     );
                 });
@@ -1624,7 +2230,10 @@ pub(super) fn run_command_loop(
                         summary: summary.clone(),
                     },
                 )?;
-                push_log(log_lines, format!("[#{request_id}] BroadcastStart -> {summary}"));
+                push_log(
+                    log_lines,
+                    format!("[#{request_id}] BroadcastStart -> {summary}"),
+                );
                 commands_handled += 1;
             }
 
@@ -1650,7 +2259,10 @@ pub(super) fn run_command_loop(
                         summary: summary.clone(),
                     },
                 )?;
-                push_log(log_lines, format!("[#{request_id}] BroadcastStop -> {summary}"));
+                push_log(
+                    log_lines,
+                    format!("[#{request_id}] BroadcastStop -> {summary}"),
+                );
                 commands_handled += 1;
             }
 
@@ -1781,12 +2393,17 @@ pub(super) fn run_command_loop(
             } => {
                 // Khung H.264 tần suất cao: không ack. Cổng khung khóa
                 // trong viewer tự bỏ khung thường sau khi lỡ khung.
-                crate::broadcast_viewer::shared_viewer()
-                    .push_h264_frame(seq, timestamp_ms, width, height, keyframe, data);
+                crate::broadcast_viewer::shared_viewer().push_h264_frame(
+                    seq,
+                    timestamp_ms,
+                    width,
+                    height,
+                    keyframe,
+                    data,
+                );
             }
         }
     }
-
 
     Ok(commands_handled)
 }

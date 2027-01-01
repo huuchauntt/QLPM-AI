@@ -79,6 +79,18 @@
           </div>
         </div>`;
       }
+      if (s.appType === "browser") {
+        return `<div class="${hCls} rounded-lg overflow-hidden border border-[#cde3e9] bg-white flex flex-col">
+          <div class="bg-[#136c82] px-2 py-1 flex items-center justify-between gap-1 text-xs text-white">
+            <span class="truncate font-semibold">${icon("globe", "ic-sm")} ${safeApp}</span>
+            <span class="shrink-0 w-2 h-2 rounded-full bg-white"></span>
+          </div>
+          <div class="p-2 flex-1 overflow-hidden text-xs">
+            <div class="font-bold text-[#157a94] truncate">Trang học tập</div>
+            <div class="text-[#475569] mt-0.5 truncate">${safeApp}</div>
+          </div>
+        </div>`;
+      }
       if (s.appType === "clean_desktop") {
         return `<div class="${hCls} rounded-lg overflow-hidden border border-[#a6d9e5] bg-gradient-to-br from-[#e6f5f9] to-[#ffffff] flex flex-col justify-between p-2 text-xs">
           <div class="flex items-center justify-between">
@@ -310,7 +322,8 @@
       }
       const stateLabel = s.locked ? "Máy đang khóa (khóa phím và chuột)"
         : (s.alert ? (s.violationsCount ? `Cảnh báo vi phạm: ${s.violationsCount} lần` : "Máy có cảnh báo") : "");
-      const stateBadge = s.locked
+      const stateBadge = !large ? ""
+        : s.locked
         ? `<span class="screen-state-badge" title="${escapeHtml(stateLabel)}" aria-label="${escapeHtml(stateLabel)}" role="img">${icon("lock", "ic-sm")}</span>`
         : (s.alert
           ? `<span class="screen-state-badge" title="${escapeHtml(stateLabel)}" aria-label="${escapeHtml(stateLabel)}" role="img">${icon("alert", "ic-sm")}${s.violationsCount ? `<span aria-hidden="true">${escapeHtml(s.violationsCount)}</span>` : ""}</span>`
@@ -361,6 +374,24 @@
       return liveDesktopThumbnail(s, large);
     }
 
+    // Nhãn trạng thái bất thường bằng chữ trên thẻ (máy bình thường
+    // không thêm chữ để lưới 40 máy không rối). Cam = giơ tay/khóa,
+    // đỏ = vi phạm, xám = mất kết nối.
+    function cardStateLabel(s) {
+      if (s.alert) return { text: s.violationsCount ? `Vi phạm · ${s.violationsCount}` : "Vi phạm", cls: "state-alert" };
+      if (s.hand) return { text: "Giơ tay", cls: "state-hand" };
+      if (s.locked) return { text: "Đang khóa", cls: "state-locked" };
+      if (s.blank) return { text: "Đang che màn", cls: "state-locked" };
+      if (s.status === "offline") return { text: "Mất kết nối", cls: "state-offline" };
+      return null;
+    }
+    function cardStateLabelHtml(s) {
+      const label = cardStateLabel(s);
+      return label
+        ? `<span class="card-state-label ${label.cls}" role="img" aria-label="${escapeHtml(label.text)}">${escapeHtml(label.text)}</span>`
+        : "";
+    }
+
     function cardStateBadgeHtml(s) {
       if (s.status === "offline" || s.blank) return "";
       const stateLabel = s.locked ? "Máy đang khóa (khóa phím và chuột)"
@@ -386,26 +417,33 @@
             value="${escapeHtml(draftNumber)}" placeholder="VD: 07" autocomplete="off"
             data-field="machine-number" data-uid="${safeUid}"
             aria-label="Số máy do giáo viên đặt cho ${escapeHtml(userName)}" />
-          <button data-action="save-machine-number" data-uid="${safeUid}" title="Lưu số máy phía server theo phòng+máy; lần sau tự hiện lại">${icon("check", "ic-sm")}Lưu</button>
+          <button data-action="save-machine-number" data-uid="${safeUid}" title="${(!liveMode || forceDemoPreview) ? "Demo · dữ liệu giả: lưu số máy mẫu tại chỗ" : "Lưu số máy phía server theo phòng+máy; lần sau tự hiện lại"}">${icon("check", "ic-sm")}Lưu</button>
           <button data-action="cancel-machine-number" data-uid="${safeUid}" class="machine-number-cancel" title="Hủy sửa số máy">${icon("x", "ic-sm")}Hủy</button>
-          <span class="machine-number-hint">${assignedNumber ? `Số máy đã lưu: ${escapeHtml(assignedNumber)} — sửa rồi bấm Lưu` : "Chưa đặt số máy — số trong ô là số trên sơ đồ, bấm Lưu để đặt chính thức"}</span>
+          <span class="machine-number-hint">${assignedNumber ? `Số máy đã lưu${(!liveMode || forceDemoPreview) ? " (mẫu)" : ""}: ${escapeHtml(assignedNumber)} — sửa rồi bấm Lưu` : "Chưa đặt số máy — số trong ô là số trên sơ đồ, bấm Lưu để đặt chính thức"}</span>
         </div>`;
     }
 
     function cardBadgesHtml(s, safeUid, offline) {
       const collectInfo = collectSummaryInfo(s);
-      const badges = stationSignalBadges(s);
+      const items = [...stationSignalBadgeItems(s)];
+      if (collectInfo.files || collectInfo.dir) {
+        items.push(iconBadge("badge-bubble-on", "download",
+          `Đã thu ${collectInfo.files} tệp${collectInfo.bytes ? ` · ${formatBytes(collectInfo.bytes)}` : ""}${collectInfo.dir ? ` · Thư mục lưu: ${collectInfo.dir}` : ""}`,
+          collectInfo.files || ""));
+      }
+      // Mỗi ô tối đa 2 biểu tượng trạng thái nhìn thấy thường trực;
+      // phần còn lại (kèm nút hạ tay/trả lời) chỉ hiện khi rê chuột,
+      // đưa tiêu điểm vào ô hoặc chọn máy.
+      const primary = items.slice(0, 2).join("");
+      const extraBadges = items.slice(2).join("");
       const signalActions = hasStudentSignal(s) && !offline ? `
-        <div class="station-actions">
+        <span class="station-actions">
           <button data-action="hand-clear" data-uid="${safeUid}" title="Hạ tay và đánh dấu đã xử lý cho máy này" aria-label="Hạ tay và đánh dấu đã xử lý cho máy này">${icon("hand", "ic-sm")}</button>
           ${s.student_message ? `<button data-action="reply-student" data-uid="${safeUid}" title="Trả lời/gửi thông báo cho riêng máy này" aria-label="${s.chat_enabled ? "Trả lời tin nhắn của máy này" : "Gửi thông báo cho riêng máy này"}">${icon(s.chat_enabled ? "reply" : "message", "ic-sm")}</button>` : ""}
-        </div>` : "";
-      const collectBadge = collectInfo.files || collectInfo.dir
-        ? iconBadge("badge-bubble-on", "download",
-            `Đã thu ${collectInfo.files} tệp${collectInfo.bytes ? ` · ${formatBytes(collectInfo.bytes)}` : ""}${collectInfo.dir ? ` · Thư mục lưu: ${collectInfo.dir}` : ""}`,
-            collectInfo.files || "")
-        : "";
-      return `${signalActions}${badges}${collectBadge}`;
+        </span>` : "";
+      const extra = extraBadges || signalActions
+        ? `<span class="card-badges-extra">${extraBadges}${signalActions}</span>` : "";
+      return `<span class="card-badges-primary">${primary}</span>${extra}`;
     }
 
     function cardHTML(s) {
@@ -445,7 +483,7 @@
         draggable="${editLayoutMode}"
         data-card-uid="${safeUid}"
         aria-selected="${isSel ? "true" : "false"}"
-        class="pc-card ${editLayoutMode ? "cursor-grab border-dashed border-[#157a94]" : "cursor-pointer border-[#d9ebf0]"} rounded-lg border ${isSel ? "pc-selected" : ""} bg-[#ffffff]">
+        class="pc-card ${editLayoutMode ? "cursor-grab border-dashed border-[#157a94]" : "cursor-pointer border-[#d9ebf0]"} rounded-lg border ${isSel ? "pc-selected" : ""} ${cardStateLabel(s) ? cardStateLabel(s).cls : ""} bg-[#ffffff]">
         <div class="card-head">
           <input data-slot="checkbox" type="checkbox" ${isSel ? "checked" : ""} data-action="toggle-check" data-uid="${safeUid}" aria-label="Chọn ${escapeHtml(stationNumberLabel(s))} ${escapeHtml(userName)}" class="accent-[#157a94] cursor-pointer shrink-0" />
           <div data-slot="number" class="machine-number-big${assignedNumber ? "" : " unset"}" title="${assignedNumber ? `Số máy đã lưu: ${escapeHtml(assignedNumber)}` : "Chưa đặt số máy; số mờ là số trong tên sơ đồ"}">${escapeHtml(shownNumber)}</div>
@@ -459,6 +497,7 @@
         <div data-slot="num-editor">${numberEditor}</div>
         <div class="card-screen-wrap">
           <div data-slot="screen">${screenPreviewHTML(s, false)}</div>
+          <span data-slot="state-label">${cardStateLabelHtml(s)}</span>
           <span data-slot="app-overlay">${appOverlay}</span>
           <div data-slot="card-badges" class="station-badges card-overlay-badges">${badgesHtml}</div>
         </div>
@@ -480,6 +519,17 @@
       const dotCls = offline ? "off" : (s.locked || s.blank ? "lock" : (s.hand || s.alert ? "warn" : ""));
 
       cardEl.classList.toggle("pc-selected", isSel);
+      const stateLabelNow = cardStateLabel(s);
+      ["state-alert", "state-hand", "state-locked", "state-offline"].forEach(cls =>
+        cardEl.classList.toggle(cls, !!stateLabelNow && stateLabelNow.cls === cls));
+      const labelSlot = cardEl.querySelector('[data-slot="state-label"]');
+      if (labelSlot) {
+        const nextLabel = cardStateLabelHtml(s);
+        if (labelSlot.dataset.sig !== nextLabel) {
+          labelSlot.innerHTML = nextLabel;
+          labelSlot.dataset.sig = nextLabel;
+        }
+      }
       cardEl.setAttribute("aria-selected", isSel ? "true" : "false");
 
       const cb = cardEl.querySelector('[data-slot="checkbox"]');
@@ -582,18 +632,72 @@
       const gap = cols >= 9 ? 3 : Math.max(4, 12 - cols);
       return `grid-template-columns:repeat(${cols},minmax(0,1fr));gap:${gap}px`;
     }
-    function syncGridColsUI() {
+    // Ước lượng chiều cao lưới cho một số cột: thẻ = đầu thẻ + khung
+    // hình 16:9; mỗi dãy cộng thêm hàng tiêu đề dãy. Chọn số cột NHỎ
+    // NHẤT (thẻ to nhất) mà tổng chiều cao vẫn vừa vùng lưới.
+    function computeFitColsFor(rowCounts, width, height, grouped, large) {
+      const counts = (rowCounts || []).filter(n => n > 0);
+      if (!counts.length || !(width > 0) || !(height > 0)) return gridCols;
+      const overhead = large ? 38 : 28;
+      const rowHead = grouped ? 28 : 0;
+      for (let cols = GRID_COLS_MIN; cols <= GRID_COLS_MAX; cols++) {
+        const gap = cols >= 9 ? 3 : Math.max(4, 12 - cols);
+        const colW = (width - (cols - 1) * gap) / cols;
+        const cardH = overhead + Math.max(0, colW - 8) * 9 / 16;
+        let total = 0;
+        counts.forEach((n, i) => {
+          const cardRows = Math.ceil(n / cols);
+          total += rowHead + cardRows * cardH + (cardRows - 1) * gap;
+          if (i > 0) total += 5;
+        });
+        if (total <= height) return cols;
+      }
+      return GRID_COLS_MAX;
+    }
+    function computeFitCols(filtered) {
+      const list = Array.isArray(filtered) && filtered.length ? filtered : stations;
+      const ms = document.querySelector(".main-scroll");
+      const width = ms ? ms.clientWidth - 14 : window.innerWidth - 26;
+      const height = ms ? ms.clientHeight - 10 : window.innerHeight - 150;
+      const grouped = viewMode === "grouped";
+      const rowCounts = grouped
+        ? rows.map(r => list.filter(s => s.row === r).length)
+        : [list.length];
+      return computeFitColsFor(rowCounts, width, height, grouped,
+        typeof largeText !== "undefined" && largeText);
+    }
+    function syncGridColsUI(effectiveCols) {
+      const shown = gridAutoFit && effectiveCols ? effectiveCols : gridCols;
       const range = document.getElementById("col-count-range");
       const number = document.getElementById("col-count");
-      if (range) range.value = String(gridCols);
-      if (number) number.value = String(gridCols);
+      if (range) range.value = String(shown);
+      if (number && document.activeElement !== number) number.value = String(shown);
+      const fitBtn = document.getElementById("btn-fit-room");
+      if (fitBtn) {
+        fitBtn.classList.toggle("active", gridAutoFit);
+        fitBtn.setAttribute("aria-pressed", gridAutoFit ? "true" : "false");
+        fitBtn.title = gridAutoFit
+          ? `Đang vừa cả phòng tự động (${shown} cột) — kéo thanh trượt số cột để chỉnh tay`
+          : "Vừa cả phòng: tự chọn số cột theo số máy và chiều cao màn hình để 32–40 máy hiện trọn không cuộn ở 1366×768";
+      }
     }
     function setGridCols(value) {
       if (value === "" || value === null || value === undefined) { syncGridColsUI(); return; }
       gridCols = clampGridCols(value);
-      try { localStorage.setItem(GRID_COLS_KEY, String(gridCols)); } catch (e) {}
+      gridAutoFit = false;
+      try {
+        localStorage.setItem(GRID_COLS_KEY, String(gridCols));
+        localStorage.setItem(GRID_FIT_KEY, "manual");
+      } catch (e) {}
       syncGridColsUI();
       renderGrid();
+    }
+    function fitWholeRoom() {
+      gridAutoFit = true;
+      try { localStorage.setItem(GRID_FIT_KEY, "auto"); } catch (e) {}
+      renderGrid();
+      const ms = document.querySelector(".main-scroll");
+      if (ms) ms.scrollTop = 0;
     }
     function fitFortyMachines() {
       setViewMode("grouped");
@@ -609,12 +713,11 @@
     function renderGrid() {
       const checked = Array.from(document.querySelectorAll(".status-filter:checked")).map(i => i.value);
       const rowVal = document.getElementById("row-select").value || "all";
-      const cols = typeof effectiveGridCols === "function" ? effectiveGridCols() : gridCols;
       const root = document.getElementById("pc-grid-root");
-      if (root) root.dataset.cols = String(cols);
 
       if (liveMode && !forceDemoPreview && stations.length === 0) {
-        document.getElementById("grid-count").textContent = "0 máy đang kết nối";
+        document.getElementById("grid-count").textContent = "Đang hiện 0/0 máy";
+        updateFilterUI(0, checked, rowVal);
         const roomName = (serverInfo && serverInfo.room_name) || "";
         const firewallHint = currentFirewallState && currentFirewallState !== "ok"
           ? `<p class="text-[#9a4a00] font-semibold max-w-xl mx-auto">${icon("alert", "ic-sm")} ${escapeHtml(currentFirewallMessage)} Bấm <strong>Cài đặt &gt; Sửa tường lửa</strong> (Yes nếu Windows hỏi UAC), rồi thử lại trên máy học sinh.</p>`
@@ -626,7 +729,7 @@
           <div class="pt-1 flex justify-center gap-2">
             <button data-action="poll-live" title="Quét lại kết nối máy học sinh trong cả phòng ngay" class="ribbon-btn px-3 py-1.5 rounded-lg bg-[#157a94] text-[#ffffff] font-bold cursor-pointer">${icon("refresh")}Quét lại ngay</button>
             <button data-action="firewall-repair" title="Mở cổng điều khiển trên tường lửa Windows của máy giáo viên (bấm Yes nếu Windows hỏi UAC)" class="ribbon-btn px-3 py-1.5 rounded-lg bg-[#fdb666] text-[#1e293b] font-bold cursor-pointer">${icon("shield")}Sửa tường lửa</button>
-            <button data-action="demo-preview" title="Xem giao diện với 12 máy mẫu (không phải máy thật trong phòng)" class="ribbon-btn px-3 py-1.5 rounded-lg bg-[#ffd467] text-[#1e293b] font-bold cursor-pointer">${icon("apps")}Xem thử 12 máy mẫu</button>
+            <button data-action="demo-preview" title="Xem thử Demo · 40 máy mẫu (4 dãy x 10): cùng giao diện thật, chỉ khác dữ liệu giả, lệnh chỉ mô phỏng" class="ribbon-btn px-3 py-1.5 rounded-lg bg-[#ffd467] text-[#1e293b] font-bold cursor-pointer">${icon("apps")}Xem thử Demo · 40 máy mẫu</button>
           </div>
         </div>`;
         if (emptyHtml !== lastGridHtml || !root.querySelector('[data-action="poll-live"]')) {
@@ -655,7 +758,15 @@
         );
       });
 
-      document.getElementById("grid-count").textContent = `${filtered.length}/${stations.length} máy`;
+      const cols = typeof effectiveGridCols === "function" ? effectiveGridCols(filtered) : gridCols;
+      if (root) root.dataset.cols = String(cols);
+      syncGridColsUI(cols);
+      const filterName = checked.includes("alert") ? "Cảnh báo"
+        : checked.includes("hand") ? "Giơ tay" : "";
+      document.getElementById("grid-count").textContent = filterName
+        ? `${filterName}: đang hiện ${filtered.length}/${stations.length} máy`
+        : `Đang hiện ${filtered.length}/${stations.length} máy`;
+      updateFilterUI(filtered.length, checked, rowVal);
       const visibleRows = viewMode === "grouped" ? (rowVal === "all" ? rows : rows.filter(r => r === rowVal)) : [];
       const structureKey = JSON.stringify({
         viewMode,
@@ -743,7 +854,7 @@
       const locked = online.filter(s => s.locked || s.blank);
       const submitted = online.filter(s => s.submitted);
 
-      document.getElementById("kpi-online").textContent = `${online.length}/${stations.length}`;
+      document.getElementById("kpi-online").textContent = `${online.length}/${stations.length} máy`;
       document.getElementById("kpi-hand").textContent = hands.length;
       document.getElementById("kpi-alert").textContent = alerts.length;
       document.getElementById("kpi-locked").textContent = locked.length;
@@ -770,6 +881,31 @@
         ].join("·");
       }
       updateSelectionUI();
+    }
+
+    const FILTER_LABELS = { online: "Bình thường", hand: "Giơ tay", alert: "Cảnh báo",
+      locked: "Đang khóa", chat: "Giao tiếp mở", bubble: "Bong bóng",
+      checkin: "Chờ điểm danh", message: "Có tin nhắn" };
+    function updateFilterUI(shownCount, checked, rowVal) {
+      const handBtn = document.getElementById("btn-filter-hand");
+      const alertBtn = document.getElementById("btn-filter-alert");
+      if (handBtn) {
+        handBtn.classList.toggle("filter-on", checked.includes("hand"));
+        handBtn.setAttribute("aria-pressed", checked.includes("hand") ? "true" : "false");
+      }
+      if (alertBtn) {
+        alertBtn.classList.toggle("filter-on", checked.includes("alert"));
+        alertBtn.setAttribute("aria-pressed", checked.includes("alert") ? "true" : "false");
+      }
+      const box = document.getElementById("filter-status");
+      const text = document.getElementById("filter-status-text");
+      if (!box || !text) return;
+      const names = checked.map(k => FILTER_LABELS[k] || k);
+      if (rowVal && rowVal !== "all") names.push(rowVal);
+      box.classList.toggle("hidden", names.length === 0);
+      if (names.length) {
+        text.textContent = `Đang lọc ${names.join(", ")}: hiện ${shownCount}/${stations.length} máy`;
+      }
     }
 
     function quickFilter(statusKey) {
@@ -888,7 +1024,8 @@
       }
       ensureStationSignals(s);
       inspectedId = s.id;
-      document.getElementById("insp-id").textContent = stationNumberLabel(s);
+      document.getElementById("insp-id").textContent = (!liveMode || forceDemoPreview)
+        ? `${stationNumberLabel(s)} · Demo` : stationNumberLabel(s);
       const inspNameInput = document.getElementById("insp-student-name");
       if (inspNameInput && document.activeElement !== inspNameInput) {
         const rawStudent = String(s.student || "").trim();
@@ -1156,7 +1293,7 @@
       const statusText = stationStatusText(station);
       const statusIcon = station.blank ? "eye-off" : station.locked ? "lock"
         : station.hand ? "hand" : station.alert ? "alert" : "";
-      const meta = [station.row,
+      const meta = [(!liveMode || forceDemoPreview) ? "Demo · dữ liệu giả" : "", station.row,
         station.status === "offline" ? "" : (station.appName || ""), usbStatusText(station),
         liveMode && !forceDemoPreview && station.status !== "offline" && station.machineId
           ? "ảnh HD 1280×720" : ""]

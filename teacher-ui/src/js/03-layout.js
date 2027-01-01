@@ -115,11 +115,32 @@
       } catch (e) {}
     }
 
+    // Layout Demo cũ (2 dãy, đúng mẫu cũ s1..s12/MAY01..MAY12 của
+    // bản trước) đã lưu trong localStorage phải di trú sang phòng mẫu
+    // 40 máy, nếu không mở Demo vẫn thấy mẫu cũ. Chỉ nhận diện đúng
+    // mẫu cũ đó; layout thật nằm ở khóa riêng theo phòng (liveMeta)
+    // nên không bị chạm tới, layout Demo tự chỉnh khác mẫu cũ giữ nguyên.
+    function isLegacyDemoLayout(parsed) {
+      if (!parsed || !Array.isArray(parsed.rows) || !Array.isArray(parsed.stations)) return false;
+      if (parsed.demoLayoutVersion >= DEMO_LAYOUT_VERSION) return false;
+      if (parsed.rows.length !== 2 || parsed.stations.length !== 12) return false;
+      return parsed.stations.every((st, i) => st
+        && st.uid === `s${i + 1}`
+        && st.machineId === `MAY${String(i + 1).padStart(2, "0")}`
+        && st.id === `MÁY ${String(i + 1).padStart(2, "0")}`);
+    }
     function loadLayoutFromStorage() {
       try {
         const raw = localStorage.getItem(STORAGE_KEY);
         if (!raw) return;
         const parsed = JSON.parse(raw);
+        if (isLegacyDemoLayout(parsed)) {
+          rows = [...DEFAULT_ROWS];
+          stations = JSON.parse(JSON.stringify(DEFAULT_STATIONS));
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(
+            { rows, stations, demo: true, demoLayoutVersion: DEMO_LAYOUT_VERSION }));
+          return;
+        }
         if (Array.isArray(parsed.rows) && parsed.rows.length) rows = parsed.rows;
         if (Array.isArray(parsed.stations) && parsed.stations.length) stations = parsed.stations;
       } catch (e) {}
@@ -131,7 +152,7 @@
           saveLiveMeta(true);
           if (notify) saveServerLayout(true);
         } else {
-          localStorage.setItem(STORAGE_KEY, JSON.stringify({ rows, stations }));
+          localStorage.setItem(STORAGE_KEY, JSON.stringify({ rows, stations, demo: true, demoLayoutVersion: DEMO_LAYOUT_VERSION }));
         }
         if (notify) addLog("info", `Đã lưu sơ đồ phòng máy (${rows.length} dãy, ${stations.length} máy)`);
       } catch (e) {}
@@ -164,7 +185,7 @@
       localStorage.removeItem(STORAGE_KEY);
       syncRowControls();
       renderGrid();
-      addLog("info", "Đã khôi phục sơ đồ phòng máy mặc định (2 dãy, 12 máy)");
+      addLog("info", "[Demo] Đã khôi phục phòng mẫu mặc định (4 dãy, 40 máy mẫu, dữ liệu giả)");
     }
 
     loadLayoutFromStorage();
@@ -213,6 +234,44 @@
       } else {
         setBtnLabel(btn, "eye", "Tập trung giám sát");
       }
+    }
+
+    // Chế độ đơn giản (giáo viên mới) + cỡ chữ lớn (máy chiếu), ghi nhớ.
+    const SIMPLE_MODE_KEY = "qlpm_ai_simple_mode_v1";
+    const LARGE_TEXT_KEY = "qlpm_ai_large_text_v1";
+    let simpleMode = (() => {
+      try { return localStorage.getItem(SIMPLE_MODE_KEY) === "1"; } catch (e) { return false; }
+    })();
+    let largeText = (() => {
+      try { return localStorage.getItem(LARGE_TEXT_KEY) === "1"; } catch (e) { return false; }
+    })();
+    function applyDisplayModes(rerender = true) {
+      document.body.classList.toggle("simple-mode", simpleMode);
+      document.body.classList.toggle("large-text", largeText);
+      const sb = document.getElementById("btn-simple-mode");
+      if (sb) {
+        sb.setAttribute("aria-pressed", simpleMode ? "true" : "false");
+        setBtnLabel(sb, "eye", simpleMode ? "Hiện đầy đủ" : "Chế độ đơn giản");
+      }
+      const lb = document.getElementById("btn-large-text");
+      if (lb) {
+        lb.setAttribute("aria-pressed", largeText ? "true" : "false");
+        setBtnLabel(lb, "hash", largeText ? "Cỡ chữ thường" : "Cỡ chữ lớn");
+      }
+      if (rerender && typeof renderGrid === "function") renderGrid();
+    }
+    function toggleSimpleMode() {
+      simpleMode = !simpleMode;
+      try { localStorage.setItem(SIMPLE_MODE_KEY, simpleMode ? "1" : "0"); } catch (e) {}
+      applyDisplayModes(false);
+      addLog("info", simpleMode
+        ? "Chế độ đơn giản: chỉ hiện Khóa/Chặn, Gửi/Thu, Kiểm tra, Trình chiếu (Cài đặt > Hiện đầy đủ để quay lại)"
+        : "Đã hiện đầy đủ các nhóm lệnh");
+    }
+    function toggleLargeText() {
+      largeText = !largeText;
+      try { localStorage.setItem(LARGE_TEXT_KEY, largeText ? "1" : "0"); } catch (e) {}
+      applyDisplayModes(true);
     }
 
     function setViewMode(mode) {
@@ -369,10 +428,13 @@
     }
 
     function addNewStation() {
-      const num = stations.length + 1;
+      let num = stations.length + 1;
+      while (stations.some(s => s.machineId === `MAY${String(num).padStart(2, "0")}`
+          || s.machine_number === String(num).padStart(2, "0"))) num += 1;
       const targetRow = rows[rows.length - 1];
-      const newUid = "s_" + Date.now();
+      const newUid = "s_" + Date.now() + "_" + num;
       const machineId = `MAY${String(num).padStart(2, "0")}`;
+      const demoLayout = !liveMode || forceDemoPreview;
       stations.push({
         uid: newUid,
         machineId,
@@ -380,12 +442,20 @@
         chat_enabled: false, bubble_enabled: false, bubble_locked: false,
         id: `MÁY ${String(num).padStart(2, "0")}`,
         row: targetRow,
-        student: liveMode && !forceDemoPreview ? "(Chờ kết nối)" : `Học sinh #${num}`,
-        mac: "",
-        appType: liveMode && !forceDemoPreview ? "offline" : ["python", "word", "excel", "scratch", "ppt"][num % 5],
-        appName: liveMode && !forceDemoPreview ? "Ngoại tuyến" : ["Python IDLE", "Word", "Excel", "Scratch 3", "PowerPoint"][num % 5],
-        app: liveMode && !forceDemoPreview ? "Chờ máy trạm kết nối" : `Bài thực hành #${num}`,
-        runningApps: liveMode && !forceDemoPreview ? [] : ["WINWORD.EXE"],
+        hostname: liveMode && !forceDemoPreview ? "" : `PHONGTIN-${String(num).padStart(2, "0")}`,
+        user_name: liveMode && !forceDemoPreview ? "" : `hocsinh${String(num).padStart(2, "0")}`,
+        student: liveMode && !forceDemoPreview ? "(Chờ kết nối)" : `Học sinh mẫu #${num} (7A9)`,
+        mac: demoLayout ? `02:00:00:00:${String(Math.floor(num / 256)).padStart(2, "0")}:${String(num % 256).padStart(2, "0")}` : "",
+        peerAddr: demoLayout ? `192.168.1.${100 + (num % 100)} (mẫu)` : "",
+        appType: liveMode && !forceDemoPreview ? "offline" : ["word", "excel", "scratch", "ppt", "browser"][num % 5],
+        appName: liveMode && !forceDemoPreview ? "Ngoại tuyến" : ["Word", "Excel", "Scratch 3", "PowerPoint", "Chrome"][num % 5],
+        app: liveMode && !forceDemoPreview ? "Chờ máy trạm kết nối" : `Bài thực hành mẫu #${num}`,
+        runningApps: liveMode && !forceDemoPreview ? [] : [["WINWORD.EXE"], ["EXCEL.EXE"], ["Scratch 3.exe"], ["POWERPNT.EXE"], ["chrome.exe (SGK Tin học 7)"]][num % 5],
+        rules: { internet_lock: false, app_lock: true, sensitive_keywords: true, coccoc_lock: true },
+        internet_lock: false, app_lock: true, sensitive_keywords: true, coccoc_lock: true,
+        usb_locked: liveMode && !forceDemoPreview ? null : false, usb_lock_error: "",
+        agent_version: "1.12.10", update_supported: true, update_state: "done",
+        update_percent: 100, update_message: "",
         cpu: liveMode && !forceDemoPreview ? 0 : 16,
         ram: liveMode && !forceDemoPreview ? 0 : 41,
         status: liveMode && !forceDemoPreview ? "offline" : "online",
@@ -397,6 +467,7 @@
       });
       saveLayoutToStorage(false);
       renderGrid();
+      if (typeof updateConnectionBadge === "function") updateConnectionBadge();
       addLog("info", `Đã thêm máy mới vào ${targetRow}`);
     }
 

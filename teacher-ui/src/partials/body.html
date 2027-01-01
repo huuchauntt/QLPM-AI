@@ -12,22 +12,21 @@
       </div>
       <button id="conn-badge" onclick="probeServerConnection(true)" class="pill-btn" title="Bấm để kiểm tra / kết nối lại Server LAN"><span class="live-dot off"></span>Đang kết nối...</button>
       <span id="firewall-badge" role="status" class="fw-chip fw-unchecked pill-btn" title="Trạng thái tường lửa / cổng điều khiển sẽ hiện sau khi kết nối Live Server"><svg class="ic " aria-hidden="true"><use href="#i-shield"></use></svg>Tường lửa: chưa kiểm tra</span>
-      <div class="kpi-chip" title="Máy trực tuyến / tổng số máy trong sơ đồ"><svg class="ic " aria-hidden="true"><use href="#i-monitor"></use></svg>Kết nối <strong id="kpi-online">0/0</strong></div>
-      <button onclick="quickFilter('hand')" class="kpi-chip" title="Lọc các máy đang giơ tay"><svg class="ic " aria-hidden="true"><use href="#i-hand"></use></svg>Giơ tay <span id="kpi-hand" class="kpi-num">0</span></button>
-      <button onclick="quickFilter('alert')" class="kpi-chip" title="Lọc các máy có cảnh báo"><svg class="ic " aria-hidden="true"><use href="#i-alert"></use></svg>Cảnh báo <span id="kpi-alert" class="kpi-num alert">0</span></button>
+      <div class="kpi-chip info-chip" title="Số máy đang kết nối / tổng số máy trong sơ đồ (thông tin, không bấm được)"><svg class="ic " aria-hidden="true"><use href="#i-monitor"></use></svg>Kết nối <strong id="kpi-online">0/0 máy</strong></div>
+      <button id="btn-filter-hand" onclick="quickFilter('hand')" class="kpi-chip cmd-chip" aria-pressed="false" title="Lọc các máy đang giơ tay"><svg class="ic " aria-hidden="true"><use href="#i-hand"></use></svg>Giơ tay <span id="kpi-hand" class="kpi-num">0</span></button>
+      <button id="btn-filter-alert" onclick="quickFilter('alert')" class="kpi-chip cmd-chip" aria-pressed="false" title="Lọc các máy có cảnh báo"><svg class="ic " aria-hidden="true"><use href="#i-alert"></use></svg>Cảnh báo <span id="kpi-alert" class="kpi-num alert">0</span></button>
       <span style="flex:1"></span>
       <button id="btn-mobile-cols" type="button" onclick="toggleMobileGridCols()" title="Đổi số cột lưới màn hình trên điện thoại (2 cột / 1 cột)">2 cột</button>
-      <button id="btn-mobile-lan" type="button" onclick="openMobileLanModal()" class="pill-btn" title="Bật/tắt điều khiển phòng máy từ Điện thoại cùng mạng Wi-Fi/LAN bằng QR + mã PIN"><span id="mobile-lan-dot"></span><svg class="ic " aria-hidden="true"><use href="#i-smartphone"></use></svg>Kết nối Điện thoại</button>
-      <button id="btn-install-student" type="button" onclick="togglePairingPanel()" class="pill-btn" title="Cài máy học sinh: đặt mật khẩu giáo viên một lần trên máy này, rồi tạo mã ghép nối 6 số dùng một lần cho từng máy học sinh"><svg class="ic " aria-hidden="true"><use href="#i-plus"></use></svg>Cài máy HS</button>
-      <button id="btn-rooms" onclick="toggleRoomsPanel()" class="pill-btn" title="Hồ sơ nhiều phòng: bấm tên phòng để chuyển phòng không cần khởi động lại"><svg class="ic " aria-hidden="true"><use href="#i-building"></use></svg>Hồ sơ phòng</button>
       <div class="menu-wrap">
         <button id="btn-settings" data-menu-btn="settings-menu" aria-haspopup="true" aria-expanded="false" class="pill-btn" title="Cài đặt phòng và hiển thị"><svg class="ic " aria-hidden="true"><use href="#i-sliders"></use></svg>Cài đặt<svg class="ic ic-sm" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
         <div id="settings-menu" class="menu-panel menu-right hidden" role="menu" aria-label="Cài đặt">
           <button id="btn-room-secret" onclick="copyRoomSecret()" class="menu-item" title="Tên phòng và mã phòng do thầy tự chọn"><svg class="ic " aria-hidden="true"><use href="#i-key"></use></svg>Mã phòng</button>
-          <button id="btn-pairing" onclick="togglePairingPanel()" class="menu-item" title="Đặt mật khẩu giáo viên một lần trên máy này và tạo mã ghép nối 6 số để cài máy học sinh không cần gõ mật khẩu"><svg class="ic " aria-hidden="true"><use href="#i-key"></use></svg>Mật khẩu GV &amp; cài máy HS</button>
-          <button id="btn-student-update" onclick="toggleUpdatePanel()" class="menu-item" title="Cập nhật chương trình máy học sinh từ máy giáo viên, không đi từng máy"><svg class="ic" aria-hidden="true"><use href="#i-refresh"></use></svg>Cập nhật máy HS</button>
           <button id="btn-firewall-repair" onclick="repairFirewall()" class="menu-item" title="Mở cổng điều khiển trên tường lửa Windows của máy giáo viên (có thể hiện hộp thoại quyền UAC, hãy bấm Yes)"><svg class="ic " aria-hidden="true"><use href="#i-shield"></use></svg>Sửa tường lửa</button>
+          <button id="btn-mobile-lan" type="button" onclick="openMobileLanModal()" class="menu-item" title="Bật/tắt điều khiển phòng máy từ Điện thoại cùng mạng Wi-Fi/LAN bằng QR + mã PIN"><span id="mobile-lan-dot"></span><svg class="ic " aria-hidden="true"><use href="#i-smartphone"></use></svg>Kết nối Điện thoại</button>
           <div class="menu-sep"></div>
+<button id="btn-simple-mode" onclick="toggleSimpleMode()" class="menu-item" aria-pressed="false" title="Chế độ đơn giản cho giáo viên mới: chỉ hiện Khóa/Chặn, Gửi/Thu, Kiểm tra và Trình chiếu; bấm lại hoặc Cài đặt để hiện đầy đủ"><svg class="ic " aria-hidden="true"><use href="#i-eye"></use></svg>Chế độ đơn giản</button>
+<button id="btn-large-text" onclick="toggleLargeText()" class="menu-item" aria-pressed="false" title="Cỡ chữ lớn cho máy chiếu: chữ, nút và số máy to hơn, lưới tự giảm cột để không tràn"><svg class="ic " aria-hidden="true"><use href="#i-hash"></use></svg>Cỡ chữ lớn</button>
+<div class="menu-sep"></div>
           <button id="btn-focus" onclick="toggleFocusMode()" class="menu-item" title="Ẩn các bảng phụ để mở rộng tối đa lưới giám sát"><svg class="ic " aria-hidden="true"><use href="#i-eye"></use></svg>Tập trung giám sát</button>
           <button id="btn-toggle-right" onclick="toggleRightDrawer()" class="menu-item" title="Mở/Đóng bảng chi tiết máy đang chọn (thông tin, sửa số máy, sửa tên điểm danh)"><svg class="ic " aria-hidden="true"><use href="#i-panel"></use></svg>Chi tiết máy &amp; nhật ký</button>
           <div class="menu-sep"></div>
@@ -75,35 +74,35 @@
       <p id="rooms-status" role="status"></p>
     </section>
 
-    <!-- Mật khẩu giáo viên + mã ghép nối một lần để cài máy học sinh -->
-    <section id="pairing-panel" class="overlay-panel hidden" aria-label="Cài máy học sinh: mật khẩu giáo viên và mã ghép nối">
+    <!-- Mật khẩu giáo viên + cài máy học sinh bằng mã phòng; mã ghép nối chỉ dự phòng -->
+    <section id="pairing-panel" class="overlay-panel hidden" aria-label="Cài máy học sinh: mật khẩu giáo viên và mã phòng">
       <div class="pairing-hero">
         <strong><svg class="ic" aria-hidden="true"><use href="#i-key"></use></svg> Cài máy HS — Mật khẩu GV &amp; cài máy HS</strong>
-        <span>Đặt mật khẩu một lần tại máy giáo viên, cài máy học sinh bằng mã 6 số — không gõ mật khẩu tại máy học sinh.</span>
+        <span>Đặt mật khẩu một lần tại máy giáo viên. Cài máy học sinh chỉ cần chọn tên phòng + mã phòng 4 ký tự — không cần mã 6 số, không gõ mật khẩu tại máy học sinh.</span>
         <span style="flex:1"></span>
         <button class="overlay-close" onclick="togglePairingPanel()" title="Đóng bảng mật khẩu và ghép nối"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-x"></use></svg>Đóng</button>
       </div>
       <div class="pairing-card pairing-legend-card">
-        <div class="pairing-card-title">Hai mã khác nhau — đừng nhầm</div>
+        <div class="pairing-card-title">Cài máy học sinh chỉ cần mã phòng</div>
         <div class="pairing-legend">
           <div class="pairing-legend-item">
             <strong>1 · Mã phòng</strong>
-            <span>Mã dài hạn của phòng (thầy tự đặt ở <strong>Hồ sơ phòng</strong>). Nhập trên máy học sinh khi cài để máy biết kết nối về đúng phòng này; dùng lại cho mọi máy trong phòng.</span>
+            <span>Mã 4 ký tự của phòng (thầy tự đặt ở <strong>Hồ sơ phòng</strong>). Chọn đúng tên phòng, nhập mã này trên máy học sinh rồi bấm CÀI ĐẶT là máy tự vào phòng; dùng lại cho mọi máy trong phòng.</span>
           </div>
           <div class="pairing-legend-item">
             <strong>2 · Mật khẩu giáo viên</strong>
             <span>Chỉ đặt và gõ tại <strong>máy giáo viên</strong> (mục 1 dưới đây). Dùng để mở khóa khẩn cấp và gỡ cài đặt trên máy học sinh. <strong>Không bao giờ gõ mật khẩu này trên máy học sinh.</strong></span>
           </div>
           <div class="pairing-legend-item">
-            <strong>3 · Mã ghép nối 6 số</strong>
-            <span>Mã tạm thời tạo ở mục 2 dưới đây: <strong>dùng một lần cho đúng một máy</strong>, hiệu lực khoảng 10 phút. Nhập mã này (cùng mã phòng) trên máy học sinh khi cài; cài xong mã tự hủy.</span>
+            <strong>3 · Mã ghép nối 6 số (dự phòng, không bắt buộc)</strong>
+            <span>Chỉ dùng khi thầy muốn cài theo cách cũ. Bình thường <strong>không cần tạo, không cần nhập</strong> mã này.</span>
           </div>
         </div>
         <ol class="pairing-steps">
           <li><strong>Một lần duy nhất:</strong> đặt mật khẩu giáo viên ở mục 1 (nếu chưa đặt).</li>
-          <li>Bấm <strong>Tạo mã ghép nối</strong> ở mục 2 để lấy mã 6 số.</li>
-          <li>Trên máy học sinh: nhấp đúp <code>CaiDat_QLPM_AI.exe</code>, bấm <strong>Quét phòng</strong>, chọn đúng tên phòng, nhập <strong>mã phòng</strong> + <strong>mã ghép nối 6 số</strong>, rồi bấm <strong>CÀI ĐẶT</strong>.</li>
-          <li>Giữ bảng này mở: mã được dùng xong, bảng tự báo và <strong>tự tạo mã mới</strong> cho máy tiếp theo. Cài đủ máy thì bấm <strong>Hủy mã</strong> rồi đóng bảng.</li>
+          <li>Trên máy học sinh: nhấp đúp <code>CaiDat_QLPM_AI.exe</code>, bấm <strong>Quét phòng</strong>, chọn đúng tên phòng.</li>
+          <li>Nhập <strong>mã phòng 4 ký tự</strong>, để trống ô mã ghép nối, rồi bấm <strong>CÀI ĐẶT</strong>. Đúng phòng, đúng mã là máy tự kết nối.</li>
+          <li>Lặp lại cho từng máy học sinh với cùng mã phòng. Chỉ khi cần cách dự phòng mới tạo mã ghép nối ở mục 2.</li>
         </ol>
       </div>
       <div class="pairing-card">
@@ -121,10 +120,10 @@
           </label>
           <button id="btn-teacher-password-save" class="pairing-btn-primary" onclick="setTeacherPassword()" title="Lưu mật khẩu giáo viên trên máy này và đẩy mật khẩu mới cho các máy học sinh đang kết nối">Lưu mật khẩu</button>
         </div>
-        <p class="pairing-warn">Khi đặt lại mật khẩu: máy học sinh <strong>đang kết nối</strong> nhận mật khẩu mới ngay cho mở khóa khẩn cấp. Máy đang tắt, agent cũ, và việc gỡ cài đặt/khởi động lại vẫn dùng mật khẩu cũ cho tới khi ghép nối hoặc cài lại bằng mã ghép nối mới.</p>
+        <p class="pairing-warn">Khi đặt lại mật khẩu: máy học sinh <strong>đang kết nối</strong> nhận mật khẩu mới ngay cho mở khóa khẩn cấp. Máy đang tắt, agent cũ, và việc gỡ cài đặt/khởi động lại vẫn dùng mật khẩu cũ cho tới khi cài lại bằng mã phòng (hoặc mã ghép nối dự phòng).</p>
       </div>
       <div class="pairing-card">
-        <div class="pairing-card-title">2 · Mã ghép nối cài máy học sinh</div>
+        <div class="pairing-card-title">2 · Mã ghép nối 6 số (dự phòng — bình thường không cần)</div>
         <div class="pairing-code-row">
           <div id="pairing-code-display" class="pairing-code" aria-live="polite">— — —</div>
           <div class="pairing-code-meta">
@@ -136,8 +135,8 @@
           </div>
         </div>
         <ol class="pairing-steps">
-          <li>Trên máy học sinh, nhấp đúp <code>CaiDat_QLPM_AI.exe</code>, bấm <strong>Quét phòng</strong> và chọn đúng tên phòng.</li>
-          <li>Nhập <strong>mã phòng</strong> do thầy đặt, nhập <strong>mã ghép nối 6 số</strong> ở trên, rồi bấm <strong>CÀI ĐẶT</strong>.</li>
+          <li>Bình thường thầy <strong>không cần mục này</strong>: máy học sinh chọn đúng tên phòng, nhập mã phòng 4 ký tự, để trống ô mã ghép nối rồi bấm <strong>CÀI ĐẶT</strong>.</li>
+          <li>Chỉ khi dùng cách dự phòng: bấm <strong>Tạo mã ghép nối</strong>, rồi nhập mã 6 số đó kèm mã phòng trên máy học sinh.</li>
           <li>Mỗi mã chỉ dùng cho <strong>một máy</strong> trong khoảng 10 phút; giữ bảng này mở thì mã dùng xong bảng tự tạo mã mới cho máy tiếp theo. Nhập sai quá 5 lần mã tự hủy (khi đó bấm Tạo mã ghép nối để lấy mã khác).</li>
         </ol>
       </div>
@@ -154,7 +153,15 @@
         <span style="flex:1"></span>
         <button class="overlay-close" onclick="toggleUpdatePanel()" title="Đóng bảng cập nhật"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-x"></use></svg>Đóng</button>
       </div>
-      <p class="panel-note">Thầy chỉ cập nhật bản mới trên máy giáo viên rồi bấm cập nhật tại đây. Gói phát theo đợt 5 máy trong mạng phòng học, kiểm tra mã SHA-256 và chữ ký Ed25519 bằng khóa công khai đã ghim lúc cài đặt, giữ nguyên cấu hình, số máy và mật khẩu gỡ cài đặt. Máy ngoại tuyến tự cập nhật khi kết nối lại. Máy còn bản cũ/chưa ghim khóa cần cài thủ công một lần cuối (chọn đúng phòng/mã phòng khi máy giáo viên đang mở) để ghim khóa.</p>
+      <p class="panel-note">Thầy cài bản mới trên máy giáo viên, chọn đúng <strong>MayTram.exe</strong> hoặc gói <strong>ZIP QLPM-AI cùng phiên bản</strong> ở thư mục bất kỳ rồi bấm cập nhật. Mặc định dùng file cạnh máy giáo viên; lựa chọn khác được nhớ cho lần sau. Gói phát theo đợt 5 máy, kiểm tra phiên bản, SHA-256 và chữ ký Ed25519 trước khi gửi.</p>
+      <div id="update-package-card" class="update-package-card" role="status" aria-live="polite">Đang kiểm tra nguồn gói cập nhật…</div>
+      <div id="update-exam-blocker" class="update-exam-blocker hidden" role="alert"></div>
+      <div class="panel-actions">
+        <button id="update-pick-package" class="panel-btn" onclick="pickUpdatePackage()" title="Mở hộp thoại Windows chọn MayTram.exe hoặc gói ZIP QLPM-AI ở thư mục bất kỳ">Chọn file cập nhật…</button>
+        <button id="update-adjacent-package" class="panel-btn" onclick="useAdjacentUpdatePackage()" title="Bỏ file đã chọn riêng và dùng MayTram.exe cạnh chương trình giáo viên">Dùng file cạnh máy giáo viên</button>
+        <button class="panel-btn" onclick="loadUpdateStatus()" title="Kiểm tra lại file cập nhật và trạng thái từng máy">Kiểm tra lại gói</button>
+      </div>
+      <p class="panel-note update-config-note"><strong>Giữ nguyên cấu hình:</strong> cập nhật chỉ thay chương trình MayTram trên máy học sinh; giữ nguyên phòng, số máy, khóa thiết bị, cấu hình máy giáo viên/học sinh và mật khẩu gỡ cài đặt, không phải nhập lại mã phòng. Khi cài bản giáo viên mới ở thư mục khác, chương trình tự nhận lại <strong>server_data</strong> cũ nếu còn; thầy vẫn nên sao lưu server_data trước khi đổi bản.</p>
       <div class="panel-actions">
         <label>Khi áp dụng
           <select id="update-mode" title="Chọn thời điểm máy học sinh áp dụng bản mới">
@@ -166,11 +173,11 @@
         <label>Hẹn sau (phút)
           <input id="update-delay" type="number" min="1" max="600" value="45" title="Số phút chờ trước khi áp dụng khi chọn sau giờ học" />
         </label>
-        <button class="panel-btn panel-btn-primary" onclick="startStudentUpdate()" title="Phát gói cập nhật cho phạm vi máy hiện tại">Bắt đầu cập nhật</button>
-        <button class="panel-btn" onclick="studentUpdateAction('pause','Đã tạm dừng')" title="Tạm dừng phát gói">Tạm dừng</button>
-        <button class="panel-btn" onclick="studentUpdateAction('resume','Đã tiếp tục')" title="Tiếp tục đợt cập nhật">Tiếp tục</button>
-        <button class="panel-btn" onclick="studentUpdateAction('retry','Đã thử lại máy lỗi')" title="Thử lại các máy cập nhật lỗi">Thử lại máy lỗi</button>
-        <button class="panel-btn" onclick="studentUpdateAction('cancel','Đã hủy')" title="Hủy đợt cập nhật đang chờ">Hủy đợt</button>
+        <button id="update-start" class="panel-btn panel-btn-primary" onclick="startStudentUpdate()" title="Phát gói cập nhật đã kiểm tra cho phạm vi máy hiện tại">Bắt đầu cập nhật</button>
+        <button id="update-pause" class="panel-btn" onclick="studentUpdateAction('pause','Đã tạm dừng')" title="Tạm dừng phát gói">Tạm dừng</button>
+        <button id="update-resume" class="panel-btn" onclick="studentUpdateAction('resume','Đã tiếp tục')" title="Tiếp tục đợt cập nhật">Tiếp tục</button>
+        <button id="update-retry" class="panel-btn" onclick="studentUpdateAction('retry','Đã thử lại máy lỗi')" title="Thử lại các máy cập nhật lỗi">Thử lại máy lỗi</button>
+        <button id="update-cancel" class="panel-btn" onclick="studentUpdateAction('cancel','Đã hủy')" title="Hủy đợt cập nhật đang chờ">Hủy đợt</button>
         <button class="panel-btn" onclick="loadUpdateStatus()" title="Làm mới trạng thái cập nhật">Làm mới</button>
       </div>
       <div id="update-status" class="panel-status" role="status" aria-live="polite"></div>
@@ -247,22 +254,372 @@
       </div>
     </section>
 
-    <!-- 2. One-row command bar: quick actions + grouped dropdown menus.
+
+    <!-- Kiểm tra trên phòng máy: nhập đề, phát đề theo danh sách lớp, thu bài, chấm tự luận, xuất điểm -->
+    <section id="exam-panel" class="teacher-panel overlay-panel hidden" style="width:min(1080px,97vw)" aria-label="Kiểm tra trên phòng máy">
+      <div class="overlay-head">
+        <strong><svg class="ic" aria-hidden="true"><use href="#i-clipboard-check"></use></svg>Kiểm tra trên phòng máy</strong>
+        <span class="panel-note" style="margin-top:0">5 tab: Ra đề & Ngân hàng → Ca thi → Tổ chức & Thu bài → Chấm bài → Tổng hợp & Phúc khảo.</span>
+        <span style="flex:1"></span>
+        <button class="overlay-close" onclick="toggleExamPanel()" title="Đóng bảng Kiểm tra"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-x"></use></svg>Đóng</button>
+      </div>
+      <div id="exam-status" class="panel-status" role="status" aria-live="polite"></div>
+
+      <div id="exam-session-banner" class="panel-note" role="status" style="margin-top:.35rem;border:1px solid #cde3e9;border-radius:.7rem;background:#f8fbfc;padding:.45rem .6rem">Chưa chọn ca kiểm tra. Bắt đầu ở tab Ra đề &amp; Ngân hàng, rồi tạo ca ở tab Ca thi.</div>
+      <div class="exam-tabs" role="tablist" aria-label="Quy trình kiểm tra trên phòng máy" style="display:flex;gap:.35rem;flex-wrap:wrap;margin-top:.5rem">
+        <button id="exam-tab-btn-questions" class="panel-btn panel-btn-primary" type="button" role="tab" aria-selected="true" aria-controls="exam-tab-questions" onclick="examSwitchTab('questions')" onkeydown="examTabKeydown(event,'questions')" title="Soạn/nhập đề, bộ đề đã lưu và ngân hàng đề">1 · Ra đề &amp; Ngân hàng</button>
+        <button id="exam-tab-btn-sessions" class="panel-btn" type="button" role="tab" aria-selected="false" aria-controls="exam-tab-sessions" onclick="examSwitchTab('sessions')" onkeydown="examTabKeydown(event,'sessions')" title="Danh sách lớp, cấu hình, tạo ca chờ và chọn ca đã lưu">2 · Ca thi</button>
+        <button id="exam-tab-btn-organize" class="panel-btn" type="button" role="tab" aria-selected="false" aria-controls="exam-tab-organize" onclick="examSwitchTab('organize')" onkeydown="examTabKeydown(event,'organize')" title="Phòng chờ báo danh, phát đề, điều hành, thu bài và nhật ký vi phạm">3 · Tổ chức &amp; Thu bài</button>
+        <button id="exam-tab-btn-grading" class="panel-btn" type="button" role="tab" aria-selected="false" aria-controls="exam-tab-grading" onclick="examSwitchTab('grading')" onkeydown="examTabKeydown(event,'grading')" title="Tải bài/phiếu chấm, tải phiếu đã chấm lên, chấm tự luận và thực hành">4 · Chấm bài</button>
+        <button id="exam-tab-btn-summary" class="panel-btn" type="button" role="tab" aria-selected="false" aria-controls="exam-tab-summary" onclick="examSwitchTab('summary')" onkeydown="examTabKeydown(event,'summary')" title="Phổ điểm, bảng điểm tổng hợp, phúc khảo, sửa đáp án và thống kê">5 · Tổng hợp &amp; Phúc khảo</button>
+      </div>
+      <div id="exam-tab-questions" class="exam-tab-panel" role="tabpanel" aria-labelledby="exam-tab-btn-questions">
+      <h2 style="margin-top:.5rem">Soạn / nhập đề</h2>
+      <div class="teacher-panel-grid">
+        <label>Tên bài kiểm tra
+          <input id="exam-title" type="text" maxlength="120" placeholder="Ví dụ: Kiểm tra 15 phút — Bộ nhớ máy tính" autocomplete="off" />
+        </label>
+        <label>Môn
+          <input id="exam-subject" type="text" maxlength="60" placeholder="Ví dụ: Tin học" autocomplete="off" />
+        </label>
+        <label>Khối/Lớp
+          <input id="exam-grade" type="text" maxlength="20" placeholder="Ví dụ: 7" autocomplete="off" />
+        </label>
+        <label>Mức độ đề
+          <select id="exam-level" title="Mức độ nhận thức của bộ đề để lọc/nhân bản trong ngân hàng đề">
+            <option value="">Chưa ghi mức độ</option>
+            <option>Nhận biết</option>
+            <option>Thông hiểu</option>
+            <option>Vận dụng</option>
+            <option>Vận dụng cao</option>
+            <option>Hỗn hợp</option>
+          </select>
+        </label>
+        <label>Nhãn (cách nhau dấu phẩy)
+          <input id="exam-tags" type="text" maxlength="200" placeholder="Ví dụ: giữa kì, bộ nhớ, 15 phút" autocomplete="off" title="Nhãn để tìm kiếm/lọc ngân hàng đề, ví dụ: giữa kì, bộ nhớ" />
+        </label>
+        <label>File đề Word (.docx) hoặc text (.txt)
+          <input id="exam-file" type="file" accept=".docx,.txt" onchange="examImportFile(this)" title="Đọc nội dung file đề vào ô văn bản bên dưới để thầy sửa trước khi xem trước" />
+        </label>
+      </div>
+      <label style="margin-top:.4rem">Nội dung đề (sửa trực tiếp tại đây)
+        <textarea id="exam-text" rows="10" placeholder="[MCQ|diem=0.5] Câu 1: Thủ đô của Việt Nam là?&#10;A. Huế  B. Đà Nẵng  *C. Hà Nội  D. Cần Thơ&#10;&#10;[MULTI] Câu 2: Bộ nhớ trong gồm?&#10;*A. RAM  B. Ổ cứng  *C. ROM&#10;&#10;[MATCH] Câu 3: Ghép nối.&#10;1. CPU = Bộ xử lý trung tâm&#10;2. RAM = Bộ nhớ tạm&#10;&#10;[GROUP] Đọc đoạn văn sau rồi trả lời Câu 4-5.&#10;Đoạn văn dùng chung...&#10;[MCQ] Câu 4: ...?&#10;A. ...  *B. ...&#10;[MCQ] Câu 5: ...?&#10;*A. ...  B. ...&#10;[/GROUP]"></textarea>
+      </label>
+      <p class="panel-note">Dấu <strong>*</strong> trước phương án/ý là đáp án đúng (hoặc ghi dòng <strong>Đáp án: C</strong>). Thẻ <strong>[MCQ]</strong> 1 đáp án, <strong>[MULTI]</strong> nhiều đáp án (đánh dấu * mọi đáp án đúng, chấm một phần: đúng cộng, sai trừ), <strong>[DS]</strong> đúng/sai từng ý, <strong>[MATCH]</strong> ghép nối (mỗi cặp một dòng <strong>1. Trái = Phải</strong>), <strong>[DIEN]</strong> điền khuyết, <strong>[TL]</strong> tự luận; <strong>[GROUP]</strong>…<strong>[/GROUP]</strong> nhóm câu dùng chung đoạn văn (đảo theo nhóm). Ảnh trong file Word được trích tự động thành mốc <strong>[[IMG:img1]]</strong> đúng vị trí (tối đa 20 ảnh, 512 KB/ảnh, tổng 1 MB). Chia phần bằng <strong>[PHAN|diem=6] Phần I. Trắc nghiệm</strong> và <strong>[PHAN|diem=4] Phần II. Tự luận</strong>: câu ghi điểm riêng giữ nguyên, câu chưa ghi chia đều phần điểm còn lại của phần; tổng các phần phải bằng 10 điểm. Đảo đề chỉ trong từng phần, tự luận luôn ở cuối. Không chia phần và không ghi điểm thì chia đều tổng 10 điểm. File Word đánh số tự động (không gõ chữ “Câu 1”) có thể mất số câu khi nhập — thầy kiểm tra lại ô văn bản sau khi nhập.</p>
+      <div class="panel-actions">
+        <button class="panel-btn" onclick="examPreview()" title="Phân tích đề và hiện từng câu, đáp án, điểm để thầy kiểm tra trước khi lưu">Xem trước</button>
+        <button class="panel-btn" onclick="examDownloadTemplate()" title="Tải file Word mẫu chuẩn có phần thi, điểm từng phần và đủ dạng câu">Tải file Word mẫu chuẩn (.docx)</button>
+        <button class="panel-btn panel-btn-primary" onclick="examSave(false)" title="Lưu thành bộ đề mới">Lưu bộ đề mới</button>
+        <button class="panel-btn panel-btn-primary" onclick="examSave(true)" title="Cập nhật đúng bộ đề đang đưa vào ô soạn, giữ nguyên mã đề, không sinh bản trùng">Cập nhật bộ đề đang sửa</button>
+      </div>
+      <div id="exam-preview" style="margin-top:.4rem"></div>
+
+      <h2 style="margin-top:.7rem">Bộ đề đã lưu</h2>
+      <div class="panel-actions" style="margin-top:0">
+        <select id="exam-select" onchange="examBankSelectedChanged()" title="Chọn bộ đề sẽ phát cho lớp" style="flex:1;min-width:240px;border:1px solid #cde3e9;border-radius:.55rem;background:#f8fbfc;padding:.4rem .55rem"></select>
+        <button class="panel-btn" onclick="loadExamList()" title="Tải lại danh sách bộ đề đã lưu">Làm mới bộ đề</button>
+        <button class="panel-btn panel-btn-danger" onclick="examDeleteSelected()" title="Xóa bộ đề đang chọn khỏi máy giáo viên (ca đang chạy không bị ảnh hưởng)">Xóa bộ đề</button>
+      </div>
+
+      <h2 style="margin-top:.7rem">Ngân hàng đề: tìm kiếm, nhãn, nhân bản, chia sẻ, sao lưu</h2>
+      <div class="teacher-panel-grid">
+        <label>Tìm trong ngân hàng (không cần gõ dấu)
+          <input id="exam-bank-query" type="text" maxlength="120" placeholder="Ví dụ: bo nho, CPU, giữa kì" autocomplete="off" title="Tìm theo tên đề, môn, khối, mức độ, nhãn và nội dung câu hỏi/phương án" />
+        </label>
+        <label>Lọc theo môn
+          <select id="exam-bank-filter-subject"><option value="">Tất cả môn</option></select>
+        </label>
+        <label>Lọc theo khối/lớp
+          <select id="exam-bank-filter-grade"><option value="">Tất cả khối</option></select>
+        </label>
+        <label>Lọc theo mức độ
+          <select id="exam-bank-filter-level"><option value="">Tất cả mức độ</option></select>
+        </label>
+        <label>Lọc theo nhãn
+          <select id="exam-bank-filter-tag"><option value="">Tất cả nhãn</option></select>
+        </label>
+        <label>Đề có loại câu
+          <select id="exam-bank-filter-kind">
+            <option value="">Mọi loại câu</option>
+            <option value="mcq">Trắc nghiệm</option>
+            <option value="multi">Nhiều đáp án</option>
+            <option value="matching">Ghép nối</option>
+            <option value="true_false">Đúng/Sai</option>
+            <option value="fill">Điền khuyết</option>
+            <option value="essay">Tự luận</option>
+          </select>
+        </label>
+      </div>
+      <div class="panel-actions">
+        <button class="panel-btn panel-btn-primary" onclick="examBankSearch()" title="Tìm/lọc ngân hàng đề; danh sách bộ đề ở trên chỉ còn đề khớp">Tìm / Lọc ngân hàng đề</button>
+        <button class="panel-btn" onclick="examBankClearFilter()" title="Bỏ mọi điều kiện lọc, hiện lại toàn bộ ngân hàng đề">Bỏ lọc</button>
+      </div>
+      <div id="exam-bank-matches" style="margin-top:.35rem"></div>
+
+      <div class="teacher-panel-grid" style="margin-top:.5rem">
+        <label>Tên đề nhân bản (để trống = thêm “bản sao”)
+          <input id="exam-bank-title" type="text" maxlength="160" autocomplete="off" />
+        </label>
+        <label>Môn của bản nhân bản
+          <input id="exam-bank-subject" type="text" maxlength="80" autocomplete="off" />
+        </label>
+        <label>Khối/Lớp của bản nhân bản
+          <input id="exam-bank-grade" type="text" maxlength="30" autocomplete="off" />
+        </label>
+        <label>Mức độ
+          <select id="exam-bank-level" title="Mức độ của đề đang chọn / bản nhân bản">
+            <option value="">Chưa ghi mức độ</option>
+            <option>Nhận biết</option>
+            <option>Thông hiểu</option>
+            <option>Vận dụng</option>
+            <option>Vận dụng cao</option>
+            <option>Hỗn hợp</option>
+          </select>
+        </label>
+        <label>Nhãn (cách nhau dấu phẩy)
+          <input id="exam-bank-tags" type="text" maxlength="200" autocomplete="off" placeholder="Ví dụ: cuối kì, mạng máy tính" />
+        </label>
+      </div>
+      <div class="panel-actions">
+        <button class="panel-btn" onclick="examBankSaveMeta()" title="Lưu mức độ và nhãn cho bộ đề đang chọn ở trên">Lưu mức độ + nhãn cho đề đang chọn</button>
+        <button class="panel-btn panel-btn-primary" onclick="examBankClone()" title="Nhân bản đề đang chọn thành bộ đề mới theo tên/môn/khối/mức độ/nhãn ở trên; câu hỏi và đáp án giữ nguyên">Nhân bản đề đang chọn</button>
+        <button class="panel-btn" onclick="examBankLoadToEditor(false)" title="Đưa đề vào ô soạn; sửa xong bấm Cập nhật bộ đề đang sửa để không sinh bản trùng">Đưa vào ô soạn (không đáp án)</button>
+        <button class="panel-btn" onclick="examBankLoadToEditor(true)" title="Đưa nội dung đề kèm đáp án vào ô soạn ở đầu tab Ra đề; chỉ dùng trên máy giáo viên, không gửi cho học sinh">Đưa vào ô soạn (kèm đáp án)</button>
+      </div>
+
+      <div class="teacher-panel-grid" style="margin-top:.5rem">
+        <label>Mật khẩu gói (từ 8 ký tự)
+          <input id="exam-bank-password" type="password" maxlength="200" autocomplete="new-password" title="Mật khẩu mã hóa gói chia sẻ/sao lưu. Gửi mật khẩu cho đồng nghiệp qua kênh riêng, không gửi cùng file gói." />
+        </label>
+        <label style="flex-direction:row;align-items:center;gap:.4rem">
+          <input id="exam-bank-include-answers" type="checkbox" checked /> Gói chia sẻ kèm đáp án (bắt buộc mật khẩu, gói được mã hóa)
+        </label>
+      </div>
+      <p class="panel-note">Bỏ chọn “kèm đáp án” thì đáp án bị gỡ thật khỏi gói (kể cả đáp án điền khuyết và gợi ý chấm); đồng nghiệp nhập vào sẽ là bản nháp chưa phát thi được cho tới khi bổ sung đáp án. Gói sao lưu toàn bộ chứa đáp án, ca thi và điểm học sinh nên thầy đặt mật khẩu và giữ file như tài liệu mật.</p>
+      <div class="panel-actions">
+        <button class="panel-btn panel-btn-primary" onclick="examBankExport(false)" title="Xuất gói .qlpmde chứa bộ đề đang chọn để gửi cho máy giáo viên khác">Xuất gói chia sẻ đề đang chọn</button>
+        <button class="panel-btn" onclick="examBankExport(true)" title="Xuất gói .qlpmde chứa toàn bộ ngân hàng đề">Xuất gói chia sẻ tất cả đề</button>
+        <button class="panel-btn" onclick="examBankBackup()" title="Sao lưu toàn bộ ngân hàng đề, lịch sử, ca thi, bảng điểm và file thực hành đã thu thành file .qlpmbk">Sao lưu toàn bộ ngân hàng + ca thi + bảng điểm</button>
+      </div>
+
+      <div class="teacher-panel-grid" style="margin-top:.5rem">
+        <label>File gói nhận được (.qlpmde / .qlpmbk)
+          <input id="exam-bank-import-file" type="file" accept=".qlpmde,.qlpmbk" onchange="examBankImportFile(this)" title="Chọn file gói đồng nghiệp gửi hoặc file sao lưu của chính thầy" />
+        </label>
+        <label>Mật khẩu gói (nếu gói có mật khẩu)
+          <input id="exam-bank-import-password" type="password" maxlength="200" autocomplete="off" />
+        </label>
+        <label>Cách nhập
+          <select id="exam-bank-import-mode" title="Nhập thêm: thêm đề mới, giữ nguyên dữ liệu hiện tại. Khôi phục thay thế: chỉ cho gói sao lưu, thay toàn bộ ngân hàng/ca thi (có tự sao lưu bản hiện tại trước).">
+            <option value="merge">Nhập thêm vào ngân hàng (an toàn)</option>
+            <option value="replace">Khôi phục thay thế toàn bộ (chỉ gói sao lưu)</option>
+          </select>
+        </label>
+        <label style="flex-direction:row;align-items:center;gap:.4rem">
+          <input id="exam-bank-import-duplicates" type="checkbox" /> Nhập cả đề trùng thành bản sao
+        </label>
+      </div>
+      <div class="panel-actions">
+        <button class="panel-btn" onclick="examBankImportPreview()" title="Kiểm tra gói: giải mã, kiểm tra toàn vẹn, liệt kê bộ đề và đánh dấu đề trùng trước khi nhập">Kiểm tra gói trước khi nhập</button>
+        <button class="panel-btn panel-btn-primary" onclick="examBankImport()" title="Nhập gói đã kiểm tra vào ngân hàng đề">Nhập / Khôi phục gói</button>
+      </div>
+      <div id="exam-bank-import-preview" style="margin-top:.35rem"></div>
+
+      </div>
+      <div id="exam-tab-sessions" class="exam-tab-panel hidden" role="tabpanel" aria-labelledby="exam-tab-btn-sessions">
+      <h2 style="margin-top:.7rem">Danh sách lớp, cấu hình và tạo ca</h2>
+      <div class="teacher-panel-grid">
+        <label>Lớp
+          <input id="exam-class" type="text" maxlength="40" placeholder="Ví dụ: 7A9" autocomplete="off" />
+        </label>
+        <label>Thời gian làm bài (phút)
+          <input id="exam-duration" type="number" min="1" max="600" value="15" title="Đồng hồ đếm ngược trên máy học sinh; hết giờ bài tự niêm phong gửi về" />
+        </label>
+        <label style="flex-direction:row;align-items:center;gap:.4rem">
+          <input id="exam-show-score" type="checkbox" /> Hiện điểm cho học sinh sau khi nộp
+        </label>
+        <label style="flex-direction:row;align-items:center;gap:.4rem">
+          <input id="exam-lock-internet" type="checkbox" checked /> Khóa Internet trong lúc kiểm tra
+        </label>
+        <label>File danh sách lớp (.csv, .txt, .xlsx)
+          <input id="exam-roster-file" type="file" accept=".csv,.txt,.xlsx" onchange="examRosterFile(this)" title="Mỗi dòng: Mã học sinh, Họ tên, Máy (máy không bắt buộc, gán sau). Có dòng tiêu đề vẫn đọc được." />
+        </label>
+      </div>
+      <label style="margin-top:.4rem">Hoặc dán danh sách lớp tại đây (mỗi dòng: Mã, Họ tên, Máy nếu có)
+        <textarea id="exam-roster-text" rows="4" placeholder="HS01, Nguyễn Văn A&#10;HS02, Trần Thị B"></textarea>
+      </label>
+      <div class="panel-actions">
+        <button class="panel-btn" onclick="examRosterFromPaste()" title="Đọc danh sách lớp từ ô dán phía trên">Đọc danh sách đã dán</button>
+        <button class="panel-btn" onclick="examAssignMachines()" title="Gán học sinh theo thứ tự danh sách vào các máy đang trực tuyến theo số máy tăng dần">Gán máy theo thứ tự máy online</button>
+        <button class="panel-btn" onclick="examCheckReadiness()" title="Kiểm tra bộ đề, danh sách lớp, máy được gán có trực tuyến và đủ khả năng kiểm tra không">Kiểm tra sẵn sàng</button>
+        <button class="panel-btn" onclick="examStart(true)" title="Tạo sẵn ca cho lớp này, chưa tính giờ và chưa phát đề; khi lớp vào phòng, mở phòng chờ ở tab Tổ chức & Thu bài để học sinh tự chọn tên (gán máy trước không bắt buộc) hoặc mở ca chờ đã chọn">Tạo ca chờ mở</button>
+        <button class="panel-btn panel-btn-primary" onclick="examStart(false)" title="Khóa danh sách lớp, bắt đầu tính giờ và phát đề xuống các máy học sinh có mặt đã gán">Phát đề</button>
+      </div>
+
+      <h2 style="margin-top:.7rem">Thi thực hành hỗn hợp (không bắt buộc)</h2>
+      <label style="flex-direction:row;align-items:center;gap:.4rem">
+        <input id="exam-practical-enabled" type="checkbox" onchange="examPracticalToggle()" />
+        Bật phần thực hành cùng ca lý thuyết (máy học sinh cần v1.6.0)
+      </label>
+      <div id="exam-practical-config" class="hidden">
+        <div class="teacher-panel-grid">
+          <label>Điểm lý thuyết quy đổi
+            <input id="exam-practical-theory-points" type="number" min="0" max="100" step="0.25" value="5" title="Điểm tối đa phần lý thuyết sau khi quy đổi từ thang đề gốc" />
+          </label>
+          <label>Điểm thực hành
+            <input id="exam-practical-points" type="number" min="0.25" max="100" step="0.25" value="5" title="Điểm tối đa phần thực hành; tổng điểm tiêu chí phải bằng số này" />
+          </label>
+          <label>Tự sao lưu mỗi (giây)
+            <input id="exam-practical-autosave" type="number" min="15" max="600" step="15" value="60" title="Chu kỳ gửi bản sao file đang làm về máy giáo viên; tự sao lưu không xóa file học sinh" />
+          </label>
+          <label>File dữ liệu ban đầu (tổng tối đa 8 MB)
+            <input id="exam-practical-starter" type="file" multiple onchange="examPracticalStarterFiles(this)" title="Chọn file dữ liệu gửi vào thư mục riêng của ca thi trên từng máy học sinh" />
+          </label>
+        </div>
+        <div id="exam-practical-starter-list" class="panel-note"></div>
+        <label style="margin-top:.4rem">Hướng dẫn thực hành cho học sinh
+          <textarea id="exam-practical-instructions" rows="3" placeholder="Ví dụ: Mở file dữ liệu, hoàn thành bài trong thư mục ca thi, lưu đúng tên BaiLam.docx và BangDiem.xlsx rồi nộp bài."></textarea>
+        </label>
+        <div class="panel-actions" style="align-items:center">
+          <strong>Ứng dụng được phép:</strong>
+          <label style="flex-direction:row;align-items:center;gap:.3rem"><input class="exam-practical-app" type="checkbox" value="word" checked /> Word</label>
+          <label style="flex-direction:row;align-items:center;gap:.3rem"><input class="exam-practical-app" type="checkbox" value="excel" checked /> Excel</label>
+          <label style="flex-direction:row;align-items:center;gap:.3rem"><input class="exam-practical-app" type="checkbox" value="powerpoint" /> PowerPoint</label>
+          <label style="flex-direction:row;align-items:center;gap:.3rem"><input class="exam-practical-app" type="checkbox" value="scratch" /> Scratch</label>
+          <label style="flex-direction:row;align-items:center;gap:.3rem"><input class="exam-practical-app" type="checkbox" value="libreoffice_writer" /> LibreOffice Writer</label>
+          <label style="flex-direction:row;align-items:center;gap:.3rem"><input class="exam-practical-app" type="checkbox" value="libreoffice_calc" /> LibreOffice Calc</label>
+          <label style="flex-direction:row;align-items:center;gap:.3rem"><input class="exam-practical-app" type="checkbox" value="libreoffice_impress" /> LibreOffice Impress</label>
+        </div>
+        <div class="panel-actions" style="align-items:center">
+          <label style="flex-direction:row;align-items:center;gap:.3rem"><input id="exam-practical-lock-internet" type="checkbox" checked /> Khóa Internet</label>
+          <label style="flex-direction:row;align-items:center;gap:.3rem"><input id="exam-practical-lock-usb" type="checkbox" checked /> Khóa USB lưu trữ</label>
+          <label style="flex-direction:row;align-items:center;gap:.3rem"><input id="exam-practical-block-apps" type="checkbox" checked /> Đóng ứng dụng ngoài danh sách</label>
+          <button class="panel-btn" onclick="examPracticalSample()" title="Điền mẫu Word + Excel để thầy sửa lại theo đề của mình">Điền mẫu Word + Excel</button>
+        </div>
+        <label style="margin-top:.4rem">File bài làm bắt buộc, mỗi dòng một đường dẫn đúng tên
+          <textarea id="exam-practical-required" rows="3" placeholder="BaiLam.docx&#10;BangDiem.xlsx"></textarea>
+        </label>
+        <label style="margin-top:.4rem">Tiêu chí chấm, mỗi dòng: Tên tiêu chí | điểm
+          <textarea id="exam-practical-criteria" rows="3" placeholder="Hoàn thành file Word | 2.5&#10;Hoàn thành bảng tính Excel | 2.5"></textarea>
+        </label>
+        <label style="margin-top:.4rem">Kiểm tra tự động gợi ý, mỗi dòng: số tiêu chí | loại | file | trang tính | ô | giá trị mong đợi | điểm | nhãn
+          <textarea id="exam-practical-checks" rows="6" placeholder="1 | doc_heading_contains | BaiLam.docx | | | BÀI LÀM | 1 | Có tiêu đề BÀI LÀM&#10;1 | doc_table_count | BaiLam.docx | | | 1 | 0.5 | Có ít nhất 1 bảng&#10;2 | sheet_exists | BangDiem.xlsx | Diem | | | 0.5 | Có trang tính Diem&#10;2 | cell_formula_contains | BangDiem.xlsx | Diem | D2 | SUM | 1 | Ô D2 dùng SUM&#10;2 | cell_value | BangDiem.xlsx | Diem | D2 | 30 | 1 | Ô D2 bằng 30"></textarea>
+        </label>
+        <p class="panel-note">Loại kiểm tra: <strong>file_exists</strong>, <strong>file_min_bytes</strong>, <strong>sheet_exists</strong>, <strong>cell_value</strong>, <strong>cell_formula_contains</strong>, <strong>cell_format_contains</strong>, <strong>doc_contains</strong>, <strong>doc_heading_contains</strong>, <strong>doc_table_count</strong>, <strong>doc_image_count</strong>, <strong>doc_list_count</strong>, <strong>ppt_slide_count</strong>, <strong>ppt_contains</strong>, <strong>scratch_contains</strong>, <strong>text_contains</strong>. Kiểm tra tự động chỉ gợi ý điểm; thầy chấm tiêu chí ở tab Chấm bài mới là điểm thực hành cuối. Hết giờ/thu bài sẽ thu cả thư mục, máy giáo viên lưu và kiểm chứng đủ file bắt buộc rồi mới xóa bản học sinh; thiếu file hoặc lỗi thì giữ nguyên bản học sinh.</p>
+      </div>
+      <div id="exam-readiness" style="margin-top:.4rem"></div>
+      <div id="exam-roster" style="margin-top:.4rem;overflow-x:auto"></div>
+
+      <h2 style="margin-top:.7rem">Ca đã lưu và trạng thái ca</h2>
+      <div class="panel-actions" style="margin-top:0">
+        <select id="exam-session-select" title="Mỗi ca lưu riêng theo lớp/phòng; chọn ca đã thu để chấm, chọn ca chờ để mở" style="flex:1;min-width:280px;border:1px solid #cde3e9;border-radius:.55rem;background:#f8fbfc;padding:.4rem .55rem"><option value="">Chưa tải danh sách ca</option></select>
+        <button class="panel-btn" onclick="loadExamSessions()" title="Làm mới danh sách mọi ca đã lưu">Làm mới danh sách ca</button>
+        <button class="panel-btn" onclick="examSelectSession(false)" title="Chọn ca này để xem, chấm tự luận/thực hành và xuất điểm; không bắt đầu tính giờ">Chọn ca để xem/chấm</button>
+        <button class="panel-btn" onclick="examDeleteSession()" title="Xóa ca chờ đã đóng phòng chờ hoặc ca đã kết thúc; ca đang chạy không xóa được">Xóa ca đã lưu</button>
+        <button class="panel-btn panel-btn-primary" onclick="examSelectSession(true)" title="Mở ca chờ đã chọn: bắt đầu tính giờ, khóa máy và phát đề">Mở ca chờ đã chọn</button>
+      </div>
+      <div id="exam-session-summary" class="panel-note" style="margin-top:0">Chưa có ca kiểm tra nào.</div>
+      </div>
+      <div id="exam-tab-organize" class="exam-tab-panel hidden" role="tabpanel" aria-labelledby="exam-tab-btn-organize">
+      <h2 style="margin-top:.7rem">Phòng chờ học sinh tự chọn tên (kiểu B)</h2>
+      <p class="panel-note" style="margin-top:0">Dùng cho ca chờ mở: học sinh ngồi máy tốt bất kỳ, tự chọn mã/tên trong danh sách lớp (có gợi ý từ điểm danh đầu tiết), xác nhận họ tên + lớp + số máy rồi chờ. Tên đã chọn bị khóa, hai máy không chọn trùng một tên; vắng/miễn thi không chọn được. Thầy gán máy trước, chuyển máy, mở khóa chọn nhầm hoặc đổi Vắng/Miễn thi ngay ở bảng ca bên dưới, đủ xác nhận thì bắt đầu ca đồng loạt. Máy học sinh cần bản v1.9.0 để hiện phòng chờ.</p>
+      <div class="panel-actions" style="margin-top:0">
+        <button id="exam-lobby-open" class="panel-btn panel-btn-primary" onclick="examLobbyOpen()" title="Mở màn chọn tên trên mọi máy học sinh đang kết nối của phòng">Mở phòng chờ</button>
+        <button id="exam-lobby-start" class="panel-btn panel-btn-primary" onclick="examLobbyStart()" title="Chỉ bắt đầu khi mọi học sinh có mặt đã xác nhận danh tính; phát đề đồng loạt và tính giờ từ lệnh này">Bắt đầu ca đồng loạt</button>
+        <button id="exam-lobby-close" class="panel-btn panel-btn-warn" onclick="examLobbyClose()" title="Đóng màn chọn tên trên máy học sinh, giữ nguyên gắn máy/xác nhận đã có">Đóng phòng chờ</button>
+        <span id="exam-lobby-summary" class="panel-note" style="margin-top:0"></span>
+      </div>
+      <div id="exam-identity-log" style="margin-top:.35rem"></div>
+      <div class="panel-actions">
+        <label style="flex-direction:row;align-items:center;gap:.35rem">Gia hạn
+          <input id="exam-extend-mins" type="number" min="1" max="600" value="5" style="width:70px" title="Số phút cộng thêm cho cả lớp" /> phút
+        </label>
+        <button class="panel-btn" onclick="examExtend()" title="Cộng thêm thời gian làm bài cho cả lớp">Gia hạn</button>
+        <button class="panel-btn panel-btn-warn" onclick="examPause()" title="Tạm dừng ca: đóng băng đồng hồ, khóa nhập liệu trên máy học sinh, bài đã làm giữ nguyên">Tạm dừng ca</button>
+        <button class="panel-btn panel-btn-primary" onclick="examResume()" title="Tiếp tục ca đã tạm dừng từ thời gian còn lại">Tiếp tục ca</button>
+        <button class="panel-btn" onclick="examProbeSession()" title="Dò lại từng máy: kết nối, phiên bản, nhận đề/ảnh, khóa, danh tính, đồng hồ">Dò sẵn sàng chi tiết</button>
+        <button class="panel-btn panel-btn-warn" onclick="examCollectAll()" title="Yêu cầu mọi máy chưa nộp niêm phong và gửi bài về ngay">Thu cả lớp</button>
+        <button class="panel-btn panel-btn-danger" onclick="examFinish()" title="Kết thúc ca kiểm tra: ngừng phát đề và gia hạn, bài niêm phong gửi chậm vẫn được nhận">Kết thúc ca</button>
+        <button class="panel-btn" onclick="loadExamStatus()" title="Làm mới trạng thái ca kiểm tra">Làm mới trạng thái ca</button>
+      </div>
+      <div id="exam-students" style="margin-top:.4rem;overflow-x:auto"></div>
+
+      <h2 style="margin-top:.7rem">Nhật ký vi phạm</h2>
+      <div class="panel-actions" style="margin-top:0">
+        <button class="panel-btn" onclick="loadExamViolations()" title="Tải nhật ký vi phạm: thời điểm, loại, mức độ, ứng dụng/cửa sổ đang mở">Tải nhật ký vi phạm</button>
+        <span class="panel-note" style="margin-top:0">Hệ thống chỉ ghi nhận để thầy xử lí, không tự hủy bài hay trừ điểm.</span>
+      </div>
+      <div id="exam-violations" style="margin-top:.4rem"></div>
+
+      </div>
+      <div id="exam-tab-grading" class="exam-tab-panel hidden" role="tabpanel" aria-labelledby="exam-tab-btn-grading">
+      <h2 style="margin-top:.7rem">Tải bài, phiếu chấm và chấm tự luận</h2>
+      <div class="panel-actions" style="margin-top:0">
+        <button class="panel-btn panel-btn-primary" onclick="examDownloadGrading('submissions.zip','goi-bai-lam.zip')" title="Tải gói ZIP: phiếu chấm Excel và thư mục bài làm từng học sinh để chấm ở nhà">Tải gói bài làm (.zip)</button>
+        <button class="panel-btn" onclick="examDownloadGrading('grading-sheet.xlsx','phieu-cham.xlsx')" title="Tải riêng phiếu chấm Excel: danh sách lớp, điểm tự động, bài tự luận, hướng dẫn chấm, cột điểm và nhận xét">Tải phiếu chấm Excel</button>
+        <label class="panel-btn" title="Chọn phiếu chấm Excel đã chấm ở nhà để xem trước đối chiếu trước khi tổng hợp">Chọn phiếu đã chấm
+          <input id="exam-grading-file" type="file" accept=".xlsx" class="hidden" onchange="examGradingFileChosen(this)" />
+        </label>
+        <button id="exam-grading-apply" class="panel-btn panel-btn-primary hidden" onclick="examGradingApply()" title="Tổng hợp điểm tự luận/thực hành từ phiếu đã xem trước vào bảng điểm thang 10">Tải phiếu lên tổng hợp</button>
+      </div>
+      <p class="panel-note">Phiếu chấm Excel: để trống cột Điểm chấm là giữ nguyên điểm cũ; nhập dấu - là xóa điểm đã chấm. App luôn hiện bảng xem trước, riêng xóa điểm phải tích xác nhận mới tổng hợp.</p>
+      <div id="exam-grading-preview" style="margin-top:.35rem"></div>
+      <div class="panel-actions" style="margin-top:.45rem">
+        <button class="panel-btn" onclick="loadExamEssay()" title="Tải hàng đợi bài tự luận kèm hướng dẫn chấm">Tải bài tự luận</button>
+        <label style="flex-direction:row;align-items:center;gap:.35rem">Chấm theo
+          <select id="exam-essay-filter" onchange="renderExamEssay()" title="Chấm xuyên suốt một câu của cả lớp hoặc xem tất cả">
+            <option value="">Tất cả các câu</option>
+          </select>
+        </label>
+        <button class="panel-btn panel-btn-primary" onclick="examSaveAllEssayScores()" title="Lưu mọi điểm tự luận đã nhập trên màn hình trong một lượt; sai một dòng là không lưu dòng nào">Lưu tất cả điểm tự luận</button>
+        <span class="panel-note" style="margin-top:0">Hướng dẫn chấm hiện dưới từng câu; điểm thang 10 tự cập nhật sau khi lưu.</span>
+      </div>
+      <div id="exam-essay" style="margin-top:.4rem"></div>
+
+
+      <h2 style="margin-top:.7rem">Chấm thực hành theo tiêu chí</h2>
+      <div class="panel-actions" style="margin-top:0">
+        <button class="panel-btn" onclick="loadExamPractical()" title="Tải file đã thu, kết quả kiểm tra tự động và tiêu chí chấm thực hành">Tải bài thực hành</button>
+        <button class="panel-btn" onclick="examPracticalAutosave()" title="Yêu cầu mọi máy gửi ngay bản sao lưu file thực hành về máy giáo viên; không xóa file học sinh">Tự sao lưu ngay cả lớp</button>
+        <span class="panel-note" style="margin-top:0">Điểm tự động chỉ là gợi ý. Điểm thầy nhập theo tiêu chí mới là điểm thực hành cuối; chưa chấm đủ thì tổng hiện tại là tạm tính.</span>
+      </div>
+      <div id="exam-practical" style="margin-top:.4rem"></div>
+      </div>
+      <div id="exam-tab-summary" class="exam-tab-panel hidden" role="tabpanel" aria-labelledby="exam-tab-btn-summary">
+      <h2 style="margin-top:.5rem">Phổ điểm và bảng điểm tổng hợp</h2>
+      <p class="panel-note" style="margin-top:0">Bảng giữ đúng thứ tự danh sách lớp của trường. Vắng/miễn thi để trống điểm; bài chờ chấm tự luận/thực hành hiện điểm tạm tính và chưa tính vào phổ điểm, điểm trung bình.</p>
+      <div id="exam-summary-distribution" style="margin-top:.35rem"></div>
+      <div class="panel-actions">
+        <button class="panel-btn panel-btn-primary" onclick="examExport('xlsx')" title="Tải bảng điểm tổng hợp Excel đúng thứ tự danh sách lớp, có cột Vắng/Miễn thi, điểm tự động, tự luận, thực hành và thang 10">Xuất bảng điểm Excel</button>
+        <button class="panel-btn" onclick="examExport('csv')" title="Tải bảng điểm tổng hợp CSV đúng thứ tự danh sách lớp">Xuất bảng điểm CSV</button>
+        <button class="panel-btn panel-btn-primary" onclick="examAppealAll()" title="Tải gói ZIP phúc khảo cả lớp: phiếu HTML từng học sinh đúng thứ tự lớp, trang mục lục, bảng điểm Excel/CSV và phổ điểm">Tải gói phúc khảo cả lớp (.zip)</button>
+        <button class="panel-btn" onclick="loadExamStatus()" title="Làm mới phổ điểm và bảng điểm tổng hợp từ ca đang chọn">Làm mới tổng hợp</button>
+      </div>
+      <div id="exam-summary-table" style="margin-top:.4rem;overflow-x:auto"></div>
+      <h2 style="margin-top:.7rem">Sửa đáp án, chấm lại và thống kê câu hỏi</h2>
+      <div class="panel-actions" style="margin-top:0">
+        <button class="panel-btn" onclick="loadExamSessionQuestions()" title="Tải câu hỏi của ca kèm đáp án hiện tại để sửa đáp án sau thi">Tải câu hỏi của ca</button>
+        <button class="panel-btn" onclick="loadExamStats()" title="Thống kê câu khó, sai nhiều, đáp án gây nhiễu">Thống kê câu hỏi</button>
+        <span class="panel-note" style="margin-top:0">Sửa đáp án sẽ chấm lại toàn lớp và giữ lịch sử điểm cũ/mới kèm lí do.</span>
+      </div>
+      <div id="exam-correct" style="margin-top:.4rem"></div>
+      <div id="exam-stats" style="margin-top:.4rem;overflow-x:auto"></div>
+
+      <h2 style="margin-top:.7rem">Lịch sử sử dụng và cảnh báo chất lượng câu hỏi</h2>
+      <div class="panel-actions" style="margin-top:0">
+        <button class="panel-btn" onclick="examBankHistory(false)" title="Xem lịch sử các ca đã dùng bộ đề đang chọn, thống kê từng câu gộp nhiều ca và cảnh báo câu quá dễ/quá khó/dấu hiệu đáp án sai">Lịch sử đề đang chọn</button>
+        <button class="panel-btn" onclick="examBankHistory(true)" title="Xem lịch sử và cảnh báo của toàn bộ ngân hàng đề">Lịch sử toàn bộ ngân hàng</button>
+        <span class="panel-note" style="margin-top:0">Cảnh báo chỉ kết luận khi câu đã có từ 10 bài làm; dấu hiệu đáp án sai cần thầy kiểm tra lại đáp án trước khi dùng tiếp.</span>
+      </div>
+      <div id="exam-bank-history" style="margin-top:.4rem;overflow-x:auto"></div>
+      </div>
+    </section>
+
+    <!-- 2. One-row command bar, five groups + standalone HD control:
+         Giám sát | Khóa/Chặn | Gửi/Thu | Kiểm tra | Máy || Điều khiển HD | Trình chiếu.
          Scope: click card = 1 machine, checkbox/Ctrl = many, no selection = whole room. -->
     <div class="commandbar card-shadow" aria-label="Nhóm lệnh điều khiển phòng máy">
-      <button onclick="applyAction('lock')" class="qbtn qbtn-lock" title="Khóa máy đã chọn (chưa chọn: cả phòng)"><svg class="ic " aria-hidden="true"><use href="#i-lock"></use></svg>Khóa</button>
-      <button onclick="applyAction('unlock')" class="qbtn qbtn-unlock" title="Mở khóa máy đã chọn (chưa chọn: cả phòng)"><svg class="ic " aria-hidden="true"><use href="#i-unlock"></use></svg>Mở khóa</button>
-      <button id="btn-remote-hd" type="button" disabled aria-disabled="true" onclick="openRemoteForSelected(true)" class="qbtn qbtn-hd qbtn-dimmed" title="Chọn đúng 1 máy đang trực tuyến trên lưới trước, rồi bấm Điều khiển HD"><svg class="ic " aria-hidden="true"><use href="#i-cursor"></use></svg>Điều khiển HD</button>
-      <div class="menu-wrap">
-        <button id="btn-broadcast-menu" type="button" class="menu-btn qbtn-broadcast" data-menu-btn="menu-broadcast" aria-haspopup="true" aria-expanded="false" title="Trình chiếu: chiếu màn hình giáo viên hoặc chiếu bài của một học sinh cho cả lớp xem"><svg class="ic " aria-hidden="true"><use href="#i-cast"></use></svg><span id="btn-broadcast-menu-label">Trình chiếu</span><svg class="ic ic-sm" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
-        <div id="menu-broadcast" class="menu-panel hidden" role="menu" aria-label="Trình chiếu">
-          <button id="btn-broadcast-teacher" type="button" class="menu-item" onclick="openBroadcastModal('teacher')" title="Chiếu màn hình giáo viên tới cả phòng hoặc các máy đã chọn"><svg class="ic " aria-hidden="true"><use href="#i-cast"></use></svg>Chiếu GV</button>
-          <button id="btn-broadcast-student" type="button" class="menu-item" onclick="openBroadcastModal('student')" title="Chiếu bài mẫu từ 1 máy học sinh cho cả lớp xem"><svg class="ic " aria-hidden="true"><use href="#i-presentation"></use></svg>Chiếu bài bạn</button>
-          <div id="menu-broadcast-status" class="menu-note hidden" role="status"></div>
-        </div>
-      </div>
-      <span class="cmd-sep"></span>
-      <div class="menu-wrap">
+      <div class="menu-wrap" data-simple-hide="1">
         <button class="menu-btn" data-menu-btn="menu-monitor" aria-haspopup="true" aria-expanded="false" title="Nhóm lệnh Giám sát"><svg class="ic " aria-hidden="true"><use href="#i-monitor"></use></svg>Giám sát<svg class="ic ic-sm" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
         <div id="menu-monitor" class="menu-panel hidden" role="menu" aria-label="Giám sát">
           <button class="menu-item primary" data-action="poll-live" title="Quét lại trạng thái và ảnh màn hình của cả phòng ngay"><svg class="ic " aria-hidden="true"><use href="#i-refresh"></use></svg>Quét lại ngay</button>
@@ -274,27 +631,68 @@
         </div>
       </div>
       <div class="menu-wrap">
-        <button class="menu-btn" data-menu-btn="menu-control" aria-haspopup="true" aria-expanded="false" title="Nhóm lệnh Điều khiển"><svg class="ic " aria-hidden="true"><use href="#i-sliders"></use></svg>Điều khiển<svg class="ic ic-sm" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
-        <div id="menu-control" class="menu-panel hidden" role="menu" aria-label="Điều khiển">
-          <button onclick="openLaunchFleetModal()" class="menu-item" title="Mở đồng loạt 1 ứng dụng trên máy đã chọn (chưa chọn: cả phòng)"><svg class="ic " aria-hidden="true"><use href="#i-apps"></use></svg>Mở 1 ứng dụng...</button>
-          <button onclick="closeAllAppsFleet()" class="menu-item danger" title="Tắt toàn bộ ứng dụng học sinh đang mở trên máy đã chọn (chưa chọn: cả phòng), giữ nguyên Windows &amp; MayTram"><svg class="ic " aria-hidden="true"><use href="#i-ban"></use></svg>Tắt hết App</button>
-          <button onclick="applyAction('clear_desktop')" class="menu-item" title="Dọn Desktop an toàn trên máy đã chọn (chưa chọn: cả phòng), giữ nguyên shortcut dạy học"><svg class="ic " aria-hidden="true"><use href="#i-monitor-off"></use></svg>Clear Desktop</button>
-        </div>
-      </div>
-      <div class="menu-wrap">
-        <button class="menu-btn" data-menu-btn="menu-lock" aria-haspopup="true" aria-expanded="false" title="Nhóm lệnh Khóa"><svg class="ic " aria-hidden="true"><use href="#i-lock"></use></svg>Khóa<svg class="ic ic-sm" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
-        <div id="menu-lock" class="menu-panel hidden" role="menu" aria-label="Khóa">
-          <button id="btn-internet-lock" onclick="setClassroomRule('internet_lock', true)" class="menu-item primary" title="Khóa Internet trên máy đã chọn (chưa chọn: cả phòng), áp dụng ngay không hỏi lại"><svg class="ic " aria-hidden="true"><use href="#i-globe"></use></svg>Khóa Internet</button>
-          <button id="btn-internet-unlock" onclick="setClassroomRule('internet_lock', false)" class="menu-item" title="Mở Internet trên máy đã chọn (chưa chọn: cả phòng), áp dụng ngay không hỏi lại"><svg class="ic " aria-hidden="true"><use href="#i-wifi"></use></svg>Mở Internet</button>
-          <div id="internet-lock-status" class="menu-note" role="status">Internet: chưa rõ</div>
+        <button class="menu-btn" data-menu-btn="menu-lock" aria-haspopup="true" aria-expanded="false" title="Khóa/Chặn: khóa màn hình, Internet, USB, phần mềm cấm và nội dung nhạy cảm — một vị trí duy nhất cho mọi lệnh khóa"><svg class="ic " aria-hidden="true"><use href="#i-lock"></use></svg>Khóa/Chặn<svg class="ic ic-sm" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
+        <div id="menu-lock" class="menu-panel menu-rules-panel hidden" role="menu" aria-label="Khóa và chặn">
+          <section id="lock-status-board" class="lock-board" aria-label="Bảng trạng thái khóa">
+            <div class="lock-board-head">
+              <strong><svg class="ic ic-sm" aria-hidden="true"><use href="#i-shield"></use></svg>Bảng trạng thái khóa</strong>
+              <span id="lock-board-scope">Cả phòng</span>
+            </div>
+            <div class="lock-board-grid">
+              <div class="lock-board-cell" title="Khóa tạm thời do giáo viên đặt trong tiết: khóa màn hình/phím/chuột (kể cả che màn hình)">
+                <span>Màn hình</span><strong id="lock-board-screen">0/0 máy</strong>
+              </div>
+              <div class="lock-board-cell" title="Khóa tạm thời do giáo viên đặt trong tiết: khóa Internet. Máy chưa báo trạng thái được ghi riêng, không coi là đang mở">
+                <span>Internet</span><strong id="lock-board-internet">0/0 máy</strong>
+              </div>
+              <div class="lock-board-cell" title="Khóa tạm thời do giáo viên đặt trong tiết: khóa cổng USB lưu trữ. Máy chưa báo trạng thái hoặc báo lỗi được ghi riêng">
+                <span>USB lưu trữ</span><strong id="lock-board-usb">0/0 máy</strong>
+              </div>
+              <div class="lock-board-cell lock-board-default" title="Khóa mặc định an toàn, luôn khóa: SafeGuard chặn phần mềm cấm/game, chặn nội dung 18+/bạo lực và khóa Cốc Cốc chạy nền. Nút mở khóa tạm thời không mở các mục này">
+                <span>Phần mềm/nội dung · mặc định khóa</span><strong id="lock-board-software">Chưa rõ</strong>
+              </div>
+            </div>
+            <div id="lock-board-note" class="lock-board-note" role="status" aria-live="polite">Đang đọc trạng thái khóa…</div>
+            <button id="btn-unlock-temporary" data-exam-guard="1" data-keep-open="1" type="button" onclick="unlockTemporaryLocks()" class="menu-item primary lock-board-unlock" disabled aria-disabled="true" title="Mở các khóa tạm thời do giáo viên đặt trong tiết (màn hình, Internet, USB) cho máy đã chọn (chưa chọn: cả phòng). Không mở SafeGuard và các khóa mặc định an toàn"><svg class="ic " aria-hidden="true"><use href="#i-unlock"></use></svg><span id="btn-unlock-temporary-label">Mở khóa tạm thời</span></button>
+          </section>
           <div class="menu-sep"></div>
-          <button id="btn-usb-lock" onclick="setUsbLock(true)" class="menu-item" aria-pressed="false" title="Khóa cổng USB lưu trữ trên máy đã chọn (chưa chọn: cả phòng)"><svg class="ic " aria-hidden="true"><use href="#i-plug"></use></svg>Khóa USB</button>
-          <button id="btn-usb-unlock" onclick="setUsbLock(false)" class="menu-item" aria-pressed="false" title="Mở cổng USB lưu trữ trên máy đã chọn (chưa chọn: cả phòng)"><svg class="ic " aria-hidden="true"><use href="#i-plug"></use></svg>Mở USB</button>
-          <div id="usb-lock-status" class="menu-note" role="status">USB: chưa rõ</div>
+          <button id="btn-lock-screen" data-exam-guard="1" onclick="applyAction('lock')" class="menu-item primary" title="Khóa màn hình, phím và chuột của máy đã chọn (chưa chọn: cả phòng)"><svg class="ic " aria-hidden="true"><use href="#i-lock"></use></svg>Khóa màn hình</button>
+          <button id="btn-unlock-screen" onclick="applyAction('unlock')" class="menu-item" title="Mở khóa màn hình máy đã chọn (chưa chọn: cả phòng); mở khóa vẫn dùng được khi đang kiểm tra"><svg class="ic " aria-hidden="true"><use href="#i-unlock"></use></svg>Mở khóa màn hình</button>
+          <div class="menu-sep"></div>
+          <button id="btn-internet-lock" data-exam-guard="1" onclick="setClassroomRule('internet_lock', true)" class="menu-item primary" title="Khóa Internet trên máy đã chọn (chưa chọn: cả phòng), áp dụng ngay không hỏi lại"><svg class="ic " aria-hidden="true"><use href="#i-globe"></use></svg>Khóa Internet</button>
+          <button id="btn-internet-unlock" data-exam-guard="1" onclick="setClassroomRule('internet_lock', false)" class="menu-item" title="Mở Internet trên máy đã chọn (chưa chọn: cả phòng), áp dụng ngay không hỏi lại"><svg class="ic " aria-hidden="true"><use href="#i-wifi"></use></svg>Mở Internet</button>
+          <div class="menu-sep"></div>
+          <button id="btn-usb-lock" data-exam-guard="1" onclick="setUsbLock(true)" class="menu-item" aria-pressed="false" title="Khóa cổng USB lưu trữ trên máy đã chọn (chưa chọn: cả phòng)"><svg class="ic " aria-hidden="true"><use href="#i-plug"></use></svg>Khóa USB</button>
+          <button id="btn-usb-unlock" data-exam-guard="1" onclick="setUsbLock(false)" class="menu-item" aria-pressed="false" title="Mở cổng USB lưu trữ trên máy đã chọn (chưa chọn: cả phòng)"><svg class="ic " aria-hidden="true"><use href="#i-plug"></use></svg>Mở USB</button>
+          <div class="menu-sep"></div>
+          <div class="menu-note" style="padding-top:4px"><strong>Mặc định đang khóa</strong>; chỉ mở khi bài bị chặn nhầm. Máy đã chọn, chưa chọn: cả phòng.</div>
+          <div class="rules-menu-row" title="SafeGuard chạy nền: tự đóng/chặn game, phần mềm giả lập (Android...) và phần mềm cấm ngoài bài học ngay khi học sinh mở">
+            <div class="rules-menu-main">
+              <div class="rules-menu-name"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-ban"></use></svg> SafeGuard (PM cấm/game)</div>
+              <div class="rules-menu-desc">Mở khi PM bài học bị đóng nhầm.</div>
+            </div>
+            <span id="rules-menu-status-app_lock" class="rule-status">Chưa rõ</span>
+          </div>
+          <div class="rules-menu-row" title="Chặn nội dung nhạy cảm: theo dõi tiêu đề cửa sổ, thấy từ khóa 18+/bạo lực là đóng và ghi nhật ký">
+            <div class="rules-menu-main">
+              <div class="rules-menu-name"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-eye-off"></use></svg> Chặn nội dung 18+/bạo lực</div>
+              <div class="rules-menu-desc">Nên giữ khóa.</div>
+            </div>
+            <span id="rules-menu-status-sensitive_keywords" class="rule-status">Chưa rõ</span>
+          </div>
+          <div class="rules-menu-row" title="Khóa Cốc Cốc chạy nền: chống học sinh lách qua Sidebar, cửa sổ nổi PiP để xem TikTok/video trong giờ học">
+            <div class="rules-menu-main">
+              <div class="rules-menu-name"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-globe"></use></svg> Cốc Cốc chạy nền</div>
+              <div class="rules-menu-desc">Mở khi bài cần Cốc Cốc.</div>
+            </div>
+            <span id="rules-menu-status-coccoc_lock" class="rule-status">Chưa rõ</span>
+          </div>
+          <div class="menu-sep"></div>
+          <button onclick="focusRulesPanel()" class="menu-item primary" title="Mở bảng Khóa phần mềm &amp; nội dung để khóa lại hoặc mở từng mục cho máy đã chọn (chưa chọn: cả phòng)"><svg class="ic " aria-hidden="true"><use href="#i-shield"></use></svg>Khóa / mở từng mục…</button>
         </div>
       </div>
       <div class="menu-wrap">
-        <button class="menu-btn" data-menu-btn="menu-files" aria-haspopup="true" aria-expanded="false" title="Gửi bài, thu bài, chọn thư mục gửi và thư mục lưu bài đã thu trên máy giáo viên"><svg class="ic " aria-hidden="true"><use href="#i-folder"></use></svg>Gửi/Thu bài<svg class="ic ic-sm" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
+        <button class="menu-btn" data-menu-btn="menu-files" aria-haspopup="true" aria-expanded="false" title="Gửi bài, thu bài, chọn thư mục gửi và thư mục lưu bài đã thu trên máy giáo viên"><svg class="ic " aria-hidden="true"><use href="#i-folder"></use></svg>Gửi/Thu<svg class="ic ic-sm" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
         <div id="menu-files" class="menu-panel menu-files hidden" role="menu" aria-label="Gửi và thu bài">
           <div class="files-section">
             <div class="files-title"><svg class="ic " aria-hidden="true"><use href="#i-upload"></use></svg>Gửi bài</div>
@@ -321,10 +719,10 @@
             </div>
             <div class="files-path-row" style="margin-top:4px">
               <button id="btn-refresh-send-files" data-keep-open="1" onclick="loadSendFiles(true)" class="files-btn secondary" title="Đọc lại danh sách file trong thư mục gửi đã chọn"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-refresh"></use></svg>Làm mới</button>
-              <button id="btn-send-file-picker" data-keep-open="1" onclick="applyAction('send_file')" class="files-btn secondary" title="Chọn một file bất kỳ trên máy giáo viên để gửi vào Desktop\BaiTap trên máy đã chọn (chưa chọn: cả phòng), theo tùy chọn mở ở trên"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-file"></use></svg>Gửi file từ máy GV</button>
+              <button id="btn-send-file-picker" data-exam-guard="1" data-keep-open="1" onclick="applyAction('send_file')" class="files-btn secondary" title="Chọn một file bất kỳ trên máy giáo viên để gửi vào Desktop\BaiTap trên máy đã chọn (chưa chọn: cả phòng), theo tùy chọn mở ở trên"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-file"></use></svg>Gửi file từ máy GV</button>
             </div>
             <div class="files-path-row" style="margin-top:4px">
-              <button id="btn-send-folder" data-keep-open="1" onclick="sendWholeFolder()" class="files-btn warn" style="flex:1" title="Gửi toàn bộ thư mục gửi đã chọn (kể cả thư mục con, giữ nguyên cấu trúc) vào Desktop\BaiTap trên máy đã chọn (chưa chọn: cả phòng), theo tùy chọn mở ở trên"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-folder"></use></svg>Gửi cả thư mục</button>
+              <button id="btn-send-folder" data-exam-guard="1" data-keep-open="1" onclick="sendWholeFolder()" class="files-btn warn" style="flex:1" title="Gửi toàn bộ thư mục gửi đã chọn (kể cả thư mục con, giữ nguyên cấu trúc) vào Desktop\BaiTap trên máy đã chọn (chưa chọn: cả phòng), theo tùy chọn mở ở trên"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-folder"></use></svg>Gửi cả thư mục</button>
             </div>
             <div class="files-note">Gửi cả thư mục: chép cả thư mục con, giữ cấu trúc.</div>
             <div id="send-file-list" class="send-file-list" aria-label="File trong thư mục gửi"></div>
@@ -345,66 +743,70 @@
               <span><strong>Kiểm tra: thu xong tự xóa</strong>
               <span id="exam-collect-status">Đang tắt — bài vẫn còn trên máy HS.</span></span>
             </label>
-            <button id="btn-collect" data-keep-open="1" onclick="applyAction('collect')" class="menu-item primary" style="margin-top:4px" title="Thu bài từ Desktop\NopBai của máy đã chọn (chưa chọn: cả phòng) về thư mục lưu đã chọn"><svg class="ic " aria-hidden="true"><use href="#i-download"></use></svg><span id="btn-collect-label">Thu bài</span></button>
+            <button id="btn-collect" data-exam-guard="1" data-keep-open="1" onclick="applyAction('collect')" class="menu-item primary" style="margin-top:4px" title="Thu bài từ Desktop\NopBai của máy đã chọn (chưa chọn: cả phòng) về thư mục lưu đã chọn"><svg class="ic " aria-hidden="true"><use href="#i-download"></use></svg><span id="btn-collect-label">Thu bài</span></button>
             <div id="files-status" class="files-note" role="status" aria-live="polite"></div>
           </div>
         </div>
       </div>
-      <div class="menu-wrap">
-        <button class="menu-btn" data-menu-btn="menu-checkin" aria-haspopup="true" aria-expanded="false" title="Nhóm lệnh Điểm danh"><svg class="ic " aria-hidden="true"><use href="#i-clipboard-check"></use></svg>Điểm danh<svg class="ic ic-sm" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
-        <div id="menu-checkin" class="menu-panel hidden" role="menu" aria-label="Điểm danh">
-          <button onclick="applyAction('checkin')" class="menu-item primary" title="Điểm danh học sinh: hiện hộp thoại để học sinh tự gõ Họ tên và Lớp trên máy đã chọn (chưa chọn: cả phòng)"><svg class="ic " aria-hidden="true"><use href="#i-clipboard-check"></use></svg>Điểm danh</button>
+      <button id="btn-exam-panel" type="button" onclick="toggleExamPanel(event)" class="qbtn qbtn-exam" title="Kiểm tra trên phòng máy: nhập đề Word/text, gán danh sách lớp vào máy, phát đề, thu bài, chấm tự luận và xuất điểm"><svg class="ic" aria-hidden="true"><use href="#i-clipboard-check"></use></svg>Kiểm tra</button>
+      <div class="menu-wrap" data-simple-hide="1">
+        <button class="menu-btn" data-menu-btn="menu-machine" aria-haspopup="true" aria-expanded="false" title="Máy: mở/tắt ứng dụng, dọn Desktop, điểm danh, thông báo/giao tiếp, bật/tắt máy"><svg class="ic " aria-hidden="true"><use href="#i-monitor"></use></svg>Máy<svg class="ic ic-sm" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
+        <div id="menu-machine" class="menu-panel menu-right hidden" role="menu" aria-label="Lệnh máy học sinh">
+          <button id="btn-install-student" type="button" onclick="togglePairingPanel()" class="menu-item" title="Cài máy học sinh: chọn tên phòng, nhập mã phòng 4 ký tự là tự vào; mã ghép nối 6 số chỉ là dự phòng"><svg class="ic " aria-hidden="true"><use href="#i-plus"></use></svg>Cài máy HS</button>
+          <button id="btn-student-update" type="button" onclick="toggleUpdatePanel()" class="menu-item" title="Cập nhật chương trình máy học sinh từ máy giáo viên, không đi từng máy; đang có ca kiểm tra chưa thu đủ thì cập nhật bị chặn và bảng này hiện nút mở đúng ca"><svg class="ic " aria-hidden="true"><use href="#i-refresh"></use></svg>Cập nhật máy HS</button>
+          <button id="btn-rooms" onclick="toggleRoomsPanel()" class="menu-item" title="Hồ sơ nhiều phòng: bấm tên phòng để chuyển phòng không cần khởi động lại"><svg class="ic " aria-hidden="true"><use href="#i-building"></use></svg>Hồ sơ phòng</button>
+          <div class="menu-sep"></div>
+          <button data-exam-guard="1" onclick="openLaunchFleetModal()" class="menu-item" title="Mở đồng loạt 1 ứng dụng trên máy đã chọn (chưa chọn: cả phòng)"><svg class="ic " aria-hidden="true"><use href="#i-apps"></use></svg>Mở 1 ứng dụng...</button>
+          <button data-exam-guard="1" onclick="closeAllAppsFleet()" class="menu-item danger" title="Tắt toàn bộ ứng dụng học sinh đang mở trên máy đã chọn (chưa chọn: cả phòng), giữ nguyên Windows &amp; MayTram"><svg class="ic " aria-hidden="true"><use href="#i-ban"></use></svg>Tắt hết App</button>
+          <button data-exam-guard="1" onclick="applyAction('clear_desktop')" class="menu-item" title="Dọn Desktop an toàn trên máy đã chọn (chưa chọn: cả phòng), giữ nguyên shortcut dạy học và thư mục ThiThucHanh_"><svg class="ic " aria-hidden="true"><use href="#i-monitor-off"></use></svg>Clear Desktop</button>
+          <div class="menu-sep"></div>
+          <button data-exam-guard="1" onclick="applyAction('checkin')" class="menu-item primary" title="Điểm danh học sinh: hiện hộp thoại để học sinh tự gõ Họ tên và Lớp trên máy đã chọn (chưa chọn: cả phòng)"><svg class="ic " aria-hidden="true"><use href="#i-clipboard-check"></use></svg>Điểm danh</button>
           <button onclick="applyAction('checkin_cancel')" class="menu-item" title="Hủy hộp thoại điểm danh đang chờ trên máy đã chọn (chưa chọn: cả phòng)"><svg class="ic " aria-hidden="true"><use href="#i-x"></use></svg>Hủy điểm danh</button>
           <div class="menu-sep"></div>
           <button onclick="openAttendancePanel()" class="menu-item" title="Mở bảng điểm danh và nhật ký tiết theo ngày: sửa tên học sinh, xuất CSV"><svg class="ic " aria-hidden="true"><use href="#i-list-checks"></use></svg>Bảng &amp; nhật ký tiết</button>
-        </div>
-      </div>
-      <div class="menu-wrap">
-        <button class="menu-btn" data-menu-btn="menu-chat" aria-haspopup="true" aria-expanded="false" title="Nhóm lệnh Số máy, bong bóng và giao tiếp"><svg class="ic " aria-hidden="true"><use href="#i-message"></use></svg>Giao tiếp<svg class="ic ic-sm" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
-        <div id="menu-chat" class="menu-panel menu-right hidden" role="menu" aria-label="Số máy, bong bóng và giao tiếp">
+          <div class="menu-sep"></div>
           <button onclick="focusTeacherMessage()" class="menu-item" title="Soạn thông báo, bật/tắt bong bóng số máy và mở/đóng giao tiếp cho máy đã chọn (chưa chọn: cả phòng)"><svg class="ic " aria-hidden="true"><use href="#i-message"></use></svg>Thông báo &amp; giao tiếp</button>
           <button onclick="clearHandScope()" class="menu-item" title="Hạ tay cho máy đã chọn; chưa chọn máy nào thì hạ tay cả phòng"><svg class="ic " aria-hidden="true"><use href="#i-hand"></use></svg>Hạ tay</button>
-        </div>
-      </div>
-      <div class="menu-wrap">
-        <button class="menu-btn" data-menu-btn="menu-rules" aria-haspopup="true" aria-expanded="false" title="Khóa phần mềm &amp; nội dung: SafeGuard chạy nền chặn phần mềm cấm, giả lập/game, nội dung nhạy cảm và Cốc Cốc chạy nền. Mặc định đang khóa, thầy mở từng mục khi cần"><svg class="ic " aria-hidden="true"><use href="#i-shield"></use></svg>Khóa PM &amp; nội dung<svg class="ic ic-sm" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
-        <div id="menu-rules" class="menu-panel menu-right menu-rules-panel hidden" role="menu" aria-label="Khóa phần mềm và nội dung">
-          <div class="menu-note" style="padding-top:4px"><strong>Mặc định đang khóa</strong>; chỉ mở khi bài bị chặn nhầm. Máy đã chọn, chưa chọn: cả phòng. Internet ở menu <strong>Khóa</strong>.</div>
-          <div class="rules-menu-row" title="SafeGuard chạy nền: tự đóng/chặn game, phần mềm giả lập (Android...) và phần mềm cấm ngoài bài học ngay khi học sinh mở">
-            <div class="rules-menu-main">
-              <div class="rules-menu-name"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-ban"></use></svg> SafeGuard (PM cấm/game)</div>
-              <div class="rules-menu-desc">Mở khi PM bài học bị đóng nhầm.</div>
-            </div>
-            <span id="rules-menu-status-app_lock" class="rule-status">Chưa rõ</span>
-          </div>
-          <div class="rules-menu-row" title="Chặn nội dung nhạy cảm: theo dõi tiêu đề cửa sổ, thấy từ khóa 18+/bạo lực là đóng và ghi nhật ký">
-            <div class="rules-menu-main">
-              <div class="rules-menu-name"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-eye-off"></use></svg> Chặn nội dung 18+/bạo lực</div>
-              <div class="rules-menu-desc">Nên giữ khóa.</div>
-            </div>
-            <span id="rules-menu-status-sensitive_keywords" class="rule-status">Chưa rõ</span>
-          </div>
-          <div class="rules-menu-row" title="Khóa Cốc Cốc chạy nền: chống học sinh lách qua Sidebar, cửa sổ nổi PiP để xem TikTok/video trong giờ học">
-            <div class="rules-menu-main">
-              <div class="rules-menu-name"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-globe"></use></svg> Cốc Cốc chạy nền</div>
-              <div class="rules-menu-desc">Mở khi bài cần Cốc Cốc.</div>
-            </div>
-            <span id="rules-menu-status-coccoc_lock" class="rule-status">Chưa rõ</span>
-          </div>
           <div class="menu-sep"></div>
-          <button onclick="focusRulesPanel()" class="menu-item primary" title="Mở bảng Khóa phần mềm &amp; nội dung để khóa lại hoặc mở từng mục cho máy đã chọn (chưa chọn: cả phòng)"><svg class="ic " aria-hidden="true"><use href="#i-shield"></use></svg>Khóa / mở từng mục…</button>
-          <div id="rules-ribbon-status" class="menu-note">Chưa rõ</div>
+          <button onclick="applyAction('wol_on')" class="menu-item" title="Gửi gói Magic Packet bật các máy đang tắt"><svg class="ic " aria-hidden="true"><use href="#i-zap"></use></svg>Bật máy (WOL)</button>
+          <button id="btn-power-restart" data-exam-guard="1" data-power-action="restart" type="button" disabled aria-disabled="true" onclick="applyAction('power_restart')" class="menu-item danger" title="Chọn ít nhất 1 máy trên lưới (hoặc Chọn tất cả) trước khi khởi động lại — lệnh nguồn không áp dụng mặc định cho cả phòng"><svg class="ic " aria-hidden="true"><use href="#i-refresh"></use></svg>Khởi động lại</button>
+          <button id="btn-power-off" data-exam-guard="1" data-power-action="shutdown" type="button" disabled aria-disabled="true" onclick="applyAction('power_off')" class="menu-item danger" title="Chọn ít nhất 1 máy trên lưới (hoặc Chọn tất cả) trước khi tắt máy — lệnh nguồn không áp dụng mặc định cho cả phòng"><svg class="ic " aria-hidden="true"><use href="#i-power"></use></svg>Tắt máy</button>
+          <div id="power-selection-hint" class="menu-note" role="status">Chọn ít nhất 1 máy trên lưới (hoặc Chọn tất cả) trước khi tắt/khởi động lại — lệnh nguồn không áp dụng mặc định cho cả phòng.</div>
         </div>
       </div>
+      <span class="cmd-sep cmd-sep-strong" data-simple-hide="1"></span>
+      <button id="btn-remote-hd" data-simple-hide="1" data-exam-guard="1" type="button" disabled aria-disabled="true" onclick="openRemoteForSelected(true)" class="qbtn qbtn-hd qbtn-dimmed" title="Chọn đúng 1 máy đang trực tuyến trên lưới trước, rồi bấm Điều khiển HD"><svg class="ic " aria-hidden="true"><use href="#i-cursor"></use></svg>Điều khiển HD</button>
+      <span class="cmd-sep cmd-sep-strong"></span>
       <div class="menu-wrap">
-        <button class="menu-btn" data-menu-btn="menu-power" aria-haspopup="true" aria-expanded="false" title="Nhóm lệnh Bật tắt máy"><svg class="ic " aria-hidden="true"><use href="#i-power"></use></svg>Bật/Tắt máy<svg class="ic ic-sm" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
-        <div id="menu-power" class="menu-panel menu-right hidden" role="menu" aria-label="Bật tắt máy">
-          <button onclick="applyAction('wol_on')" class="menu-item" title="Gửi gói Magic Packet bật các máy đang tắt"><svg class="ic " aria-hidden="true"><use href="#i-zap"></use></svg>Bật máy (WOL)</button>
-          <button onclick="applyAction('power_off')" class="menu-item danger" title="Tắt máy học sinh từ xa (cảnh báo 10s)"><svg class="ic " aria-hidden="true"><use href="#i-power"></use></svg>Tắt máy</button>
+        <button id="btn-broadcast-menu" type="button" class="menu-btn qbtn-broadcast" data-menu-btn="menu-broadcast" aria-haspopup="true" aria-expanded="false" title="Trình chiếu: chiếu màn hình giáo viên hoặc chiếu bài của một học sinh cho cả lớp xem"><svg class="ic " aria-hidden="true"><use href="#i-cast"></use></svg><span id="btn-broadcast-menu-label">Trình chiếu</span><svg class="ic ic-sm" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
+        <div id="menu-broadcast" class="menu-panel hidden" role="menu" aria-label="Trình chiếu">
+          <button id="btn-broadcast-teacher" data-exam-guard="1" type="button" class="menu-item" onclick="openBroadcastModal('teacher')" title="Chiếu màn hình giáo viên tới cả phòng hoặc các máy đã chọn"><svg class="ic " aria-hidden="true"><use href="#i-cast"></use></svg>Chiếu GV</button>
+          <button id="btn-broadcast-student" data-exam-guard="1" type="button" class="menu-item" onclick="openBroadcastModal('student')" title="Chiếu bài mẫu từ 1 máy học sinh cho cả lớp xem"><svg class="ic " aria-hidden="true"><use href="#i-presentation"></use></svg>Chiếu bài bạn</button>
+          <div id="menu-broadcast-status" class="menu-note hidden" role="status"></div>
         </div>
       </div>
       <span id="selection-status" class="selection-chip" role="status" aria-live="polite" title="Nhấp thẻ: chọn 1 máy · Tích ô/Ctrl+nhấp: chọn nhiều · Shift+nhấp: chọn một khoảng · Bỏ chọn: áp dụng cả phòng"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-user"></use></svg><span id="selection-status-text">Cả phòng</span></span>
     </div>
+
+    <div id="selection-bar" class="selection-bar hidden" role="status" aria-live="polite" aria-label="Thanh lệnh cho máy đã chọn">
+      <strong id="selection-bar-text">Đang chọn 0 máy</strong>
+      <button type="button" class="selbar-btn" data-exam-guard="1" onclick="applyAction('lock')" title="Khóa màn hình các máy đang chọn"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-lock"></use></svg>Khóa</button>
+      <button type="button" class="selbar-btn" data-exam-guard="1" onclick="openBroadcastModal('teacher')" title="Trình chiếu màn hình giáo viên tới các máy đang chọn"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-cast"></use></svg>Trình chiếu</button>
+      <button type="button" class="selbar-btn" onclick="toggleMenu('menu-files')" title="Mở Gửi/Thu bài cho các máy đang chọn"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-folder"></use></svg>Gửi/Thu</button>
+      <button type="button" class="selbar-btn" onclick="toggleExamPanel(event)" title="Mở Kiểm tra trên phòng máy"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-clipboard-check"></use></svg>Kiểm tra</button>
+      <span style="flex:1"></span>
+      <button type="button" class="selbar-btn" onclick="clearSelection()" title="Bỏ chọn mọi máy; lệnh tiếp theo áp dụng cho cả phòng"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-x"></use></svg>Bỏ chọn</button>
+    </div>
+
+    <div id="live-disconnect-banner" class="live-disconnect-banner hidden" role="alert" aria-live="assertive">
+      <strong id="live-disconnect-text">Mất kết nối, dữ liệu lúc --:--</strong>
+      <span>Lưới máy thật gần nhất được giữ nguyên và làm mờ; các nút lệnh đã khóa. Giao diện tự kết nối lại mỗi 3 giây.</span>
+      <span style="flex:1"></span>
+      <button type="button" class="disconnect-allow" onclick="probeServerConnection(true)" title="Thử kết nối lại Server LAN ngay">Kết nối lại ngay</button>
+      <button type="button" class="disconnect-allow" onclick="switchToDemoPreview()" title="Chỉ mở Demo khi thầy tự chọn; dữ liệu thật vẫn được giữ để quay lại khi có kết nối">Xem thử Demo</button>
+    </div>
+
+    <div id="exam-guard-strip" class="exam-guard-strip hidden" role="status" aria-live="polite" aria-label="Trạng thái ca kiểm tra"></div>
 
     <div id="broadcast-live-bar" class="hidden" role="status" aria-live="polite">
       <span class="bc-live-dot" aria-hidden="true"></span>
@@ -463,30 +865,30 @@
         <span id="rules-scope" class="panel-note" style="margin-top:0"></span>
         <button class="overlay-close" onclick="closeOverlayPanel('rules-panel')" title="Đóng bảng Khóa phần mềm &amp; nội dung"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-x"></use></svg>Đóng</button>
       </div>
-      <div class="panel-note" style="margin:.25rem 0 .45rem"><strong>Mặc định đang khóa</strong> — chỉ <strong>Mở khóa</strong> khi bài bị chặn nhầm, xong bấm <strong>Khóa lại</strong>. Máy đã chọn, chưa chọn: cả phòng. Internet ở menu <strong>Khóa</strong>.</div>
+      <div class="panel-note" style="margin:.25rem 0 .45rem"><strong>Mặc định đang khóa</strong> — chỉ <strong>Mở khóa</strong> khi bài bị chặn nhầm, xong bấm <strong>Khóa lại</strong>. Máy đã chọn, chưa chọn: cả phòng. Khóa màn hình/Internet/USB ở menu <strong>Khóa/Chặn</strong> trên thanh công cụ.</div>
       <div class="rules-grid">
         <div class="rule-row">
           <div class="rule-head"><span class="rule-name"><svg class="ic " aria-hidden="true"><use href="#i-ban"></use></svg> SafeGuard (PM cấm/game)</span><span id="rule-status-app_lock" class="rule-status">Chưa rõ</span></div>
           <div class="rule-desc">Chặn game, giả lập, PM cấm ngoài bài học.<br><span class="rule-when"><strong>Mở khi:</strong> PM bài học bị đóng nhầm; xong khóa lại.</span></div>
           <div class="rule-actions">
-            <button data-rule-btn="app_lock:true" onclick="setClassroomRule('app_lock', true)" title="Khóa lại SafeGuard (chặn phần mềm cấm, giả lập &amp; game) trên máy đã chọn (chưa chọn: cả phòng), áp dụng ngay không hỏi lại">Khóa lại</button>
-            <button data-rule-btn="app_lock:false" onclick="setClassroomRule('app_lock', false)" title="Mở khóa SafeGuard trên máy đã chọn (chưa chọn: cả phòng): học sinh mở được game/giả lập/phần mềm cấm cho tới khi thầy khóa lại">Mở khóa</button>
+            <button data-exam-guard="1" data-rule-btn="app_lock:true" onclick="setClassroomRule('app_lock', true)" title="Khóa lại SafeGuard (chặn phần mềm cấm, giả lập &amp; game) trên máy đã chọn (chưa chọn: cả phòng), áp dụng ngay không hỏi lại">Khóa lại</button>
+            <button data-exam-guard="1" data-rule-btn="app_lock:false" onclick="setClassroomRule('app_lock', false)" title="Mở khóa SafeGuard trên máy đã chọn (chưa chọn: cả phòng): học sinh mở được game/giả lập/phần mềm cấm cho tới khi thầy khóa lại">Mở khóa</button>
           </div>
         </div>
         <div class="rule-row">
           <div class="rule-head"><span class="rule-name"><svg class="ic " aria-hidden="true"><use href="#i-eye-off"></use></svg> Chặn nội dung 18+/bạo lực</span><span id="rule-status-sensitive_keywords" class="rule-status">Chưa rõ</span></div>
           <div class="rule-desc">Tiêu đề cửa sổ chứa từ khóa 18+/bạo lực: đóng + ghi nhật ký.<br><span class="rule-when"><strong>Mở khi:</strong> gần như không; chỉ khi bài bị chặn nhầm.</span></div>
           <div class="rule-actions">
-            <button data-rule-btn="sensitive_keywords:true" onclick="setClassroomRule('sensitive_keywords', true)" title="Khóa lại chặn nội dung nhạy cảm (từ khóa 18+/bạo lực trên tiêu đề cửa sổ) trên máy đã chọn (chưa chọn: cả phòng), áp dụng ngay không hỏi lại">Khóa lại</button>
-            <button data-rule-btn="sensitive_keywords:false" onclick="setClassroomRule('sensitive_keywords', false)" title="Mở khóa chặn nội dung nhạy cảm trên máy đã chọn (chưa chọn: cả phòng): cửa sổ có từ khóa 18+/bạo lực sẽ không bị đóng nữa cho tới khi thầy khóa lại">Mở khóa</button>
+            <button data-exam-guard="1" data-rule-btn="sensitive_keywords:true" onclick="setClassroomRule('sensitive_keywords', true)" title="Khóa lại chặn nội dung nhạy cảm (từ khóa 18+/bạo lực trên tiêu đề cửa sổ) trên máy đã chọn (chưa chọn: cả phòng), áp dụng ngay không hỏi lại">Khóa lại</button>
+            <button data-exam-guard="1" data-rule-btn="sensitive_keywords:false" onclick="setClassroomRule('sensitive_keywords', false)" title="Mở khóa chặn nội dung nhạy cảm trên máy đã chọn (chưa chọn: cả phòng): cửa sổ có từ khóa 18+/bạo lực sẽ không bị đóng nữa cho tới khi thầy khóa lại">Mở khóa</button>
           </div>
         </div>
         <div class="rule-row">
           <div class="rule-head"><span class="rule-name"><svg class="ic " aria-hidden="true"><use href="#i-globe"></use></svg> Cốc Cốc chạy nền</span><span id="rule-status-coccoc_lock" class="rule-status">Chưa rõ</span></div>
           <div class="rule-desc">Chặn Sidebar/PiP/TikTok chạy nền.<br><span class="rule-when"><strong>Mở khi:</strong> bài cần Cốc Cốc; xong khóa lại.</span></div>
           <div class="rule-actions">
-            <button data-rule-btn="coccoc_lock:true" onclick="setClassroomRule('coccoc_lock', true)" title="Khóa lại Cốc Cốc chạy nền (Sidebar/PiP/TikTok) trên máy đã chọn (chưa chọn: cả phòng), áp dụng ngay không hỏi lại">Khóa lại</button>
-            <button data-rule-btn="coccoc_lock:false" onclick="setClassroomRule('coccoc_lock', false)" title="Mở khóa Cốc Cốc chạy nền trên máy đã chọn (chưa chọn: cả phòng): học sinh dùng được Sidebar/PiP cho tới khi thầy khóa lại">Mở khóa</button>
+            <button data-exam-guard="1" data-rule-btn="coccoc_lock:true" onclick="setClassroomRule('coccoc_lock', true)" title="Khóa lại Cốc Cốc chạy nền (Sidebar/PiP/TikTok) trên máy đã chọn (chưa chọn: cả phòng), áp dụng ngay không hỏi lại">Khóa lại</button>
+            <button data-exam-guard="1" data-rule-btn="coccoc_lock:false" onclick="setClassroomRule('coccoc_lock', false)" title="Mở khóa Cốc Cốc chạy nền trên máy đã chọn (chưa chọn: cả phòng): học sinh dùng được Sidebar/PiP cho tới khi thầy khóa lại">Mở khóa</button>
           </div>
         </div>
       </div>
@@ -506,9 +908,15 @@
         <label style="flex-direction:row;align-items:center;gap:.4rem">Ngày
           <input id="attendance-date" type="date" onchange="loadAttendancePanel()" title="Chọn ngày xem điểm danh và nhật ký" style="border:1px solid #cde3e9;border-radius:.55rem;background:#f8fbfc;padding:.4rem .55rem" />
         </label>
+        <label style="flex-direction:row;align-items:center;gap:.4rem">Phòng
+          <select id="attendance-room-filter" onchange="loadAttendancePanel()" title="Mặc định chỉ xem điểm danh và nhật ký của phòng đang giám sát; chọn Tất cả các phòng để xem gộp mọi phòng. CSV xuất đúng phạm vi đang xem" style="border:1px solid #cde3e9;border-radius:.55rem;background:#f8fbfc;padding:.4rem .55rem">
+            <option value="current" selected>Phòng hiện tại</option>
+            <option value="all">Tất cả các phòng</option>
+          </select>
+        </label>
         <button class="panel-btn panel-btn-primary" onclick="loadAttendancePanel()" title="Tải lại bảng điểm danh và nhật ký của ngày đã chọn"><svg class="ic " aria-hidden="true"><use href="#i-refresh"></use></svg>Làm mới</button>
-        <button class="panel-btn" onclick="exportAttendanceCsv('attendance')" title="Tải file CSV điểm danh của ngày đã chọn về máy giáo viên"><svg class="ic " aria-hidden="true"><use href="#i-download"></use></svg>CSV điểm danh</button>
-        <button class="panel-btn" onclick="exportAttendanceCsv('activity-log')" title="Tải file CSV nhật ký hoạt động của ngày đã chọn về máy giáo viên"><svg class="ic " aria-hidden="true"><use href="#i-download"></use></svg>CSV nhật ký</button>
+        <button class="panel-btn" onclick="exportAttendanceCsv('attendance')" title="Tải file CSV điểm danh của ngày và phạm vi phòng đang xem về máy giáo viên"><svg class="ic " aria-hidden="true"><use href="#i-download"></use></svg>CSV điểm danh</button>
+        <button class="panel-btn" onclick="exportAttendanceCsv('activity-log')" title="Tải file CSV nhật ký hoạt động của ngày, phạm vi phòng và bộ lọc đang xem về máy giáo viên"><svg class="ic " aria-hidden="true"><use href="#i-download"></use></svg>CSV nhật ký</button>
       </div>
       <div id="attendance-status" class="panel-status" role="status" aria-live="polite"></div>
       <h2 style="margin-top:.45rem">Bảng điểm danh <span class="panel-note">(sửa rồi bấm Lưu từng dòng)</span></h2>
@@ -621,7 +1029,7 @@
               <span class="text-[#334155] font-medium">Kéo-thả thẻ để đổi vị trí; sửa tên/số/dãy trên thẻ.</span>
             </div>
             <div class="flex items-center gap-1.5">
-              <button onclick="resetDefaultLayout()" title="Khôi phục sơ đồ mặc định 2 dãy cho cả phòng" class="ribbon-btn px-2.5 py-1 rounded-lg bg-[#f3f7f9] border border-[#cde3e9] text-[#334155] font-semibold cursor-pointer"><svg class="ic " aria-hidden="true"><use href="#i-refresh"></use></svg>Mặc định</button>
+              <button onclick="resetDefaultLayout()" title="Khôi phục sơ đồ mặc định 4 dãy cho cả phòng" class="ribbon-btn px-2.5 py-1 rounded-lg bg-[#f3f7f9] border border-[#cde3e9] text-[#334155] font-semibold cursor-pointer"><svg class="ic " aria-hidden="true"><use href="#i-refresh"></use></svg>Mặc định</button>
               <button onclick="toggleEditLayout()" title="Lưu sơ đồ dãy, vị trí máy và kết thúc chỉnh sơ đồ" class="ribbon-btn px-2.5 py-1 rounded-lg bg-[#ffd467] text-[#1e293b] font-bold cursor-pointer"><svg class="ic " aria-hidden="true"><use href="#i-check"></use></svg>Xong</button>
             </div>
           </div>
@@ -702,18 +1110,21 @@
       <svg class="ic ic-sm" aria-hidden="true"><use href="#i-info"></use></svg>
       <div id="status-toast" title="Thông báo mới nhất của lớp học (chi tiết đầy đủ ở Chi tiết máy &amp; nhật ký)">Sẵn sàng giám sát</div>
       <div class="grid-controls" aria-label="Điều khiển lưới màn hình trực tiếp">
-        <span class="grid-controls-label" title="Lưới màn hình trực tiếp của cả phòng"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-monitor"></use></svg>Lưới trực tiếp</span>
-        <span id="grid-count" title="Số máy đang hiện trên lưới / tổng số máy trong sơ đồ">12 máy</span>
+        <span id="grid-mode-label" class="grid-controls-label" title="Lưới màn hình trực tiếp của cả phòng"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-monitor"></use></svg><span id="grid-mode-label-text">Lưới trực tiếp</span></span>
+        <span id="grid-count" title="Số máy đang hiện trên lưới / tổng số máy trong sơ đồ">Đang hiện 40/40 máy</span>
+        <span id="filter-status" class="filter-status hidden"><span id="filter-status-text"></span><button type="button" onclick="clearFilters()" title="Bỏ lọc, hiện lại cả phòng">Bỏ lọc</button></span>
+        <span class="status-legend" title="Chú thích trạng thái thẻ máy"><span class="lg-dot lg-ok"></span>Bình thường <span class="lg-dot lg-warn"></span>Giơ tay/Khóa <span class="lg-dot lg-alert"></span>Vi phạm <span class="lg-dot lg-off"></span>Mất kết nối</span>
         <span class="grid-hint" title="Kéo chuột từ vùng trống trên lưới để khoanh chọn nhiều máy; giữ Ctrl khi kéo/bấm để cộng thêm vào lựa chọn">Kéo chọn nhiều · Ctrl+kéo cộng thêm</span>
         <div class="grid-mode-group" role="group" aria-label="Cách xếp lưới máy">
           <button id="mode-grouped" onclick="setViewMode('grouped')" aria-pressed="true" title="Hiện lưới máy theo từng dãy, có nút Chọn dãy để chọn cả dãy" class="grid-mode-btn active">Theo dãy</button>
           <button id="mode-flat" onclick="setViewMode('flat')" aria-pressed="false" title="Hiện toàn bộ máy thành một lưới liền mạch, không chia dãy" class="grid-mode-btn">Liền mạch</button>
         </div>
-        <div class="grid-cols-control" title="Số cột thẻ máy trên lưới (3–10 cột): ít cột thì màn hình học sinh to và rõ hơn, nhiều cột thì xem được nhiều máy cùng lúc. Kéo thanh trượt hoặc nhập số; lựa chọn được ghi nhớ.">
+        <div class="grid-cols-control" title="Số cột thẻ máy trên lưới (3–10 cột). Kéo thanh trượt hoặc nhập số để chỉnh tay; bấm Vừa cả phòng để chương trình tự chọn số cột vừa màn hình.">
           <span>Số cột:</span>
           <input id="col-count-range" type="range" min="3" max="10" step="1" value="4" oninput="setGridCols(this.value)" aria-label="Số cột thẻ máy trên lưới, kéo để chỉnh từ 3 đến 10 cột" title="Kéo để chỉnh số cột thẻ máy (3–10 cột)" />
           <input id="col-count" type="number" min="3" max="10" step="1" value="4" inputmode="numeric" oninput="syncGridColsInput(this.value)" onchange="setGridCols(this.value)" aria-label="Số cột thẻ máy trên lưới, nhập số từ 3 đến 10" title="Nhập số cột thẻ máy (3–10) rồi nhấn Enter hoặc bấm ra ngoài" />
           <span class="grid-cols-unit">cột</span>
+          <button id="btn-fit-room" onclick="fitWholeRoom()" title="Vừa cả phòng: tự chọn số cột theo số máy và chiều cao màn hình để 32–40 máy hiện trọn không cuộn ở 1366×768" class="grid-mode-btn" style="border:1px solid #cde3e9;border-radius:7px">Vừa cả phòng</button>
           <button onclick="fitFortyMachines()" title="Xếp 10 cột theo từng dãy để giám sát cùng lúc 4 dãy, mỗi dãy 10 máy (40 máy) trên một khung hình" class="grid-mode-btn" style="border:1px solid #cde3e9;border-radius:7px">40 máy (4×10)</button>
         </div>
       </div>
@@ -776,12 +1187,12 @@
       <div class="p-4 space-y-3">
         <div class="font-bold text-[#136c82]">Chọn nhanh:</div>
         <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
-          <button onclick="launchOneAppFleet('word', 'Microsoft Word', 'word', 'WINWORD.EXE')" title="Mở Microsoft Word trên máy đang chọn hoặc cả phòng" class="p-2.5 rounded-xl border border-[#d9ebf0] hover:border-[#157a94] bg-[#f8fbfc] font-bold text-[#1e293b] cursor-pointer text-left"><svg class="ic " aria-hidden="true"><use href="#i-file"></use></svg> Word</button>
-          <button onclick="launchOneAppFleet('excel', 'Microsoft Excel', 'excel', 'EXCEL.EXE')" title="Mở Microsoft Excel trên máy đang chọn hoặc cả phòng" class="p-2.5 rounded-xl border border-[#d9ebf0] hover:border-[#157a94] bg-[#f8fbfc] font-bold text-[#1e293b] cursor-pointer text-left"><svg class="ic " aria-hidden="true"><use href="#i-sheet"></use></svg> Excel</button>
-          <button onclick="launchOneAppFleet('ppt', 'PowerPoint', 'ppt', 'POWERPNT.EXE')" title="Mở PowerPoint trên máy đang chọn hoặc cả phòng" class="p-2.5 rounded-xl border border-[#d9ebf0] hover:border-[#157a94] bg-[#f8fbfc] font-bold text-[#1e293b] cursor-pointer text-left"><svg class="ic " aria-hidden="true"><use href="#i-presentation"></use></svg> PowerPoint</button>
-          <button onclick="launchOneAppFleet('python', 'Python IDLE', 'python', 'pythonw.exe')" title="Mở Python IDLE trên máy đang chọn hoặc cả phòng" class="p-2.5 rounded-xl border border-[#d9ebf0] hover:border-[#157a94] bg-[#f8fbfc] font-bold text-[#1e293b] cursor-pointer text-left"><svg class="ic " aria-hidden="true"><use href="#i-code"></use></svg> Python IDLE</button>
-          <button onclick="launchOneAppFleet('scratch', 'Scratch 3', 'scratch', 'Scratch 3.exe')" title="Mở Scratch 3 trên máy đang chọn hoặc cả phòng" class="p-2.5 rounded-xl border border-[#d9ebf0] hover:border-[#157a94] bg-[#f8fbfc] font-bold text-[#1e293b] cursor-pointer text-left"><svg class="ic " aria-hidden="true"><use href="#i-blocks"></use></svg> Scratch 3</button>
-          <button onclick="launchOneAppFleet('paint', 'Paint', 'word', 'mspaint.exe')" title="Mở Paint trên máy đang chọn hoặc cả phòng" class="p-2.5 rounded-xl border border-[#d9ebf0] hover:border-[#157a94] bg-[#f8fbfc] font-bold text-[#1e293b] cursor-pointer text-left"><svg class="ic " aria-hidden="true"><use href="#i-palette"></use></svg> Paint</button>
+          <button data-exam-guard="1" onclick="launchOneAppFleet('word', 'Microsoft Word', 'word', 'WINWORD.EXE')" title="Mở Microsoft Word trên máy đang chọn hoặc cả phòng" class="p-2.5 rounded-xl border border-[#d9ebf0] hover:border-[#157a94] bg-[#f8fbfc] font-bold text-[#1e293b] cursor-pointer text-left"><svg class="ic " aria-hidden="true"><use href="#i-file"></use></svg> Word</button>
+          <button data-exam-guard="1" onclick="launchOneAppFleet('excel', 'Microsoft Excel', 'excel', 'EXCEL.EXE')" title="Mở Microsoft Excel trên máy đang chọn hoặc cả phòng" class="p-2.5 rounded-xl border border-[#d9ebf0] hover:border-[#157a94] bg-[#f8fbfc] font-bold text-[#1e293b] cursor-pointer text-left"><svg class="ic " aria-hidden="true"><use href="#i-sheet"></use></svg> Excel</button>
+          <button data-exam-guard="1" onclick="launchOneAppFleet('ppt', 'PowerPoint', 'ppt', 'POWERPNT.EXE')" title="Mở PowerPoint trên máy đang chọn hoặc cả phòng" class="p-2.5 rounded-xl border border-[#d9ebf0] hover:border-[#157a94] bg-[#f8fbfc] font-bold text-[#1e293b] cursor-pointer text-left"><svg class="ic " aria-hidden="true"><use href="#i-presentation"></use></svg> PowerPoint</button>
+          <button data-exam-guard="1" onclick="launchOneAppFleet('libreoffice', 'LibreOffice', 'word', 'soffice.exe')" title="Mở LibreOffice trên máy đang chọn hoặc cả phòng" class="p-2.5 rounded-xl border border-[#d9ebf0] hover:border-[#157a94] bg-[#f8fbfc] font-bold text-[#1e293b] cursor-pointer text-left"><svg class="ic " aria-hidden="true"><use href="#i-code"></use></svg> LibreOffice</button>
+          <button data-exam-guard="1" onclick="launchOneAppFleet('scratch', 'Scratch 3', 'scratch', 'Scratch 3.exe')" title="Mở Scratch 3 trên máy đang chọn hoặc cả phòng" class="p-2.5 rounded-xl border border-[#d9ebf0] hover:border-[#157a94] bg-[#f8fbfc] font-bold text-[#1e293b] cursor-pointer text-left"><svg class="ic " aria-hidden="true"><use href="#i-blocks"></use></svg> Scratch 3</button>
+          <button data-exam-guard="1" onclick="launchOneAppFleet('paint', 'Paint', 'word', 'mspaint.exe')" title="Mở Paint trên máy đang chọn hoặc cả phòng" class="p-2.5 rounded-xl border border-[#d9ebf0] hover:border-[#157a94] bg-[#f8fbfc] font-bold text-[#1e293b] cursor-pointer text-left"><svg class="ic " aria-hidden="true"><use href="#i-palette"></use></svg> Paint</button>
         </div>
 
         <hr class="border-[#e2eef1]" />
@@ -790,7 +1201,7 @@
           <label class="block font-bold text-[#136c82]" for="custom-app-input">Nhập tên / đường dẫn .EXE / địa chỉ:</label>
           <div class="flex gap-2">
             <input id="custom-app-input" type="text" placeholder="VD: notepad.exe, C:\Program Files\Pascal\fpc.exe hoặc https://olm.vn" class="flex-1 rounded-lg border border-[#cde3e9] bg-[#f8fbfc] px-3 py-2 text-xs text-[#1e293b]" />
-            <button id="launch-custom-btn" onclick="launchCustomAppFleet()" title="Mở phần mềm/địa chỉ đã nhập trên máy đang chọn hoặc cả phòng" class="px-3.5 py-2 rounded-lg bg-[#157a94] text-[#ffffff] font-bold cursor-pointer whitespace-nowrap">Mở</button>
+            <button id="launch-custom-btn" data-exam-guard="1" onclick="launchCustomAppFleet()" title="Mở phần mềm/địa chỉ đã nhập trên máy đang chọn hoặc cả phòng" class="px-3.5 py-2 rounded-lg bg-[#157a94] text-[#ffffff] font-bold cursor-pointer whitespace-nowrap">Mở</button>
           </div>
           <label class="inline-flex items-center gap-2 text-[#475569] cursor-pointer">
             <input id="launch-maximize" type="checkbox" checked class="accent-[#157a94]" />
@@ -812,6 +1223,7 @@
         <div id="qlpm-dialog-message"></div>
         <div class="flex items-center justify-end gap-2">
           <button id="qlpm-dialog-cancel" type="button" onclick="resolveDialogModal(false)" class="px-3.5 py-2 rounded-lg border border-[#cde3e9] bg-[#f8fbfc] text-[#334155] font-semibold cursor-pointer">Hủy</button>
+          <button id="qlpm-dialog-extra" type="button" onclick="resolveDialogModal('extra')" class="hidden px-3.5 py-2 rounded-lg border border-[#157a94] bg-[#e9f2f6] text-[#0f4c5c] font-bold cursor-pointer">Lựa chọn khác</button>
           <button id="qlpm-dialog-ok" type="button" onclick="resolveDialogModal(true)" class="px-3.5 py-2 rounded-lg font-bold cursor-pointer">Xác nhận</button>
         </div>
       </div>
@@ -963,7 +1375,7 @@
         <div id="bc-status-text" class="text-xs font-semibold min-h-[16px] text-[#136c82]" role="status"></div>
 
         <div class="flex flex-wrap gap-2 pt-1">
-          <button id="bc-btn-start" type="button" onclick="startBroadcast()" class="flex-1 py-2.5 px-4 rounded-xl bg-[#157a94] hover:bg-[#136c82] text-[#ffffff] font-bold text-xs cursor-pointer inline-flex items-center justify-center gap-1.5"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-cast"></use></svg>Bắt đầu chiếu</button>
+          <button id="bc-btn-start" data-exam-guard="1" type="button" onclick="startBroadcast()" class="flex-1 py-2.5 px-4 rounded-xl bg-[#157a94] hover:bg-[#136c82] text-[#ffffff] font-bold text-xs cursor-pointer inline-flex items-center justify-center gap-1.5"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-cast"></use></svg>Bắt đầu chiếu</button>
           <button id="bc-btn-stop" type="button" onclick="stopBroadcast()" class="hidden flex-1 py-2.5 px-4 rounded-xl bg-[#dc2626] hover:bg-[#b91c1c] text-[#ffffff] font-bold text-xs cursor-pointer inline-flex items-center justify-center gap-1.5"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-stop"></use></svg>Dừng chiếu</button>
         </div>
       </div>
@@ -988,10 +1400,10 @@
 
   <!-- MOBILE BOTTOM QUICK ACTION BAR (<=768px) -->
   <nav id="mobile-bottom-bar" aria-label="Thao tác nhanh trên điện thoại">
-    <button type="button" class="mobile-bar-btn bar-lock" onclick="applyAction('lock')"><svg class="ic" aria-hidden="true"><use href="#i-lock"></use></svg><span>Khóa</span></button>
+    <button type="button" data-exam-guard="1" class="mobile-bar-btn bar-lock" title="Khóa màn hình máy đã chọn (chưa chọn: cả phòng)" onclick="applyAction('lock')"><svg class="ic" aria-hidden="true"><use href="#i-lock"></use></svg><span>Khóa</span></button>
     <button type="button" class="mobile-bar-btn bar-unlock" onclick="applyAction('unlock')"><svg class="ic" aria-hidden="true"><use href="#i-unlock"></use></svg><span>Mở khóa</span></button>
-    <button type="button" class="mobile-bar-btn" onclick="openLaunchFleetModal()"><svg class="ic" aria-hidden="true"><use href="#i-apps"></use></svg><span>Mở App</span></button>
-    <button type="button" class="mobile-bar-btn bar-danger" onclick="closeAllAppsFleet()"><svg class="ic" aria-hidden="true"><use href="#i-ban"></use></svg><span>Tắt App</span></button>
+    <button type="button" data-exam-guard="1" class="mobile-bar-btn" onclick="openLaunchFleetModal()"><svg class="ic" aria-hidden="true"><use href="#i-apps"></use></svg><span>Mở App</span></button>
+    <button type="button" data-exam-guard="1" class="mobile-bar-btn bar-danger" onclick="closeAllAppsFleet()"><svg class="ic" aria-hidden="true"><use href="#i-ban"></use></svg><span>Tắt App</span></button>
     <button type="button" class="mobile-bar-btn" onclick="toggleMobileDrawer()"><svg class="ic" aria-hidden="true"><use href="#i-menu"></use></svg><span>Thêm</span></button>
   </nav>
 
@@ -1030,10 +1442,17 @@
       </div>
 
       <div>
+        <div class="mobile-drawer-sec-title">Kiểm tra</div>
+        <div class="mobile-action-grid">
+          <button type="button" class="mobile-action-btn" onclick="closeMobileDrawer(); toggleExamPanel(event);"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-clipboard-check"></use></svg>Mở panel Kiểm tra</button>
+        </div>
+      </div>
+
+      <div>
         <div class="mobile-drawer-sec-title">Trình chiếu</div>
         <div class="mobile-action-grid">
-          <button type="button" class="mobile-action-btn" onclick="openBroadcastModal('teacher'); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-cast"></use></svg>Chiếu GV</button>
-          <button type="button" class="mobile-action-btn warn" onclick="openBroadcastModal('student'); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-presentation"></use></svg>Chiếu bài bạn</button>
+          <button type="button" data-exam-guard="1" class="mobile-action-btn" onclick="openBroadcastModal('teacher'); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-cast"></use></svg>Chiếu GV</button>
+          <button type="button" data-exam-guard="1" class="mobile-action-btn warn" onclick="openBroadcastModal('student'); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-presentation"></use></svg>Chiếu bài bạn</button>
           <button id="mobile-bc-stop-btn" type="button" class="mobile-action-btn danger hidden" onclick="stopBroadcast(); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-stop"></use></svg>Dừng chiếu</button>
         </div>
       </div>
@@ -1050,16 +1469,18 @@
         <div class="mobile-drawer-sec-title">Lệnh phòng máy</div>
         <div class="mobile-action-grid">
           <button type="button" class="mobile-action-btn" onclick="clearHandScope(); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-hand"></use></svg>Hạ tay</button>
-          <button type="button" class="mobile-action-btn warn" onclick="setClassroomRule('internet_lock', true); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-globe"></use></svg>Khóa Net</button>
-          <button type="button" class="mobile-action-btn" onclick="setClassroomRule('internet_lock', false); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-wifi"></use></svg>Mở Net</button>
-          <button type="button" class="mobile-action-btn warn" onclick="setUsbLock(true); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-plug"></use></svg>Khóa USB</button>
-          <button type="button" class="mobile-action-btn" onclick="setUsbLock(false); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-plug"></use></svg>Mở USB</button>
+          <button type="button" data-exam-guard="1" class="mobile-action-btn warn" onclick="setClassroomRule('internet_lock', true); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-globe"></use></svg>Khóa Net</button>
+          <button type="button" data-exam-guard="1" class="mobile-action-btn" onclick="setClassroomRule('internet_lock', false); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-wifi"></use></svg>Mở Net</button>
+          <button type="button" data-exam-guard="1" class="mobile-action-btn warn" onclick="setUsbLock(true); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-plug"></use></svg>Khóa USB</button>
+          <button type="button" data-exam-guard="1" class="mobile-action-btn" onclick="setUsbLock(false); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-plug"></use></svg>Mở USB</button>
           <button type="button" class="mobile-action-btn" onclick="closeMobileDrawer(); focusRulesPanel();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-shield"></use></svg>Khóa PM/ND</button>
           <button type="button" class="mobile-action-btn" onclick="closeMobileDrawer(); focusTeacherMessage();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-message"></use></svg>Thông báo</button>
-          <button type="button" class="mobile-action-btn" onclick="applyAction('checkin'); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-clipboard-check"></use></svg>Điểm danh</button>
-          <button type="button" class="mobile-action-btn" onclick="applyAction('clear_desktop'); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-monitor-off"></use></svg>Clear Desk</button>
+          <button type="button" data-exam-guard="1" class="mobile-action-btn" onclick="applyAction('checkin'); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-clipboard-check"></use></svg>Điểm danh</button>
+          <button type="button" data-exam-guard="1" class="mobile-action-btn" onclick="applyAction('clear_desktop'); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-monitor-off"></use></svg>Clear Desk</button>
           <button type="button" class="mobile-action-btn" onclick="applyAction('wol_on'); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-zap"></use></svg>Bật (WOL)</button>
-          <button type="button" class="mobile-action-btn danger" onclick="applyAction('power_off'); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-power"></use></svg>Tắt máy</button>
+          <button id="mobile-btn-power-restart" type="button" data-exam-guard="1" data-power-action="restart" disabled aria-disabled="true" class="mobile-action-btn danger" title="Chọn ít nhất 1 máy trên lưới (hoặc Chọn tất cả) trước khi khởi động lại — lệnh nguồn không áp dụng mặc định cho cả phòng" onclick="applyAction('power_restart'); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-refresh"></use></svg>Khởi động lại</button>
+          <button id="mobile-btn-power-off" type="button" data-exam-guard="1" data-power-action="shutdown" disabled aria-disabled="true" class="mobile-action-btn danger" title="Chọn ít nhất 1 máy trên lưới (hoặc Chọn tất cả) trước khi tắt máy — lệnh nguồn không áp dụng mặc định cho cả phòng" onclick="applyAction('power_off'); closeMobileDrawer();"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-power"></use></svg>Tắt máy</button>
+          <div id="mobile-power-selection-hint" class="menu-note" role="status" style="grid-column:1/-1">Chọn ít nhất 1 máy trên lưới (hoặc Chọn tất cả) trước khi tắt/khởi động lại — lệnh nguồn không áp dụng mặc định cho cả phòng.</div>
         </div>
       </div>
 

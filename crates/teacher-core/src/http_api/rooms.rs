@@ -70,7 +70,9 @@ pub(super) fn respond_rooms(
             let name = fields.get("name").cloned().unwrap_or_default();
             let code = fields.get("code").cloned().unwrap_or_default();
             if code.is_empty() {
-                return Err("Thầy nhập mã phòng 4 ký tự cho phòng mới giúp em (ví dụ: A1B2).".to_string());
+                return Err(
+                    "Thầy nhập mã phòng 4 ký tự cho phòng mới giúp em (ví dụ: A1B2).".to_string(),
+                );
             }
             let created = store.create(&name, &code)?;
             message = format!(
@@ -80,6 +82,14 @@ pub(super) fn respond_rooms(
             Ok(())
         }
         RoomsAction::Select(id) => {
+            // Kiểm tra ca thi TRƯỚC khi đổi hồ sơ phòng đang chọn:
+            // chuyển phòng bị chặn giữa ca thì hồ sơ cũng không đổi,
+            // không lệch với phòng máy chủ đang phục vụ.
+            if id != store.active_id() {
+                if let Some(target) = store.summaries().into_iter().find(|r| r.id == id) {
+                    server.ensure_room_switch_allowed(&target.name)?;
+                }
+            }
             let profile = store.select(id)?;
             disconnected = Some(server.switch_room(&profile.name, &profile.derived_key)?);
             (hooks.on_room_switched)(&profile.name);
@@ -93,6 +103,20 @@ pub(super) fn respond_rooms(
             let fields = parse_flat_json(body)?;
             let name = fields.get("name").cloned().unwrap_or_default();
             let code = fields.get("code").map(|c| c.as_str());
+            // Sửa tên/mã phòng đang dùng là đổi phòng đang phục vụ:
+            // chặn trước khi sửa hồ sơ nếu còn ca chưa kết thúc.
+            if id == store.active_id() && !name.trim().is_empty() {
+                let current_name = store
+                    .summaries()
+                    .into_iter()
+                    .find(|r| r.active)
+                    .map(|r| r.name)
+                    .unwrap_or_default();
+                let code_changed = code.map(|c| !c.trim().is_empty()).unwrap_or(false);
+                if name.trim() != current_name || code_changed {
+                    server.ensure_room_switch_allowed(name.trim())?;
+                }
+            }
             let (summary, active_changed) = store.edit(id, &name, code)?;
             if active_changed {
                 let profile = store
@@ -115,12 +139,19 @@ pub(super) fn respond_rooms(
             if fields.get("confirm").map(|v| v.as_str()) != Some("true") {
                 return Err("Chưa xác nhận xóa phòng.".to_string());
             }
-            let deleted_name = store
-                .summaries()
-                .into_iter()
+            let summaries = store.summaries();
+            let deleted_name = summaries
+                .iter()
                 .find(|r| r.id == id)
-                .map(|r| r.name)
+                .map(|r| r.name.clone())
                 .unwrap_or_default();
+            // Xóa phòng đang dùng sẽ chuyển sang phòng còn lại đầu
+            // tiên: chặn trước khi xóa hồ sơ nếu còn ca chưa kết thúc.
+            if id == store.active_id() {
+                if let Some(new_active) = summaries.iter().find(|r| r.id != id) {
+                    server.ensure_room_switch_allowed(&new_active.name)?;
+                }
+            }
             if let Some(new_active) = store.delete(id)? {
                 disconnected = Some(server.switch_room(&new_active.name, &new_active.derived_key)?);
                 (hooks.on_room_switched)(&new_active.name);

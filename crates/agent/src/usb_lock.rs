@@ -35,12 +35,11 @@
 //! biết sửa registry của chính mình có thể gỡ policy HKCU — lớp cứng cho
 //! mọi tài khoản là `USBSTOR Start=4` khi agent có quyền quản trị.
 
-use crate::coccoc_lock::{
-    parse_registry_backup_with, serialize_registry_backup, write_file_atomic,
-    RegistryBackupEntry,
-};
 #[cfg(windows)]
 use crate::coccoc_lock::parse_reg_query_value;
+use crate::coccoc_lock::{
+    parse_registry_backup_with, serialize_registry_backup, write_file_atomic, RegistryBackupEntry,
+};
 use std::path::{Path, PathBuf};
 
 pub const USB_STATE_FILE_NAME: &str = "qlpm_usb_lock_state.tsv";
@@ -263,9 +262,7 @@ pub fn merge_backup(
             // trước) ghi nhận như chưa có: mở khóa xóa giá trị QLPM
             // thay vì sao lưu thứ parse sẽ từ chối làm kẹt trạng thái.
             let (value_type, value_data) = match value {
-                Some((ty, data))
-                    if is_valid_usb_backup_entry(key, name, Some(ty), Some(data)) =>
-                {
+                Some((ty, data)) if is_valid_usb_backup_entry(key, name, Some(ty), Some(data)) => {
                     (Some(ty.clone()), Some(data.clone()))
                 }
                 _ => (None, None),
@@ -377,8 +374,7 @@ pub fn readback_is_locked(readback: &[(String, String, Option<(String, String)>)
     errors.is_empty()
 }
 
-const REPLUG_NOTE: &str =
-    "USB đã cắm từ trước có thể cần rút ra cắm lại mới áp dụng thay đổi.";
+const REPLUG_NOTE: &str = "USB đã cắm từ trước có thể cần rút ra cắm lại mới áp dụng thay đổi.";
 
 // ---------------------------------------------------------------------------
 // Thực thi registry Windows (reg.exe, mảng argument, kiểm tra mã thoát)
@@ -483,7 +479,10 @@ mod exec {
     pub fn lock(path: &Path, existing: Option<UsbLockState>) -> UsbLockOutcome {
         let current = readback();
         let backup = merge_backup(
-            existing.as_ref().map(|s| s.backup.as_slice()).unwrap_or(&[]),
+            existing
+                .as_ref()
+                .map(|s| s.backup.as_slice())
+                .unwrap_or(&[]),
             &current,
         );
         // Ghi trạng thái + sao lưu TRƯỚC khi sửa registry: tắt máy giữa
@@ -498,17 +497,19 @@ mod exec {
             return UsbLockOutcome {
                 ok: false,
                 locked: readback_is_locked(&current),
-                summary: format!(
-                    "Khóa USB thất bại, chưa sửa registry: {e}"
-                ),
+                summary: format!("Khóa USB thất bại, chưa sửa registry: {e}"),
                 error: e,
             };
         }
 
         let mut warnings: Vec<String> = Vec::new();
         for entry in usb_lock_entries() {
-            if let Err(e) = reg_add(entry.hive_key, entry.value_name, "REG_DWORD", entry.lock_data)
-            {
+            if let Err(e) = reg_add(
+                entry.hive_key,
+                entry.value_name,
+                "REG_DWORD",
+                entry.lock_data,
+            ) {
                 if entry.required {
                     let rb_errors = run_restore(&backup);
                     let locked_now = readback_is_locked(&readback());
@@ -655,7 +656,10 @@ pub fn apply_usb_lock(path: &Path, locked: bool, execute_os: bool) -> UsbLockOut
             return UsbLockOutcome {
                 ok: false,
                 locked: existing_locked_hint(path),
-                summary: format!("{} USB thất bại: {e}", if locked { "Khóa" } else { "Mở khóa" }),
+                summary: format!(
+                    "{} USB thất bại: {e}",
+                    if locked { "Khóa" } else { "Mở khóa" }
+                ),
                 error: e,
             }
         }
@@ -918,14 +922,16 @@ mod tests {
         let path = temp_state_path("roundtrip");
         let state = UsbLockState {
             locked: true,
-            backup: merge_backup(
-                &[],
-                &current(None, None, Some(("REG_DWORD", "0x3"))),
-            ),
+            backup: merge_backup(&[], &current(None, None, Some(("REG_DWORD", "0x3")))),
         };
         save_state(&path, &state).unwrap();
         assert_eq!(load_state(&path).unwrap(), Some(state));
-        assert_eq!(parse_state(&serialize_state(&load_state(&path).unwrap().unwrap())).unwrap().locked, true);
+        assert_eq!(
+            parse_state(&serialize_state(&load_state(&path).unwrap().unwrap()))
+                .unwrap()
+                .locked,
+            true
+        );
         // File hỏng: lỗi rõ, không đoán trạng thái.
         std::fs::write(&path, "khong-phai-state\n").unwrap();
         assert!(load_state(&path).is_err());
@@ -937,7 +943,8 @@ mod tests {
         let evil = "# QLPM-AI USB lock state v1\nlocked=1\nHKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\tEvil\tREG_SZ\tC:\\evil.exe\n";
         assert!(parse_state(evil).is_err());
         // Khóa policy trình duyệt cũng không thuộc allowlist USB.
-        let browser = "locked=1\nHKLM\\SOFTWARE\\Policies\\Google\\Chrome\tQuicAllowed\tREG_DWORD\t0x1\n";
+        let browser =
+            "locked=1\nHKLM\\SOFTWARE\\Policies\\Google\\Chrome\tQuicAllowed\tREG_DWORD\t0x1\n";
         assert!(parse_state(browser).is_err());
         // restore_plan lọc bỏ mục lạ kể cả khi dựng trực tiếp trong bộ nhớ.
         let plan = restore_plan(&[RegistryBackupEntry {
@@ -974,25 +981,22 @@ mod tests {
         let outcome = apply_usb_lock(&path, true, true);
         assert!(!outcome.ok);
         assert!(outcome.error.contains("Windows"));
-        assert!(!path.exists(), "không ghi trạng thái khóa giả ngoài Windows");
+        assert!(
+            !path.exists(),
+            "không ghi trạng thái khóa giả ngoài Windows"
+        );
     }
 
     #[test]
     fn state_parse_binds_usb_value_type_and_range() {
         // Deny_Read sai kiểu.
-        let wrong_type = format!(
-            "locked=1\n{HKCU_REMOVABLE_KEY}\tDeny_Read\tREG_SZ\t1\n"
-        );
+        let wrong_type = format!("locked=1\n{HKCU_REMOVABLE_KEY}\tDeny_Read\tREG_SZ\t1\n");
         assert!(parse_state(&wrong_type).is_err());
         // Deny_Write ngoài 0/1.
-        let out_of_range = format!(
-            "locked=1\n{HKCU_REMOVABLE_KEY}\tDeny_Write\tREG_DWORD\t0x2\n"
-        );
+        let out_of_range = format!("locked=1\n{HKCU_REMOVABLE_KEY}\tDeny_Write\tREG_DWORD\t0x2\n");
         assert!(parse_state(&out_of_range).is_err());
         // USBSTOR Start ngoài 0..=4.
-        let bad_start = format!(
-            "locked=1\n{HKLM_USBSTOR_KEY}\tStart\tREG_DWORD\t0x9\n"
-        );
+        let bad_start = format!("locked=1\n{HKLM_USBSTOR_KEY}\tStart\tREG_DWORD\t0x9\n");
         assert!(parse_state(&bad_start).is_err());
         // restore_plan lọc mục sai ràng buộc kể cả dựng trong bộ nhớ.
         let plan = restore_plan(&[RegistryBackupEntry {
@@ -1003,5 +1007,4 @@ mod tests {
         }]);
         assert!(plan.is_empty(), "{plan:?}");
     }
-
 }

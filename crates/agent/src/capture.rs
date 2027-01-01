@@ -6,9 +6,9 @@
 //! When running headless, in Session 0, or on non-Windows dev/test hosts, it falls back cleanly
 //! to [`render_state_rgb`] reflecting the live workstation state (active app & lock status).
 
-use crate::jpeg::encode_rgb_to_jpeg;
 #[cfg(windows)]
 use crate::jpeg::encode_bgra_to_jpeg_into;
+use crate::jpeg::encode_rgb_to_jpeg;
 
 const BMP_FILE_HEADER_SIZE: usize = 14;
 const BMP_INFO_HEADER_SIZE: usize = 40;
@@ -197,14 +197,8 @@ mod win_gdi {
                     bmi_colors: [0],
                 };
                 let mut ppv_bits: *mut c_void = null_mut();
-                let bmp = CreateDIBSection(
-                    mem_dc,
-                    &bmi,
-                    DIB_RGB_COLORS,
-                    &mut ppv_bits,
-                    null_mut(),
-                    0,
-                );
+                let bmp =
+                    CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &mut ppv_bits, null_mut(), 0);
                 if bmp.is_null() || ppv_bits.is_null() {
                     if !bmp.is_null() {
                         DeleteObject(bmp);
@@ -259,7 +253,9 @@ mod win_gdi {
         if width == 0 || height == 0 {
             return None;
         }
-        let byte_len = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
+        let byte_len = (width as usize)
+            .checked_mul(height as usize)?
+            .checked_mul(4)?;
         let mut guard = cache().lock().ok()?;
 
         unsafe {
@@ -565,7 +561,7 @@ fn encode_rgb_to_bmp24(width: u16, height: u16, rgb: &[u8]) -> Vec<u8> {
             let off = row_off + x * 3;
             out.push(rgb[off + 2]); // B
             out.push(rgb[off + 1]); // G
-            out.push(rgb[off]);     // R
+            out.push(rgb[off]); // R
         }
         for _ in 0..row_padding {
             out.push(0);
@@ -636,15 +632,30 @@ mod tests {
 
     #[test]
     fn locked_unlocked_and_highlight_apps_produce_distinct_bmp_bytes() {
-        let unlocked = encode_rgb_to_bmp24(160, 90, &render_state_rgb(160, 90, "winword.exe", false));
+        let unlocked =
+            encode_rgb_to_bmp24(160, 90, &render_state_rgb(160, 90, "winword.exe", false));
         let locked = encode_rgb_to_bmp24(160, 90, &render_state_rgb(160, 90, "winword.exe", true));
-        let scratch = encode_rgb_to_bmp24(160, 90, &render_state_rgb(160, 90, "Scratch 3.exe", false));
-        let exam = encode_rgb_to_bmp24(160, 90, &render_state_rgb(160, 90, "ExamClient.exe", false));
+        let scratch =
+            encode_rgb_to_bmp24(160, 90, &render_state_rgb(160, 90, "Scratch 3.exe", false));
+        let exam =
+            encode_rgb_to_bmp24(160, 90, &render_state_rgb(160, 90, "ExamClient.exe", false));
 
-        assert!(unlocked != locked, "unlocked and locked synthetic BMPs must differ");
-        assert!(unlocked != scratch, "unlocked and scratch synthetic BMPs must differ");
-        assert!(unlocked != exam, "unlocked and exam synthetic BMPs must differ");
-        assert!(locked != scratch, "locked and scratch synthetic BMPs must differ");
+        assert!(
+            unlocked != locked,
+            "unlocked and locked synthetic BMPs must differ"
+        );
+        assert!(
+            unlocked != scratch,
+            "unlocked and scratch synthetic BMPs must differ"
+        );
+        assert!(
+            unlocked != exam,
+            "unlocked and exam synthetic BMPs must differ"
+        );
+        assert!(
+            locked != scratch,
+            "locked and scratch synthetic BMPs must differ"
+        );
 
         // Also cover the public capture path (real Windows GDI when !locked vs locked overlay).
         let live_unlocked = capture_screen_thumbnail(160, 90, "winword.exe", false);
@@ -657,12 +668,18 @@ mod tests {
         let has_amber = locked[54..]
             .chunks_exact(3)
             .any(|px| px == [0x66, 0xB6, 0xFD]);
-        assert!(has_amber, "Locked thumbnail must contain #fdb666 amber band");
+        assert!(
+            has_amber,
+            "Locked thumbnail must contain #fdb666 amber band"
+        );
 
         let has_yellow = scratch[54..]
             .chunks_exact(3)
             .any(|px| px == [0x67, 0xD4, 0xFF]);
-        assert!(has_yellow, "Scratch thumbnail must contain #ffd467 yellow highlight");
+        assert!(
+            has_yellow,
+            "Scratch thumbnail must contain #ffd467 yellow highlight"
+        );
     }
 
     #[test]

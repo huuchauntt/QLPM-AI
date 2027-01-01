@@ -125,7 +125,11 @@ fn parse_cli(args: &[String]) -> Result<Cli, String> {
                 print_help();
                 std::process::exit(0);
             }
-            other => return Err(format!("Tham số không nhận diện được: '{other}'. Dùng --help để xem cách dùng.")),
+            other => {
+                return Err(format!(
+                    "Tham số không nhận diện được: '{other}'. Dùng --help để xem cách dùng."
+                ))
+            }
         }
         i += 1;
     }
@@ -136,7 +140,10 @@ fn parse_cli(args: &[String]) -> Result<Cli, String> {
 }
 
 fn print_help() {
-    println!("QLPM-AI Installer (v{}) — bộ cài máy học sinh", env!("CARGO_PKG_VERSION"));
+    println!(
+        "QLPM-AI Installer (v{}) — bộ cài máy học sinh",
+        env!("CARGO_PKG_VERSION")
+    );
     println!("Nhấp đúp file này (không tham số) để mở cửa sổ cài đặt bằng chuột.");
     println!();
     println!("Cài mới bằng mã ghép nối 6 số một lần (khuyến nghị: không gõ mật khẩu giáo viên trên máy học sinh):");
@@ -176,10 +183,7 @@ fn is_interactive() -> bool {
     {
         extern "system" {
             fn GetStdHandle(n_std_handle: i32) -> *mut core::ffi::c_void;
-            fn GetConsoleMode(
-                h_console_handle: *mut core::ffi::c_void,
-                lp_mode: *mut u32,
-            ) -> i32;
+            fn GetConsoleMode(h_console_handle: *mut core::ffi::c_void, lp_mode: *mut u32) -> i32;
         }
         const STD_INPUT_HANDLE: i32 = -10;
         // SAFETY: querying the console mode of stdin only.
@@ -466,14 +470,22 @@ fn run_install(cli: &Cli, dir: PathBuf) -> i32 {
     // Interactive fallback: ask instead of failing when a teacher runs the
     // installer by hand without parameters and there is no existing config
     // to repair. Silent/MSI runs never prompt.
-    if room.is_none() && password.is_none() && pairing_code.is_none() && !cli.quiet && is_interactive() {
+    if room.is_none()
+        && password.is_none()
+        && pairing_code.is_none()
+        && !cli.quiet
+        && is_interactive()
+    {
         if provisioning::read_existing_install(&dir).is_none() {
-            room = prompt("Secret phòng (ROOM, >= 24 ký tự, lấy từ server giáo viên): ", false)
-                .filter(|s| !s.trim().is_empty())
-                .map(|s| s.trim().to_string());
+            room = prompt(
+                "Secret phòng (ROOM, >= 24 ký tự, lấy từ server giáo viên): ",
+                false,
+            )
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.trim().to_string());
             if room.is_some() {
-                password = prompt("Mật khẩu giáo viên (>= 10 ký tự): ", true)
-                    .filter(|s| !s.is_empty());
+                password =
+                    prompt("Mật khẩu giáo viên (>= 10 ký tự): ", true).filter(|s| !s.is_empty());
             }
         }
     }
@@ -502,11 +514,10 @@ fn run_install(cli: &Cli, dir: PathBuf) -> i32 {
             update_public_key,
         }
     };
-    let preferred_teacher_addr = cli.pairing_teacher_addr.clone().or_else(|| {
-        server
-            .clone()
-            .filter(|v| !v.eq_ignore_ascii_case("AUTO"))
-    });
+    let preferred_teacher_addr = cli
+        .pairing_teacher_addr
+        .clone()
+        .or_else(|| server.clone().filter(|v| !v.eq_ignore_ascii_case("AUTO")));
 
     // Cài mới chỉ với tên phòng + mã phòng 4 ký tự: tự nhận bản băm
     // mật khẩu giáo viên, không cần mã ghép nối hay gõ mật khẩu.
@@ -552,12 +563,8 @@ fn run_install(cli: &Cli, dir: PathBuf) -> i32 {
                     preferred_addr.as_deref(),
                 ) {
                     Ok((password_hash, update_public_key, teacher_ip)) => {
-                        let spec = make_spec(
-                            room_key,
-                            String::new(),
-                            teacher_ip,
-                            Some(update_public_key),
-                        );
+                        let spec =
+                            make_spec(room_key, String::new(), teacher_ip, Some(update_public_key));
                         match build_provisioning_plan_with_password_hash(&spec, &password_hash) {
                             Ok(plan) => (spec, plan),
                             Err(e) => {
@@ -586,15 +593,11 @@ fn run_install(cli: &Cli, dir: PathBuf) -> i32 {
             let update_public_key = if cli.dry_run {
                 None
             } else {
-                try_fetch_update_public_key(
-                    &room_key,
-                    preferred_teacher_addr.as_deref(),
-                    cli.quiet,
-                )
-                .or_else(|| {
-                    provisioning::read_existing_install(&dir)
-                        .and_then(|existing| existing.update_public_key)
-                })
+                try_fetch_update_public_key(&room_key, preferred_teacher_addr.as_deref(), cli.quiet)
+                    .or_else(|| {
+                        provisioning::read_existing_install(&dir)
+                            .and_then(|existing| existing.update_public_key)
+                    })
             };
             let spec = make_spec(room_key, teacher_password, String::new(), update_public_key);
             match build_student_provisioning_plan(&spec) {
@@ -687,7 +690,10 @@ fn run_install(cli: &Cli, dir: PathBuf) -> i32 {
     match execute_setup_plan(&spec, &plan, source.as_deref(), true) {
         Ok(logs) => {
             if !cli.quiet {
-                println!("[QLPM-AI v{} Installer] Hoàn tất cài đặt máy học sinh:", env!("CARGO_PKG_VERSION"));
+                println!(
+                    "[QLPM-AI v{} Installer] Hoàn tất cài đặt máy học sinh:",
+                    env!("CARGO_PKG_VERSION")
+                );
                 for line in logs {
                     println!("  - {line}");
                 }
@@ -756,7 +762,11 @@ fn run_uninstall(cli: &Cli, dir: PathBuf) -> i32 {
             println!("Gỡ cài đặt theo cờ quản trị viên tường minh (không xác thực mật khẩu).");
         }
     } else {
-        let mut password = cli.password.clone().filter(|s| !s.is_empty()).or(params.password);
+        let mut password = cli
+            .password
+            .clone()
+            .filter(|s| !s.is_empty())
+            .or(params.password);
         if password.is_none() && !cli.quiet && is_interactive() {
             password = prompt("Nhập mật khẩu giáo viên để gỡ cài đặt: ", true);
         }
@@ -791,7 +801,10 @@ fn run_uninstall(cli: &Cli, dir: PathBuf) -> i32 {
     match execute_uninstall_plan(&dir, &plan, true) {
         Ok(logs) => {
             if !cli.quiet {
-                println!("[QLPM-AI v{} Installer] Đã gỡ cài đặt & hoàn nguyên:", env!("CARGO_PKG_VERSION"));
+                println!(
+                    "[QLPM-AI v{} Installer] Đã gỡ cài đặt & hoàn nguyên:",
+                    env!("CARGO_PKG_VERSION")
+                );
                 for line in logs {
                     println!("  - {line}");
                 }
@@ -830,15 +843,30 @@ fn main() {
     // CLI modes below remain for bulk/MSI deployment.
     let code = if cli.apply_update {
         match updater::apply_student_update(&dir) {
-            Ok(msg) => { println!("{msg}"); 0 }
-            Err(e) => { eprintln!("Cập nhật máy học sinh lỗi: {e}"); 1 }
+            Ok(msg) => {
+                println!("{msg}");
+                0
+            }
+            Err(e) => {
+                eprintln!("Cập nhật máy học sinh lỗi: {e}");
+                1
+            }
         }
     } else if cli.check_connection {
-        let name = cli.room_name.clone().unwrap_or_else(|| "Phòng Tin học".to_string());
+        let name = cli
+            .room_name
+            .clone()
+            .unwrap_or_else(|| "Phòng Tin học".to_string());
         let code_input = cli.room.clone().unwrap_or_default();
         let (ok, lines) = diagnostics::check_connection(&name, &code_input);
-        for line in lines { println!("{line}"); }
-        if ok { 0 } else { 1 }
+        for line in lines {
+            println!("{line}");
+        }
+        if ok {
+            0
+        } else {
+            1
+        }
     } else if cli.gui || (!cli.install && !cli.uninstall && args.len() <= 1) {
         gui::run_gui(dir)
     } else if cli.install {

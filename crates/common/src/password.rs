@@ -44,8 +44,7 @@ const K: [u32; 64] = [
 ];
 
 const H0: [u32; 8] = [
-    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
-    0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
 ];
 
 fn compress(h: &mut [u32; 8], block: &[u8]) {
@@ -96,7 +95,7 @@ fn compress(h: &mut [u32; 8], block: &[u8]) {
 /// Incremental SHA-256 (FIPS 180-4). Cloneable so HMAC can pre-absorb the
 /// ipad/opad block once and reuse the state for every PBKDF2 round.
 #[derive(Clone)]
-struct Sha256 {
+pub struct Sha256 {
     h: [u32; 8],
     buf: [u8; 64],
     buf_len: usize,
@@ -104,11 +103,16 @@ struct Sha256 {
 }
 
 impl Sha256 {
-    fn new() -> Self {
-        Self { h: H0, buf: [0u8; 64], buf_len: 0, total_len: 0 }
+    pub fn new() -> Self {
+        Self {
+            h: H0,
+            buf: [0u8; 64],
+            buf_len: 0,
+            total_len: 0,
+        }
     }
 
-    fn update(&mut self, mut data: &[u8]) {
+    pub fn update(&mut self, mut data: &[u8]) {
         self.total_len = self.total_len.wrapping_add(data.len() as u64);
         if self.buf_len > 0 {
             let take = (64 - self.buf_len).min(data.len());
@@ -131,7 +135,7 @@ impl Sha256 {
         }
     }
 
-    fn finalize(mut self) -> [u8; 32] {
+    pub fn finalize(mut self) -> [u8; 32] {
         let bit_len = self.total_len.wrapping_mul(8);
         self.update(&[0x80]);
         while self.buf_len != 56 {
@@ -413,7 +417,9 @@ pub fn password_hash_needs_upgrade(stored_hash: &str) -> bool {
         Ok(iterations) => {
             iterations < PBKDF2_ITERATIONS
                 || iterations > MAX_VERIFY_ITERATIONS
-                || from_hex(parts[3]).map(|salt| salt.len() < SALT_BYTES).unwrap_or(true)
+                || from_hex(parts[3])
+                    .map(|salt| salt.len() < SALT_BYTES)
+                    .unwrap_or(true)
                 || from_hex(parts[4]).map(|dk| dk.len() != 32).unwrap_or(true)
         }
         Err(_) => true,
@@ -428,7 +434,9 @@ pub fn password_hash_needs_upgrade(stored_hash: &str) -> bool {
 /// emergency-unlock hash on a student machine.
 pub fn is_current_password_hash(stored_hash: &str) -> bool {
     stored_hash == stored_hash.trim()
-        && !stored_hash.chars().any(|c| c.is_control() || c.is_whitespace())
+        && !stored_hash
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace())
         && !password_hash_needs_upgrade(stored_hash)
 }
 
@@ -532,9 +540,15 @@ mod tests {
 
     #[test]
     fn rejects_short_or_control_passwords_when_setting() {
-        assert!(hash_password("123456789").is_err(), "9 chars must be rejected");
+        assert!(
+            hash_password("123456789").is_err(),
+            "9 chars must be rejected"
+        );
         assert!(validate_new_password("123456789").is_err());
-        assert!(validate_new_password("1234567890").is_ok(), "10 chars is the minimum");
+        assert!(
+            validate_new_password("1234567890").is_ok(),
+            "10 chars is the minimum"
+        );
         assert!(validate_new_password("mat khau co khoang trang").is_ok());
         assert!(validate_new_password("matkhau\nroom_key=x").is_err());
         assert!(validate_new_password("").is_err());

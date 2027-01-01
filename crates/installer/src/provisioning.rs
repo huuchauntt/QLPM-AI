@@ -42,9 +42,11 @@
 //!   (`$env:...`), never interpolated into the script text, so quotes or
 //!   Unicode in adapter names / shortcut paths cannot break out.
 
-use qlpm_common::agent_status::{active_console_session_id, read_agent_status, read_tray_ready, AgentStatus};
 #[cfg(windows)]
 use qlpm_common::agent_status::now_secs;
+use qlpm_common::agent_status::{
+    active_console_session_id, read_agent_status, read_tray_ready, AgentStatus,
+};
 use qlpm_common::discovery::{DEFAULT_TCP_PORT, DEFAULT_UDP_DISCOVERY_PORT};
 use qlpm_common::password::{
     hash_password, is_current_password_hash, validate_new_password, verify_password,
@@ -55,8 +57,7 @@ use std::path::{Path, PathBuf};
 pub const TASK_NAME: &str = "QLPM_MayTram_AutoStart";
 pub const CONFIG_FILE_NAME: &str = "agent_config.conf";
 pub const SECRET_CONFIG_FILE_NAME: &str = "agent_secret.conf";
-pub const UPDATE_PUBLIC_KEY_FILE_NAME: &str =
-    qlpm_common::update::UPDATE_PUBLIC_KEY_FILE_NAME;
+pub const UPDATE_PUBLIC_KEY_FILE_NAME: &str = qlpm_common::update::UPDATE_PUBLIC_KEY_FILE_NAME;
 pub const BACKUP_FILE_NAME: &str = "system_backup.conf";
 /// File trạng thái/sao lưu khóa USB của agent (trong `logs/`, nơi agent
 /// ghi được). Gỡ cài đặt đọc file này để hoàn nguyên đúng giá trị gốc.
@@ -125,7 +126,7 @@ const POLICY_VALUES: &[&str] = &[
 pub struct StudentInstallSpec {
     pub install_dir: PathBuf,
     pub room_key: String,
-    pub server_ip: String, // "AUTO" or fixed IP/hostname
+    pub server_ip: String,       // "AUTO" or fixed IP/hostname
     pub last_teacher_ip: String, // teacher IP selected at install, fallback when discovery fails
     pub teacher_password: String,
     pub enable_remote_power_wol: bool,
@@ -239,8 +240,9 @@ fn system32_program_path(system_root: &str, program: &str) -> Option<String> {
 /// is missing/not absolute — never falls back to `PATH` lookup.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn resolve_os_program(program: &str) -> Result<String, String> {
-    let root = std::env::var("SystemRoot")
-        .map_err(|_| "Không đọc được %SystemRoot% để xác định đường dẫn công cụ hệ thống.".to_string())?;
+    let root = std::env::var("SystemRoot").map_err(|_| {
+        "Không đọc được %SystemRoot% để xác định đường dẫn công cụ hệ thống.".to_string()
+    })?;
     // Require a drive-absolute root (e.g. C:\Windows); a relative or
     // UNC SystemRoot would reintroduce search-order ambiguity.
     let bytes = root.as_bytes();
@@ -293,7 +295,10 @@ pub fn validate_room_key(room_key: &str) -> Result<(), String> {
             "ROOM không hợp lệ: secret phòng phải dài ít nhất {MIN_ROOM_KEY_CHARS} ký tự (lấy từ server giáo viên, không tự đặt tên phòng ngắn)."
         ));
     }
-    if room_key.chars().any(|c| c.is_whitespace() || c.is_control()) {
+    if room_key
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control())
+    {
         return Err("ROOM không được chứa khoảng trắng hoặc ký tự điều khiển.".to_string());
     }
     Ok(())
@@ -323,7 +328,9 @@ pub fn validate_server(server: &str) -> Result<(), String> {
 pub fn validate_install_dir(dir: &Path) -> Result<(), String> {
     let s = dir.to_string_lossy();
     if s.chars().any(|c| c.is_control() || c == '"') {
-        return Err("Thư mục cài đặt không được chứa ký tự điều khiển hoặc dấu ngoặc kép.".to_string());
+        return Err(
+            "Thư mục cài đặt không được chứa ký tự điều khiển hoặc dấu ngoặc kép.".to_string(),
+        );
     }
     if !dir.is_absolute() {
         return Err(format!(
@@ -384,7 +391,10 @@ fn xml_escape(s: &str) -> String {
 /// administrator. `IgnoreNew` prevents duplicate watchdogs.
 pub fn scheduled_task_xml(exe_path: &Path, config_path: &Path) -> String {
     let exe = xml_escape(&exe_path.to_string_lossy());
-    let arguments = xml_escape(&format!("--watchdog --config \"{}\"", config_path.display()));
+    let arguments = xml_escape(&format!(
+        "--watchdog --config \"{}\"",
+        config_path.display()
+    ));
     let working_dir = xml_escape(
         &exe_path
             .parent()
@@ -501,7 +511,10 @@ fn setup_commands(spec: &StudentInstallSpec, plan_paths: &PlanPaths) -> Vec<OsCo
     let dir = spec.install_dir.to_string_lossy().into_owned();
     let config = plan_paths.config_path.to_string_lossy().into_owned();
     let secret = plan_paths.secret_config_path.to_string_lossy().into_owned();
-    let update_key = plan_paths.update_public_key_path.to_string_lossy().into_owned();
+    let update_key = plan_paths
+        .update_public_key_path
+        .to_string_lossy()
+        .into_owned();
     let backup = plan_paths.backup_path.to_string_lossy().into_owned();
     let task_xml = spec
         .install_dir
@@ -514,40 +527,114 @@ fn setup_commands(spec: &StudentInstallSpec, plan_paths: &PlanPaths) -> Vec<OsCo
         // Stop any running agent first (upgrade/repair must not fight a
         // locked MayTram.exe or end up with two watchdogs). Optional:
         // "not running" is a normal state on a fresh install.
-        OsCommand::new("Dừng Scheduled Task cũ (nếu đang chạy)", "schtasks.exe",
-            &["/End", "/TN", TASK_NAME], false),
-        OsCommand::new("Dừng tiến trình MayTram đang chạy (nếu có)", "taskkill.exe",
-            &["/F", "/T", "/IM", "MayTram.exe"], false),
+        OsCommand::new(
+            "Dừng Scheduled Task cũ (nếu đang chạy)",
+            "schtasks.exe",
+            &["/End", "/TN", TASK_NAME],
+            false,
+        ),
+        OsCommand::new(
+            "Dừng tiến trình MayTram đang chạy (nếu có)",
+            "taskkill.exe",
+            &["/F", "/T", "/IM", "MayTram.exe"],
+            false,
+        ),
         // HKLM Run-key fallback is (re)added after task registration below.
         // Remove legacy firewall rules before re-adding the narrowed one.
-        OsCommand::new("Xóa rule Firewall TCP inbound cũ", "netsh.exe",
-            &["advfirewall", "firewall", "delete", "rule", "name=QLPM_Allow_LAN_TCP"], false),
-        OsCommand::new("Xóa rule Firewall UDP cũ trước khi tạo lại", "netsh.exe",
-            &["advfirewall", "firewall", "delete", "rule", "name=QLPM_Allow_LAN_UDP"], false),
+        OsCommand::new(
+            "Xóa rule Firewall TCP inbound cũ",
+            "netsh.exe",
+            &[
+                "advfirewall",
+                "firewall",
+                "delete",
+                "rule",
+                "name=QLPM_Allow_LAN_TCP",
+            ],
+            false,
+        ),
+        OsCommand::new(
+            "Xóa rule Firewall UDP cũ trước khi tạo lại",
+            "netsh.exe",
+            &[
+                "advfirewall",
+                "firewall",
+                "delete",
+                "rule",
+                "name=QLPM_Allow_LAN_UDP",
+            ],
+            false,
+        ),
         // The single auto-start mechanism.
-        OsCommand::new("Đăng ký Scheduled Task tự khởi động khi đăng nhập", "schtasks.exe",
-            &["/Create", "/TN", TASK_NAME, "/XML", &task_xml, "/F"], false),
+        OsCommand::new(
+            "Đăng ký Scheduled Task tự khởi động khi đăng nhập",
+            "schtasks.exe",
+            &["/Create", "/TN", TASK_NAME, "/XML", &task_xml, "/F"],
+            false,
+        ),
         // Fallback auto-start: group-principal tasks did not fire after
         // reboot/logon in real testing. HKLM Run launches the watchdog in
         // every interactive logon; the per-session mutex dedupes.
-        OsCommand::new("Đăng ký bộ cập nhật máy học sinh từ máy giáo viên (SYSTEM, mỗi phút)", "schtasks.exe",
-            &["/Create", "/TN", crate::updater::UPDATE_TASK_NAME, "/SC", "MINUTE", "/MO", "1",
-              "/RU", "SYSTEM", "/RL", "HIGHEST",
-              "/TR", &format!("\"{dir}\\CaiDat_QLPM_AI.exe\" --apply-student-update --dir \"{dir}\""), "/F"], false),
-        OsCommand::new("Đăng ký HKLM Run tự khởi động dự phòng khi đăng nhập", "reg.exe",
-            &["add", r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
-              "/v", "QLPM_MayTram", "/t", "REG_SZ",
-              "/d", &format!("\"{dir}\\MayTram.exe\" --watchdog --config \"{config}\""),
-              "/f"], false),
+        OsCommand::new(
+            "Đăng ký bộ cập nhật máy học sinh từ máy giáo viên (SYSTEM, mỗi phút)",
+            "schtasks.exe",
+            &[
+                "/Create",
+                "/TN",
+                crate::updater::UPDATE_TASK_NAME,
+                "/SC",
+                "MINUTE",
+                "/MO",
+                "1",
+                "/RU",
+                "SYSTEM",
+                "/RL",
+                "HIGHEST",
+                "/TR",
+                &format!("\"{dir}\\CaiDat_QLPM_AI.exe\" --apply-student-update --dir \"{dir}\""),
+                "/F",
+            ],
+            false,
+        ),
+        OsCommand::new(
+            "Đăng ký HKLM Run tự khởi động dự phòng khi đăng nhập",
+            "reg.exe",
+            &[
+                "add",
+                r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+                "/v",
+                "QLPM_MayTram",
+                "/t",
+                "REG_SZ",
+                "/d",
+                &format!("\"{dir}\\MayTram.exe\" --watchdog --config \"{config}\""),
+                "/f",
+            ],
+            false,
+        ),
         // UDP discovery only, from the local subnet, any profile: home /
         // classroom Wi-Fi is often Public, where private/domain-only rules
         // silently block the beacon (real-test failure 26/12/2026).
         // No inbound TCP: the agent connects out to the teacher server.
-        OsCommand::new("Firewall: UDP discovery từ mạng con cục bộ", "netsh.exe",
-            &["advfirewall", "firewall", "add", "rule",
-              "name=QLPM_Allow_LAN_UDP", "dir=in", "action=allow",
-              "protocol=UDP", &format!("localport={udp_port}"),
-              "remoteip=LocalSubnet", "profile=any", "enable=yes"], false),
+        OsCommand::new(
+            "Firewall: UDP discovery từ mạng con cục bộ",
+            "netsh.exe",
+            &[
+                "advfirewall",
+                "firewall",
+                "add",
+                "rule",
+                "name=QLPM_Allow_LAN_UDP",
+                "dir=in",
+                "action=allow",
+                "protocol=UDP",
+                &format!("localport={udp_port}"),
+                "remoteip=LocalSubnet",
+                "profile=any",
+                "enable=yes",
+            ],
+            false,
+        ),
         // ACLs run AFTER task/firewall registration: if a required step
         // fails on a fresh install, rollback must still be able to delete
         // the config files it just wrote (read-only ACLs applied first
@@ -556,35 +643,94 @@ fn setup_commands(spec: &StudentInstallSpec, plan_paths: &PlanPaths) -> Vec<OsCo
         // ACLs: folder SYSTEM/Admins full, Users read+execute. Config files
         // get explicit ACLs without inheritance so Users can read but never
         // modify/delete them (see module docs for the residual risk).
-        OsCommand::new("ACL thư mục cài đặt", "icacls.exe",
-            &[&dir, "/inheritance:r",
-              "/grant:r", "*S-1-5-18:(OI)(CI)F",
-              "/grant:r", "*S-1-5-32-544:(OI)(CI)F",
-              "/grant:r", "*S-1-5-32-545:(OI)(CI)RX"], true),
-        OsCommand::new("ACL agent_config.conf (Users chỉ đọc)", "icacls.exe",
-            &[&config, "/inheritance:r",
-              "/grant:r", "*S-1-5-18:F",
-              "/grant:r", "*S-1-5-32-544:F",
-              "/grant:r", "*S-1-5-32-545:R"], true),
-        OsCommand::new("ACL agent_secret.conf (Users chỉ đọc, không sửa/xóa)", "icacls.exe",
-            &[&secret, "/inheritance:r",
-              "/grant:r", "*S-1-5-18:F",
-              "/grant:r", "*S-1-5-32-544:F",
-              "/grant:r", "*S-1-5-32-545:R"], true),
-        OsCommand::new("ACL update_public_key.conf (Users chỉ đọc, không sửa/xóa khóa ghim)", "icacls.exe",
-            &[&update_key, "/inheritance:r",
-              "/grant:r", "*S-1-5-18:F",
-              "/grant:r", "*S-1-5-32-544:F",
-              "/grant:r", "*S-1-5-32-545:R"], true),
-        OsCommand::new("ACL thư mục log agent (Users ghi được)", "icacls.exe",
-            &[&format!("{dir}\\logs"), "/inheritance:r",
-              "/grant:r", "*S-1-5-18:(OI)(CI)F",
-              "/grant:r", "*S-1-5-32-544:(OI)(CI)F",
-              "/grant:r", "*S-1-5-32-545:(OI)(CI)M"], true),
-        OsCommand::new("ACL file sao lưu trạng thái hệ thống", "icacls.exe",
-            &[&backup, "/inheritance:r",
-              "/grant:r", "*S-1-5-18:F",
-              "/grant:r", "*S-1-5-32-544:F"], false),
+        OsCommand::new(
+            "ACL thư mục cài đặt",
+            "icacls.exe",
+            &[
+                &dir,
+                "/inheritance:r",
+                "/grant:r",
+                "*S-1-5-18:(OI)(CI)F",
+                "/grant:r",
+                "*S-1-5-32-544:(OI)(CI)F",
+                "/grant:r",
+                "*S-1-5-32-545:(OI)(CI)RX",
+            ],
+            true,
+        ),
+        OsCommand::new(
+            "ACL agent_config.conf (Users chỉ đọc)",
+            "icacls.exe",
+            &[
+                &config,
+                "/inheritance:r",
+                "/grant:r",
+                "*S-1-5-18:F",
+                "/grant:r",
+                "*S-1-5-32-544:F",
+                "/grant:r",
+                "*S-1-5-32-545:R",
+            ],
+            true,
+        ),
+        OsCommand::new(
+            "ACL agent_secret.conf (Users chỉ đọc, không sửa/xóa)",
+            "icacls.exe",
+            &[
+                &secret,
+                "/inheritance:r",
+                "/grant:r",
+                "*S-1-5-18:F",
+                "/grant:r",
+                "*S-1-5-32-544:F",
+                "/grant:r",
+                "*S-1-5-32-545:R",
+            ],
+            true,
+        ),
+        OsCommand::new(
+            "ACL update_public_key.conf (Users chỉ đọc, không sửa/xóa khóa ghim)",
+            "icacls.exe",
+            &[
+                &update_key,
+                "/inheritance:r",
+                "/grant:r",
+                "*S-1-5-18:F",
+                "/grant:r",
+                "*S-1-5-32-544:F",
+                "/grant:r",
+                "*S-1-5-32-545:R",
+            ],
+            true,
+        ),
+        OsCommand::new(
+            "ACL thư mục log agent (Users ghi được)",
+            "icacls.exe",
+            &[
+                &format!("{dir}\\logs"),
+                "/inheritance:r",
+                "/grant:r",
+                "*S-1-5-18:(OI)(CI)F",
+                "/grant:r",
+                "*S-1-5-32-544:(OI)(CI)F",
+                "/grant:r",
+                "*S-1-5-32-545:(OI)(CI)M",
+            ],
+            true,
+        ),
+        OsCommand::new(
+            "ACL file sao lưu trạng thái hệ thống",
+            "icacls.exe",
+            &[
+                &backup,
+                "/inheritance:r",
+                "/grant:r",
+                "*S-1-5-18:F",
+                "/grant:r",
+                "*S-1-5-32-544:F",
+            ],
+            false,
+        ),
     ];
 
     if spec.enable_remote_power_wol {
@@ -600,11 +746,25 @@ fn setup_commands(spec: &StudentInstallSpec, plan_paths: &PlanPaths) -> Vec<OsCo
         cmds.push(OsCommand::new(
             "Tắt Fast Startup để WOL đáng tin cậy hơn",
             "reg.exe",
-            &["add", r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power",
-              "/v", "HiberbootEnabled", "/t", "REG_DWORD", "/d", "0", "/f"],
+            &[
+                "add",
+                r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power",
+                "/v",
+                "HiberbootEnabled",
+                "/t",
+                "REG_DWORD",
+                "/d",
+                "0",
+                "/f",
+            ],
             false,
         ));
-        cmds.push(OsCommand::new("Tắt hibernate", "powercfg.exe", &["/h", "off"], false));
+        cmds.push(OsCommand::new(
+            "Tắt hibernate",
+            "powercfg.exe",
+            &["/h", "off"],
+            false,
+        ));
     }
     cmds
 }
@@ -648,8 +808,13 @@ fn uninstall_commands() -> Vec<OsCommand> {
                 cmds.push(OsCommand::new(
                     "Xóa rule Firewall chặn trình duyệt",
                     "netsh.exe",
-                    &["advfirewall", "firewall", "delete", "rule",
-                      &format!("name={prefix}{label}_{proto}")],
+                    &[
+                        "advfirewall",
+                        "firewall",
+                        "delete",
+                        "rule",
+                        &format!("name={prefix}{label}_{proto}"),
+                    ],
                     false,
                 ));
             }
@@ -659,8 +824,13 @@ fn uninstall_commands() -> Vec<OsCommand> {
         cmds.push(OsCommand::new(
             "Xóa rule Firewall khóa Internet toàn bộ",
             "netsh.exe",
-            &["advfirewall", "firewall", "delete", "rule",
-              &format!("name=QLPM_Block_Internet_{suffix}")],
+            &[
+                "advfirewall",
+                "firewall",
+                "delete",
+                "rule",
+                &format!("name=QLPM_Block_Internet_{suffix}"),
+            ],
             false,
         ));
     }
@@ -703,7 +873,9 @@ fn build_plan(spec: &StudentInstallSpec, password_hash: String) -> ProvisioningP
 /// Build the provisioning plan for a fresh install or an update with new
 /// ROOM/SERVER/PASSWORD. Validates everything and hashes the password;
 /// writes nothing to disk.
-pub fn build_student_provisioning_plan(spec: &StudentInstallSpec) -> Result<ProvisioningPlan, String> {
+pub fn build_student_provisioning_plan(
+    spec: &StudentInstallSpec,
+) -> Result<ProvisioningPlan, String> {
     validate_install_spec(spec)?;
     let password_hash = hash_password(&spec.teacher_password)?;
     Ok(build_plan(spec, password_hash))
@@ -750,7 +922,11 @@ fn read_key_values(path: &Path) -> Vec<(String, String)> {
 }
 
 fn lookup<'a>(pairs: &'a [(String, String)], key: &str) -> Option<&'a str> {
-    pairs.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+    pairs
+        .iter()
+        .rev()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v.as_str())
 }
 
 /// Read the current room/server/hash from an installed machine (secret file
@@ -781,7 +957,13 @@ pub fn read_existing_install(install_dir: &Path) -> Option<ExistingInstall> {
     let update_public_key = lookup(&pin_pairs, qlpm_common::update::UPDATE_PUBLIC_KEY_FIELD)
         .filter(|k| qlpm_common::update::is_valid_update_public_key_hex(k))
         .map(|k| k.trim().to_ascii_lowercase());
-    Some(ExistingInstall { room_key, server_ip, last_teacher_ip, password_hash, update_public_key })
+    Some(ExistingInstall {
+        room_key,
+        server_ip,
+        last_teacher_ip,
+        password_hash,
+        update_public_key,
+    })
 }
 
 /// Plan for repair/upgrade when no new ROOM/PASSWORD is supplied: re-apply
@@ -821,7 +1003,10 @@ pub fn build_reprovision_plan(
     Ok((spec, plan))
 }
 
-pub fn build_uninstall_plan(install_dir: &Path, purge_archive: bool) -> Result<UninstallPlan, String> {
+pub fn build_uninstall_plan(
+    install_dir: &Path,
+    purge_archive: bool,
+) -> Result<UninstallPlan, String> {
     validate_install_dir(install_dir)?;
     Ok(UninstallPlan {
         install_dir: install_dir.to_path_buf(),
@@ -930,7 +1115,10 @@ pub fn read_params_file(path: &Path, delete_after_read: bool) -> Result<ParamsFi
 /// room secret + password hash to `agent_secret.conf`, pinned update
 /// public key (or the explicit not-pinned state) to
 /// `update_public_key.conf`.
-pub fn write_student_config(spec: &StudentInstallSpec, plan: &ProvisioningPlan) -> Result<(), String> {
+pub fn write_student_config(
+    spec: &StudentInstallSpec,
+    plan: &ProvisioningPlan,
+) -> Result<(), String> {
     validate_install_dir(&spec.install_dir)?;
     validate_room_key(&spec.room_key)?;
     validate_server(&spec.server_ip)?;
@@ -970,8 +1158,7 @@ pub fn write_student_config(spec: &StudentInstallSpec, plan: &ProvisioningPlan) 
 
 fn write_atomic(path: &Path, body: &str) -> Result<(), String> {
     let tmp = path.with_extension("conf.tmp");
-    fs::write(&tmp, body)
-        .map_err(|e| format!("Không ghi được '{}': {e}", tmp.display()))?;
+    fs::write(&tmp, body).map_err(|e| format!("Không ghi được '{}': {e}", tmp.display()))?;
     fs::rename(&tmp, path).map_err(|e| format!("Không ghi được '{}': {e}", path.display()))
 }
 
@@ -983,7 +1170,11 @@ fn append_log(install_dir: &Path, lines: &[String]) {
         body.push('\n');
     }
     use std::io::Write;
-    if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(&log_path) {
+    if let Ok(mut file) = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+    {
         let _ = file.write_all(body.as_bytes());
     }
 }
@@ -1060,7 +1251,11 @@ fn run_command(cmd: &OsCommand) -> Result<(), String> {
     } else {
         let stderr = decode_console_output(&output.stderr);
         let stdout = decode_console_output(&output.stdout);
-        let detail = if stderr.trim().is_empty() { stdout.trim() } else { stderr.trim() };
+        let detail = if stderr.trim().is_empty() {
+            stdout.trim()
+        } else {
+            stderr.trim()
+        };
         Err(format!(
             "{} thất bại (mã {:?}){}",
             cmd.description,
@@ -1206,7 +1401,6 @@ pub fn start_agent_task() -> Result<(), String> {
     }
 }
 
-
 /// Short teacher-language summary of the agent's own status record.
 /// Deliberately free of machine ids, addresses, session numbers and
 /// raw state names: those belong in the log files, not in a dialog a
@@ -1220,13 +1414,9 @@ pub fn agent_status_summary(install_dir: &Path) -> String {
         Some(st) if st.state == "starting" => {
             "Chương trình máy học sinh đang khởi động, chưa kết nối xong.".to_string()
         }
-        Some(_) => {
-            "Chương trình máy học sinh đã chạy nhưng chưa kết nối được tới máy giáo viên."
-                .to_string()
-        }
-        None => {
-            "Chương trình máy học sinh chưa chạy trên máy này.".to_string()
-        }
+        Some(_) => "Chương trình máy học sinh đã chạy nhưng chưa kết nối được tới máy giáo viên."
+            .to_string(),
+        None => "Chương trình máy học sinh chưa chạy trên máy này.".to_string(),
     }
 }
 
@@ -1256,7 +1446,11 @@ pub fn autostart_status() -> (bool, bool) {
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
-fn wait_agent_connected(install_dir: &Path, since: u64, timeout: std::time::Duration) -> Option<AgentStatus> {
+fn wait_agent_connected(
+    install_dir: &Path,
+    since: u64,
+    timeout: std::time::Duration,
+) -> Option<AgentStatus> {
     let deadline = std::time::Instant::now() + timeout;
     let expected_session = active_console_session_id();
     loop {
@@ -1311,24 +1505,44 @@ fn launch_agent_direct(install_dir: &Path) -> Result<(), String> {
 pub fn ensure_agent_connected(install_dir: &Path, since: u64) -> Result<AgentStatus, String> {
     #[cfg(windows)]
     {
-        if let Some(st) = wait_agent_connected(install_dir, since, std::time::Duration::from_secs(2)) {
+        if let Some(st) =
+            wait_agent_connected(install_dir, since, std::time::Duration::from_secs(2))
+        {
             return Ok(st);
         }
         let _ = start_agent_task();
-        if let Some(st) = wait_agent_connected(install_dir, since, std::time::Duration::from_secs(12)) {
+        if let Some(st) =
+            wait_agent_connected(install_dir, since, std::time::Duration::from_secs(12))
+        {
             return Ok(st);
         }
         // Task did not yield a connected agent in this session. Stop any
         // stale/wrong-session copy, then launch directly on this desktop.
-        let _ = run_command(&OsCommand::new("Dừng Scheduled Task", "schtasks.exe", &["/End", "/TN", TASK_NAME], false));
-        let _ = run_command(&OsCommand::new("Dừng MayTram cũ", "taskkill.exe", &["/F", "/T", "/IM", "MayTram.exe"], false));
+        let _ = run_command(&OsCommand::new(
+            "Dừng Scheduled Task",
+            "schtasks.exe",
+            &["/End", "/TN", TASK_NAME],
+            false,
+        ));
+        let _ = run_command(&OsCommand::new(
+            "Dừng MayTram cũ",
+            "taskkill.exe",
+            &["/F", "/T", "/IM", "MayTram.exe"],
+            false,
+        ));
         for _ in 0..30 {
-            if !agent_process_running() { break; }
+            if !agent_process_running() {
+                break;
+            }
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
         let relaunched_at = now_secs().saturating_sub(1);
         launch_agent_direct(install_dir)?;
-        if let Some(st) = wait_agent_connected(install_dir, relaunched_at, std::time::Duration::from_secs(15)) {
+        if let Some(st) = wait_agent_connected(
+            install_dir,
+            relaunched_at,
+            std::time::Duration::from_secs(15),
+        ) {
             return Ok(st);
         }
         // Technical detail goes to the provisioning log for support;
@@ -1394,8 +1608,16 @@ fn capture_system_backup(install_dir: &Path, logs: &mut Vec<String>) {
     let mut lines: Vec<String> = vec!["# QLPM-AI system state backup (pre-install)".to_string()];
 
     for (label, key, value) in [
-        ("hiberboot", r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power", "HiberbootEnabled"),
-        ("hibernate", r"HKLM\SYSTEM\CurrentControlSet\Control\Power", "HibernateEnabled"),
+        (
+            "hiberboot",
+            r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power",
+            "HiberbootEnabled",
+        ),
+        (
+            "hibernate",
+            r"HKLM\SYSTEM\CurrentControlSet\Control\Power",
+            "HibernateEnabled",
+        ),
     ] {
         match reg_query_value(key, value) {
             Some((ty, data)) => lines.push(format!("{label}={ty}:{data}")),
@@ -1406,9 +1628,7 @@ fn capture_system_backup(install_dir: &Path, logs: &mut Vec<String>) {
     for (root_idx, root) in POLICY_ROOTS.iter().enumerate() {
         for value in POLICY_VALUES {
             match reg_query_value(root, value) {
-                Some((ty, data)) => {
-                    lines.push(format!("policy_{root_idx}_{value}={ty}:{data}"))
-                }
+                Some((ty, data)) => lines.push(format!("policy_{root_idx}_{value}={ty}:{data}")),
                 None => lines.push(format!("policy_{root_idx}_{value}=ABSENT")),
             }
         }
@@ -1443,7 +1663,9 @@ fn capture_system_backup(install_dir: &Path, logs: &mut Vec<String>) {
             "Đã sao lưu trạng thái hệ thống trước khi thay đổi vào {}",
             paths.backup_path.display()
         )),
-        Err(e) => logs.push(format!("WARN: không ghi được bản sao lưu trạng thái hệ thống: {e}")),
+        Err(e) => logs.push(format!(
+            "WARN: không ghi được bản sao lưu trạng thái hệ thống: {e}"
+        )),
     }
 }
 
@@ -1457,24 +1679,33 @@ fn restore_commands(install_dir: &Path) -> Vec<OsCommand> {
     let has_backup = paths.backup_path.exists();
     let mut cmds = Vec::new();
 
-    let restore_reg = |cmds: &mut Vec<OsCommand>, label: &str, key: &str, value: &str, saved: Option<&str>| {
-        match saved {
-            Some("ABSENT") | None if has_backup => cmds.push(OsCommand::new(
-                label, "reg.exe", &["delete", key, "/v", value, "/f"], false,
-            )),
-            Some(saved) => {
-                if let Some((ty, data)) = saved.split_once(':') {
-                    cmds.push(OsCommand::new(
-                        label, "reg.exe",
-                        &["add", key, "/v", value, "/t", ty, "/d", data, "/f"], false,
-                    ));
+    let restore_reg =
+        |cmds: &mut Vec<OsCommand>, label: &str, key: &str, value: &str, saved: Option<&str>| {
+            match saved {
+                Some("ABSENT") | None if has_backup => cmds.push(OsCommand::new(
+                    label,
+                    "reg.exe",
+                    &["delete", key, "/v", value, "/f"],
+                    false,
+                )),
+                Some(saved) => {
+                    if let Some((ty, data)) = saved.split_once(':') {
+                        cmds.push(OsCommand::new(
+                            label,
+                            "reg.exe",
+                            &["add", key, "/v", value, "/t", ty, "/d", data, "/f"],
+                            false,
+                        ));
+                    }
                 }
+                None => cmds.push(OsCommand::new(
+                    label,
+                    "reg.exe",
+                    &["delete", key, "/v", value, "/f"],
+                    false,
+                )),
             }
-            None => cmds.push(OsCommand::new(
-                label, "reg.exe", &["delete", key, "/v", value, "/f"], false,
-            )),
-        }
-    };
+        };
 
     restore_reg(
         &mut cmds,
@@ -1497,7 +1728,11 @@ fn restore_commands(install_dir: &Path) -> Vec<OsCommand> {
         _ => true,
     };
     cmds.push(OsCommand::new(
-        if hibernate_on { "Bật lại hibernate" } else { "Giữ hibernate tắt như trước khi cài" },
+        if hibernate_on {
+            "Bật lại hibernate"
+        } else {
+            "Giữ hibernate tắt như trước khi cài"
+        },
         "powercfg.exe",
         &["/h", if hibernate_on { "on" } else { "off" }],
         false,
@@ -1506,7 +1741,13 @@ fn restore_commands(install_dir: &Path) -> Vec<OsCommand> {
     for (root_idx, root) in POLICY_ROOTS.iter().enumerate() {
         for value in POLICY_VALUES {
             let saved = lookup(&backup, &format!("policy_{root_idx}_{value}"));
-            restore_reg(&mut cmds, "Hoàn nguyên policy trình duyệt", root, value, saved);
+            restore_reg(
+                &mut cmds,
+                "Hoàn nguyên policy trình duyệt",
+                root,
+                value,
+                saved,
+            );
         }
         let blocklist_key = format!(r"{root}\URLBlocklist");
         cmds.push(OsCommand::new(
@@ -1545,8 +1786,12 @@ fn restore_commands(install_dir: &Path) -> Vec<OsCommand> {
         }
         let (adapter, keyword, reg_value) = (parts[0], parts[1], parts[2]);
         if adapter.chars().any(|c| c.is_control())
-            || !keyword.chars().all(|c| c.is_ascii_alphanumeric() || c == '*')
-            || !reg_value.chars().all(|c| c.is_ascii_alphanumeric() || c == ',' || c == ' ')
+            || !keyword
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '*')
+            || !reg_value
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == ',' || c == ' ')
         {
             continue;
         }
@@ -1563,7 +1808,13 @@ fn restore_commands(install_dir: &Path) -> Vec<OsCommand> {
             OsCommand::new(
                 "Hoàn nguyên thuộc tính Wake-on-LAN của card mạng",
                 "powershell.exe",
-                &["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &wol_statements.join("; ")],
+                &[
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-Command",
+                    &wol_statements.join("; "),
+                ],
                 false,
             )
             .with_env(wol_env),
@@ -1743,7 +1994,13 @@ fn usb_restore_commands(install_dir: &Path) -> Vec<OsCommand> {
         OsCommand::new(
             "Hoàn nguyên khóa USB (Deny_Read/Deny_Write) trong các tài khoản đang đăng nhập",
             "powershell.exe",
-            &["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script],
+            &[
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                &script,
+            ],
             false,
         )
         .with_env(usb_env),
@@ -1776,7 +2033,10 @@ pub fn execute_setup_plan(
     let mut logs: Vec<String> = Vec::new();
     let _ = fs::create_dir_all(spec.install_dir.join("logs"));
     fs::create_dir_all(&spec.install_dir).map_err(|e| {
-        format!("Không tạo được thư mục cài đặt '{}': {e}", spec.install_dir.display())
+        format!(
+            "Không tạo được thư mục cài đặt '{}': {e}",
+            spec.install_dir.display()
+        )
     })?;
 
     let fresh_install = !plan.config_path.exists() && !plan.secret_config_path.exists();
@@ -1789,10 +2049,18 @@ pub fn execute_setup_plan(
         capture_system_backup(&spec.install_dir, &mut logs);
         if agent_process_running() {
             logs.push("Phát hiện MayTram đang chạy; dừng trước khi thay file.".to_string());
-            let _ = run_command(&OsCommand::new("Dừng task", "schtasks.exe",
-                &["/End", "/TN", TASK_NAME], false));
-            let _ = run_command(&OsCommand::new("Dừng MayTram", "taskkill.exe",
-                &["/F", "/T", "/IM", "MayTram.exe"], false));
+            let _ = run_command(&OsCommand::new(
+                "Dừng task",
+                "schtasks.exe",
+                &["/End", "/TN", TASK_NAME],
+                false,
+            ));
+            let _ = run_command(&OsCommand::new(
+                "Dừng MayTram",
+                "taskkill.exe",
+                &["/F", "/T", "/IM", "MayTram.exe"],
+                false,
+            ));
             for _ in 0..50 {
                 if !agent_process_running() {
                     break;
@@ -1824,7 +2092,11 @@ pub fn execute_setup_plan(
             };
             if !same_file {
                 fs::copy(src, &dest_exe).map_err(|e| {
-                    format!("Không chép được '{}' tới '{}': {e}", src.display(), dest_exe.display())
+                    format!(
+                        "Không chép được '{}' tới '{}': {e}",
+                        src.display(),
+                        dest_exe.display()
+                    )
                 })?;
                 logs.push(format!("Đã chép MayTram.exe vào {}", dest_exe.display()));
             }
@@ -1844,12 +2116,18 @@ pub fn execute_setup_plan(
     // Apps & Features can open it later (password still required to
     // uninstall). Best-effort: MSI deployments may not have it adjacent.
     if let Ok(current) = std::env::current_exe() {
-        let name = current.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let name = current
+            .file_name()
+            .map(|n| n.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
         if name.contains("caidat") {
             let dest_installer = spec.install_dir.join("CaiDat_QLPM_AI.exe");
             let same = matches!((fs::canonicalize(&current), fs::canonicalize(&dest_installer)), (Ok(a), Ok(b)) if a == b);
             if !same && fs::copy(&current, &dest_installer).is_ok() {
-                logs.push("Đã chép bộ cài nhấp chuột vào thư mục QLPM-AI để gỡ cài đặt bằng chuột.".to_string());
+                logs.push(
+                    "Đã chép bộ cài nhấp chuột vào thư mục QLPM-AI để gỡ cài đặt bằng chuột."
+                        .to_string(),
+                );
             }
         }
     }
@@ -1860,8 +2138,13 @@ pub fn execute_setup_plan(
         let _ = fs::remove_file(spec.install_dir.join("logs").join(stale));
     }
     write_student_config(spec, plan)?;
-    let _ = fs::write(spec.install_dir.join("update_state.conf"),
-        format!("installed_version={}\npending_version=\npending_since_unix=0\n", env!("CARGO_PKG_VERSION")));
+    let _ = fs::write(
+        spec.install_dir.join("update_state.conf"),
+        format!(
+            "installed_version={}\npending_version=\npending_since_unix=0\n",
+            env!("CARGO_PKG_VERSION")
+        ),
+    );
     logs.push(format!(
         "Đã ghi {} (không bí mật) và {} (secret + hash mật khẩu).",
         plan.config_path.display(),
@@ -1891,7 +2174,9 @@ pub fn execute_setup_plan(
             }
             if let Err(e) = fs::write(&task_xml_path, &bytes) {
                 append_log(&spec.install_dir, &logs);
-                return Err(format!("Không ghi được file định nghĩa Scheduled Task: {e}"));
+                return Err(format!(
+                    "Không ghi được file định nghĩa Scheduled Task: {e}"
+                ));
             }
 
             let mut failure: Option<String> = None;
@@ -1938,25 +2223,37 @@ pub fn execute_setup_plan(
                                 logs.push("OK: Scheduled Task đăng ký lại thành công.".to_string());
                             }
                         }
-                        Err(e) => logs.push(format!("WARN: đăng ký lại Scheduled Task vẫn lỗi: {e}")),
+                        Err(e) => {
+                            logs.push(format!("WARN: đăng ký lại Scheduled Task vẫn lỗi: {e}"))
+                        }
                     }
                 }
                 if task_ok {
-                    logs.push("OK: Scheduled Task tự khởi động đã đăng ký đúng nhóm Users.".to_string());
+                    logs.push(
+                        "OK: Scheduled Task tự khởi động đã đăng ký đúng nhóm Users.".to_string(),
+                    );
                 } else {
                     logs.push("WARN: Scheduled Task chưa đăng ký được sau hai lần thử; máy vẫn tự chạy khi đăng nhập nhờ HKLM Run dự phòng, nhưng thầy nên bấm Cài đặt lại bằng quyền quản trị khi có dịp.".to_string());
                 }
                 if run_ok {
                     logs.push("OK: HKLM Run dự phòng đã đăng ký.".to_string());
                 } else {
-                    logs.push("WARN: HKLM Run dự phòng chưa đăng ký; dựa vào Scheduled Task.".to_string());
+                    logs.push(
+                        "WARN: HKLM Run dự phòng chưa đăng ký; dựa vào Scheduled Task.".to_string(),
+                    );
                 }
                 if !task_ok && !run_ok {
                     failure = Some("Không đăng ký được cách tự khởi động nào (cả Scheduled Task lẫn HKLM Run đều thất bại); agent sẽ không tự chạy khi học sinh đăng nhập. Hãy chạy bộ cài bằng quyền quản trị và kiểm tra dịch vụ Task Scheduler không bị tắt.".to_string());
                 }
                 if run_capture(
                     "netsh.exe",
-                    &["advfirewall", "firewall", "show", "rule", "name=QLPM_Allow_LAN_UDP"],
+                    &[
+                        "advfirewall",
+                        "firewall",
+                        "show",
+                        "rule",
+                        "name=QLPM_Allow_LAN_UDP",
+                    ],
                 )
                 .is_none()
                 {
@@ -1967,14 +2264,21 @@ pub fn execute_setup_plan(
 
             if let Some(error) = failure {
                 if fresh_install {
-                    logs.push("Cài đặt mới thất bại; hoàn nguyên task/firewall/config vừa tạo.".to_string());
+                    logs.push(
+                        "Cài đặt mới thất bại; hoàn nguyên task/firewall/config vừa tạo."
+                            .to_string(),
+                    );
                     for cmd in uninstall_commands() {
                         let _ = run_command(&cmd);
                     }
                     // ACL steps may already have made the config files
                     // read-only for Users; take back delete rights first
                     // so a failed fresh install leaves no config/password.
-                    for path in [&plan.config_path, &plan.secret_config_path, &plan.update_public_key_path] {
+                    for path in [
+                        &plan.config_path,
+                        &plan.secret_config_path,
+                        &plan.update_public_key_path,
+                    ] {
                         let p = path.to_string_lossy().into_owned();
                         let _ = run_command(&OsCommand::new(
                             "Hoàn nguyên quyền xóa file cấu hình",
@@ -2098,13 +2402,23 @@ pub fn execute_uninstall_plan(
     if plan.purge_archive {
         let mut archive_dirs = vec![install_dir.join("Archive")];
         if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
-            archive_dirs.push(PathBuf::from(local_app_data).join("QLPM-AI").join("Archive"));
+            archive_dirs.push(
+                PathBuf::from(local_app_data)
+                    .join("QLPM-AI")
+                    .join("Archive"),
+            );
         }
         for archive in archive_dirs {
             if archive.exists() {
                 match fs::remove_dir_all(&archive) {
-                    Ok(()) => logs.push(format!("Đã xóa Archive theo lựa chọn: {}", archive.display())),
-                    Err(e) => errors.push(format!("Không xóa được Archive '{}': {e}", archive.display())),
+                    Ok(()) => logs.push(format!(
+                        "Đã xóa Archive theo lựa chọn: {}",
+                        archive.display()
+                    )),
+                    Err(e) => errors.push(format!(
+                        "Không xóa được Archive '{}': {e}",
+                        archive.display()
+                    )),
                 }
             }
         }
@@ -2136,7 +2450,10 @@ pub fn execute_uninstall_plan(
 /// Verify the teacher password against the stored hash (secret file first,
 /// legacy single-file config as fallback) before allowing uninstall.
 /// Fails closed when no password hash is stored.
-pub fn verify_uninstall_request(config_path: &Path, candidate_password: &str) -> Result<(), String> {
+pub fn verify_uninstall_request(
+    config_path: &Path,
+    candidate_password: &str,
+) -> Result<(), String> {
     if candidate_password.is_empty() {
         return Err(
             "Chưa cung cấp mật khẩu giáo viên. Gỡ bằng CaiDat_QLPM_AI.exe --uninstall (sẽ hỏi mật khẩu), hoặc truyền PASSWORD/PARAMSFILE cho msiexec."
@@ -2199,12 +2516,19 @@ pub fn dry_run_install_report(spec: &StudentInstallSpec, plan: &ProvisioningPlan
     for cmd in &plan.windows_setup_commands {
         lines.push(format!(
             "  [{}] {} — {}",
-            if cmd.required { "bắt buộc" } else { "tùy chọn" },
+            if cmd.required {
+                "bắt buộc"
+            } else {
+                "tùy chọn"
+            },
             cmd.description,
             cmd.display_line()
         ));
     }
-    lines.push("Agent khởi động ở lần đăng nhập tiếp theo qua Scheduled Task (không spawn watchdog ngay).".to_string());
+    lines.push(
+        "Agent khởi động ở lần đăng nhập tiếp theo qua Scheduled Task (không spawn watchdog ngay)."
+            .to_string(),
+    );
     lines
 }
 
@@ -2214,7 +2538,11 @@ pub fn dry_run_uninstall_report(plan: &UninstallPlan) -> Vec<String> {
         format!("Thư mục cài đặt: {}", plan.install_dir.display()),
         format!(
             "Archive: {}",
-            if plan.purge_archive { "sẽ xóa (--purge-archive)" } else { "giữ nguyên" }
+            if plan.purge_archive {
+                "sẽ xóa (--purge-archive)"
+            } else {
+                "giữ nguyên"
+            }
         ),
         "Các lệnh hệ thống sẽ chạy (mảng argument, không qua shell):".to_string(),
     ];
@@ -2234,7 +2562,10 @@ mod tests {
     const TEST_PASSWORD: &str = "GiaoVien#2026";
 
     fn temp_dir(tag: &str) -> PathBuf {
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         std::env::temp_dir().join(format!("qlpm_inst_{tag}_{nanos}"))
     }
 
@@ -2262,13 +2593,26 @@ mod tests {
             .collect();
         // Two Scheduled Tasks: autostart (XML) + SYSTEM updater (mỗi phút).
         assert_eq!(lines.iter().filter(|l| l.contains("/Create")).count(), 2);
-        assert!(lines.iter().any(|l| l.contains(TASK_NAME) && l.contains("/XML")));
-        assert!(lines.iter().any(|l| l.contains(crate::updater::UPDATE_TASK_NAME) && l.contains("--apply-student-update") && l.contains("SYSTEM")));
+        assert!(lines
+            .iter()
+            .any(|l| l.contains(TASK_NAME) && l.contains("/XML")));
+        assert!(lines
+            .iter()
+            .any(|l| l.contains(crate::updater::UPDATE_TASK_NAME)
+                && l.contains("--apply-student-update")
+                && l.contains("SYSTEM")));
         // HKLM Run fallback added with quoted watchdog command.
-        assert!(lines.iter().any(|l| l.contains("add") && l.contains("CurrentVersion\\Run") && l.contains("--watchdog --config")));
+        assert!(lines.iter().any(|l| l.contains("add")
+            && l.contains("CurrentVersion\\Run")
+            && l.contains("--watchdog --config")));
         // No inbound TCP rule is created; UDP is LocalSubnet-only.
-        assert!(!lines.iter().any(|l| l.contains("QLPM_Allow_LAN_TCP") && l.contains("add rule")));
-        let udp = lines.iter().find(|l| l.contains("QLPM_Allow_LAN_UDP") && l.contains("add rule")).unwrap();
+        assert!(!lines
+            .iter()
+            .any(|l| l.contains("QLPM_Allow_LAN_TCP") && l.contains("add rule")));
+        let udp = lines
+            .iter()
+            .find(|l| l.contains("QLPM_Allow_LAN_UDP") && l.contains("add rule"))
+            .unwrap();
         assert!(udp.contains("remoteip=LocalSubnet"), "{udp}");
         assert!(udp.contains("protocol=UDP"));
         // Secrets never appear in any command.
@@ -2277,20 +2621,38 @@ mod tests {
             assert!(!line.contains(TEST_PASSWORD));
         }
         // Task XML: group principal, highest available, IgnoreNew, ONLOGON.
-        let xml = scheduled_task_xml(Path::new(r"C:\ProgramData\QLPM-AI\MayTram.exe"),
-                                     Path::new(r"C:\ProgramData\QLPM-AI\agent_config.conf"));
+        let xml = scheduled_task_xml(
+            Path::new(r"C:\ProgramData\QLPM-AI\MayTram.exe"),
+            Path::new(r"C:\ProgramData\QLPM-AI\agent_config.conf"),
+        );
         assert!(xml.contains("S-1-5-32-545"));
         assert!(xml.contains("HighestAvailable"));
-        assert!(xml.contains("<LogonType>Group</LogonType>"), "missing LogonType defaults to InteractiveToken and the group task never runs");
-        assert!(!xml.contains("InteractiveToken"), "GroupId + InteractiveToken registers but never runs (Microsoft TASK_LOGON_GROUP trap)");
+        assert!(
+            xml.contains("<LogonType>Group</LogonType>"),
+            "missing LogonType defaults to InteractiveToken and the group task never runs"
+        );
+        assert!(
+            !xml.contains("InteractiveToken"),
+            "GroupId + InteractiveToken registers but never runs (Microsoft TASK_LOGON_GROUP trap)"
+        );
         assert!(task_xml_is_group_principal(&xml));
         // Queried XML may omit LogonType for a group principal; that is
         // still a valid group task. Explicit InteractiveToken is not.
-        assert!(task_xml_is_group_principal(&xml.replace("<LogonType>Group</LogonType>", "")));
-        assert!(!task_xml_is_group_principal(&xml.replace("<LogonType>Group</LogonType>", "<LogonType>InteractiveToken</LogonType>")));
+        assert!(task_xml_is_group_principal(
+            &xml.replace("<LogonType>Group</LogonType>", "")
+        ));
+        assert!(!task_xml_is_group_principal(&xml.replace(
+            "<LogonType>Group</LogonType>",
+            "<LogonType>InteractiveToken</LogonType>"
+        )));
         // ACLs use SIDs so they work on localized Windows.
-        assert!(lines.iter().any(|l| l.contains("*S-1-5-32-545")), "{lines:?}");
-        assert!(!lines.iter().any(|l| l.contains("Users:") || l.contains("Administrators:")));
+        assert!(
+            lines.iter().any(|l| l.contains("*S-1-5-32-545")),
+            "{lines:?}"
+        );
+        assert!(!lines
+            .iter()
+            .any(|l| l.contains("Users:") || l.contains("Administrators:")));
         assert!(xml.contains("IgnoreNew"));
         assert!(xml.contains("LogonTrigger"));
         assert!(xml.contains("--watchdog --config"));
@@ -2298,12 +2660,22 @@ mod tests {
 
     #[test]
     fn benign_cleanup_failures_are_not_warnings() {
-        let end_task = OsCommand::new("Dừng task", "schtasks.exe", &["/End", "/TN", TASK_NAME], false);
+        let end_task = OsCommand::new(
+            "Dừng task",
+            "schtasks.exe",
+            &["/End", "/TN", TASK_NAME],
+            false,
+        );
         assert!(is_benign_optional_failure(
             &end_task,
             "ERROR: The system cannot find the file specified."
         ));
-        let kill = OsCommand::new("Dừng MayTram", "taskkill.exe", &["/F", "/IM", "MayTram.exe"], false);
+        let kill = OsCommand::new(
+            "Dừng MayTram",
+            "taskkill.exe",
+            &["/F", "/IM", "MayTram.exe"],
+            false,
+        );
         assert!(is_benign_optional_failure(
             &kill,
             "ERROR: The process \"MayTram.exe\" not found."
@@ -2311,12 +2683,24 @@ mod tests {
         let del_rule = OsCommand::new(
             "Xóa rule",
             "netsh.exe",
-            &["advfirewall", "firewall", "delete", "rule", "name=QLPM_Allow_LAN_UDP"],
+            &[
+                "advfirewall",
+                "firewall",
+                "delete",
+                "rule",
+                "name=QLPM_Allow_LAN_UDP",
+            ],
             false,
         );
-        assert!(is_benign_optional_failure(&del_rule, "No rules match the specified criteria."));
+        assert!(is_benign_optional_failure(
+            &del_rule,
+            "No rules match the specified criteria."
+        ));
         // Real failures still warn: access denied, and non-cleanup steps.
-        assert!(!is_benign_optional_failure(&end_task, "ERROR: Access is denied."));
+        assert!(!is_benign_optional_failure(
+            &end_task,
+            "ERROR: Access is denied."
+        ));
         let create = OsCommand::new(
             "Đăng ký task",
             "schtasks.exe",
@@ -2330,7 +2714,13 @@ mod tests {
         let add_rule = OsCommand::new(
             "Thêm rule",
             "netsh.exe",
-            &["advfirewall", "firewall", "add", "rule", "name=QLPM_Allow_LAN_UDP"],
+            &[
+                "advfirewall",
+                "firewall",
+                "add",
+                "rule",
+                "name=QLPM_Allow_LAN_UDP",
+            ],
             false,
         );
         assert!(!is_benign_optional_failure(&add_rule, "No rules match."));
@@ -2358,7 +2748,12 @@ mod tests {
 
     #[test]
     fn validation_rejects_weak_or_injecting_parameters() {
-        for room in ["phongmay", "phong7a9", "", "0123456789abcdef0123456\nroom=x"] {
+        for room in [
+            "phongmay",
+            "phong7a9",
+            "",
+            "0123456789abcdef0123456\nroom=x",
+        ] {
             assert!(validate_room_key(room).is_err(), "{room:?}");
         }
         assert!(validate_room_key(TEST_ROOM).is_ok());
@@ -2404,10 +2799,9 @@ mod tests {
         // Mật khẩu chứa dấu nháy kép và kết thúc bằng gạch chéo ngược
         // (vỡ ExeCommand của MSI nếu nội suy trực tiếp) giữ nguyên qua
         // PARAMSFILE: không cắt, không escape.
-        let tricky = parse_params_content(
-            "room=0123456789abcdef0123456789abcdef\npassword=Mat\"Khau\\\n",
-        )
-        .unwrap();
+        let tricky =
+            parse_params_content("room=0123456789abcdef0123456789abcdef\npassword=Mat\"Khau\\\n")
+                .unwrap();
         assert_eq!(tricky.password.as_deref(), Some("Mat\"Khau\\"));
         // Ghép nối: room_name + mã phòng + pairing_code thay cho password.
         let pairing = parse_params_content(
@@ -2425,7 +2819,11 @@ mod tests {
         let dir = temp_dir("params");
         fs::create_dir_all(&dir).unwrap();
         let file = dir.join("params.txt");
-        fs::write(&file, format!("room={TEST_ROOM}\npassword={TEST_PASSWORD}\n")).unwrap();
+        fs::write(
+            &file,
+            format!("room={TEST_ROOM}\npassword={TEST_PASSWORD}\n"),
+        )
+        .unwrap();
         let read = read_params_file(&file, true).unwrap();
         assert_eq!(read.password.as_deref(), Some(TEST_PASSWORD));
         assert!(!file.exists(), "params file must be deleted after reading");
@@ -2449,7 +2847,10 @@ mod tests {
 
         let logs = execute_setup_plan(&spec, &plan, Some(&fake_exe), false).unwrap();
         assert!(!logs.is_empty());
-        assert_eq!(fs::read(dir.join("MayTram.exe")).unwrap(), b"FAKE_MAYTRAM_BIN");
+        assert_eq!(
+            fs::read(dir.join("MayTram.exe")).unwrap(),
+            b"FAKE_MAYTRAM_BIN"
+        );
         let public = fs::read_to_string(&plan.config_path).unwrap();
         assert!(!public.contains(TEST_ROOM));
         assert!(!public.contains(&plan.password_hash));
@@ -2458,7 +2859,10 @@ mod tests {
         assert!(secret.contains(&plan.password_hash));
         // Khóa công khai đã ghim nằm file riêng, không lẫn vào secret.
         let pin = fs::read_to_string(&plan.update_public_key_path).unwrap();
-        assert!(pin.contains(spec.update_public_key.as_deref().unwrap()), "{pin}");
+        assert!(
+            pin.contains(spec.update_public_key.as_deref().unwrap()),
+            "{pin}"
+        );
         assert!(!secret.contains(spec.update_public_key.as_deref().unwrap()));
         // Kế hoạch có bước ACL riêng cho file ghim (Users chỉ đọc).
         assert!(plan.windows_setup_commands.iter().any(|c| {
@@ -2497,7 +2901,13 @@ mod tests {
         let spec = spec(dir.clone());
         let plan = build_student_provisioning_plan(&spec).unwrap();
         assert!(execute_setup_plan(&spec, &plan, None, false).is_err());
-        assert!(execute_setup_plan(&spec, &plan, Some(Path::new("/khong/ton/tai/MayTram.exe")), false).is_err());
+        assert!(execute_setup_plan(
+            &spec,
+            &plan,
+            Some(Path::new("/khong/ton/tai/MayTram.exe")),
+            false
+        )
+        .is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -2517,12 +2927,20 @@ mod tests {
         let dir = temp_dir("restore");
         let cmds = restore_commands(&dir);
         let lines: Vec<String> = cmds.iter().map(|c| c.display_line()).collect();
-        assert!(lines.iter().any(|l| l.contains("HiberbootEnabled") && l.contains("delete")));
-        assert!(lines.iter().any(|l| l.contains("powercfg") && l.contains("/h on")));
-        assert!(lines.iter().any(|l| l.contains("URLBlocklist") && l.contains("delete")));
+        assert!(lines
+            .iter()
+            .any(|l| l.contains("HiberbootEnabled") && l.contains("delete")));
+        assert!(lines
+            .iter()
+            .any(|l| l.contains("powercfg") && l.contains("/h on")));
+        assert!(lines
+            .iter()
+            .any(|l| l.contains("URLBlocklist") && l.contains("delete")));
         // Khóa USB không sao lưu: USBSTOR 4->3 có điều kiện, Deny chỉ xóa
         // khi đang là 1, duyệt hive người dùng đang nạp.
-        assert!(lines.iter().any(|l| l.contains("USBSTOR") && l.contains("-eq 4")));
+        assert!(lines
+            .iter()
+            .any(|l| l.contains("USBSTOR") && l.contains("-eq 4")));
         assert!(lines
             .iter()
             .any(|l| l.contains("HKEY_USERS") && l.contains("Deny_Read") && l.contains("-eq 1")));
@@ -2548,9 +2966,9 @@ mod tests {
         let lines: Vec<String> = cmds.iter().map(|c| c.display_line()).collect();
         // USBSTOR khôi phục đúng gốc 3 bằng reg add.
         assert!(
-            lines.iter().any(|l| l.contains("USBSTOR")
-                && l.contains("/v Start")
-                && l.contains("/d 3")),
+            lines
+                .iter()
+                .any(|l| l.contains("USBSTOR") && l.contains("/v Start") && l.contains("/d 3")),
             "{lines:?}"
         );
         // Deny_Read vốn không có -> xóa; Deny_Write gốc 1 -> ghi lại 1,
@@ -2558,12 +2976,12 @@ mod tests {
         assert!(lines
             .iter()
             .any(|l| l.contains("Remove-ItemProperty") && l.contains("Deny_Read")));
-        assert!(lines
-            .iter()
-            .any(|l| l.contains("New-ItemProperty") && l.contains("Deny_Write") && l.contains("$env:QLPM_USB_DENY_WRITE")));
-        assert!(cmds
-            .iter()
-            .any(|c| c.env.contains(&("QLPM_USB_DENY_WRITE".to_string(), "1".to_string()))));
+        assert!(lines.iter().any(|l| l.contains("New-ItemProperty")
+            && l.contains("Deny_Write")
+            && l.contains("$env:QLPM_USB_DENY_WRITE")));
+        assert!(cmds.iter().any(|c| c
+            .env
+            .contains(&("QLPM_USB_DENY_WRITE".to_string(), "1".to_string()))));
         assert!(!lines.iter().any(|l| l.contains("Evil")));
         let _ = fs::remove_dir_all(&dir);
     }
@@ -2599,7 +3017,9 @@ mod tests {
             .collect();
         // Dự phòng: USBSTOR chỉ 4->3 có điều kiện, không reg add /d 9;
         // Deny chỉ xóa khi đang là 1, không ghi lại 2 qua env.
-        assert!(lines.iter().any(|l| l.contains("USBSTOR") && l.contains("-eq 4")));
+        assert!(lines
+            .iter()
+            .any(|l| l.contains("USBSTOR") && l.contains("-eq 4")));
         assert!(!lines.iter().any(|l| l.contains("/d 9")));
         assert!(!lines.iter().any(|l| l.contains("QLPM_USB_DENY")));
         let _ = fs::remove_dir_all(&dir);
@@ -2642,8 +3062,12 @@ mod tests {
             Some(r"D:\WinNT\System32\WindowsPowerShell\v1.0\powershell.exe")
         );
         for tool in [
-            "schtasks.exe", "taskkill.exe", "tasklist.exe", "netsh.exe",
-            "icacls.exe", "powercfg.exe",
+            "schtasks.exe",
+            "taskkill.exe",
+            "tasklist.exe",
+            "netsh.exe",
+            "icacls.exe",
+            "powercfg.exe",
         ] {
             let path = system32_program_path(r"C:\Windows", tool).unwrap();
             assert!(path.starts_with(r"C:\Windows\System32\"), "{path}");
@@ -2656,7 +3080,10 @@ mod tests {
         assert_eq!(system32_program_path("", "reg.exe"), None);
         // Dry-run rendering shows the System32 path, not a bare name.
         let line = OsCommand::new("x", "icacls.exe", &["/grant:r"], true).display_line();
-        assert!(line.starts_with(r"%SystemRoot%\System32\icacls.exe"), "{line}");
+        assert!(
+            line.starts_with(r"%SystemRoot%\System32\icacls.exe"),
+            "{line}"
+        );
     }
 
     #[test]

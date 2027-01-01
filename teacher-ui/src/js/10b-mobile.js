@@ -19,8 +19,12 @@
       return mobileMediaQuery ? mobileMediaQuery.matches : window.innerWidth <= 768;
     }
 
-    function effectiveGridCols() {
-      return isMobileViewport() ? mobileGridCols : gridCols;
+    function effectiveGridCols(filtered) {
+      if (isMobileViewport()) return mobileGridCols;
+      if (gridAutoFit && typeof computeFitCols === "function") {
+        return computeFitCols(filtered);
+      }
+      return gridCols;
     }
 
     function syncMobileColsButton() {
@@ -79,6 +83,18 @@
       }, 1000);
     }
 
+    function demoMobileLanStatus() {
+      return {
+        demo: true, enabled: true, port: 45451, pin: "000000",
+        remaining_secs: 7199, sessions_count: 1,
+        firewall_state: "missing",
+        firewall_message: "Demo · dữ liệu giả: tường lửa mẫu chưa mở cổng; bấm Sửa tường lửa chỉ mô phỏng, không sửa Windows thật.",
+        interfaces: [
+          { ip: "192.168.1.10 (mẫu)", url: "http://192.168.1.10:45451/ (địa chỉ mẫu, không truy cập)", qr_svg: "" },
+          { ip: "192.168.1.11 (mẫu)", url: "http://192.168.1.11:45451/ (địa chỉ mẫu, không truy cập)", qr_svg: "" },
+        ],
+      };
+    }
     function renderMobileLanModal(data) {
       mobileLanStatusData = data || { enabled: false };
       updateMobileLanDot(!!mobileLanStatusData.enabled);
@@ -117,7 +133,9 @@
       const activeIface = interfaces[mobileSelectedIfaceIdx] || { ip: "127.0.0.1", url: `http://127.0.0.1:${mobileLanStatusData.port}/`, qr_svg: "" };
       const qrBox = document.getElementById("mobile-qr-box");
       if (qrBox) {
-        qrBox.innerHTML = activeIface.qr_svg && activeIface.qr_svg.startsWith("<svg ")
+        qrBox.innerHTML = mobileLanStatusData.demo
+          ? `<div class="text-center p-3" style="border:2px dashed #94a3b8;border-radius:.7rem;background:#f8fafc"><strong>QR mẫu</strong><br><span class="text-xs text-[#64748b]">Demo · dữ liệu giả<br>Không quét được, không chứa địa chỉ/PIN thật</span></div>`
+          : activeIface.qr_svg && activeIface.qr_svg.startsWith("<svg ")
           ? activeIface.qr_svg
           : `<div class="text-xs text-[#64748b] p-3">Không tạo được mã QR</div>`;
       }
@@ -157,8 +175,8 @@
       if (IS_MOBILE_LAN) return;
       const statusEl = document.getElementById("mobile-lan-status");
       if (!liveMode || forceDemoPreview) {
-        renderMobileLanModal({ enabled: false });
-        if (statusEl) statusEl.textContent = "Cần kết nối Live Server trên máy giáo viên trước khi bật Điện thoại LAN.";
+        renderMobileLanModal(demoMobileLanStatus());
+        if (statusEl) statusEl.textContent = "Demo · dữ liệu giả: đang hiện bố cục trạng thái bật với QR/PIN/địa chỉ mẫu; không tạo QR/PIN thật, không mở cổng Điện thoại LAN.";
         return;
       }
       try {
@@ -186,10 +204,9 @@
 
     async function enableMobileLan() {
       if (!liveMode || forceDemoPreview) {
-        await showNoticeModal({
-          title: "Chưa kết nối Live Server",
-          message: "Thầy hãy chờ kết nối Live Server trên máy giáo viên trước khi bật Kết nối Điện thoại LAN.",
-        });
+        renderMobileLanModal(demoMobileLanStatus());
+        const statusEl = document.getElementById("mobile-lan-status");
+        if (statusEl) statusEl.textContent = "[Demo] Đã mô phỏng bật Điện thoại LAN bằng QR/PIN mẫu; không mở cổng thật.";
         return;
       }
       const ttlSelect = document.getElementById("mobile-ttl-select");
@@ -214,6 +231,15 @@
     }
 
     async function disableMobileLan() {
+      if (!liveMode || forceDemoPreview) {
+        const ok = await showConfirmModal({ title: "Ngắt kết nối Điện thoại LAN", message: "Tắt cổng Wi-Fi LAN mẫu và đăng xuất điện thoại mẫu?", confirmText: "Ngắt kết nối", danger: true });
+        if (!ok) return;
+        renderMobileLanModal({ demo: true, enabled: false });
+        const statusEl = document.getElementById("mobile-lan-status");
+        if (statusEl) statusEl.textContent = "[Demo] Đã mô phỏng tắt Điện thoại LAN; không tắt cổng thật. Mở lại panel để xem trạng thái bật mẫu.";
+        addLog("info", "[Demo] Đã mô phỏng tắt điều khiển Điện thoại LAN");
+        return;
+      }
       const ok = await showConfirmModal({
         title: "Ngắt kết nối Điện thoại LAN",
         message: "Tắt cổng Wi-Fi LAN và đăng xuất ngay tất cả điện thoại đang kết nối?",
@@ -237,6 +263,15 @@
     }
 
     async function rotateMobileLanPin() {
+      if (!liveMode || forceDemoPreview) {
+        const ok = await showConfirmModal({ title: "Đổi mã PIN mới", message: "Tạo mã PIN mẫu mới? Điện thoại mẫu sẽ phải nhập lại.", confirmText: "Đổi PIN" });
+        if (!ok) return;
+        const data = demoMobileLanStatus(); data.pin = "654321";
+        renderMobileLanModal(data);
+        const statusEl = document.getElementById("mobile-lan-status");
+        if (statusEl) statusEl.textContent = "[Demo] Đã mô phỏng đổi PIN mẫu thành 654321; PIN thật không đổi.";
+        return;
+      }
       const ok = await showConfirmModal({
         title: "Đổi mã PIN mới",
         message: "Tạo mã PIN 6 số mới? Các điện thoại đang đăng nhập sẽ phải nhập lại mã PIN mới.",
@@ -259,6 +294,14 @@
     }
 
     async function repairMobileFirewall() {
+      if (!liveMode || forceDemoPreview) {
+        const data = demoMobileLanStatus(); data.firewall_state = "ok"; data.firewall_message = "";
+        renderMobileLanModal(data);
+        const statusEl = document.getElementById("mobile-lan-status");
+        if (statusEl) statusEl.textContent = "[Demo] Đã mô phỏng sửa tường lửa mẫu; không sửa tường lửa Windows thật.";
+        addLog("info", "[Demo] Đã mô phỏng sửa tường lửa Điện thoại LAN");
+        return;
+      }
       const btn = document.getElementById("btn-mobile-fw-repair");
       const statusEl = document.getElementById("mobile-lan-status");
       if (btn) btn.disabled = true;
@@ -285,6 +328,11 @@
     }
 
     async function copyMobileLanUrl() {
+      if (!liveMode || forceDemoPreview) {
+        const statusEl = document.getElementById("mobile-lan-status");
+        if (statusEl) statusEl.textContent = "[Demo] Địa chỉ mẫu không sao chép để tránh truy cập nhầm; quay Live Server để sao chép địa chỉ thật.";
+        return;
+      }
       const urlEl = document.getElementById("mobile-url-text");
       const url = urlEl ? urlEl.textContent.trim() : "";
       if (!url) return;
@@ -461,16 +509,21 @@
     }
 
     function syncMobileDrawerUI() {
+      const demo = !liveMode || forceDemoPreview;
       const scopeEl = document.getElementById("mobile-drawer-scope");
       if (scopeEl && typeof commandScopeText === "function") {
-        scopeEl.textContent = `Phạm vi: ${commandScopeText()}`;
+        scopeEl.textContent = `${demo ? "Demo · dữ liệu giả · " : ""}Phạm vi: ${commandScopeText()}`;
       }
       const roomsBox = document.getElementById("mobile-rooms-list");
-      if (roomsBox && Array.isArray(roomsState)) {
-        roomsBox.innerHTML = roomsState.length
-          ? roomsState.map(r => `<button type="button" class="mobile-chip${r.active ? " active" : ""}" data-mobile-room-id="${escapeHtml(r.id)}">${escapeHtml(r.name)}${r.active ? " ✓" : ""}</button>`).join("")
+      if (roomsBox) {
+        const drawerRooms = demo
+          ? [{ id: "demo-phong-tin", name: "Phòng Tin học mẫu (Demo)", active: true },
+             { id: "demo-phong-2", name: "Phòng Tin học 2 (mẫu)", active: false }]
+          : (Array.isArray(roomsState) ? roomsState : []);
+        roomsBox.innerHTML = drawerRooms.length
+          ? drawerRooms.map(r => `<button type="button" class="mobile-chip${r.active ? " active" : ""}" data-mobile-room-id="${escapeHtml(r.id)}" ${demo ? 'disabled title="Demo · dữ liệu giả: không chuyển phòng thật"' : ""}>${escapeHtml(r.name)}${r.active ? " ✓" : ""}</button>`).join("")
           : `<span class="text-xs text-[#64748b]">Chưa có hồ sơ phòng.</span>`;
-        roomsBox.querySelectorAll("[data-mobile-room-id]").forEach(btn => {
+        if (!demo) roomsBox.querySelectorAll("[data-mobile-room-id]").forEach(btn => {
           btn.onclick = () => {
             const room = roomsState.find(x => x.id === btn.dataset.mobileRoomId);
             if (room) {
@@ -497,7 +550,22 @@
 
     async function remoteQuickAction(action) {
       const s = stations.find(x => x.uid === inspectedUid);
-      if (!s || !s.machineId || !liveMode || forceDemoPreview) return;
+      if (!s || !s.machineId) {
+        addLog("alert", "Chưa chọn máy để thao tác nhanh trong Điều khiển HD.");
+        return;
+      }
+      if (!liveMode || forceDemoPreview) {
+        if (action === "lock") { s.locked = true; s.blank = false; }
+        else if (action === "unlock") { s.locked = false; s.blank = false; }
+        else if (action === "hand-clear") { s.hand = false; s.student_message = ""; }
+        const label = action === "lock" ? "Khóa máy này" : action === "unlock" ? "Mở khóa" : "Hạ tay";
+        addLog("info", `[Demo] Đã mô phỏng ${label} trên ${stationNumberLabel(s)} (dữ liệu giả, không gửi máy thật)`);
+        const status = document.getElementById("rm-control-status");
+        if (status) status.textContent = `[Demo] Đã mô phỏng ${label} trên máy mẫu — không gửi máy thật.`;
+        renderGrid();
+        refreshOpenRemoteModal();
+        return;
+      }
       const target = encodeURIComponent(s.machineId);
       try {
         if (action === "lock") await postApi(`/api/action/lock?targets=${target}`);

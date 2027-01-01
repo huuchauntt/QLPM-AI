@@ -26,7 +26,11 @@ pub(super) fn run_udp_beacon(shared: Arc<ServerShared>, udp_port: u16) {
             nonce_hex: hex_encode(&random_bytes(16)),
         };
         let payload = beacon.encode_with_secret(&room.derived_key);
-        let announce = encode_room_announcement_with_teacher(&room.name, shared.bound_tcp_port, &teacher_machine_label());
+        let announce = encode_room_announcement_with_teacher(
+            &room.name,
+            shared.bound_tcp_port,
+            &teacher_machine_label(),
+        );
         for target in &targets {
             let _ = socket.send_to(payload.as_bytes(), (*target, udp_port));
             let _ = socket.send_to(announce.as_bytes(), (*target, udp_port));
@@ -44,13 +48,20 @@ pub(super) fn run_udp_beacon(shared: Arc<ServerShared>, udp_port: u16) {
 /// *active* room, so after a switch students only see the new lab.
 pub(super) fn announcement_payload(shared: &ServerShared) -> String {
     encode_room_announcement_with_teacher(
-        &active_room_snapshot(shared).name, shared.bound_tcp_port, &teacher_machine_label())
+        &active_room_snapshot(shared).name,
+        shared.bound_tcp_port,
+        &teacher_machine_label(),
+    )
 }
 
 /// Tên máy giáo viên để phân biệt hai phòng trùng tên khi quét.
 fn teacher_machine_label() -> String {
-    std::env::var("COMPUTERNAME").unwrap_or_default()
-        .chars().filter(|c| *c != '|' && !c.is_control()).take(40).collect()
+    std::env::var("COMPUTERNAME")
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| *c != '|' && !c.is_control())
+        .take(40)
+        .collect()
 }
 
 pub(super) fn signed_beacon_payload(shared: &ServerShared) -> String {

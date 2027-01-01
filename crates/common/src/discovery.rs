@@ -35,7 +35,11 @@ pub fn discovery_probe() -> String {
 pub const ROOM_ANNOUNCE_PREFIX: &str = "QLPM-AI-ROOM-V1";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RoomAnnouncement { pub room_name: String, pub tcp_port: u16, pub teacher_label: String }
+pub struct RoomAnnouncement {
+    pub room_name: String,
+    pub tcp_port: u16,
+    pub teacher_label: String,
+}
 
 pub fn encode_room_announcement(room_name: &str, tcp_port: u16) -> String {
     encode_room_announcement_with_teacher(room_name, tcp_port, "")
@@ -44,18 +48,34 @@ pub fn encode_room_announcement(room_name: &str, tcp_port: u16) -> String {
 /// Announcement with the teacher machine label so two rooms with the same
 /// display name can be told apart in the student installer list. The label
 /// is display-only; authentication still uses the derived room key.
-pub fn encode_room_announcement_with_teacher(room_name: &str, tcp_port: u16, teacher_label: &str) -> String {
-    format!("{ROOM_ANNOUNCE_PREFIX}|{tcp_port}|{}|{}", sanitize_label(room_name), sanitize_label(teacher_label))
+pub fn encode_room_announcement_with_teacher(
+    room_name: &str,
+    tcp_port: u16,
+    teacher_label: &str,
+) -> String {
+    format!(
+        "{ROOM_ANNOUNCE_PREFIX}|{tcp_port}|{}|{}",
+        sanitize_label(room_name),
+        sanitize_label(teacher_label)
+    )
 }
 
 pub fn decode_room_announcement(raw: &str) -> Option<RoomAnnouncement> {
     let mut parts = raw.trim().splitn(4, '|');
-    if parts.next()? != ROOM_ANNOUNCE_PREFIX { return None; }
+    if parts.next()? != ROOM_ANNOUNCE_PREFIX {
+        return None;
+    }
     let tcp_port = parts.next()?.parse::<u16>().ok()?;
     let room_name = sanitize_label(parts.next()?);
     let teacher_label = sanitize_label(parts.next().unwrap_or(""));
-    if tcp_port == 0 || room_name.is_empty() { return None; }
-    Some(RoomAnnouncement { room_name, tcp_port, teacher_label })
+    if tcp_port == 0 || room_name.is_empty() {
+        return None;
+    }
+    Some(RoomAnnouncement {
+        room_name,
+        tcp_port,
+        teacher_label,
+    })
 }
 
 /// Derive the internal room key from the teacher-chosen room name + code.
@@ -64,7 +84,11 @@ pub fn decode_room_announcement(raw: &str) -> Option<RoomAnnouncement> {
 /// expensive. The derived hex key is what existing HMAC/AEAD code uses.
 pub fn derive_room_key(room_name: &str, room_code: &str) -> String {
     let salt = format!("qlpm-room-v1:{}", room_name.trim().to_lowercase());
-    hex_encode(&crate::password::pbkdf2_hmac_sha256(room_code.as_bytes(), salt.as_bytes(), 600_000))
+    hex_encode(&crate::password::pbkdf2_hmac_sha256(
+        room_code.as_bytes(),
+        salt.as_bytes(),
+        600_000,
+    ))
 }
 
 /// Validate a newly chosen room code: exactly 4 letters/digits, easy to
@@ -73,7 +97,9 @@ pub fn derive_room_key(room_name: &str, room_code: &str) -> String {
 /// 600k rounds and the teacher rate-limits failed joins per source IP.
 pub fn validate_room_code(code: &str) -> Result<(), String> {
     if code.chars().count() != 4 || !code.chars().all(|c| c.is_ascii_alphanumeric()) {
-        return Err("Mã phòng gồm đúng 4 ký tự chữ hoặc số, không khoảng trắng (ví dụ: A1B2).".to_string());
+        return Err(
+            "Mã phòng gồm đúng 4 ký tự chữ hoặc số, không khoảng trắng (ví dụ: A1B2).".to_string(),
+        );
     }
     Ok(())
 }
@@ -85,9 +111,7 @@ pub fn validate_room_code_input(code: &str) -> Result<(), String> {
     if validate_room_code(code).is_ok() {
         return Ok(());
     }
-    if code.chars().count() >= 8
-        && !code.chars().any(|c| c.is_whitespace() || c.is_control())
-    {
+    if code.chars().count() >= 8 && !code.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Ok(());
     }
     Err("Mã phòng gồm đúng 4 ký tự chữ hoặc số (phòng cũ chưa đổi mã thì nhập mã cũ ít nhất 8 ký tự).".to_string())
@@ -103,7 +127,9 @@ pub fn is_discovery_probe(raw: &str) -> bool {
 pub fn normalize_room_secret(raw: &str) -> String {
     let mut text = raw.trim();
     if let Some((key, value)) = text.split_once('=') {
-        if key.trim().eq_ignore_ascii_case("room_secret") || key.trim().eq_ignore_ascii_case("room_key") {
+        if key.trim().eq_ignore_ascii_case("room_secret")
+            || key.trim().eq_ignore_ascii_case("room_key")
+        {
             text = value.trim();
         }
     }
@@ -118,15 +144,25 @@ pub fn subnet_broadcasts_from_ipconfig(text: &str) -> Vec<Ipv4Addr> {
     let mut current_ip: Option<Ipv4Addr> = None;
     for line in text.lines() {
         let lower = line.to_ascii_lowercase();
-        let Some((_, value)) = line.rsplit_once(':') else { continue };
+        let Some((_, value)) = line.rsplit_once(':') else {
+            continue;
+        };
         let value = value.trim();
         if lower.contains("ipv4") {
             current_ip = value.parse::<Ipv4Addr>().ok();
-        } else if lower.contains("subnet mask") || lower.contains("mặt nạ") || lower.contains("mat na") {
+        } else if lower.contains("subnet mask")
+            || lower.contains("mặt nạ")
+            || lower.contains("mat na")
+        {
             if let (Some(ip), Ok(mask)) = (current_ip, value.parse::<Ipv4Addr>()) {
-                if !ip.is_loopback() && !ip.is_link_local() && mask != Ipv4Addr::new(255,255,255,255) {
+                if !ip.is_loopback()
+                    && !ip.is_link_local()
+                    && mask != Ipv4Addr::new(255, 255, 255, 255)
+                {
                     let b = Ipv4Addr::from(u32::from(ip) | !u32::from(mask));
-                    if !out.contains(&b) { out.push(b); }
+                    if !out.contains(&b) {
+                        out.push(b);
+                    }
                 }
             }
             current_ip = None;
@@ -139,13 +175,17 @@ pub fn subnet_broadcasts_from_ipconfig(text: &str) -> Vec<Ipv4Addr> {
 /// every subnet broadcast found via ipconfig (Windows) — de-duplicated.
 pub fn broadcast_targets() -> Vec<Ipv4Addr> {
     #[allow(unused_mut)]
-    let mut targets = vec![Ipv4Addr::new(255,255,255,255), Ipv4Addr::LOCALHOST];
+    let mut targets = vec![Ipv4Addr::new(255, 255, 255, 255), Ipv4Addr::LOCALHOST];
     #[cfg(windows)]
     {
-        if let Ok(output) = std::process::Command::new("ipconfig.exe").output() {
+        if let Ok(output) = crate::system_tools::system_tool_command("ipconfig.exe")
+            .and_then(|mut c| c.output().map_err(|e| e.to_string()))
+        {
             let text = String::from_utf8_lossy(&output.stdout);
             for b in subnet_broadcasts_from_ipconfig(&text) {
-                if !targets.contains(&b) { targets.push(b); }
+                if !targets.contains(&b) {
+                    targets.push(b);
+                }
             }
         }
     }
@@ -209,9 +249,12 @@ pub fn local_lan_ipv4s() -> Vec<Ipv4Addr> {
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        if let Ok(output) = std::process::Command::new("ipconfig.exe")
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
+        if let Ok(output) = crate::system_tools::system_tool_command("ipconfig.exe")
+            .map(|mut c| {
+                c.creation_flags(CREATE_NO_WINDOW);
+                c
+            })
+            .and_then(|mut c| c.output().map_err(|e| e.to_string()))
         {
             let text = String::from_utf8_lossy(&output.stdout);
             for ip in ipv4s_from_ipconfig(&text) {
@@ -231,7 +274,9 @@ pub enum DiscoveryError {
     NoTeacher,
     /// A teacher beacon was heard but did not verify with this room code
     /// (wrong code pasted, or clock skew beyond the freshness window).
-    WrongRoomCode { teacher_ip: String },
+    WrongRoomCode {
+        teacher_ip: String,
+    },
     Other(String),
 }
 
@@ -239,7 +284,10 @@ impl std::fmt::Display for DiscoveryError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             DiscoveryError::NoTeacher => write!(f, "Không nghe thấy máy giáo viên trong mạng LAN."),
-            DiscoveryError::WrongRoomCode { teacher_ip } => write!(f, "Nghe thấy máy giáo viên ({teacher_ip}) nhưng mã phòng chưa khớp."),
+            DiscoveryError::WrongRoomCode { teacher_ip } => write!(
+                f,
+                "Nghe thấy máy giáo viên ({teacher_ip}) nhưng mã phòng chưa khớp."
+            ),
             DiscoveryError::Other(e) => write!(f, "{e}"),
         }
     }
@@ -251,13 +299,14 @@ impl std::fmt::Display for DiscoveryError {
 /// it is free — so a second agent copy holding 45451 no longer blocks
 /// discovery entirely (real-test failure mode 26/12/2026).
 pub fn discover_teacher(
-room_code: &str,
+    room_code: &str,
     udp_port: u16,
     timeout: Duration,
     seen_nonces: &mut HashSet<String>,
 ) -> Result<(String, u16, String), DiscoveryError> {
-    let probe_socket = UdpSocket::bind(("0.0.0.0", 0))
-        .map_err(|e| DiscoveryError::Other(format!("Không mở được cổng UDP dò máy giáo viên: {e}")))?;
+    let probe_socket = UdpSocket::bind(("0.0.0.0", 0)).map_err(|e| {
+        DiscoveryError::Other(format!("Không mở được cổng UDP dò máy giáo viên: {e}"))
+    })?;
     let _ = probe_socket.set_broadcast(true);
     let beacon_socket = UdpSocket::bind(("0.0.0.0", udp_port)).ok();
     let targets = broadcast_targets();
@@ -284,16 +333,30 @@ room_code: &str,
             let _ = socket.set_read_timeout(Some(Duration::from_millis(120)));
             match socket.recv_from(&mut buf) {
                 Ok((n, src)) => {
-                    let Ok(text) = std::str::from_utf8(&buf[..n]) else { continue };
-                    if !text.trim_start().starts_with(BEACON_PREFIX) { continue; }
+                    let Ok(text) = std::str::from_utf8(&buf[..n]) else {
+                        continue;
+                    };
+                    if !text.trim_start().starts_with(BEACON_PREFIX) {
+                        continue;
+                    }
                     match TeacherBeacon::decode_and_verify(text, room_code) {
                         Some(beacon) => {
-                            if seen_nonces.contains(&beacon.nonce_hex) { continue; }
-                            if seen_nonces.len() >= 8192 { seen_nonces.clear(); }
+                            if seen_nonces.contains(&beacon.nonce_hex) {
+                                continue;
+                            }
+                            if seen_nonces.len() >= 8192 {
+                                seen_nonces.clear();
+                            }
                             seen_nonces.insert(beacon.nonce_hex.clone());
-                            return Ok((src.ip().to_string(), beacon.tcp_port, beacon.teacher_label));
+                            return Ok((
+                                src.ip().to_string(),
+                                beacon.tcp_port,
+                                beacon.teacher_label,
+                            ));
                         }
-                        None => { wrong_code_ip = Some(src.ip().to_string()); }
+                        None => {
+                            wrong_code_ip = Some(src.ip().to_string());
+                        }
                     }
                 }
                 Err(e) if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::TimedOut => {}
@@ -318,13 +381,7 @@ fn room_tag(secret: &str) -> String {
 fn sanitize_label(label: &str) -> String {
     label
         .chars()
-        .map(|c| {
-            if c == '|' || c.is_control() {
-                ' '
-            } else {
-                c
-            }
-        })
+        .map(|c| if c == '|' || c.is_control() { ' ' } else { c })
         .take(128)
         .collect::<String>()
         .trim()
@@ -435,18 +492,30 @@ mod tests {
         let mut stale = fresh_beacon();
         stale.timestamp -= BEACON_MAX_AGE_SECS + 60;
         let stale_encoded = stale.encode_with_secret(SECRET);
-        assert_eq!(TeacherBeacon::decode_and_verify(&stale_encoded, SECRET), None);
+        assert_eq!(
+            TeacherBeacon::decode_and_verify(&stale_encoded, SECRET),
+            None
+        );
         let mut future = fresh_beacon();
         future.timestamp += BEACON_MAX_AGE_SECS + 60;
         let future_encoded = future.encode_with_secret(SECRET);
-        assert_eq!(TeacherBeacon::decode_and_verify(&future_encoded, SECRET), None);
+        assert_eq!(
+            TeacherBeacon::decode_and_verify(&future_encoded, SECRET),
+            None
+        );
     }
     #[test]
     fn normalize_secret_and_ipconfig_broadcasts() {
         assert_eq!(normalize_room_secret("  abc def\n"), "abcdef");
         assert_eq!(normalize_room_secret("room_secret= abc123 \n"), "abc123");
         let text = "Ethernet adapter LAN:\n   IPv4 Address. . . : 192.168.1.10\n   Subnet Mask . . . : 255.255.255.0\nWi-Fi:\n   IPv4 Address. . . : 10.0.0.5\n   Subnet Mask . . . : 255.255.0.0\n";
-        assert_eq!(subnet_broadcasts_from_ipconfig(text), vec![Ipv4Addr::new(192,168,1,255), Ipv4Addr::new(10,0,255,255)]);
+        assert_eq!(
+            subnet_broadcasts_from_ipconfig(text),
+            vec![
+                Ipv4Addr::new(192, 168, 1, 255),
+                Ipv4Addr::new(10, 0, 255, 255)
+            ]
+        );
     }
 
     #[test]

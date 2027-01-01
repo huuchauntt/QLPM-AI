@@ -222,7 +222,10 @@ pub(crate) fn is_elevated() -> bool {
 
 #[cfg(windows)]
 pub(crate) fn netsh(args: &[&str]) -> bool {
-    std::process::Command::new("netsh.exe")
+    let Ok(mut command) = qlpm_common::system_tools::system_tool_command("netsh.exe") else {
+        return false;
+    };
+    command
         .args(args)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -244,18 +247,26 @@ pub(crate) fn netsh_show_rule_verbose(name: &str) -> Option<String> {
     if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
         return None;
     }
-    let cmdline =
-        format!("chcp 65001 >nul && netsh.exe advfirewall firewall show rule name={name} verbose");
-    if let Ok(out) = std::process::Command::new("cmd.exe")
-        .args(["/C", &cmdline])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
+    let Ok(netsh_path) = qlpm_common::system_tools::resolve_system_tool("netsh.exe") else {
+        return None;
+    };
+    let cmdline = format!(
+        "chcp 65001 >nul && \"{}\" advfirewall firewall show rule name={name} verbose",
+        netsh_path.display()
+    );
+    if let Ok(out) = qlpm_common::system_tools::system_tool_command("cmd.exe")
+        .map(|mut c| {
+            c.args(["/C", &cmdline]).creation_flags(CREATE_NO_WINDOW);
+            c
+        })
+        .and_then(|mut c| c.output().map_err(|e| e.to_string()))
     {
         if out.status.success() {
             return Some(String::from_utf8_lossy(&out.stdout).into_owned());
         }
     }
-    let out = std::process::Command::new("netsh.exe")
+    let mut command = qlpm_common::system_tools::system_tool_command("netsh.exe").ok()?;
+    let out = command
         .args([
             "advfirewall",
             "firewall",
@@ -407,11 +418,19 @@ pub(crate) fn block_rule_conflicts(
 fn netsh_show_all_rules_verbose() -> Option<String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let cmdline = "chcp 65001 >nul && netsh.exe advfirewall firewall show rule name=all verbose";
-    if let Ok(out) = std::process::Command::new("cmd.exe")
-        .args(["/C", cmdline])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
+    let Ok(netsh_path) = qlpm_common::system_tools::resolve_system_tool("netsh.exe") else {
+        return None;
+    };
+    let cmdline = format!(
+        "chcp 65001 >nul && \"{}\" advfirewall firewall show rule name=all verbose",
+        netsh_path.display()
+    );
+    if let Ok(out) = qlpm_common::system_tools::system_tool_command("cmd.exe")
+        .map(|mut c| {
+            c.args(["/C", &cmdline]).creation_flags(CREATE_NO_WINDOW);
+            c
+        })
+        .and_then(|mut c| c.output().map_err(|e| e.to_string()))
     {
         if out.status.success() {
             return Some(String::from_utf8_lossy(&out.stdout).into_owned());
@@ -602,22 +621,24 @@ fn remove_conflicting_block_rules(tcp_port: u16, udp_port: u16) {
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
-    let _ = std::process::Command::new("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            REMOVE_BLOCK_RULES_SCRIPT,
-        ])
-        .env("QLPM_FW_EXE", exe.as_os_str())
-        .env("QLPM_FW_TCP_PORT", tcp_port.to_string())
-        .env("QLPM_FW_UDP_PORT", udp_port.to_string())
-        .creation_flags(CREATE_NO_WINDOW)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status();
+    if let Ok(mut command) = qlpm_common::system_tools::system_tool_command("powershell.exe") {
+        let _ = command
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                REMOVE_BLOCK_RULES_SCRIPT,
+            ])
+            .env("QLPM_FW_EXE", exe.as_os_str())
+            .env("QLPM_FW_TCP_PORT", tcp_port.to_string())
+            .env("QLPM_FW_UDP_PORT", udp_port.to_string())
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
 }
 
 /// One-click repair: verify, and if not OK create/repair rules through a
@@ -810,21 +831,23 @@ pub(crate) fn setup_mobile_firewall(mobile_port: u16) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let _ = std::process::Command::new("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            REMOVE_MOBILE_BLOCK_RULES_SCRIPT,
-        ])
-        .env("QLPM_FW_EXE", exe.as_os_str())
-        .env("QLPM_FW_TCP_PORT", mobile_port.to_string())
-        .creation_flags(CREATE_NO_WINDOW)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status();
+    if let Ok(mut command) = qlpm_common::system_tools::system_tool_command("powershell.exe") {
+        let _ = command
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                REMOVE_MOBILE_BLOCK_RULES_SCRIPT,
+            ])
+            .env("QLPM_FW_EXE", exe.as_os_str())
+            .env("QLPM_FW_TCP_PORT", mobile_port.to_string())
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
     let exe_str = exe.to_string_lossy().into_owned();
     let _ = netsh(&[
         "advfirewall",

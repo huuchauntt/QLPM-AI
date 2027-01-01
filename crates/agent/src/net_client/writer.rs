@@ -22,9 +22,7 @@ pub(super) enum WriteQueueError {
 impl WriteQueueError {
     pub(super) fn into_string(self) -> String {
         match self {
-            WriteQueueError::Full => {
-                "Hàng đợi ghi TCP đầy hoặc đã đóng (mất phiên)".to_string()
-            }
+            WriteQueueError::Full => "Hàng đợi ghi TCP đầy hoặc đã đóng (mất phiên)".to_string(),
             WriteQueueError::Closed(msg) => msg,
         }
     }
@@ -124,8 +122,7 @@ pub(super) fn spawn_writer(
         .spawn(move || {
             while let Ok(plaintext) = rx.recv() {
                 let sealed = session.seal(&plaintext);
-                if write_frame(&mut write_stream, &sealed).is_err()
-                    || write_stream.flush().is_err()
+                if write_frame(&mut write_stream, &sealed).is_err() || write_stream.flush().is_err()
                 {
                     let _ = write_stream.shutdown(std::net::Shutdown::Both);
                     break;
@@ -201,7 +198,10 @@ impl Drop for SessionCleanupGuard {
     }
 }
 
-pub(super) fn write_packet(writer: &Arc<SessionWriter>, packet: &AgentPacket) -> Result<(), String> {
+pub(super) fn write_packet(
+    writer: &Arc<SessionWriter>,
+    packet: &AgentPacket,
+) -> Result<(), String> {
     writer.write_packet(packet)
 }
 

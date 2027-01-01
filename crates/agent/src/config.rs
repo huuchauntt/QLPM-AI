@@ -40,8 +40,7 @@ pub const LEGACY_PUBLIC_ROOM_KEY: &str = "phongmay";
 /// File name of the secret companion file next to `agent_config.conf`.
 pub const SECRET_CONFIG_FILE_NAME: &str = "agent_secret.conf";
 /// File name of the pinned update public key next to `agent_config.conf`.
-pub const UPDATE_PUBLIC_KEY_FILE_NAME: &str =
-    qlpm_common::update::UPDATE_PUBLIC_KEY_FILE_NAME;
+pub const UPDATE_PUBLIC_KEY_FILE_NAME: &str = qlpm_common::update::UPDATE_PUBLIC_KEY_FILE_NAME;
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct AgentConfig {
@@ -93,7 +92,14 @@ impl fmt::Debug for AgentConfig {
                     )
                 },
             )
-            .field("device_token", &if self.device_token.is_empty() { "<not set>" } else { "<redacted>" })
+            .field(
+                "device_token",
+                &if self.device_token.is_empty() {
+                    "<not set>"
+                } else {
+                    "<redacted>"
+                },
+            )
             .finish()
     }
 }
@@ -114,7 +120,10 @@ pub fn validate_room_key(room_key: &str) -> Result<(), String> {
             "room_key không hợp lệ: secret phòng phải dài ít nhất {MIN_ROOM_KEY_CHARS} ký tự (lấy từ server giáo viên)."
         ));
     }
-    if room_key.chars().any(|c| c.is_whitespace() || c.is_control()) {
+    if room_key
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control())
+    {
         return Err("room_key không được chứa khoảng trắng hoặc ký tự điều khiển.".to_string());
     }
     Ok(())
@@ -165,13 +174,19 @@ impl AgentConfig {
         if !self.last_teacher_ip.trim().is_empty() {
             validate_server_ip(self.last_teacher_ip.trim())?;
             if self.last_teacher_ip.trim().eq_ignore_ascii_case("AUTO") {
-                return Err("last_teacher_ip phải là địa chỉ IP/tên máy giáo viên cụ thể.".to_string());
+                return Err(
+                    "last_teacher_ip phải là địa chỉ IP/tên máy giáo viên cụ thể.".to_string(),
+                );
             }
         }
         if self.tcp_port == 0 || self.udp_port == 0 {
             return Err("tcp_port/udp_port không được bằng 0.".to_string());
         }
-        if self.mac_address.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        if self
+            .mac_address
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace())
+        {
             return Err("mac_address chứa ký tự không hợp lệ.".to_string());
         }
         if !self.update_public_key.trim().is_empty()
@@ -204,9 +219,7 @@ impl AgentConfig {
     /// Path of the secret companion file for a given config path.
     pub fn secret_path_for(config_path: &Path) -> PathBuf {
         match config_path.parent() {
-            Some(parent) if !parent.as_os_str().is_empty() => {
-                parent.join(SECRET_CONFIG_FILE_NAME)
-            }
+            Some(parent) if !parent.as_os_str().is_empty() => parent.join(SECRET_CONFIG_FILE_NAME),
             _ => PathBuf::from(SECRET_CONFIG_FILE_NAME),
         }
     }
@@ -378,12 +391,18 @@ fn apply_key_values(cfg: &mut AgentConfig, raw: &str, path: &Path) -> Result<(),
             "last_teacher_ip" => cfg.last_teacher_ip = v.to_string(),
             "tcp_port" => {
                 cfg.tcp_port = v.parse().map_err(|_| {
-                    format!("tcp_port trong '{}' không phải số cổng hợp lệ.", path.display())
+                    format!(
+                        "tcp_port trong '{}' không phải số cổng hợp lệ.",
+                        path.display()
+                    )
                 })?;
             }
             "udp_port" => {
                 cfg.udp_port = v.parse().map_err(|_| {
-                    format!("udp_port trong '{}' không phải số cổng hợp lệ.", path.display())
+                    format!(
+                        "udp_port trong '{}' không phải số cổng hợp lệ.",
+                        path.display()
+                    )
                 })?;
             }
             "uninstall_password_hash" => cfg.uninstall_password_hash = v.to_string(),
@@ -412,7 +431,10 @@ mod tests {
     const TEST_ROOM: &str = "0123456789abcdef0123456789abcdef"; // 32 chars
 
     fn temp_dir(tag: &str) -> PathBuf {
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let dir = std::env::temp_dir().join(format!("qlpm_cfg_{tag}_{nanos}"));
         fs::create_dir_all(&dir).unwrap();
         dir
@@ -443,7 +465,10 @@ mod tests {
         cfg.save_to_file(&file).unwrap();
 
         let public = fs::read_to_string(&file).unwrap();
-        assert!(!public.contains(TEST_ROOM), "room secret leaked into public config");
+        assert!(
+            !public.contains(TEST_ROOM),
+            "room secret leaked into public config"
+        );
         assert!(!public.contains(&cfg.uninstall_password_hash));
         assert!(!public.contains("room_key="));
         let secret = fs::read_to_string(dir.join(SECRET_CONFIG_FILE_NAME)).unwrap();
@@ -569,7 +594,10 @@ mod tests {
         let cfg = sample_cfg();
         cfg.save_to_file(&file).unwrap();
         let loaded = AgentConfig::load_from_file(&file).unwrap();
-        assert_eq!(loaded.pinned_update_public_key(), Some(cfg.update_public_key.as_str()));
+        assert_eq!(
+            loaded.pinned_update_public_key(),
+            Some(cfg.update_public_key.as_str())
+        );
         // Khóa đặt trong agent_config.conf (không phải file ghim riêng)
         // không được tin: xóa file ghim, chèn khóa lạ vào config công khai.
         let _ = fs::remove_file(dir.join(UPDATE_PUBLIC_KEY_FILE_NAME));
@@ -581,7 +609,11 @@ mod tests {
         assert_eq!(loaded.pinned_update_public_key(), None);
         // File ghim hỏng: agent vẫn tải được cấu hình (lớp học chạy),
         // chỉ cập nhật tự động bị từ chối vì không có khóa ghim hợp lệ.
-        fs::write(dir.join(UPDATE_PUBLIC_KEY_FILE_NAME), "update_public_key=xyz\n").unwrap();
+        fs::write(
+            dir.join(UPDATE_PUBLIC_KEY_FILE_NAME),
+            "update_public_key=xyz\n",
+        )
+        .unwrap();
         let loaded = AgentConfig::load_from_file(&file).unwrap();
         assert_eq!(loaded.pinned_update_public_key(), None);
         let _ = fs::remove_dir_all(&dir);

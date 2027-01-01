@@ -57,14 +57,17 @@ pub(super) fn dispatch_packet(
     server: &TeacherServerHandle,
     query: Option<&str>,
     packet: &TeacherPacket,
-) -> Result<usize, ActionError> {
+) -> Result<crate::lan_server::DispatchReport, ActionError> {
+    // Mọi lệnh qua đây (máy giáo viên lẫn điện thoại LAN, cùng một
+    // handler) đều qua bảng quy tắc ca kiểm tra ở máy chủ: đích chỉ
+    // định có máy thuộc ca thì chặn hẳn, cả lớp bỏ qua + báo máy.
     match parse_targets(query)? {
         ParsedTargets::All => server
-            .send_to_all(packet)
-            .map_err(ActionError::server_error),
+            .send_to_all_report(packet)
+            .map_err(ActionError::from_dispatch),
         ParsedTargets::List(targets) => server
-            .send_to_targets(&targets, packet)
-            .map_err(ActionError::server_error),
+            .send_to_targets_report(&targets, packet)
+            .map_err(ActionError::from_dispatch),
     }
 }
 

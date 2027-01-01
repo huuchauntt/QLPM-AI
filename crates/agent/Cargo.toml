@@ -9,3 +9,13 @@ path = "src/main.rs"
 
 [dependencies]
 qlpm-common = { path = "../common" }
+
+# Cửa sổ làm bài kiểm tra trên Windows (WebView2 nhúng trong cửa sổ
+# Win32 toàn màn hình của agent, xem src/exam_ui.rs). Chỉ target
+# Windows mới kéo phụ thuộc này, cùng phiên bản/cấu hình với máy giáo
+# viên (crates/teacher-core); bản Linux vẫn thuần Rust như cũ.
+# Máy học sinh cần Microsoft Edge WebView2 Runtime (có sẵn trên
+# Windows 11 và hầu hết Windows 10 đã cập nhật); thiếu thì agent báo
+# rõ trên màn hình thay vì mở trình duyệt.
+[target.'cfg(windows)'.dependencies]
+wry = { version = "0.53", default-features = false }

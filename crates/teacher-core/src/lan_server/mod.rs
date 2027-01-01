@@ -21,9 +21,10 @@ use qlpm_common::protocol::{
     SafetyViolationEvent, ViolationCategory, MAX_COLLECT_BYTES, MAX_FRAME_BYTES,
 };
 use qlpm_common::wire::{
-    agent_proof, hello_agent_version, hello_capabilities, hello_device_token, teacher_proof, AgentPacket, SecureSession, TeacherPacket,
-    AEAD_TAG_BYTES, AGENT_CAP_DELETE_COLLECTED_CHECKS, STUDENT_EVENT_CLEAR, STUDENT_EVENT_DONE,
-    STUDENT_EVENT_MESSAGE, STUDENT_EVENT_NEED_HELP, STUDENT_EVENT_RAISE_HAND,
+    agent_proof, hello_agent_version, hello_capabilities, hello_device_token, teacher_proof,
+    AgentPacket, SecureSession, TeacherPacket, AEAD_TAG_BYTES, AGENT_CAP_DELETE_COLLECTED_CHECKS,
+    STUDENT_EVENT_CLEAR, STUDENT_EVENT_DONE, STUDENT_EVENT_MESSAGE, STUDENT_EVENT_NEED_HELP,
+    STUDENT_EVENT_RAISE_HAND,
 };
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fs;
@@ -37,9 +38,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MAX_GLOBAL_ACKS: usize = 1_000;
 const MAX_CONNECTIONS: usize = 128;
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
-const HEARTBEAT_DEADLINE: Duration = Duration::from_secs(30);
-const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Hạn chờ lấy từ nguồn chung `qlpm_common::timeouts` để máy giáo
+/// viên, máy trạm và bộ cài cùng một phân tầng (bắt tay tổng 30
+/// giây, ghi 10 giây, phiên im lặng 30 giây).
+const HANDSHAKE_TIMEOUT: Duration = qlpm_common::timeouts::HANDSHAKE_TIMEOUT;
+const HEARTBEAT_DEADLINE: Duration = qlpm_common::timeouts::SESSION_IDLE_TIMEOUT;
+const WRITE_TIMEOUT: Duration = qlpm_common::timeouts::SOCKET_WRITE_TIMEOUT;
 const MAX_RECENT_VIOLATIONS: usize = 200;
 const MAX_LAYOUT_JSON_BYTES: usize = 512 * 1024;
 /// Trần số tệp một phiên thu (khớp giới hạn gói xóa pha 2): chặn máy
@@ -53,20 +57,23 @@ const MAX_COLLECT_SESSION_AGE: Duration = Duration::from_secs(60 * 60);
 mod activity;
 mod broadcast;
 mod collect;
-mod discovery;
 mod device_registry;
+mod discovery;
 mod dispatch;
 mod pairing;
 mod persistence;
 mod session;
 mod state;
-mod update;
 #[cfg(test)]
 mod tests;
+mod update;
 
 pub use self::broadcast::{BroadcastProfile, BroadcastSource, BroadcastStatusSnapshot};
-pub use self::pairing::{PairingCodeInfo, SetTeacherPasswordOutcome, TeacherPasswordStatus};
 pub use self::collect::{sanitize_basename, sanitize_machine_dir};
+pub use self::dispatch::{
+    DispatchError, DispatchReport, ExamBlockerInfo, LockStatusSummary, UnlockTemporaryReport,
+};
+pub use self::pairing::{PairingCodeInfo, SetTeacherPasswordOutcome, TeacherPasswordStatus};
 pub use self::persistence::validate_machine_number;
 pub use self::state::{ConnectedStationSnapshot, ConnectionEvent};
 pub use self::update::UpdateStatusSnapshot;
@@ -74,8 +81,8 @@ pub use self::update::UpdateStatusSnapshot;
 use self::activity::*;
 use self::broadcast::*;
 use self::collect::*;
-use self::discovery::*;
 use self::device_registry::{DeviceRegistry, JoinRateLimiter};
+use self::discovery::*;
 use self::dispatch::*;
 use self::pairing::{handle_pairing_claim, TeacherPasswordState};
 use self::persistence::*;
@@ -179,8 +186,23 @@ impl TeacherServer {
             join_rate_limiter: Mutex::new(JoinRateLimiter::default()),
             update_job: Mutex::new(None),
             update_signing_key,
+            exam: Arc::new(crate::exam::ExamManager::new(data_dir.clone())),
+            exam_lock_leases: Mutex::new(BTreeMap::new()),
+            exam_lock_leases_loaded: AtomicBool::new(false),
+            room_change_mutex: Mutex::new(()),
+            station_lock_states: Mutex::new(BTreeMap::new()),
+            station_lock_states_loaded: AtomicBool::new(false),
         });
 
+        // Ca thi khôi phục từ file cũ chưa có phòng: gán phòng hiện
+        // tại ngay lúc khởi động (rỗng = phòng hiện tại khi khôi phục)
+        // để ca gắn cố định với phòng này, không trôi theo lần chuyển
+        // phòng sau. Lease cũ thiếu phòng cũng nạp ngay tại đây để
+        // được gán phòng hiện tại, trước mọi lần chuyển phòng.
+        shared
+            .exam
+            .bind_legacy_session_room(&active_room_snapshot(&shared).name);
+        ensure_exam_lock_leases_loaded(&shared);
         update::load_persisted_queue(&shared);
         // Optional UDP discovery: periodic signed beacon broadcast plus a
         // probe responder that answers student discovery probes unicast.
@@ -204,11 +226,25 @@ impl TeacherServer {
             .spawn(move || run_accept_loop(listener, accept_shared))
             .map_err(|e| format!("Không khởi chạy được luồng chấp nhận TCP: {e}"))?;
 
+        // Luồng nền thu bài hết giờ: độc lập panel Kiểm tra, đóng
+        // panel/tắt poll trạng thái vẫn phát lệnh thu đúng giờ.
+        {
+            let watchdog_shared = Arc::clone(&shared);
+            thread::Builder::new()
+                .name("qlpm-exam-expire".to_string())
+                .spawn(move || run_exam_expire_watchdog(watchdog_shared))
+                .map_err(|e| format!("Không khởi chạy được luồng thu bài hết giờ: {e}"))?;
+        }
+
         Ok(TeacherServerHandle { shared })
     }
 }
 
 impl TeacherServerHandle {
+    pub fn exam_manager(&self) -> Arc<crate::exam::ExamManager> {
+        Arc::clone(&self.shared.exam)
+    }
+
     pub fn room_name(&self) -> String {
         self.shared
             .active_room
@@ -222,13 +258,62 @@ impl TeacherServerHandle {
         self.shared.bound_tcp_port
     }
 
+    /// Phòng của ca kiểm tra chưa kết thúc, nếu có (chuỗi rỗng là ca
+    /// cũ chưa gán phòng, coi như phòng hiện tại).
+    pub fn unfinished_exam_room(&self) -> Option<String> {
+        if self.shared.exam.has_unfinished_session() {
+            self.shared.exam.session_room_name()
+        } else {
+            None
+        }
+    }
+
+    /// Chặn đổi phòng đang phục vụ khi còn ca kiểm tra chưa kết thúc.
+    /// `target_room_name` là phòng sắp chuyển tới: chuyển *về* đúng
+    /// phòng của ca (khi máy giáo viên đang ở phòng khác, ví dụ khôi
+    /// phục ca sau khởi động lại) vẫn được phép để thầy thu/kết thúc
+    /// ca; chuyển đi nơi khác bị chặn để máy trùng mã ở phòng mới
+    /// không nhận nhầm đề/khóa/lease của ca đang chạy. Đường HTTP
+    /// quản lí phòng gọi hàm này trước khi sửa hồ sơ phòng để hồ sơ
+    /// không lệch với phòng máy chủ đang phục vụ khi bị chặn.
+    pub fn ensure_room_switch_allowed(&self, target_room_name: &str) -> Result<(), String> {
+        let Some(session_room) = self.unfinished_exam_room() else {
+            return Ok(());
+        };
+        let current = self.room_name();
+        if !session_room.is_empty()
+            && target_room_name.trim() == session_room
+            && current != session_room
+        {
+            return Ok(());
+        }
+        let where_room = if session_room.is_empty() {
+            format!("phòng '{current}'")
+        } else {
+            format!("phòng '{session_room}'")
+        };
+        Err(format!(
+            "Chưa chuyển phòng được: đang có ca kiểm tra chưa kết thúc ở {where_room}. Thầy kết thúc ca kiểm tra (thu bài xong) rồi mới chuyển phòng, để máy trùng mã ở phòng khác không nhận nhầm đề/khóa của ca này."
+        ))
+    }
+
     /// Switch the served room without restarting: beacon/announcement/
     /// auth immediately use the new room, and every station of the old
     /// room is disconnected safely (sockets shut down, grid cleared) so
     /// only matching name+code students of the new room can connect and
     /// show. Returns how many old-room stations were disconnected.
     /// The derived key is never returned anywhere.
+    /// Khóa tuần tự hóa chuyển phòng/phát đề (xem `room_change_mutex`).
+    /// Đường phát đề giữ khóa này quanh bước tạo ca gắn phòng hiện tại.
+    pub fn lock_room_change(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.shared
+            .room_change_mutex
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
     pub fn switch_room(&self, room_name: &str, derived_key: &str) -> Result<usize, String> {
+        let _room_change = self.lock_room_change();
         let name = room_name.trim();
         if name.is_empty() {
             return Err("Tên phòng không được để trống.".to_string());
@@ -238,6 +323,15 @@ impl TeacherServerHandle {
                 "Khóa phòng không hợp lệ: cần ít nhất 24 ký tự và không dùng giá trị mặc định cũ."
                     .to_string(),
             );
+        }
+        // Đang có ca kiểm tra chưa kết thúc thì không chuyển phòng
+        // (trừ chuyển về đúng phòng của ca để thu/kết thúc ca). Chọn
+        // lại đúng phòng + khóa hiện tại là không đổi gì nên vẫn qua.
+        {
+            let room = active_room_snapshot(&self.shared);
+            if !(room.name == name && room.derived_key == derived_key) {
+                self.ensure_room_switch_allowed(name)?;
+            }
         }
         let (old_name, generation) = {
             let mut room = self
@@ -254,19 +348,9 @@ impl TeacherServerHandle {
             room.generation = room.generation.wrapping_add(1);
             (old_name, room.generation)
         };
-        // Mã ghép nối thuộc phòng cũ bị hủy ngay khi chuyển phòng: mã
-        // chỉ có giá trị cho đúng phòng lúc thầy tạo mã.
-        self.shared
-            .teacher_password
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .pairing_clear();
-        // Stop any active broadcast while old-room stations are still listed so they get BroadcastStop.
-        let _ = stop_broadcast_internal(&self.shared, 0);
-        update::cancel_job_on_room_switch(&self.shared);
-        // Disconnect old-room stations. The active room was swapped
-        // first, so a reconnect attempt racing this switch already has
-        // to authenticate against the new room.
+        // Rút máy thế hệ cũ ngay sau khi đổi phòng, trước mọi I/O đĩa:
+        // luồng đọc của máy cũ thấy generation mới có thể tự rút khỏi
+        // danh sách, làm số máy ngắt báo về 0 dù đã ngắt thật.
         let writers: Vec<Arc<Mutex<StationWriter>>> = {
             let mut guard = self
                 .shared
@@ -281,6 +365,13 @@ impl TeacherServerHandle {
             guard.retain(|_, st| st.room_generation == generation);
             old
         };
+        self.shared
+            .teacher_password
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pairing_clear();
+        let _ = stop_broadcast_internal(&self.shared, 0);
+        update::cancel_job_on_room_switch(&self.shared);
         let disconnected = writers.len();
         for writer in writers {
             if let Ok(guard) = writer.lock() {
@@ -316,6 +407,7 @@ impl TeacherServerHandle {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
+        self.shared.exam.clear_probes();
         record_connection_event_kind(
             &self.shared,
             "",
@@ -335,7 +427,11 @@ impl TeacherServerHandle {
     pub fn revoke_station(&self, machine_id: &str) -> Result<bool, String> {
         let room = active_room_snapshot(&self.shared);
         let (token_hash, writer) = {
-            let mut guard = self.shared.stations.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = self
+                .shared
+                .stations
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             match guard.remove(machine_id) {
                 Some(st) => (st.device_token_hash.clone(), Some(Arc::clone(&st.writer))),
                 None => (String::new(), None),
@@ -343,22 +439,36 @@ impl TeacherServerHandle {
         };
         // Máy đang offline: tìm khóa đã đăng ký theo machine_id.
         let token_hash = if token_hash.is_empty() {
-            let reg = self.shared.device_registry.lock().unwrap_or_else(|e| e.into_inner());
-            reg.records.iter()
+            let reg = self
+                .shared
+                .device_registry
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            reg.records
+                .iter()
                 .find(|r| r.room_name == room.name && r.machine_id == machine_id && !r.revoked)
                 .map(|r| r.token_hash.clone())
                 .unwrap_or_default()
-        } else { token_hash };
+        } else {
+            token_hash
+        };
         if token_hash.is_empty() && writer.is_none() {
             return Err("Không tìm thấy máy này trong phòng hiện tại (máy cũ chưa có khóa thiết bị thì cập nhật/cài lại rồi xóa).".to_string());
         }
-        let revoked = self.shared.device_registry.lock().unwrap_or_else(|e| e.into_inner())
+        let revoked = self
+            .shared
+            .device_registry
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
             .revoke(&self.shared.data_dir, &room.name, &token_hash, machine_id);
         if let Some(writer) = writer {
             if let Ok(guard) = writer.lock() {
                 let _ = guard.stream.shutdown(Shutdown::Both);
             }
         }
+        // Máy cài lại là agent mới với khóa mặc định: quên trạng thái
+        // khóa của bản cài cũ, không gieo lại khi máy vào phòng.
+        forget_station_lock_state(&self.shared, &room.name, machine_id);
         record_connection_event_kind(&self.shared, "", machine_id, "revoked",
             "Giáo viên đã xóa máy khỏi phòng và thu hồi khóa thiết bị; máy muốn vào lại phải cài lại bằng mã phòng.");
         Ok(revoked)
@@ -461,44 +571,56 @@ impl TeacherServerHandle {
             .collect()
     }
 
-    /// Attendance rows saved for one date (all rooms), from
-    /// `data_dir/DiemDanh/<phòng>/<date>.tsv`.
-    pub fn attendance_entries(&self, date: &str) -> Result<Vec<AttendanceEntry>, String> {
+    /// Attendance rows saved for one date, from
+    /// `data_dir/DiemDanh/<phòng>/<date>.tsv`. `room` restricts the
+    /// view to that room; `None` returns every room. The HTTP layer
+    /// defaults an absent `room` parameter to the current room, so
+    /// callers here must choose the scope explicitly.
+    pub fn attendance_entries(
+        &self,
+        date: &str,
+        room: Option<&str>,
+    ) -> Result<Vec<AttendanceEntry>, String> {
         let _guard = self
             .shared
             .records_mutex
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        self.shared.records.list_attendance(date)
+        self.shared.records.list_attendance_for_room(date, room)
     }
 
-    pub fn attendance_csv(&self, date: &str) -> Result<Vec<u8>, String> {
+    pub fn attendance_csv(&self, date: &str, room: Option<&str>) -> Result<Vec<u8>, String> {
         let _guard = self
             .shared
             .records_mutex
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        self.shared.records.attendance_csv(date)
+        self.shared.records.attendance_csv_for_room(date, room)
     }
 
-    /// Activity-log rows saved for one date (all rooms), from
-    /// `data_dir/NhatKyHoatDong/<phòng>/<date>.tsv`.
-    pub fn activity_entries(&self, date: &str) -> Result<Vec<ActivityEntry>, String> {
+    /// Activity-log rows saved for one date, from
+    /// `data_dir/NhatKyHoatDong/<phòng>/<date>.tsv`; same room scope
+    /// rule as `attendance_entries`.
+    pub fn activity_entries(
+        &self,
+        date: &str,
+        room: Option<&str>,
+    ) -> Result<Vec<ActivityEntry>, String> {
         let _guard = self
             .shared
             .records_mutex
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        self.shared.records.list_activity(date)
+        self.shared.records.list_activity_for_room(date, room)
     }
 
-    pub fn activity_csv(&self, date: &str) -> Result<Vec<u8>, String> {
+    pub fn activity_csv(&self, date: &str, room: Option<&str>) -> Result<Vec<u8>, String> {
         let _guard = self
             .shared
             .records_mutex
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        self.shared.records.activity_csv(date)
+        self.shared.records.activity_csv_for_room(date, room)
     }
 
     /// Today's classroom log for the active room (local date), merged
@@ -543,14 +665,17 @@ impl TeacherServerHandle {
             .append_class_log(&self.room_name(), kind, &text, &now)
     }
 
-
     /// Lịch phòng máy (Mốc 3): chuỗi lặp theo học kỳ, lọc theo phòng.
     pub fn room_schedule_list(
         &self,
         room_id: Option<&str>,
         room_name: Option<&str>,
     ) -> Result<Vec<crate::room_schedule::ScheduleEntry>, String> {
-        let _guard = self.shared.room_schedule_mutex.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = self
+            .shared
+            .room_schedule_mutex
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         self.shared.room_schedule.list(room_id, room_name)
     }
 
@@ -560,15 +685,25 @@ impl TeacherServerHandle {
         room_name: Option<&str>,
         week_start: &str,
     ) -> Result<Vec<crate::room_schedule::ScheduleOccurrence>, String> {
-        let _guard = self.shared.room_schedule_mutex.lock().unwrap_or_else(|e| e.into_inner());
-        self.shared.room_schedule.occurrences_in_week(room_id, room_name, week_start)
+        let _guard = self
+            .shared
+            .room_schedule_mutex
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        self.shared
+            .room_schedule
+            .occurrences_in_week(room_id, room_name, week_start)
     }
 
     pub fn room_schedule_create(
         &self,
         entry: crate::room_schedule::ScheduleEntry,
     ) -> Result<crate::room_schedule::ScheduleEntry, String> {
-        let _guard = self.shared.room_schedule_mutex.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = self
+            .shared
+            .room_schedule_mutex
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         self.shared.room_schedule.create(entry)
     }
 
@@ -577,7 +712,11 @@ impl TeacherServerHandle {
         id: &str,
         date: &str,
     ) -> Result<crate::room_schedule::ScheduleEntry, String> {
-        let _guard = self.shared.room_schedule_mutex.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = self
+            .shared
+            .room_schedule_mutex
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         self.shared.room_schedule.delete_occurrence(id, date)
     }
 
@@ -585,7 +724,11 @@ impl TeacherServerHandle {
         &self,
         id: &str,
     ) -> Result<crate::room_schedule::ScheduleEntry, String> {
-        let _guard = self.shared.room_schedule_mutex.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = self
+            .shared
+            .room_schedule_mutex
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         self.shared.room_schedule.delete_series(id)
     }
 
@@ -688,6 +831,23 @@ impl TeacherServerHandle {
         audio: bool,
         label: Option<&str>,
     ) -> Result<BroadcastStatusSnapshot, String> {
+        self.start_broadcast_report(req_id, source, mode, fps, profile, targets, audio, label)
+            .map_err(|err| err.message)
+    }
+
+    /// Như `start_broadcast`, lỗi do ca kiểm tra kèm `exam_blocker`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_broadcast_report(
+        &self,
+        req_id: u64,
+        source: BroadcastSource,
+        mode: u8,
+        fps: u8,
+        profile: BroadcastProfile,
+        targets: Option<&[String]>,
+        audio: bool,
+        label: Option<&str>,
+    ) -> Result<BroadcastStatusSnapshot, DispatchError> {
         start_broadcast_internal(
             &self.shared,
             req_id,

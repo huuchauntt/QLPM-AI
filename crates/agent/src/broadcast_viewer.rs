@@ -259,6 +259,9 @@ impl BroadcastViewer {
             #[cfg(windows)]
             win32::ensure_ui_and_sync(Arc::clone(&self.inner));
         }
+        // Chiếu khóa bắt đầu/đổi chế độ: bong bóng hạ topmost, phiếu
+        // điểm danh/panel đang mở ẩn xuống dưới màn hình chiếu ngay.
+        crate::classroom_ui::notify_zorder_changed();
         Ok(())
     }
 
@@ -459,6 +462,8 @@ impl BroadcastViewer {
         if was_active {
             #[cfg(windows)]
             win32::sync_existing();
+            // Hết chiếu: bong bóng khôi phục topmost như thường.
+            crate::classroom_ui::notify_zorder_changed();
         }
     }
 
@@ -508,11 +513,7 @@ impl BroadcastViewer {
                         guard.take()
                     };
                     if let Some(pending) = frame {
-                        let still_active = inner
-                            .state
-                            .lock()
-                            .map(|s| s.active)
-                            .unwrap_or(false);
+                        let still_active = inner.state.lock().map(|s| s.active).unwrap_or(false);
                         if !still_active {
                             decoder = None;
                             continue;
@@ -594,8 +595,7 @@ impl BroadcastViewer {
                 }
                 if decoded_count > 0 {
                     let mut st = inner.state.lock().unwrap_or_else(|e| e.into_inner());
-                    st.h264_frames_decoded =
-                        st.h264_frames_decoded.saturating_add(decoded_count);
+                    st.h264_frames_decoded = st.h264_frames_decoded.saturating_add(decoded_count);
                     st.h264_error_notified = false;
                 }
             }
@@ -668,9 +668,35 @@ impl BroadcastViewer {
     }
 }
 
+static SHARED_VIEWER: OnceLock<Arc<BroadcastViewer>> = OnceLock::new();
+
 pub fn shared_viewer() -> Arc<BroadcastViewer> {
-    static VIEWER: OnceLock<Arc<BroadcastViewer>> = OnceLock::new();
-    Arc::clone(VIEWER.get_or_init(|| Arc::new(BroadcastViewer::new(false))))
+    Arc::clone(SHARED_VIEWER.get_or_init(|| Arc::new(BroadcastViewer::new(false))))
+}
+
+/// Đang chiếu màn hình trên máy này hay không (chỉ đọc, không tạo
+/// viewer mới): kiosk thi dùng để không ghi vi phạm chuyển cửa sổ
+/// oan và nhường topmost khi cửa sổ chiếu của chính QLPM-AI chiếm
+/// tiêu điểm giữa giờ lý thuyết.
+pub fn shared_broadcast_active() -> bool {
+    SHARED_VIEWER
+        .get()
+        .map(|viewer| viewer.snapshot().active)
+        .unwrap_or(false)
+}
+
+/// Đang chiếu ở chế độ khóa (toàn màn hình, khóa phím/chuột) hay
+/// không: bong bóng giao tiếp phải hạ xuống dưới cửa sổ chiếu thay
+/// vì giữ topmost đè lên hình chiếu. Chiếu cửa sổ thu phóng thì
+/// bong bóng vẫn topmost như thường.
+pub fn shared_broadcast_locked() -> bool {
+    SHARED_VIEWER
+        .get()
+        .map(|viewer| {
+            let snap = viewer.snapshot();
+            snap.active && snap.mode == BROADCAST_MODE_LOCKED
+        })
+        .unwrap_or(false)
 }
 
 #[cfg(windows)]
@@ -896,7 +922,15 @@ mod win32 {
         fn EnableWindow(hwnd: HWND, enable: i32) -> i32;
         fn SetFocus(hwnd: HWND) -> HWND;
         fn SetForegroundWindow(hwnd: HWND) -> i32;
-        fn SetWindowPos(hwnd: HWND, after: HWND, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
+        fn SetWindowPos(
+            hwnd: HWND,
+            after: HWND,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            flags: u32,
+        ) -> i32;
         fn SetWindowLongW(hwnd: HWND, idx: i32, val: i32) -> i32;
         fn GetClientRect(hwnd: HWND, rect: *mut Rect) -> i32;
         fn InvalidateRect(hwnd: HWND, rect: *const Rect, erase: i32) -> i32;
@@ -1146,7 +1180,9 @@ mod win32 {
                     let info = &*(l_param as *const KbdLlHookStruct);
                     let pressed = is_down;
                     match info.vk_code {
-                        VK_LCONTROL | VK_RCONTROL | 0x11 => MOD_CTRL.store(pressed, Ordering::SeqCst),
+                        VK_LCONTROL | VK_RCONTROL | 0x11 => {
+                            MOD_CTRL.store(pressed, Ordering::SeqCst)
+                        }
                         VK_LMENU | VK_RMENU | 0x12 => MOD_ALT.store(pressed, Ordering::SeqCst),
                         VK_LSHIFT | VK_RSHIFT | 0x10 => MOD_SHIFT.store(pressed, Ordering::SeqCst),
                         _ => {}
@@ -1214,7 +1250,12 @@ mod win32 {
         } else {
             let (hk, hm) = cell
                 .lock()
-                .map(|mut g| (std::mem::take(&mut g.kbd_hook), std::mem::take(&mut g.mouse_hook)))
+                .map(|mut g| {
+                    (
+                        std::mem::take(&mut g.kbd_hook),
+                        std::mem::take(&mut g.mouse_hook),
+                    )
+                })
                 .unwrap_or((0, 0));
             if hk != 0 {
                 UnhookWindowsHookEx(hk as HHOOK);
@@ -1228,10 +1269,12 @@ mod win32 {
     unsafe fn close_prompt() {
         let prompt = UI_STATE
             .get()
-            .and_then(|c| c.lock().ok().map(|mut g| {
-                g.verify_in_flight = false;
-                std::mem::take(&mut g.prompt_hwnd)
-            }))
+            .and_then(|c| {
+                c.lock().ok().map(|mut g| {
+                    g.verify_in_flight = false;
+                    std::mem::take(&mut g.prompt_hwnd)
+                })
+            })
             .unwrap_or(0);
         PROMPT_OPEN_ATOMIC.store(false, Ordering::SeqCst);
         MOD_CTRL.store(false, Ordering::SeqCst);
@@ -1302,7 +1345,12 @@ mod win32 {
                 let wx = (sw - ww) / 2;
                 let wy = (sh - wh) / 2;
                 // No WS_SYSMENU so there is no close (X) button.
-                let style = WS_OVERLAPPED | WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_VISIBLE;
+                let style = WS_OVERLAPPED
+                    | WS_CAPTION
+                    | WS_THICKFRAME
+                    | WS_MINIMIZEBOX
+                    | WS_MAXIMIZEBOX
+                    | WS_VISIBLE;
                 SetWindowLongW(hwnd, GWL_STYLE, style as i32);
                 SetWindowLongW(hwnd, GWL_EXSTYLE, 0);
                 SetWindowPos(hwnd, HWND_NOTOPMOST, wx, wy, ww, wh, SWP_SHOWWINDOW);
@@ -1363,7 +1411,22 @@ mod win32 {
             g.verify_in_flight = false;
         }
         let font_face = to_wide("Segoe UI");
-        let font = CreateFontW(-15, 0, 0, 0, 400, 0, 0, 0, 0, 0, 0, 0, 0, font_face.as_ptr());
+        let font = CreateFontW(
+            -15,
+            0,
+            0,
+            0,
+            400,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            font_face.as_ptr(),
+        );
 
         let static_cls = to_wide("STATIC");
         let edit_cls = to_wide("EDIT");
@@ -1561,7 +1624,22 @@ mod win32 {
             format!("  QLPM-AI — Đang chiếu: {label}   |   Cửa sổ theo dõi (không tự đóng cho tới khi GV dừng)")
         };
         let font_face = to_wide("Segoe UI");
-        let font = CreateFontW(-14, 0, 0, 0, 700, 0, 0, 0, 0, 0, 0, 0, 0, font_face.as_ptr());
+        let font = CreateFontW(
+            -14,
+            0,
+            0,
+            0,
+            700,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            font_face.as_ptr(),
+        );
         let old_font = if !font.is_null() {
             SelectObject(hdc, font)
         } else {
@@ -1598,10 +1676,30 @@ mod win32 {
 
                 // Chỉ tô lề letterbox quanh hình, không đụng vùng hình.
                 let margins = [
-                    Rect { left: 0, top: header_h, right: dx, bottom: ch },
-                    Rect { left: dx + dw, top: header_h, right: cw, bottom: ch },
-                    Rect { left: dx, top: header_h, right: dx + dw, bottom: dy },
-                    Rect { left: dx, top: dy + dh, right: dx + dw, bottom: ch },
+                    Rect {
+                        left: 0,
+                        top: header_h,
+                        right: dx,
+                        bottom: ch,
+                    },
+                    Rect {
+                        left: dx + dw,
+                        top: header_h,
+                        right: cw,
+                        bottom: ch,
+                    },
+                    Rect {
+                        left: dx,
+                        top: header_h,
+                        right: dx + dw,
+                        bottom: dy,
+                    },
+                    Rect {
+                        left: dx,
+                        top: dy + dh,
+                        right: dx + dw,
+                        bottom: ch,
+                    },
                 ];
                 for m in &margins {
                     if m.right > m.left && m.bottom > m.top {
@@ -1745,7 +1843,8 @@ mod win32 {
                     }
                 }
                 WM_SYSCOMMAND => {
-                    if (w_param & 0xFFF0) == SC_CLOSE && !ALLOW_CLOSE_ATOMIC.load(Ordering::SeqCst) {
+                    if (w_param & 0xFFF0) == SC_CLOSE && !ALLOW_CLOSE_ATOMIC.load(Ordering::SeqCst)
+                    {
                         0
                     } else {
                         DefWindowProcW(hwnd, msg, w_param, l_param)

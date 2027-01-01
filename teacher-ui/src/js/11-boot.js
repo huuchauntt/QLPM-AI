@@ -14,7 +14,7 @@
       if (ev.target.closest(".menu-panel")) {
         const item = ev.target.closest("button");
         if (item && !item.dataset.keepOpen) closeAllMenus();
-      } else if (!ev.target.closest(".menu-wrap, .overlay-panel, #rooms-panel, #pairing-panel, #btn-install-student, #right-drawer, #left-sidebar, #layout-editor, #btn-rooms, #btn-filter-edge, #remote-modal, #launch-fleet-modal, #mobile-lan-modal, #btn-mobile-lan, #broadcast-modal, #broadcast-live-bar, #mobile-drawer, #btn-mobile-drawer, #mobile-bottom-bar, #mobile-pin-overlay, #qlpm-dialog-modal")) {
+      } else if (!ev.target.closest(".menu-wrap, .overlay-panel, #rooms-panel, #pairing-panel, #btn-install-student, #btn-student-update, #update-panel, #btn-exam-panel, #exam-panel, #exam-guard-strip, #right-drawer, #left-sidebar, #layout-editor, #btn-rooms, #btn-filter-edge, #remote-modal, #launch-fleet-modal, #mobile-lan-modal, #btn-mobile-lan, #broadcast-modal, #broadcast-live-bar, #mobile-drawer, #btn-mobile-drawer, #mobile-bottom-bar, #mobile-pin-overlay, #qlpm-dialog-modal")) {
         // Click outside every menu/panel closes the open one (only one
         // is ever open; see closeAllPopups). This includes clicks in
         // the machine grid / on a card: those close stray popups but
@@ -90,10 +90,26 @@
           resolveDialogModal(false);
           return;
         }
+        if (ev.key === "Tab") {
+          const ids = ["qlpm-dialog-cancel", "qlpm-dialog-extra", "qlpm-dialog-ok"];
+          const buttons = ids.map(id => document.getElementById(id))
+            .filter(btn => btn && btn.style.display !== "none" && !btn.classList.contains("hidden"));
+          if (buttons.length) {
+            ev.preventDefault();
+            const idx = buttons.indexOf(document.activeElement);
+            const next = ev.shiftKey
+              ? buttons[(idx <= 0 ? buttons.length : idx) - 1]
+              : buttons[(idx + 1) % buttons.length];
+            next.focus();
+          }
+          return;
+        }
         if (ev.key === "Enter" && !ev.shiftKey && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
           ev.preventDefault();
           const active = document.activeElement;
-          resolveDialogModal(active && active.id === "qlpm-dialog-cancel" ? false : true);
+          if (active && active.id === "qlpm-dialog-cancel") resolveDialogModal(false);
+          else if (active && active.id === "qlpm-dialog-extra") resolveDialogModal("extra");
+          else if (active && active.id === "qlpm-dialog-ok") resolveDialogModal(true);
           return;
         }
         return;
@@ -201,11 +217,22 @@
     updateCommunicationPanel();
     renderRulesPanel();
     renderLogs();
-    syncGridColsUI(); // restore remembered column count (3-10)
+    if (typeof applyDisplayModes === "function") applyDisplayModes(false);
+    syncGridColsUI(); // Vừa cả phòng tự động hoặc số cột chỉnh tay đã nhớ
     renderGrid();
+    // Đổi kích thước cửa sổ: lưới vừa cả phòng tự tính lại số cột.
+    let fitResizeTimer = null;
+    window.addEventListener("resize", () => {
+      if (!gridAutoFit || (typeof isMobileViewport === "function" && isMobileViewport())) return;
+      if (fitResizeTimer) clearTimeout(fitResizeTimer);
+      fitResizeTimer = setTimeout(() => renderGrid(), 160);
+    });
     updateSelectionUI();
     if (IS_MOBILE_LAN && !currentApiToken) {
       if (typeof showMobilePinOverlay === "function") showMobilePinOverlay();
     } else {
       probeServerConnection(false);
     }
+    // Dải trạng thái ca kiểm tra luôn hiện ngoài panel: tự làm mới
+    // kể cả khi panel đóng (chỉ đọc /api/exam/sessions + status).
+    if (typeof startExamGuardPolling === "function") startExamGuardPolling();

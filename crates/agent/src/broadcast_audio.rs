@@ -224,8 +224,7 @@ impl JitterQueue {
             let too_old_by_timestamp = self
                 .newest_timestamp_ms
                 .is_some_and(|newest| front_end.saturating_add(MAX_JITTER_QUEUE_MS) < newest);
-            let too_old_by_arrival =
-                front.arrival_ms.saturating_add(STALE_ARRIVAL_MS) < now_ms;
+            let too_old_by_arrival = front.arrival_ms.saturating_add(STALE_ARRIVAL_MS) < now_ms;
             if !too_old_by_timestamp && !too_old_by_arrival {
                 break;
             }
@@ -258,15 +257,9 @@ impl JitterQueue {
             let take = available.min(max_frames - produced);
             for i in 0..take {
                 let base = front.offset + i * frame_bytes;
-                let left = i16::from_le_bytes([
-                    front.pcm_bytes[base],
-                    front.pcm_bytes[base + 1],
-                ]);
+                let left = i16::from_le_bytes([front.pcm_bytes[base], front.pcm_bytes[base + 1]]);
                 let right = if channels >= 2 {
-                    i16::from_le_bytes([
-                        front.pcm_bytes[base + 2],
-                        front.pcm_bytes[base + 3],
-                    ])
+                    i16::from_le_bytes([front.pcm_bytes[base + 2], front.pcm_bytes[base + 3]])
                 } else {
                     left
                 };
@@ -385,13 +378,9 @@ impl AudioConverter {
             let b = self.buffer.get(idx + 1).copied().unwrap_or(a);
             let frame_base = rendered * self.dst_stride;
             for ch in 0..usize::from(self.dst_channels) {
-                let src_ch = if self.src_channels <= 1 {
-                    0
-                } else {
-                    ch.min(1)
-                };
-                let sample = f64::from(a[src_ch])
-                    + (f64::from(b[src_ch]) - f64::from(a[src_ch])) * frac;
+                let src_ch = if self.src_channels <= 1 { 0 } else { ch.min(1) };
+                let sample =
+                    f64::from(a[src_ch]) + (f64::from(b[src_ch]) - f64::from(a[src_ch])) * frac;
                 let at = frame_base + ch * self.dst_format.bytes();
                 write_dst_sample(&mut dst[at..], self.dst_format, sample);
             }
@@ -448,8 +437,7 @@ impl PlayerInner {
 
     #[cfg_attr(not(windows), allow(dead_code))]
     fn should_stop(&self, generation: u64) -> bool {
-        self.stop.load(Ordering::SeqCst)
-            || self.generation.load(Ordering::SeqCst) != generation
+        self.stop.load(Ordering::SeqCst) || self.generation.load(Ordering::SeqCst) != generation
     }
 }
 
@@ -503,9 +491,16 @@ impl BroadcastAudioPlayer {
         }
         *self.inner.config.lock().unwrap_or_else(|e| e.into_inner()) =
             Some((sample_rate, channels));
-        *self.inner.last_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        *self.inner.started_at.lock().unwrap_or_else(|e| e.into_inner()) =
-            Some(Instant::now());
+        *self
+            .inner
+            .last_error
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+        *self
+            .inner
+            .started_at
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
         self.inner.stop.store(false, Ordering::SeqCst);
         self.inner.active.store(true, Ordering::SeqCst);
 
@@ -538,9 +533,7 @@ impl BroadcastAudioPlayer {
         let inner = Arc::clone(&self.inner);
         let spawned = std::thread::Builder::new()
             .name("qlpm-broadcast-audio".to_string())
-            .spawn(move || {
-                win32::run_player(inner, generation, sample_rate, channels, init_tx)
-            });
+            .spawn(move || win32::run_player(inner, generation, sample_rate, channels, init_tx));
         let handle = match spawned {
             Ok(handle) => handle,
             Err(e) => {
@@ -601,11 +594,7 @@ impl BroadcastAudioPlayer {
             let mut queue = self.inner.queue.lock().unwrap_or_else(|e| e.into_inner());
             queue.clear();
         }
-        let handle = self
-            .handle
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
+        let handle = self.handle.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(handle) = handle {
             // Luồng phát kiểm tra cờ dừng mỗi ~5 ms và tự Stop/Reset
             // WASAPI trước khi thoát; join ở đây bảo đảm không còn
@@ -784,8 +773,7 @@ mod win32 {
         get_stream_latency: ComMethod,
         get_current_padding: unsafe extern "system" fn(*mut c_void, *mut u32) -> HResult,
         is_format_supported: ComMethod,
-        get_mix_format:
-            unsafe extern "system" fn(*mut c_void, *mut *mut WaveFormatEx) -> HResult,
+        get_mix_format: unsafe extern "system" fn(*mut c_void, *mut *mut WaveFormatEx) -> HResult,
         get_device_period: ComMethod,
         start: unsafe extern "system" fn(*mut c_void) -> HResult,
         stop: unsafe extern "system" fn(*mut c_void) -> HResult,
@@ -905,8 +893,7 @@ mod win32 {
         let effective_tag = if format_tag == WAVE_FORMAT_EXTENSIBLE && cb_size >= 22 {
             // SubFormat GUID nằm sau WAVEFORMATEX (18 byte) + Samples
             // (2 byte) + ChannelMask (4 byte); data1 = 1 PCM / 3 float.
-            let sub_data1 =
-                std::ptr::read_unaligned((fmt as *const u8).add(24) as *const u32);
+            let sub_data1 = std::ptr::read_unaligned((fmt as *const u8).add(24) as *const u32);
             match sub_data1 {
                 1 => WAVE_FORMAT_PCM,
                 3 => WAVE_FORMAT_IEEE_FLOAT,
@@ -936,7 +923,12 @@ mod win32 {
                 "Mix-format thiết bị phát có block_align {block_align} nhỏ hơn khung mẫu {packed} byte"
             ));
         }
-        Ok((rate, channels as u8, sample_format, usize::from(block_align)))
+        Ok((
+            rate,
+            channels as u8,
+            sample_format,
+            usize::from(block_align),
+        ))
     }
 
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -969,8 +961,7 @@ mod win32 {
                 ),
                 "Tạo MMDeviceEnumerator",
             )?;
-            let enum_vtbl =
-                *(wasapi.enumerator as *const *const IMMDeviceEnumeratorVtbl);
+            let enum_vtbl = *(wasapi.enumerator as *const *const IMMDeviceEnumeratorVtbl);
             let hr = ((*enum_vtbl).get_default_audio_endpoint)(
                 wasapi.enumerator,
                 E_RENDER,
@@ -1009,9 +1000,7 @@ mod win32 {
                         format_tag: WAVE_FORMAT_PCM,
                         channels: u16::from(channels),
                         samples_per_sec: u32::from(sample_rate),
-                        avg_bytes_per_sec: u32::from(sample_rate)
-                            * u32::from(channels)
-                            * 2,
+                        avg_bytes_per_sec: u32::from(sample_rate) * u32::from(channels) * 2,
                         block_align: u16::from(channels) * 2,
                         bits_per_sample: 16,
                         cb_size: 0,
@@ -1196,9 +1185,7 @@ mod win32 {
                 return PlayOutcome::Error(e);
             }
             if data.is_null() {
-                return PlayOutcome::Error(
-                    "WASAPI trả đệm ghi rỗng (con trỏ null)".to_string(),
-                );
+                return PlayOutcome::Error("WASAPI trả đệm ghi rỗng (con trỏ null)".to_string());
             }
             let stride = wasapi.converter.dst_stride;
             let dst = unsafe { std::slice::from_raw_parts_mut(data, want * stride) };
@@ -1230,8 +1217,7 @@ mod win32 {
                 co_hr as u32
             );
             eprintln!("[QLPM-AI] Âm thanh chiếu không khởi động được: {err}");
-            *inner.last_error.lock().unwrap_or_else(|e| e.into_inner()) =
-                Some(err.clone());
+            *inner.last_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(err.clone());
             inner.active.store(false, Ordering::SeqCst);
             let _ = init_tx.send(Err(err));
             return;
@@ -1255,10 +1241,7 @@ mod win32 {
                             // Thiết bị bị rút/đổi giữa chừng: thử mở lại
                             // vài lần, bỏ mẫu cũ để không phát trễ.
                             eprintln!("[QLPM-AI] Âm thanh chiếu lỗi giữa chừng: {err}");
-                            *inner
-                                .last_error
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner()) = Some(err);
+                            *inner.last_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(err);
                             failures += 1;
                             if failures > 2 || inner.should_stop(generation) {
                                 inner.active.store(false, Ordering::SeqCst);
@@ -1280,17 +1263,14 @@ mod win32 {
                         // Nếu ack đã timeout trước đó thì log này là nơi
                         // ghi rõ lý do trên máy trạm.
                         eprintln!("[QLPM-AI] Âm thanh chiếu không mở được thiết bị phát: {err}");
-                        *inner
-                            .last_error
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner()) = Some(err.clone());
+                        *inner.last_error.lock().unwrap_or_else(|e| e.into_inner()) =
+                            Some(err.clone());
                         inner.active.store(false, Ordering::SeqCst);
                         let _ = tx.send(Err(err));
                         break;
                     }
                     eprintln!("[QLPM-AI] Âm thanh chiếu mở lại thiết bị lỗi: {err}");
-                    *inner.last_error.lock().unwrap_or_else(|e| e.into_inner()) =
-                        Some(err);
+                    *inner.last_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(err);
                     failures += 1;
                     if failures > 2 || inner.should_stop(generation) {
                         inner.active.store(false, Ordering::SeqCst);

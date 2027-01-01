@@ -12,22 +12,24 @@
 //!   server; a bad proof disconnects immediately.
 //! - After Welcome every frame is sealed/opened with `SecureSession`
 //!   (ChaCha20-Poly1305, strict counter — replays/reordering are rejected).
-//! - Timeouts everywhere: connect 5 s, handshake read 10 s, session read
-//!   deadline 30 s without a frame = dead session, write 10 s. `std` has no
-//!   TCP keepalive option; the 30 s read deadline is the liveness check.
+//! - Timeouts everywhere, one shared tiering with teacher + installer
+//!   (`qlpm_common::timeouts`): connect 5 s, whole handshake 30 s total
+//!   (same budget the teacher waits for Hello), session read deadline
+//!   30 s without a frame = dead session, write 10 s. `std` has no TCP
+//!   keepalive option; the 30 s read deadline is the liveness check.
 //! - Writes go through a dedicated writer thread fed by a bounded queue.
 //!   Sealing + enqueueing happen under one brief mutex (so seal-counter order
 //!   always matches wire order) but no mutex is ever held during socket IO,
 //!   so a hung write cannot block heartbeat/commands (C12).
 
 use crate::actions;
-use crate::classroom_ui;
-use crate::remote_input;
 use crate::capture::{capture_screen_jpeg, capture_state_jpeg};
+use crate::classroom_ui;
 use crate::coccoc_lock::{
     apply_lock_plan, build_browser_lock_plan, build_browser_lock_rollback_plan,
     derive_lan_subnet_from_ip, rollback_firewall_lock, BrowserLockScope,
 };
+use crate::remote_input;
 use crate::safeguard::{
     safeguard_execution_decision, ForgivenRules, GuardAction, SafeGuardEngine,
     SafeGuardRuleToggles, ViolationCooldowns,
@@ -38,7 +40,7 @@ use crate::win_os::{self, StudentPaths};
 use qlpm_common::crypto::{ct_eq, hex_encode, random_bytes};
 
 mod dispatch;
-mod files;
+pub(crate) mod files;
 mod handshake;
 mod rules;
 mod telemetry;
@@ -64,16 +66,16 @@ use qlpm_common::protocol::{
     ViolationCategory, MAX_FRAME_BYTES,
 };
 use qlpm_common::wire::{
-    agent_proof, teacher_proof, AgentPacket, SecureSession,
-    TeacherPacket, AGENT_CAPABILITIES_CURRENT, AGENT_CAP_BROADCAST_H264, PUSH_OPEN_FILE,
-    PUSH_OPEN_FOLDER, PUSH_OPEN_NONE,
+    agent_proof, teacher_proof, AgentPacket, SecureSession, TeacherPacket,
+    AGENT_CAPABILITIES_CURRENT, AGENT_CAP_BROADCAST_H264, PUSH_OPEN_FILE, PUSH_OPEN_FOLDER,
+    PUSH_OPEN_NONE,
 };
 use std::collections::HashSet;
 use std::fs;
 use std::io::Write;
-use std::net::{TcpStream, ToSocketAddrs};
 #[cfg(test)]
 use std::net::UdpSocket;
+use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -85,11 +87,14 @@ pub const DEFAULT_THUMB_HEIGHT: u16 = 270;
 pub const DEFAULT_THUMB_QUALITY: u8 = 70;
 pub const DEFAULT_THUMB_INTERVAL_MS: u32 = 2500;
 
-pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Hạn chờ lấy từ nguồn chung `qlpm_common::timeouts` để máy trạm,
+/// bộ cài và máy giáo viên không lệch nhau (trước v1.7.4 máy trạm
+/// chờ bắt tay 10 giây trong khi máy giáo viên chờ 30 giây).
+pub const CONNECT_TIMEOUT: Duration = qlpm_common::timeouts::TCP_CONNECT_TIMEOUT;
+pub const HANDSHAKE_TIMEOUT: Duration = qlpm_common::timeouts::HANDSHAKE_TIMEOUT;
 /// No frame from the teacher for this long => session is dead (C12).
-pub const SESSION_READ_DEADLINE: Duration = Duration::from_secs(30);
-pub const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+pub const SESSION_READ_DEADLINE: Duration = qlpm_common::timeouts::SESSION_IDLE_TIMEOUT;
+pub const WRITE_TIMEOUT: Duration = qlpm_common::timeouts::SOCKET_WRITE_TIMEOUT;
 const WRITER_QUEUE_CAPACITY: usize = 64;
 /// Tệp thu bài lớn hơn ngưỡng này không gửi qua một khung TCP (giới hạn
 /// khung 16 MB, còn mã hóa + overhead): báo lỗi rõ trong ack thay vì
@@ -223,7 +228,6 @@ pub fn discover_teacher_lan(
 /// string cannot mean different paths on different OSes. Symlink/junction
 /// escapes are caught separately by `actions::ensure_dir_under`.
 
-
 /// Backwards-compatible dry-run entry point used by existing unit tests.
 pub fn run_agent_session(
     server_addr: &str,
@@ -254,4 +258,3 @@ pub fn run_agent_session(
         max_commands,
     )
 }
-

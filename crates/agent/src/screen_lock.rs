@@ -272,6 +272,17 @@ pub enum UnlockOutcome {
     NoPasswordConfigured,
 }
 
+/// Kết quả kiểm chứng mật khẩu cho mở khóa khẩn cấp cục bộ ở bề mặt
+/// không phải khóa màn hình (chiếu màn hình/kiosk thi): không tự đổi
+/// trạng thái khóa, bề mặt gọi tự thoát an toàn khi `Matched`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EmergencyVerify {
+    Matched,
+    Wrong { wait: Duration },
+    Throttled { wait: Duration },
+    NoPasswordConfigured,
+}
+
 impl LockInner {
     fn password_hash(&self) -> String {
         self.password_hash
@@ -426,13 +437,42 @@ impl ScreenLockController {
     /// Verify teacher emergency password reusing the shared rate-limit throttle
     /// and unlock audit log (used by both screen lock and locked broadcast viewer).
     pub fn verify_emergency_password(&self, password: &str) -> Result<bool, Duration> {
+        match self.verify_emergency_password_for(password, "chiếu màn hình") {
+            EmergencyVerify::Matched => Ok(true),
+            EmergencyVerify::Wrong { .. } | EmergencyVerify::NoPasswordConfigured => Ok(false),
+            EmergencyVerify::Throttled { wait } => Err(wait),
+        }
+    }
+
+    /// Kiểm chứng mật khẩu giáo viên cho một bề mặt mở khóa khẩn cấp
+    /// cục bộ khác (chiếu màn hình, kiosk thi lý thuyết) mà KHÔNG đổi
+    /// trạng thái khóa màn hình: dùng chung bản băm đã lưu trên máy
+    /// học sinh, chung throttle tăng dần/khóa tạm và chung nhật ký
+    /// `qlpm_unlock_attempts.log` (chỉ ghi sự kiện, không ghi mật
+    /// khẩu). `context` là cụm danh từ ngắn cho nhật ký, ví dụ
+    /// "chiếu màn hình" hay "kiosk thi". Trả cả thời gian chờ sau lần
+    /// sai để giao diện báo đúng, thay vì chỉ đúng/sai.
+    pub fn verify_emergency_password_for(&self, password: &str, context: &str) -> EmergencyVerify {
+        let hash = self.inner.password_hash();
+        if hash.trim().is_empty() {
+            log_unlock_event(&format!(
+                "Mở khóa khẩn cấp {context} bị từ chối: chưa cấu hình mật khẩu giáo viên."
+            ));
+            return EmergencyVerify::NoPasswordConfigured;
+        }
         {
             let mut throttle = self
                 .inner
                 .throttle
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            throttle.check_and_reserve(Instant::now())?;
+            if let Err(wait) = throttle.check_and_reserve(Instant::now()) {
+                log_unlock_event(&format!(
+                    "Mở khóa khẩn cấp {context} bị chặn tạm thời, còn phải chờ {} giây.",
+                    wait_secs_ceil(wait).max(1)
+                ));
+                return EmergencyVerify::Throttled { wait };
+            }
         }
         struct ReserveGuard<'a>(&'a Mutex<UnlockThrottle>);
         impl Drop for ReserveGuard<'_> {
@@ -443,7 +483,6 @@ impl ScreenLockController {
             }
         }
         let _guard = ReserveGuard(&self.inner.throttle);
-        let hash = self.inner.password_hash();
         let matched = verify_password(password, &hash);
         let mut throttle = self
             .inner
@@ -453,16 +492,17 @@ impl ScreenLockController {
         if matched {
             throttle.record_success();
             drop(throttle);
-            log_unlock_event("Mở khóa khẩn cấp chiếu màn hình thành công.");
+            log_unlock_event(&format!("Mở khóa khẩn cấp {context} thành công."));
+            EmergencyVerify::Matched
         } else {
             let wait = throttle.record_failure(Instant::now());
             drop(throttle);
             log_unlock_event(&format!(
-                "Thử mật khẩu mở khóa khẩn cấp chiếu màn hình sai (chờ {}s).",
+                "Thử mật khẩu mở khóa khẩn cấp {context} sai (chờ {}s).",
                 wait_secs_ceil(wait)
             ));
+            EmergencyVerify::Wrong { wait }
         }
-        Ok(matched)
     }
 
     /// Lock or unlock. Locking is refused (C12) when no emergency password hash is
@@ -567,7 +607,9 @@ pub fn shared_desired_locked() -> bool {
         .unwrap_or(false)
 }
 
-#[cfg(windows)]
+/// Controller dùng chung nếu đã tạo (không tạo mới, không đổi cấu
+/// hình): kiosk thi/chiếu màn hình mượn bản băm + throttle mở khóa
+/// khẩn cấp. Ngoài Windows vẫn trả được để kiểm thử logic.
 pub fn existing_shared_controller() -> Option<Arc<ScreenLockController>> {
     SHARED_CONTROLLER.get().map(Arc::clone)
 }
@@ -798,7 +840,12 @@ mod win32 {
         fn UnhookWindowsHookEx(hhk: HHOOK) -> i32;
         fn CallNextHookEx(hhk: HHOOK, n_code: i32, w_param: usize, l_param: isize) -> isize;
         fn EnableWindow(hwnd: HWND, b_enable: i32) -> i32;
-        fn SetTimer(hwnd: HWND, n_id_event: usize, u_elapse: u32, lp_timer_func: *mut c_void) -> usize;
+        fn SetTimer(
+            hwnd: HWND,
+            n_id_event: usize,
+            u_elapse: u32,
+            lp_timer_func: *mut c_void,
+        ) -> usize;
         fn KillTimer(hwnd: HWND, n_id_event: usize) -> i32;
         fn SetWindowTextW(hwnd: HWND, lp_string: *const u16) -> i32;
         fn SendMessageW(hwnd: HWND, msg: u32, w_param: usize, l_param: isize) -> isize;
@@ -960,8 +1007,38 @@ mod win32 {
             .unwrap_or_else(|| "Giáo viên đã khóa màn hình.".to_string());
 
         let font_name = to_wide("Segoe UI");
-        let title_font = CreateFontW(scale(38), 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 0, 0, font_name.as_ptr());
-        let body_font = CreateFontW(scale(24), 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 0, 0, font_name.as_ptr());
+        let title_font = CreateFontW(
+            scale(38),
+            0,
+            0,
+            0,
+            700,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            0,
+            font_name.as_ptr(),
+        );
+        let body_font = CreateFontW(
+            scale(24),
+            0,
+            0,
+            0,
+            600,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            0,
+            font_name.as_ptr(),
+        );
         SetBkMode(hdc, TRANSPARENT);
         SetTextColor(hdc, 0x003B_291E);
 
@@ -974,7 +1051,13 @@ mod win32 {
         };
         let title_str = format!("QLPM-AI v{} — MÀN HÌNH ĐÃ KHÓA", env!("CARGO_PKG_VERSION"));
         let title_w = to_wide(&title_str);
-        DrawTextW(hdc, title_w.as_ptr(), -1, &mut title_rc, DT_CENTER | DT_WORDBREAK);
+        DrawTextW(
+            hdc,
+            title_w.as_ptr(),
+            -1,
+            &mut title_rc,
+            DT_CENTER | DT_WORDBREAK,
+        );
 
         SelectObject(hdc, body_font);
         let mut body_rc = Rect {
@@ -984,7 +1067,13 @@ mod win32 {
             bottom: card.bottom - scale(52),
         };
         let msg_w = to_wide(&msg_text);
-        DrawTextW(hdc, msg_w.as_ptr(), -1, &mut body_rc, DT_CENTER | DT_WORDBREAK);
+        DrawTextW(
+            hdc,
+            msg_w.as_ptr(),
+            -1,
+            &mut body_rc,
+            DT_CENTER | DT_WORDBREAK,
+        );
 
         SetTextColor(hdc, 0x0000_4A9A);
         let mut hint_rc = Rect {
@@ -1295,7 +1384,8 @@ mod win32 {
                     let spawned = thread::Builder::new()
                         .name("qlpm-unlock-verify".to_string())
                         .spawn(move || {
-                            let (code, wait_secs) = match inner.attempt_emergency_unlock(&candidate) {
+                            let (code, wait_secs) = match inner.attempt_emergency_unlock(&candidate)
+                            {
                                 UnlockOutcome::Unlocked(cb) => {
                                     if let Some(cb) = cb {
                                         cb();
@@ -1400,10 +1490,7 @@ mod win32 {
                 KillTimer(hwnd, 1);
                 if !verify_in_flight() {
                     set_controls_enabled(hwnd, true);
-                    set_status(
-                        hwnd,
-                        "Nhập mật khẩu giáo viên để mở khóa tại chỗ:",
-                    );
+                    set_status(hwnd, "Nhập mật khẩu giáo viên để mở khóa tại chỗ:");
                     SetFocus(GetDlgItem(hwnd, ID_PWD_EDIT as i32));
                 }
                 return 0;
@@ -1838,7 +1925,6 @@ mod tests {
         throttle.finish_attempt();
     }
 
-
     #[test]
     fn prompt_verify_reset_independent_of_hwnd() {
         let mut tracker = PromptVerifyTracker::new();
@@ -1873,6 +1959,44 @@ mod tests {
     }
 
     #[test]
+    fn verify_emergency_password_for_reports_wait_and_throttle() {
+        let hash = hash_password("GV_Unlock#1").unwrap();
+        let ctrl = ScreenLockController::new(hash, false);
+        // Sai: báo thời gian chờ tăng dần, không mở gì.
+        match ctrl.verify_emergency_password_for("sai", "kiosk thi") {
+            EmergencyVerify::Wrong { wait } => assert!(wait >= Duration::from_secs(1)),
+            other => panic!("sai mật khẩu phải là Wrong, nhận {other:?}"),
+        }
+        // Thử lại ngay (kể cả đúng) bị throttle chặn.
+        match ctrl.verify_emergency_password_for("GV_Unlock#1", "kiosk thi") {
+            EmergencyVerify::Throttled { wait } => assert!(wait > Duration::ZERO),
+            other => panic!("thử trong lúc chờ phải là Throttled, nhận {other:?}"),
+        }
+        // Controller mới (chưa sai lần nào): đúng thì Matched và
+        // không tự đổi trạng thái khóa màn hình.
+        let hash = hash_password("GV_Unlock#1").unwrap();
+        let ctrl = ScreenLockController::new(hash, false);
+        ctrl.set_locked(true, "Khóa").unwrap();
+        assert_eq!(
+            ctrl.verify_emergency_password_for("GV_Unlock#1", "kiosk thi"),
+            EmergencyVerify::Matched
+        );
+        assert!(
+            ctrl.is_locked(),
+            "kiểm chứng cho bề mặt khác không mở khóa màn hình"
+        );
+    }
+
+    #[test]
+    fn verify_emergency_password_for_without_hash_is_refused() {
+        let ctrl = ScreenLockController::new(String::new(), false);
+        assert_eq!(
+            ctrl.verify_emergency_password_for("bat-ky", "kiosk thi"),
+            EmergencyVerify::NoPasswordConfigured
+        );
+    }
+
+    #[test]
     fn prompt_layout_and_font_scale_with_dpi() {
         // 96 DPI: giữ nguyên bố cục thiết kế.
         assert_eq!(scale_for_dpi(460, 96), 460);
@@ -1889,5 +2013,4 @@ mod tests {
         assert_eq!(prompt_font_height_for_dpi(144), -22);
         assert_eq!(prompt_font_height_for_dpi(192), -29);
     }
-
 }

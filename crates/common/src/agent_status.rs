@@ -65,7 +65,9 @@ impl AgentStatus {
         let mut teacher_addr = String::new();
         let mut detail = String::new();
         for line in raw.lines() {
-            let Some((key, value)) = line.split_once('=') else { continue };
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
             match key.trim() {
                 "state" => state = value.trim().to_string(),
                 "timestamp" => timestamp = value.trim().parse().unwrap_or(0),
@@ -80,13 +82,24 @@ impl AgentStatus {
         if state.is_empty() || timestamp == 0 {
             None
         } else {
-            Some(Self { state, timestamp, pid, session_id, machine_id, teacher_addr, detail })
+            Some(Self {
+                state,
+                timestamp,
+                pid,
+                session_id,
+                machine_id,
+                teacher_addr,
+                detail,
+            })
         }
     }
 }
 
 pub fn now_secs() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 pub fn status_path_for_config(config_path: &Path) -> PathBuf {
@@ -118,7 +131,11 @@ pub fn read_agent_status(install_dir: &Path) -> Option<AgentStatus> {
 }
 
 fn sanitize_value(value: &str) -> String {
-    value.chars().map(|c| if c == '\n' || c == '\r' { ' ' } else { c }).take(300).collect()
+    value
+        .chars()
+        .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+        .take(300)
+        .collect()
 }
 
 #[cfg(windows)]
@@ -150,7 +167,11 @@ pub fn active_console_session_id() -> Option<u32> {
         fn WTSGetActiveConsoleSessionId() -> u32;
     }
     let id = unsafe { WTSGetActiveConsoleSessionId() };
-    if id == 0xFFFF_FFFF { None } else { Some(id) }
+    if id == 0xFFFF_FFFF {
+        None
+    } else {
+        Some(id)
+    }
 }
 
 #[cfg(not(windows))]
@@ -190,7 +211,6 @@ mod tests {
     }
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrayReady {
     pub timestamp: u64,
@@ -216,7 +236,9 @@ pub fn write_tray_ready(install_dir: &Path) {
         "timestamp={}\npid={}\nsession_id={}\n",
         now_secs(),
         std::process::id(),
-        current_session_id().map(|v| v.to_string()).unwrap_or_default()
+        current_session_id()
+            .map(|v| v.to_string())
+            .unwrap_or_default()
     );
     let tmp = path.with_extension(format!("conf.tmp{}", std::process::id()));
     if std::fs::write(&tmp, body).is_ok() {
@@ -230,7 +252,9 @@ pub fn read_tray_ready(install_dir: &Path) -> Option<TrayReady> {
     let mut pid = 0;
     let mut session_id = None;
     for line in raw.lines() {
-        let Some((key, value)) = line.split_once('=') else { continue };
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
         match key.trim() {
             "timestamp" => timestamp = value.trim().parse().unwrap_or(0),
             "pid" => pid = value.trim().parse().unwrap_or(0),
@@ -238,5 +262,13 @@ pub fn read_tray_ready(install_dir: &Path) -> Option<TrayReady> {
             _ => {}
         }
     }
-    if timestamp == 0 { None } else { Some(TrayReady { timestamp, pid, session_id }) }
+    if timestamp == 0 {
+        None
+    } else {
+        Some(TrayReady {
+            timestamp,
+            pid,
+            session_id,
+        })
+    }
 }

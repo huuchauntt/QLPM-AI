@@ -1,0 +1,11 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+const js = fs.readFileSync(new URL("../src/js/10h-exam.js", import.meta.url), "utf8");
+const body = fs.readFileSync(new URL("../src/partials/body.html", import.meta.url), "utf8");
+assert.match(js, /examDraftKey\(kind, machineId, itemId\).*examState\.session\.id/s);
+assert.doesNotMatch(js, /essay-points-\$\{item\.machine_id\}/);
+assert.match(js, /examClearDraftsForSession\(\)/);
+assert.match(js, /chưa lưu \(nháp/);
+assert.match(js, /examDraft\(examDraftKey\('essay-points'/);
+assert.match(body, /examDeleteSession\(\)/);
+console.log("exam-drafts-session: PASS");

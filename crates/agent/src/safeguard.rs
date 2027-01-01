@@ -117,14 +117,19 @@ fn is_anchored_windowsapps_path(normalized_path: &str) -> bool {
     let root = crate::actions::system_root_normalized();
     let drive = &root[..2];
     path.starts_with(&format!(r"{drive}\program files\windowsapps\microsoft."))
-        || path.starts_with(&format!(r"{drive}\program files (x86)\windowsapps\microsoft."))
+        || path.starts_with(&format!(
+            r"{drive}\program files (x86)\windowsapps\microsoft."
+        ))
 }
 
 /// Quyết định thực thi một finding theo cooldown: cooldown chỉ giới hạn
 /// cảnh báo/khóa màn hình, KHÔNG bao giờ bỏ qua kill tiến trình Block
 /// (học sinh mở lại game trong 180 giây vẫn bị đóng ngay).
 /// Trả `(kill, alert_and_maybe_lock)`.
-pub fn safeguard_execution_decision(action: GuardAction, cooldown_allows_alert: bool) -> (bool, bool) {
+pub fn safeguard_execution_decision(
+    action: GuardAction,
+    cooldown_allows_alert: bool,
+) -> (bool, bool) {
     match action {
         GuardAction::Block => (true, cooldown_allows_alert),
         GuardAction::WarnOnly => (false, cooldown_allows_alert),
@@ -268,9 +273,24 @@ impl Default for SafeGuardEngine {
             // "bao luc" = bạo lực, "tu tu" = từ từ/tự tử, "danh nhau" = đánh nhau):
             // all occur in normal Văn/Sử/HĐTN lesson text. Only specific phrases stay.
             sensitive_keywords: vec![
-                "sex", "xxx", "porn", "pornhub", "xvideos", "xnxx", "hentai", "jav",
-                "18+", "khieu dam", "doi truy", "phim nguoi lon", "gore", "chem giet",
-                "phim sex", "clip sex", "truyen sex", "anh sex",
+                "sex",
+                "xxx",
+                "porn",
+                "pornhub",
+                "xvideos",
+                "xnxx",
+                "hentai",
+                "jav",
+                "18+",
+                "khieu dam",
+                "doi truy",
+                "phim nguoi lon",
+                "gore",
+                "chem giet",
+                "phim sex",
+                "clip sex",
+                "truyen sex",
+                "anh sex",
             ]
             .into_iter()
             .map(String::from)
@@ -363,15 +383,17 @@ pub fn normalize_vn(input: &str) -> String {
     input
         .chars()
         .map(|c| match c {
-            'à' | 'á' | 'ả' | 'ã' | 'ạ' | 'ă' | 'ằ' | 'ắ' | 'ẳ' | 'ẵ' | 'ặ' | 'â' | 'ầ' | 'ấ' | 'ẩ' | 'ẫ' | 'ậ'
-            | 'À' | 'Á' | 'Ả' | 'Ã' | 'Ạ' | 'Ă' | 'Ằ' | 'Ắ' | 'Ẳ' | 'Ẵ' | 'Ặ' | 'Â' | 'Ầ' | 'Ấ' | 'Ẩ' | 'Ẫ' | 'Ậ' => 'a',
-            'è' | 'é' | 'ẻ' | 'ẽ' | 'ẹ' | 'ê' | 'ề' | 'ế' | 'ể' | 'ễ' | 'ệ'
-            | 'È' | 'É' | 'Ẻ' | 'Ẽ' | 'Ẹ' | 'Ê' | 'Ề' | 'Ế' | 'Ể' | 'Ễ' | 'Ệ' => 'e',
+            'à' | 'á' | 'ả' | 'ã' | 'ạ' | 'ă' | 'ằ' | 'ắ' | 'ẳ' | 'ẵ' | 'ặ' | 'â' | 'ầ' | 'ấ'
+            | 'ẩ' | 'ẫ' | 'ậ' | 'À' | 'Á' | 'Ả' | 'Ã' | 'Ạ' | 'Ă' | 'Ằ' | 'Ắ' | 'Ẳ' | 'Ẵ' | 'Ặ'
+            | 'Â' | 'Ầ' | 'Ấ' | 'Ẩ' | 'Ẫ' | 'Ậ' => 'a',
+            'è' | 'é' | 'ẻ' | 'ẽ' | 'ẹ' | 'ê' | 'ề' | 'ế' | 'ể' | 'ễ' | 'ệ' | 'È' | 'É' | 'Ẻ'
+            | 'Ẽ' | 'Ẹ' | 'Ê' | 'Ề' | 'Ế' | 'Ể' | 'Ễ' | 'Ệ' => 'e',
             'ì' | 'í' | 'ỉ' | 'ĩ' | 'ị' | 'Ì' | 'Í' | 'Ỉ' | 'Ĩ' | 'Ị' => 'i',
-            'ò' | 'ó' | 'ỏ' | 'õ' | 'ọ' | 'ô' | 'ồ' | 'ố' | 'ổ' | 'ỗ' | 'ộ' | 'ơ' | 'ờ' | 'ớ' | 'ở' | 'ỡ' | 'ợ'
-            | 'Ò' | 'Ó' | 'Ỏ' | 'Õ' | 'Ọ' | 'Ô' | 'Ồ' | 'Ố' | 'Ổ' | 'Ỗ' | 'Ộ' | 'Ơ' | 'Ờ' | 'Ớ' | 'Ở' | 'Ỡ' | 'Ợ' => 'o',
-            'ù' | 'ú' | 'ủ' | 'ũ' | 'ụ' | 'ư' | 'ừ' | 'ứ' | 'ử' | 'ữ' | 'ự'
-            | 'Ù' | 'Ú' | 'Ủ' | 'Ũ' | 'Ụ' | 'Ư' | 'Ừ' | 'Ứ' | 'Ử' | 'Ữ' | 'Ự' => 'u',
+            'ò' | 'ó' | 'ỏ' | 'õ' | 'ọ' | 'ô' | 'ồ' | 'ố' | 'ổ' | 'ỗ' | 'ộ' | 'ơ' | 'ờ' | 'ớ'
+            | 'ở' | 'ỡ' | 'ợ' | 'Ò' | 'Ó' | 'Ỏ' | 'Õ' | 'Ọ' | 'Ô' | 'Ồ' | 'Ố' | 'Ổ' | 'Ỗ' | 'Ộ'
+            | 'Ơ' | 'Ờ' | 'Ớ' | 'Ở' | 'Ỡ' | 'Ợ' => 'o',
+            'ù' | 'ú' | 'ủ' | 'ũ' | 'ụ' | 'ư' | 'ừ' | 'ứ' | 'ử' | 'ữ' | 'ự' | 'Ù' | 'Ú' | 'Ủ'
+            | 'Ũ' | 'Ụ' | 'Ư' | 'Ừ' | 'Ứ' | 'Ử' | 'Ữ' | 'Ự' => 'u',
             'ỳ' | 'ý' | 'ỷ' | 'ỹ' | 'ỵ' | 'Ỳ' | 'Ý' | 'Ỷ' | 'Ỹ' | 'Ỵ' => 'y',
             'đ' | 'Đ' => 'd',
             other => other.to_ascii_lowercase(),
@@ -461,10 +483,7 @@ impl SafeGuardEngine {
         let combined = format!("{title_norm} {cmd_norm}");
 
         // 1. Emulator / blocked-game executables by name (never learning apps).
-        if toggles.app_lock
-            && !learning
-            && self.emulator_processes.iter().any(|e| e == &exe_low)
-        {
+        if toggles.app_lock && !learning && self.emulator_processes.iter().any(|e| e == &exe_low) {
             return Some(self.finding(
                 ViolationCategory::GameEmulator,
                 exe_low.clone(),
@@ -526,33 +545,33 @@ impl SafeGuardEngine {
         // 3. Sensitive keywords in the foreground title. Learning apps warn only.
         if toggles.sensitive_keywords {
             for kw in &self.sensitive_keywords {
-            let kw_norm = normalize_vn(kw);
-            if contains_whole_phrase(&title_norm, &kw_norm) {
-                return Some(self.finding(
-                    ViolationCategory::SensitiveAdultOrViolence,
-                    kw.clone(),
-                    format!(
-                        "Phát hiện từ khóa nhạy cảm '{}' trên cửa sổ '{}' ({}){}",
-                        kw,
-                        proc_info.window_title,
-                        proc_info.exe_name,
+                let kw_norm = normalize_vn(kw);
+                if contains_whole_phrase(&title_norm, &kw_norm) {
+                    return Some(self.finding(
+                        ViolationCategory::SensitiveAdultOrViolence,
+                        kw.clone(),
+                        format!(
+                            "Phát hiện từ khóa nhạy cảm '{}' trên cửa sổ '{}' ({}){}",
+                            kw,
+                            proc_info.window_title,
+                            proc_info.exe_name,
+                            if learning {
+                                " — ứng dụng học tập, chỉ cảnh báo"
+                            } else {
+                                ""
+                            }
+                        ),
                         if learning {
-                            " — ứng dụng học tập, chỉ cảnh báo"
+                            GuardAction::WarnOnly
                         } else {
-                            ""
-                        }
-                    ),
-                    if learning {
-                        GuardAction::WarnOnly
-                    } else {
-                        GuardAction::Block
-                    },
-                    proc_info,
-                    machine_id,
-                    student_name,
-                    timestamp_iso,
-                ));
-            }
+                            GuardAction::Block
+                        },
+                        proc_info,
+                        machine_id,
+                        student_name,
+                        timestamp_iso,
+                    ));
+                }
             }
         }
 
@@ -561,38 +580,38 @@ impl SafeGuardEngine {
         //    presenting itself as a blocked game is blocked.
         if toggles.app_lock {
             for marker in &self.game_title_markers {
-            if contains_whole_phrase(&title_norm, marker) {
-                let category = if ["bluestacks", "ldplayer", "noxplayer", "gameloop"]
-                    .contains(&marker.as_str())
-                {
-                    ViolationCategory::GameEmulator
-                } else {
-                    ViolationCategory::BlockedGame
-                };
-                return Some(self.finding(
-                    category,
-                    marker.clone(),
-                    format!(
-                        "Phát hiện cửa sổ bị cấm '{}' (tiến trình: {}){}",
-                        proc_info.window_title,
-                        proc_info.exe_name,
-                        if learning || browser {
-                            " — chỉ cảnh báo, không đóng ứng dụng"
-                        } else {
-                            ""
-                        }
-                    ),
-                    if learning || browser {
-                        GuardAction::WarnOnly
+                if contains_whole_phrase(&title_norm, marker) {
+                    let category = if ["bluestacks", "ldplayer", "noxplayer", "gameloop"]
+                        .contains(&marker.as_str())
+                    {
+                        ViolationCategory::GameEmulator
                     } else {
-                        GuardAction::Block
-                    },
-                    proc_info,
-                    machine_id,
-                    student_name,
-                    timestamp_iso,
-                ));
-            }
+                        ViolationCategory::BlockedGame
+                    };
+                    return Some(self.finding(
+                        category,
+                        marker.clone(),
+                        format!(
+                            "Phát hiện cửa sổ bị cấm '{}' (tiến trình: {}){}",
+                            proc_info.window_title,
+                            proc_info.exe_name,
+                            if learning || browser {
+                                " — chỉ cảnh báo, không đóng ứng dụng"
+                            } else {
+                                ""
+                            }
+                        ),
+                        if learning || browser {
+                            GuardAction::WarnOnly
+                        } else {
+                            GuardAction::Block
+                        },
+                        proc_info,
+                        machine_id,
+                        student_name,
+                        timestamp_iso,
+                    ));
+                }
             }
         }
 
@@ -649,30 +668,38 @@ impl SafeGuardEngine {
         let norm = normalize_vn(url_or_title);
         if toggles.sensitive_keywords {
             for kw in &self.sensitive_keywords {
-            let kw_norm = normalize_vn(kw);
-            if contains_whole_phrase(&norm, &kw_norm) {
-                return Some(SafetyViolationEvent {
-                    timestamp_iso: timestamp_iso.to_string(),
-                    machine_id: machine_id.to_string(),
-                    student_name: student_name.to_string(),
-                    category: ViolationCategory::SensitiveAdultOrViolence,
-                    matched_rule: kw.clone(),
-                    detail: format!("URL/Tìm kiếm chứa từ khóa bị cấm '{kw}' trên {browser_exe}"),
-                    auto_locked: false,
-                    process_terminated: false,
-                });
-            }
+                let kw_norm = normalize_vn(kw);
+                if contains_whole_phrase(&norm, &kw_norm) {
+                    return Some(SafetyViolationEvent {
+                        timestamp_iso: timestamp_iso.to_string(),
+                        machine_id: machine_id.to_string(),
+                        student_name: student_name.to_string(),
+                        category: ViolationCategory::SensitiveAdultOrViolence,
+                        matched_rule: kw.clone(),
+                        detail: format!(
+                            "URL/Tìm kiếm chứa từ khóa bị cấm '{kw}' trên {browser_exe}"
+                        ),
+                        auto_locked: false,
+                        process_terminated: false,
+                    });
+                }
             }
         }
         for dom in &self.blocked_domains {
             if norm.contains(dom) {
-                let cat = if browser_exe.eq_ignore_ascii_case("browser.exe") && dom.contains("tiktok") {
-                    ViolationCategory::CocCocBackgroundBypass
-                } else if dom.contains("roblox") || dom.contains("garena") || dom.contains("miniworld") || dom.contains("minecraft") || dom.contains("tlauncher") {
-                    ViolationCategory::BlockedGame
-                } else {
-                    ViolationCategory::BlockedWebsite
-                };
+                let cat =
+                    if browser_exe.eq_ignore_ascii_case("browser.exe") && dom.contains("tiktok") {
+                        ViolationCategory::CocCocBackgroundBypass
+                    } else if dom.contains("roblox")
+                        || dom.contains("garena")
+                        || dom.contains("miniworld")
+                        || dom.contains("minecraft")
+                        || dom.contains("tlauncher")
+                    {
+                        ViolationCategory::BlockedGame
+                    } else {
+                        ViolationCategory::BlockedWebsite
+                    };
                 return Some(SafetyViolationEvent {
                     timestamp_iso: timestamp_iso.to_string(),
                     machine_id: machine_id.to_string(),
@@ -731,7 +758,8 @@ mod tests {
                 command_line: String::new(),
                 window_title: String::new(),
             };
-            let ev = engine.inspect_process(&snap, "MÁY 04", "Phạm Gia Huy", "2026-12-24T08:40:00Z");
+            let ev =
+                engine.inspect_process(&snap, "MÁY 04", "Phạm Gia Huy", "2026-12-24T08:40:00Z");
             assert!(ev.is_some(), "Expected block for {exe}");
             assert_eq!(ev.unwrap().category, expected_cat);
         }
@@ -747,7 +775,9 @@ mod tests {
             command_line: "javaw.exe -Xmx2G -jar TLauncher-Minecraft.jar".to_string(),
             window_title: "Minecraft 1.20.4".to_string(),
         };
-        assert!(engine.inspect_process(&mc, "MÁY 02", "HS", "2026-12-24T08:40:00Z").is_some());
+        assert!(engine
+            .inspect_process(&mc, "MÁY 02", "HS", "2026-12-24T08:40:00Z")
+            .is_some());
 
         let homework = ProcessSnapshot {
             pid: 1002,
@@ -756,7 +786,9 @@ mod tests {
             command_line: "javaw.exe -cp . BaiTapTinHoc".to_string(),
             window_title: "NetBeans IDE - BaiTapTinHoc.java".to_string(),
         };
-        assert!(engine.inspect_process(&homework, "MÁY 02", "HS", "2026-12-24T08:40:00Z").is_none());
+        assert!(engine
+            .inspect_process(&homework, "MÁY 02", "HS", "2026-12-24T08:40:00Z")
+            .is_none());
     }
 
     #[test]
@@ -770,7 +802,10 @@ mod tests {
             "2026-12-24T08:41:00Z",
         );
         assert!(bad.is_some());
-        assert_eq!(bad.unwrap().category, ViolationCategory::SensitiveAdultOrViolence);
+        assert_eq!(
+            bad.unwrap().category,
+            ViolationCategory::SensitiveAdultOrViolence
+        );
 
         let coccoc_tiktok = engine.inspect_url(
             "https://www.tiktok.com/@user/video/123",
@@ -779,7 +814,10 @@ mod tests {
             "Võ Tuấn Kiệt",
             "2026-12-24T08:41:00Z",
         );
-        assert_eq!(coccoc_tiktok.unwrap().category, ViolationCategory::CocCocBackgroundBypass);
+        assert_eq!(
+            coccoc_tiktok.unwrap().category,
+            ViolationCategory::CocCocBackgroundBypass
+        );
 
         // Normal educational URL should NOT be blocked
         let ok = engine.inspect_url(
@@ -806,15 +844,24 @@ mod tests {
     fn renamed_exe_on_desktop_is_not_a_learning_app() {
         // Notepad/Calc/Paint thật ở System32: warn-only.
         for exe in ["notepad.exe", "calc.exe", "mspaint.exe"] {
-            assert!(is_learning_app_at(exe, &format!(r"C:\Windows\System32\{exe}")), "{exe}");
+            assert!(
+                is_learning_app_at(exe, &format!(r"C:\Windows\System32\{exe}")),
+                "{exe}"
+            );
             // Đổi tên exe khác thành notepad/calc/mspaint ở Desktop: không warn-only.
             assert!(
                 !is_learning_app_at(exe, &format!(r"C:\Users\hocsinh\Desktop\{exe}")),
                 "{exe} ở Desktop không được hưởng warn-only"
             );
         }
-        assert!(is_learning_app_at("explorer.exe", r"C:\Windows\explorer.exe"));
-        assert!(!is_learning_app_at("explorer.exe", r"C:\Users\hocsinh\Downloads\explorer.exe"));
+        assert!(is_learning_app_at(
+            "explorer.exe",
+            r"C:\Windows\explorer.exe"
+        ));
+        assert!(!is_learning_app_at(
+            "explorer.exe",
+            r"C:\Users\hocsinh\Downloads\explorer.exe"
+        ));
         // WindowsApps thật (MSIX Microsoft + alias trong hồ sơ):
         // warn-only; đoạn `..` thoát ra ngoài WindowsApps thì không,
         // dù tiền tố/các đoạn neo đầu vẫn khớp.
@@ -843,7 +890,10 @@ mod tests {
             r"C:\Users\hocsinh\AppData\Local\Microsoft\WindowsApps\.\notepad.exe"
         ));
         // Word đổi tên ở Desktop cũng không còn warn-only; bản cài thật thì có.
-        assert!(!is_learning_app_at("WINWORD.EXE", r"C:\Users\hocsinh\Desktop\WINWORD.EXE"));
+        assert!(!is_learning_app_at(
+            "WINWORD.EXE",
+            r"C:\Users\hocsinh\Desktop\WINWORD.EXE"
+        ));
         assert!(is_learning_app_at(
             "WINWORD.EXE",
             r"C:\Program Files\Microsoft Office\root\Office16\WINWORD.EXE"
@@ -857,37 +907,80 @@ mod tests {
         let mut fake = snap("notepad.exe", "Roblox");
         fake.exe_path = r"C:\Users\hocsinh\Desktop\notepad.exe".to_string();
         assert_eq!(
-            engine.inspect_process_classified(&fake, true, "M", "HS", "t").unwrap().action,
+            engine
+                .inspect_process_classified(&fake, true, "M", "HS", "t")
+                .unwrap()
+                .action,
             GuardAction::Block
         );
         let real = snap("notepad.exe", "Roblox");
         assert_eq!(
-            engine.inspect_process_classified(&real, true, "M", "HS", "t").unwrap().action,
+            engine
+                .inspect_process_classified(&real, true, "M", "HS", "t")
+                .unwrap()
+                .action,
             GuardAction::WarnOnly
         );
     }
 
     #[test]
     fn cooldown_never_skips_kill_for_block_findings() {
-        assert_eq!(safeguard_execution_decision(GuardAction::Block, false), (true, false));
-        assert_eq!(safeguard_execution_decision(GuardAction::Block, true), (true, true));
-        assert_eq!(safeguard_execution_decision(GuardAction::WarnOnly, false), (false, false));
-        assert_eq!(safeguard_execution_decision(GuardAction::WarnOnly, true), (false, true));
+        assert_eq!(
+            safeguard_execution_decision(GuardAction::Block, false),
+            (true, false)
+        );
+        assert_eq!(
+            safeguard_execution_decision(GuardAction::Block, true),
+            (true, true)
+        );
+        assert_eq!(
+            safeguard_execution_decision(GuardAction::WarnOnly, false),
+            (false, false)
+        );
+        assert_eq!(
+            safeguard_execution_decision(GuardAction::WarnOnly, true),
+            (false, true)
+        );
     }
 
     #[test]
     fn learning_apps_are_warn_only_never_blocked() {
         let engine = SafeGuardEngine::default();
         // Lesson file named after a game, opened in Word / PowerPoint / Scratch / VS Code.
-        for exe in ["WINWORD.EXE", "POWERPNT.EXE", "EXCEL.EXE", "Scratch 3.exe", "Code.exe", "devenv.exe", "explorer.exe", "notepad.exe"] {
+        for exe in [
+            "WINWORD.EXE",
+            "POWERPNT.EXE",
+            "EXCEL.EXE",
+            "Scratch 3.exe",
+            "Code.exe",
+            "devenv.exe",
+            "explorer.exe",
+            "notepad.exe",
+        ] {
             let f = engine
-                .inspect_process_classified(&snap(exe, "Thuyết trình về Roblox và Minecraft"), true, "M", "HS", "t")
+                .inspect_process_classified(
+                    &snap(exe, "Thuyết trình về Roblox và Minecraft"),
+                    true,
+                    "M",
+                    "HS",
+                    "t",
+                )
                 .unwrap_or_else(|| panic!("expected warn finding for {exe}"));
-            assert_eq!(f.action, GuardAction::WarnOnly, "{exe} must never be killed/locked");
+            assert_eq!(
+                f.action,
+                GuardAction::WarnOnly,
+                "{exe} must never be killed/locked"
+            );
         }
         // Sensitive keyword inside a learning app is also warn-only.
         let f = engine
-            .inspect_process_classified(&snap("WINWORD.EXE", "Bài văn: phim sex trong văn học"), true, "M", "HS", "t")
+            .inspect_process_classified(
+                &snap("WINWORD.EXE", "Bài văn: phim sex trong văn học"),
+                true,
+                "M",
+                "HS",
+                "t",
+            )
             .unwrap();
         assert_eq!(f.action, GuardAction::WarnOnly);
     }
@@ -911,7 +1004,13 @@ mod tests {
         }
         // Specific phrases still trigger in a foreground browser.
         let f = engine
-            .inspect_process_classified(&snap("chrome.exe", "phim người lớn hay nhất"), true, "M", "HS", "t")
+            .inspect_process_classified(
+                &snap("chrome.exe", "phim người lớn hay nhất"),
+                true,
+                "M",
+                "HS",
+                "t",
+            )
             .unwrap();
         assert_eq!(f.action, GuardAction::Block);
     }
@@ -921,7 +1020,13 @@ mod tests {
         let engine = SafeGuardEngine::default();
         // Background browser tab / Word doc with a banned title: no finding.
         assert!(engine
-            .inspect_process_classified(&snap("chrome.exe", "Roblox - phim sex"), false, "M", "HS", "t")
+            .inspect_process_classified(
+                &snap("chrome.exe", "Roblox - phim sex"),
+                false,
+                "M",
+                "HS",
+                "t"
+            )
             .is_none());
         // Background known game executable: still blocked by name.
         let f = engine
@@ -1046,21 +1151,35 @@ mod tests {
         ));
     }
 
-
     #[test]
     fn learning_app_drop_and_fake_paths_not_warn_only() {
         for (exe, path) in [
             ("WINWORD.EXE", r"C:\Temp\WINWORD.EXE"),
             ("WINWORD.EXE", r"D:\Downloads\WINWORD.EXE"),
-            ("WINWORD.EXE", r"D:\Program Files\Microsoft Office\root\Office16\WINWORD.EXE"),
-            ("Code.exe", r"C:\Temp\Users\hocsinh\AppData\Local\Programs\Microsoft VS Code\Code.exe"),
-            ("Code.exe", r"C:\Users\hocsinh\Downloads\appdata\local\programs\Microsoft VS Code\Code.exe"),
+            (
+                "WINWORD.EXE",
+                r"D:\Program Files\Microsoft Office\root\Office16\WINWORD.EXE",
+            ),
+            (
+                "Code.exe",
+                r"C:\Temp\Users\hocsinh\AppData\Local\Programs\Microsoft VS Code\Code.exe",
+            ),
+            (
+                "Code.exe",
+                r"C:\Users\hocsinh\Downloads\appdata\local\programs\Microsoft VS Code\Code.exe",
+            ),
             ("notepad.exe", r"D:\Windows\System32\notepad.exe"),
             ("notepad.exe", r"C:\Windows\Temp\notepad.exe"),
-            ("notepad.exe", r"D:\Program Files\WindowsApps\Microsoft.WindowsNotepad_11.0\Notepad\Notepad.exe"),
+            (
+                "notepad.exe",
+                r"D:\Program Files\WindowsApps\Microsoft.WindowsNotepad_11.0\Notepad\Notepad.exe",
+            ),
             ("explorer.exe", r"C:\Windows\evil\explorer.exe"),
         ] {
-            assert!(!is_learning_app_at(exe, path), "{path} không được warn-only");
+            assert!(
+                !is_learning_app_at(exe, path),
+                "{path} không được warn-only"
+            );
         }
         // Vị trí thật vẫn warn-only, kể cả alias MSIX trong hồ sơ.
         assert!(is_learning_app_at(
@@ -1076,5 +1195,4 @@ mod tests {
             r"D:\PhanMem\Scratch 3\Scratch 3.exe"
         ));
     }
-
 }

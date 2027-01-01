@@ -14,6 +14,8 @@ pub mod capture;
 pub mod classroom_ui;
 pub mod coccoc_lock;
 pub mod config;
+pub mod exam_practical;
+pub mod exam_ui;
 pub mod jpeg;
 pub mod net_client;
 pub mod remote_input;
@@ -109,7 +111,11 @@ fn reconnect_backoff(attempt: u32) -> Duration {
 fn acquire_watchdog_mutex() -> Option<*mut core::ffi::c_void> {
     #[link(name = "kernel32")]
     extern "system" {
-        fn CreateMutexW(attrs: *mut core::ffi::c_void, initial_owner: i32, name: *const u16) -> *mut core::ffi::c_void;
+        fn CreateMutexW(
+            attrs: *mut core::ffi::c_void,
+            initial_owner: i32,
+            name: *const u16,
+        ) -> *mut core::ffi::c_void;
         fn GetLastError() -> u32;
         fn CloseHandle(handle: *mut core::ffi::c_void) -> i32;
     }
@@ -142,7 +148,10 @@ fn run_watchdog(args: &[String]) {
         }
     };
     {
-        let dir = cfg_path.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from(r"C:\ProgramData\QLPM-AI"));
+        let dir = cfg_path
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData\QLPM-AI"));
         std::thread::spawn(move || tray::run_tray(dir));
     }
     agent_log(&cfg_path, &format!("Watchdog QLPM-AI khởi chạy: pid={}, session={:?}; đang tạo biểu tượng khay hệ thống và worker.", std::process::id(), qlpm_common::agent_status::current_session_id()));
@@ -164,7 +173,9 @@ fn run_watchdog(args: &[String]) {
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
         if tamper_count > 0 {
-            child_cmd.arg("--tamper-alert").arg(tamper_count.to_string());
+            child_cmd
+                .arg("--tamper-alert")
+                .arg(tamper_count.to_string());
         }
         #[cfg(windows)]
         {
@@ -179,7 +190,9 @@ fn run_watchdog(args: &[String]) {
             Ok(status) => {
                 tamper_count = tamper_count.saturating_add(1);
                 agent_log(&cfg_path, &format!("Worker MayTram thoát với mã {:?}; watchdog khởi động lại sau {restart_delay_secs} giây.", status.code()));
-                if started.elapsed() >= Duration::from_secs(60) { restart_delay_secs = 1; }
+                if started.elapsed() >= Duration::from_secs(60) {
+                    restart_delay_secs = 1;
+                }
                 thread::sleep(Duration::from_secs(restart_delay_secs));
                 restart_delay_secs = (restart_delay_secs * 2).min(30);
             }
@@ -200,16 +213,32 @@ fn agent_log(cfg_path: &PathBuf, message: &str) {
     let Some(dir) = cfg_path.parent() else { return };
     let logs = dir.join("logs");
     let _ = std::fs::create_dir_all(&logs);
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(logs.join("agent.log")) {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(logs.join("agent.log"))
+    {
         let _ = writeln!(f, "[{secs}] {message}");
     }
     // Never panic on a closed stderr: logging must not kill the agent.
     let _ = writeln!(std::io::stderr(), "[MayTram] {message}");
 }
 
-fn write_status(cfg_path: &PathBuf, state: &str, machine_id: &str, teacher_addr: &str, detail: &str) {
-    write_agent_status(cfg_path, &AgentStatus::new(state, machine_id, teacher_addr, detail));
+fn write_status(
+    cfg_path: &PathBuf,
+    state: &str,
+    machine_id: &str,
+    teacher_addr: &str,
+    detail: &str,
+) {
+    write_agent_status(
+        cfg_path,
+        &AgentStatus::new(state, machine_id, teacher_addr, detail),
+    );
 }
 
 fn fallback_teacher_addr(last_teacher_ip: &str, tcp_port: u16) -> Option<String> {
@@ -232,7 +261,11 @@ fn remembered_teacher_ip(cfg: &AgentConfig, cfg_path: &PathBuf) -> String {
     std::fs::read_to_string(status_path)
         .ok()
         .and_then(|raw| qlpm_common::agent_status::AgentStatus::decode(&raw))
-        .and_then(|st| st.teacher_addr.rsplit_once(':').map(|(ip, _)| ip.trim().to_string()))
+        .and_then(|st| {
+            st.teacher_addr
+                .rsplit_once(':')
+                .map(|(ip, _)| ip.trim().to_string())
+        })
         .filter(|ip| !ip.is_empty())
         .unwrap_or_default()
 }
@@ -255,7 +288,10 @@ fn run_worker(args: &[String]) {
     if std::env::var_os("QLPM_TRAY_OWNED").is_none() {
         // Direct worker launch (shortcut/manual) must still show presence;
         // watchdog-launched workers skip this because watchdog owns tray.
-        let dir = cfg_path.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from(r"C:\ProgramData\QLPM-AI"));
+        let dir = cfg_path
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData\QLPM-AI"));
         std::thread::spawn(move || tray::run_tray(dir));
     }
     // Let policy backup / unlock log live beside the real config file.
@@ -266,8 +302,17 @@ fn run_worker(args: &[String]) {
             // Fail-closed (C12): never run with a default/weak room secret or
             // no emergency password. Exit 0 so the watchdog does not restart
             // us in a tight loop; the teacher must fix the installation.
-            agent_log(&cfg_path, &format!("Cấu hình không hợp lệ, dừng agent: {err}"));
-            write_status(&cfg_path, "config_error", &win_os::detect_machine_id(), "", &err);
+            agent_log(
+                &cfg_path,
+                &format!("Cấu hình không hợp lệ, dừng agent: {err}"),
+            );
+            write_status(
+                &cfg_path,
+                "config_error",
+                &win_os::detect_machine_id(),
+                "",
+                &err,
+            );
             // Non-zero so the task/watchdog do not record a false success;
             // watchdog backs off instead of respawning every second.
             std::process::exit(78);
@@ -286,8 +331,21 @@ fn run_worker(args: &[String]) {
     let screen_lock = shared_controller(&cfg.uninstall_password_hash, true);
 
     let machine_id = win_os::detect_machine_id();
-    write_status(&cfg_path, "starting", &machine_id, "", "Agent đã khởi chạy trong phiên người dùng, đang dò máy giáo viên.");
-    agent_log(&cfg_path, &format!("Agent khởi chạy: machine_id={machine_id}, pid={}, session={:?}.", std::process::id(), qlpm_common::agent_status::current_session_id()));
+    write_status(
+        &cfg_path,
+        "starting",
+        &machine_id,
+        "",
+        "Agent đã khởi chạy trong phiên người dùng, đang dò máy giáo viên.",
+    );
+    agent_log(
+        &cfg_path,
+        &format!(
+            "Agent khởi chạy: machine_id={machine_id}, pid={}, session={:?}.",
+            std::process::id(),
+            qlpm_common::agent_status::current_session_id()
+        ),
+    );
     let student_name = win_os::detect_student_name();
     let mac = if !cfg.mac_address.trim().is_empty()
         && !cfg.mac_address.eq_ignore_ascii_case("AUTO_DETECT")
@@ -315,8 +373,7 @@ fn run_worker(args: &[String]) {
     );
     {
         let subnet = default_lock_subnet(&cfg, &remembered_teacher_ip(&cfg, &cfg_path));
-        let (ok, detail) =
-            shared_rules.reconcile_desired_browser_lock(&subnet, true, false);
+        let (ok, detail) = shared_rules.reconcile_desired_browser_lock(&subnet, true, false);
         agent_log(
             &cfg_path,
             &format!(
@@ -370,10 +427,12 @@ fn run_worker(args: &[String]) {
                 != Some((desired.internet_lock, desired.coccoc_lock))
         {
             let subnet = default_lock_subnet(&cfg, &last_teacher_ip);
-            let (ok, detail) =
-                shared_rules.reconcile_desired_browser_lock(&subnet, true, false);
+            let (ok, detail) = shared_rules.reconcile_desired_browser_lock(&subnet, true, false);
             if !ok {
-                agent_log(&cfg_path, &format!("Thử lại khóa mặc định chưa được: {detail}"));
+                agent_log(
+                    &cfg_path,
+                    &format!("Thử lại khóa mặc định chưa được: {detail}"),
+                );
             }
         }
         let server_addr = if cfg.server_ip.trim().is_empty()
@@ -387,8 +446,17 @@ fn run_worker(args: &[String]) {
             ) {
                 Ok((ip, port, _label)) => {
                     last_teacher_ip = ip.clone();
-                    agent_log(&cfg_path, &format!("Đã dò thấy máy giáo viên {ip}:{port}, đang kết nối..."));
-                    write_status(&cfg_path, "connecting", &machine_id, &format!("{ip}:{port}"), "Đã dò thấy máy giáo viên, đang xác thực.");
+                    agent_log(
+                        &cfg_path,
+                        &format!("Đã dò thấy máy giáo viên {ip}:{port}, đang kết nối..."),
+                    );
+                    write_status(
+                        &cfg_path,
+                        "connecting",
+                        &machine_id,
+                        &format!("{ip}:{port}"),
+                        "Đã dò thấy máy giáo viên, đang xác thực.",
+                    );
                     format!("{ip}:{port}")
                 }
                 Err(err) => {
@@ -433,8 +501,17 @@ fn run_worker(args: &[String]) {
                 let cfg_path = cfg_path.clone();
                 let machine_id = machine_id.clone();
                 move |addr: &str| {
-                    write_status(&cfg_path, "connected", &machine_id, addr, "Máy giáo viên đã chấp nhận xác thực; máy phải hiện trong lưới giám sát.");
-                    agent_log(&cfg_path, &format!("Đã kết nối và xác thực thành công với máy giáo viên {addr}."));
+                    write_status(
+                        &cfg_path,
+                        "connected",
+                        &machine_id,
+                        addr,
+                        "Máy giáo viên đã chấp nhận xác thực; máy phải hiện trong lưới giám sát.",
+                    );
+                    agent_log(
+                        &cfg_path,
+                        &format!("Đã kết nối và xác thực thành công với máy giáo viên {addr}."),
+                    );
                 }
             })),
         };
@@ -451,11 +528,23 @@ fn run_worker(args: &[String]) {
         );
         match &session_res {
             Ok(_) => {
-                agent_log(&cfg_path, &format!("Phiên kết nối tới {server_addr} đã kết thúc."));
-                write_status(&cfg_path, "disconnected", &machine_id, &server_addr, "Phiên kết nối đã kết thúc, agent sẽ tự kết nối lại.");
+                agent_log(
+                    &cfg_path,
+                    &format!("Phiên kết nối tới {server_addr} đã kết thúc."),
+                );
+                write_status(
+                    &cfg_path,
+                    "disconnected",
+                    &machine_id,
+                    &server_addr,
+                    "Phiên kết nối đã kết thúc, agent sẽ tự kết nối lại.",
+                );
             }
             Err(err) => {
-                agent_log(&cfg_path, &format!("Kết nối tới {server_addr} thất bại: {err}"));
+                agent_log(
+                    &cfg_path,
+                    &format!("Kết nối tới {server_addr} thất bại: {err}"),
+                );
                 write_status(&cfg_path, "connect_error", &machine_id, &server_addr, err);
             }
         }
@@ -625,10 +714,8 @@ fn main() {
                         if user32.is_null() {
                             false
                         } else {
-                            let proc = GetProcAddress(
-                                user32,
-                                b"SetProcessDpiAwarenessContext\0".as_ptr(),
-                            );
+                            let proc =
+                                GetProcAddress(user32, b"SetProcessDpiAwarenessContext\0".as_ptr());
                             if proc.is_null() {
                                 false
                             } else {
@@ -645,8 +732,7 @@ fn main() {
                         if shcore.is_null() {
                             false
                         } else {
-                            let proc =
-                                GetProcAddress(shcore, b"SetProcessDpiAwareness\0".as_ptr());
+                            let proc = GetProcAddress(shcore, b"SetProcessDpiAwareness\0".as_ptr());
                             if proc.is_null() {
                                 false
                             } else {
@@ -661,8 +747,7 @@ fn main() {
                         if user32.is_null() {
                             false
                         } else {
-                            let proc =
-                                GetProcAddress(user32, b"SetProcessDPIAware\0".as_ptr());
+                            let proc = GetProcAddress(user32, b"SetProcessDPIAware\0".as_ptr());
                             if proc.is_null() {
                                 false
                             } else {
@@ -703,7 +788,7 @@ fn main() {
             };
         let bmp = capture::capture_screen_thumbnail(160, 90, "Desktop sạch", false);
         let jpg = capture::capture_screen_jpeg(320, 180, "Desktop sạch", false, 60);
-        println!("[QLPM-AI v1.1 · MayTram SelfTest OK]");
+        println!("[QLPM-AI v{} · MayTram SelfTest OK]", env!("CARGO_PKG_VERSION"));
         println!(
             "- Always-On SafeGuard: {} từ khóa nhạy cảm, {} giả lập, {} game",
             sg.sensitive_keywords.len(),
@@ -714,20 +799,45 @@ fn main() {
         println!("- Hoàn nguyên firewall + policy (chỉ kế hoạch): {rb_msg}");
         println!("- Chụp ảnh màn hình BMP 160x90: {} bytes", bmp.len());
         println!("- Chụp ảnh màn hình JPEG 320x180: {} bytes", jpg.len());
-        println!("- Định danh tự động: ID='{}' · MAC='{}'", win_os::detect_machine_id(), win_os::detect_mac_address());
+        println!(
+            "- Định danh tự động: ID='{}' · MAC='{}'",
+            win_os::detect_machine_id(),
+            win_os::detect_mac_address()
+        );
         return;
     }
 
     if args.iter().any(|a| a == "--status-dialog") {
         let cfg_path = default_config_path(&args);
-        let dir = cfg_path.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from(r"C:\ProgramData\QLPM-AI"));
+        let dir = cfg_path
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData\QLPM-AI"));
         let text = tray::status_text(&dir);
         #[cfg(windows)]
         {
             #[link(name = "user32")]
-            extern "system" { fn MessageBoxW(hwnd: *mut core::ffi::c_void, text: *const u16, caption: *const u16, ty: u32) -> i32; }
-            let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
-            unsafe { MessageBoxW(std::ptr::null_mut(), wide(&text).as_ptr(), wide("QLPM-AI — Máy học sinh").as_ptr(), 0x40); }
+            extern "system" {
+                fn MessageBoxW(
+                    hwnd: *mut core::ffi::c_void,
+                    text: *const u16,
+                    caption: *const u16,
+                    ty: u32,
+                ) -> i32;
+            }
+            let wide = |s: &str| {
+                s.encode_utf16()
+                    .chain(std::iter::once(0))
+                    .collect::<Vec<u16>>()
+            };
+            unsafe {
+                MessageBoxW(
+                    std::ptr::null_mut(),
+                    wide(&text).as_ptr(),
+                    wide("QLPM-AI — Máy học sinh").as_ptr(),
+                    0x40,
+                );
+            }
         }
         #[cfg(not(windows))]
         println!("{text}");
@@ -761,8 +871,8 @@ fn main() {
         }
         let id_arg = parse_flag_value(&args, "--id");
         let workdir_arg = parse_flag_value(&args, "--workdir");
-        let student = parse_flag_value(&args, "--student")
-            .unwrap_or_else(win_os::detect_student_name);
+        let student =
+            parse_flag_value(&args, "--student").unwrap_or_else(win_os::detect_student_name);
         let mac = parse_flag_value(&args, "--mac").unwrap_or_else(win_os::detect_mac_address);
         let max_commands =
             parse_flag_value(&args, "--max-commands").and_then(|v| v.parse::<usize>().ok());
@@ -818,10 +928,7 @@ fn main() {
             always_on_safeguard: cfg.always_on_safeguard,
             auto_lock_on_violation: cfg.auto_lock_on_violation,
             shared_rules: None,
-            screen_lock: Some(shared_controller(
-                &cfg.uninstall_password_hash,
-                !dry_run_os,
-            )),
+            screen_lock: Some(shared_controller(&cfg.uninstall_password_hash, !dry_run_os)),
             on_authenticated: None,
         };
 
@@ -855,7 +962,6 @@ fn main() {
     run_worker(&args);
 }
 
-
 #[cfg(test)]
 mod fallback_tests {
     use super::{
@@ -865,7 +971,10 @@ mod fallback_tests {
 
     #[test]
     fn fallback_addr_requires_saved_teacher_ip() {
-        assert_eq!(fallback_teacher_addr("192.168.1.23", 45450).as_deref(), Some("192.168.1.23:45450"));
+        assert_eq!(
+            fallback_teacher_addr("192.168.1.23", 45450).as_deref(),
+            Some("192.168.1.23:45450")
+        );
         assert_eq!(fallback_teacher_addr("", 45450), None);
         assert_eq!(fallback_teacher_addr("AUTO", 45450), None);
     }

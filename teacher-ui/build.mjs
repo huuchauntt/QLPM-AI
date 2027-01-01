@@ -27,6 +27,7 @@ const JS_ORDER = [
   "10e-context-menu.js",
   "10f-pairing.js",
   "10g-update.js",
+  "10h-exam.js",
   "11-boot.js",
 ];
 
@@ -47,6 +48,13 @@ function stripCommentsAndStrings(js) {
 }
 
 const template = readText("template.html");
+const cargoToml = fs.readFileSync(path.join(__dirname, "..", "Cargo.toml"), "utf8");
+const cargoVersion = cargoToml.match(/^\[workspace\.package\][\s\S]*?^version\s*=\s*"([^"]+)"/m)?.[1];
+const manifest = fs.readFileSync(path.join(__dirname, "..", "assets", "app.manifest"), "utf8");
+if (!cargoVersion || !template.includes(`QLPM-AI v${cargoVersion}`) || !manifest.includes(`version="${cargoVersion}.0"`)) {
+  console.error(`[build.mjs] Lỗi: tiêu đề giao diện/app.manifest không khớp phiên bản Cargo.toml (${cargoVersion || "không đọc được"}).`);
+  process.exit(1);
+}
 const jsBundle = JS_ORDER.map((name) => {
   const content = readText(path.join("js", name));
   return `    // --- ${name} ---\n${content}`;

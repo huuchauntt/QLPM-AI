@@ -26,6 +26,7 @@
       message = "",
       confirmText = "Xác nhận",
       cancelText = "Hủy",
+      extraText = "",
       danger = false,
       showCancel = true,
     }) {
@@ -36,17 +37,32 @@
       const titleEl = document.getElementById("qlpm-dialog-title");
       const msgEl = document.getElementById("qlpm-dialog-message");
       const cancelBtn = document.getElementById("qlpm-dialog-cancel");
+      const extraBtn = document.getElementById("qlpm-dialog-extra");
       const okBtn = document.getElementById("qlpm-dialog-ok");
       if (!modal || !titleEl || !msgEl || !cancelBtn || !okBtn) {
         return Promise.resolve(false);
       }
       _dialogLastFocus = document.activeElement;
       _dialogIsConfirm = !!showCancel;
-      titleEl.textContent = title;
-      msgEl.textContent = message;
+      const demoDialog = typeof liveMode !== "undefined"
+        && (!liveMode || (typeof forceDemoPreview !== "undefined" && forceDemoPreview));
+      titleEl.textContent = demoDialog && showCancel && !String(title).startsWith("[Demo]")
+        ? `[Demo] ${title}` : title;
+      msgEl.textContent = demoDialog && showCancel
+        ? `${message}\n\nDemo · dữ liệu giả: xác nhận chỉ mô phỏng trên máy mẫu, không chạm máy thật.`
+        : message;
       okBtn.textContent = confirmText;
       cancelBtn.textContent = cancelText;
       cancelBtn.style.display = showCancel ? "" : "none";
+      // Optional third choice (resolves "extra"), e.g. leaving a room
+      // with temporary locks: unlock-then-leave / keep-and-leave / stay.
+      // Hidden unless the caller asks for it, so plain confirm/notice
+      // dialogs keep their exact two/one-button behaviour.
+      if (extraBtn) {
+        extraBtn.textContent = extraText || "Lựa chọn khác";
+        extraBtn.classList.toggle("hidden", !extraText);
+        extraBtn.style.display = extraText ? "" : "none";
+      }
       if (headerEl) {
         headerEl.classList.toggle("qlpm-dialog-header-danger", !!danger);
       }
@@ -78,6 +94,7 @@
       message = "",
       confirmText = "Xác nhận",
       cancelText = "Hủy",
+      extraText = "",
       danger = false,
     } = {}) {
       return openDialogModal({
@@ -85,6 +102,7 @@
         message,
         confirmText,
         cancelText,
+        extraText,
         danger,
         showCancel: true,
       });

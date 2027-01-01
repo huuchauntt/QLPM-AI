@@ -30,7 +30,7 @@
     .menu-panel.hidden { display: none; }
     .menu-item { width: 100%; text-align: left; padding: 5px 8px; min-height: 32px; line-height: 1.2; border-radius: 7px; font-size: 12.5px; font-weight: 600; cursor: pointer; background: transparent; color: #1e293b; }
     .menu-item:hover { background: #e9f2f6; }
-    .menu-item:disabled { opacity: .6; cursor: wait; }
+    .menu-item:disabled { opacity: .55; cursor: not-allowed; }
     .menu-item.danger { color: #9a3412; }
     .menu-item.primary { color: #136c82; }
     .menu-item .menu-hint { margin-left: auto; font-size: 11px; color: #94a3b8; font-weight: 600; }
@@ -100,7 +100,19 @@
     .card-overlay-badges .station-badge.icon-only { width: 18px; height: 16px; min-width: 16px; box-shadow: 0 1px 3px rgba(0,0,0,.3); }
     .card-overlay-badges .station-badge.icon-only.has-count { width: auto; min-width: 18px; }
     .card-overlay-badges .station-actions button { width: 18px; height: 16px; box-shadow: 0 1px 3px rgba(0,0,0,.3); }
-    .card-overlay-app { position: absolute; left: 3px; bottom: 3px; z-index: 2; max-width: 55%; padding: 0 5px; height: 16px; display: inline-flex; align-items: center; border-radius: 9999px; background: rgba(15,23,42,.72); color: #ffffff; font-size: 9.5px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    /* Ô máy: tối đa 2 biểu tượng thường trực; phần còn lại hiện khi
+       rê chuột, đưa tiêu điểm vào ô hoặc chọn máy. */
+    .card-badges-primary, .card-badges-extra, .card-overlay-badges .station-actions {
+      display: inline-flex; gap: 2px; align-items: center;
+    }
+    .card-badges-extra { display: none; }
+    .pc-card:hover .card-badges-extra,
+    .pc-card:focus-within .card-badges-extra,
+    .pc-card.pc-selected .card-badges-extra { display: inline-flex; }
+    .pc-card:hover .card-overlay-badges,
+    .pc-card:focus-within .card-overlay-badges,
+    .pc-card.pc-selected .card-overlay-badges { overflow: visible; flex-wrap: wrap; justify-content: flex-end; }
+    .card-overlay-app { position: absolute; left: 3px; bottom: 3px; z-index: 2; max-width: calc(100% - 52px); padding: 0 5px; height: 16px; display: inline-flex; align-items: center; border-radius: 9999px; background: rgba(15,23,42,.72); color: #ffffff; font-size: 9.5px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     /* Pencil / magnifier only appear when hovering the card */
     .card-head { position: relative; }
     .card-head .icon-btn { opacity: 0; transition: opacity .12s; position: absolute; right: 0; top: 50%; transform: translateY(-50%); background: #ffffff; box-shadow: 0 1px 4px rgba(15,76,92,.25); z-index: 3; }
@@ -184,7 +196,24 @@
     .send-open-option.on { background: #157a94; border-color: #157a94; color: #ffffff; }
     .send-open-option:hover { filter: brightness(.98); }
     /* "Khoa phan mem & noi dung" menu: one plain-language row per lock */
-    .menu-panel.menu-rules-panel { min-width: min(400px, 94vw); max-width: 94vw; }
+    .menu-panel.menu-rules-panel { min-width: min(400px, 94vw); max-width: 94vw; max-height: calc(100dvh - 118px); overflow-y: auto; }
+    /* Lock status board at the top of menu Khoa/Chan: temporary locks
+       (screen/Internet/USB, teacher-set this lesson) vs the always-on
+       default SafeGuard rules, counted for the current scope. */
+    .lock-board { border: 1px solid #cde3e9; background: #f8fbfc; border-radius: 9px; padding: 6px; }
+    .lock-board-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: #0f4c5c; font-size: 12.5px; }
+    .lock-board-head strong { display: inline-flex; align-items: center; gap: 5px; }
+    #lock-board-scope { color: #64748b; font-size: 11.5px; font-weight: 700; white-space: nowrap; }
+    .lock-board-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin-top: 5px; }
+    .lock-board-cell { border: 1px solid #e2eef1; background: #ffffff; border-radius: 8px; padding: 4px 7px; min-width: 0; }
+    .lock-board-cell span { display: block; color: #64748b; font-size: 11px; font-weight: 700; line-height: 1.25; }
+    .lock-board-cell strong { display: block; color: #1e293b; font-size: 12.5px; line-height: 1.3; overflow-wrap: anywhere; }
+    .lock-board-cell.lock-board-default { border-color: #bbf7d0; background: #f0fdf4; }
+    .lock-board-cell.lock-board-default strong { font-size: 11.5px; }
+    .lock-board-note { color: #475569; font-size: 11.5px; line-height: 1.35; margin-top: 5px; }
+    .lock-board-note.warn { color: #9a3412; font-weight: 700; }
+    .lock-board-unlock { margin-top: 4px; background: #e9f2f6; }
+    .lock-board-unlock:disabled { background: transparent; }
     .rules-menu-row { display: flex; align-items: center; gap: 6px; padding: 4px 8px; min-height: 32px; border-radius: 8px; }
     .rules-menu-row + .rules-menu-row { border-top: 1px solid #e2eef1; }
     .rules-menu-main { flex: 1; min-width: 0; }
@@ -391,3 +420,121 @@
 .update-machine-list{display:flex;flex-direction:column;gap:.3rem;max-height:46vh;overflow:auto;margin-top:.5rem}
 .update-row{display:grid;grid-template-columns:5rem 9rem 11rem 1fr;gap:.6rem;align-items:center;padding:.35rem .55rem;border:1px solid #d7e6ec;border-radius:.55rem;background:#f8fbfc;font-size:.86rem}
 .update-row-msg{color:#526b76}
+
+.update-package-card{border:1px solid #b9d6e2;border-radius:.7rem;background:#f4fafc;padding:.65rem .75rem;margin:.45rem 0;font-size:.9rem;line-height:1.45}
+.update-package-card code{font-family:Consolas,monospace;word-break:break-all}
+.update-package-card.is-error{border-color:#e5a3a3;background:#fff5f5}
+.update-config-note{border-left:4px solid #2e9e62;background:#f3fbf5;padding:.5rem .65rem;border-radius:.35rem}
+
+    /* === Exam guard strip + forbidden-command dimming ===
+       The strip lives OUTSIDE the Kiểm tra panel (under the command
+       bar) so the session state is always visible while teaching.
+       Forbidden commands: dimmed with a caution title for whole-room
+       scope (server skips exam machines), really disabled when the
+       explicit selection includes a machine of the session. */
+    .qbtn-exam { background: #0f4c5c; color: #ffffff; border-color: #0f4c5c; }
+    .qbtn-exam:hover { background: #136c82; }
+    .qbtn-hd { border: 2px solid #0f4c5c; box-shadow: 0 1px 4px rgba(15,76,92,.35); }
+    .cmd-sep-strong { width: 2px; height: 26px; background: #a6d9e5; }
+    /* Mất kết nối khi đang Live: giữ lưới thật, làm mờ, băng đỏ,
+       khóa nút lệnh; chỉ nút kết nối lại/Demo tự chọn còn bấm được. */
+    #live-disconnect-banner.hidden { display: none !important; }
+    .live-disconnect-banner {
+      display: flex; align-items: center; gap: 8px; flex-wrap: nowrap;
+      overflow-x: auto; padding: 5px 10px; border-radius: 9px;
+      background: #dc2626; border: 1.5px solid #991b1b; color: #ffffff;
+      font-size: 12.5px; font-weight: 700; flex: 0 0 auto;
+      box-shadow: 0 4px 12px rgba(220,38,38,.28);
+    }
+    .live-disconnect-banner strong { white-space: nowrap; font-size: 13px; }
+    .live-disconnect-banner span { white-space: nowrap; font-weight: 600; }
+    .live-disconnect-banner button {
+      flex: 0 0 auto; white-space: nowrap; padding: 3px 10px; min-height: 28px;
+      border-radius: 8px; background: #ffffff; color: #991b1b; font-size: 12px;
+      font-weight: 800; cursor: pointer; border: 1px solid #fecaca;
+    }
+    body.live-disconnected #pc-grid-root { opacity: .55; filter: grayscale(.35); }
+    body.live-disconnected .commandbar button,
+    body.live-disconnected .selection-bar button,
+    body.live-disconnected .topbar button:not(#conn-badge),
+    body.live-disconnected #pc-grid-root button {
+      pointer-events: none !important; opacity: .5 !important; cursor: not-allowed !important;
+    }
+    #exam-guard-strip.hidden { display: none !important; }
+    .exam-guard-strip {
+      display: flex; align-items: center; gap: 6px; flex-wrap: nowrap;
+      overflow-x: auto; padding: 3px 8px; border-radius: 9px;
+      background: #fffbeb; border: 1.5px solid #f59e0b; color: #78350f;
+      font-size: 12px; font-weight: 700; flex: 0 0 auto;
+      box-shadow: 0 4px 12px rgba(217,119,6,.14);
+    }
+    .exam-guard-chip { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+    .exam-guard-chip .exam-guard-state { background: #f59e0b; color: #ffffff; border-radius: 999px; padding: 1px 8px; }
+    .exam-guard-open {
+      flex: 0 0 auto; white-space: nowrap; padding: 3px 10px; min-height: 28px;
+      border-radius: 8px; background: #b45309; color: #ffffff; font-size: 12px;
+      font-weight: 800; cursor: pointer; display: inline-flex; align-items: center; gap: 5px;
+    }
+    .exam-guard-open:hover { background: #92400e; }
+    .exam-guard-note { white-space: nowrap; font-weight: 600; color: #92400e; }
+    [data-exam-guard].exam-guard-caution { opacity: .68; }
+    [data-exam-guard]:disabled { opacity: .45 !important; cursor: not-allowed !important; }
+    .update-exam-blocker.hidden { display: none !important; }
+    .update-exam-blocker {
+      border: 1.5px solid #f59e0b; background: #fffbeb; color: #78350f;
+      border-radius: .7rem; padding: .6rem .75rem; margin: .45rem 0;
+      font-size: .9rem; line-height: 1.45;
+      display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    }
+    .update-exam-blocker .exam-guard-open { margin-left: auto; }
+
+    /* === Giao diện 1366x768: hàng trên gọn, một màu xanh chủ đạo ===
+       Thông tin = nền xanh nhạt không viền nút; lệnh thường = trắng
+       viền xanh; lệnh chính = xanh đậm chữ trắng. Cam chỉ giơ tay/
+       khóa/cảnh báo, đỏ chỉ vi phạm/đang chiếu/lệnh nguy hiểm. */
+    .brand { flex: 0 0 auto; }
+    .brand h1 { flex: 0 0 auto; }
+    .info-chip { background: rgba(255,255,255,.82); border: 1px solid transparent; cursor: default; }
+    .cmd-chip { border: 1.5px solid #ffffff; }
+    .cmd-chip:hover { background: #e9f2f6; }
+    .cmd-chip.filter-on { background: #f59e0b; border-color: #b45309; color: #ffffff; }
+    .cmd-chip.filter-on .kpi-num { background: #ffffff; }
+    #btn-filter-alert.filter-on { background: #dc2626; border-color: #991b1b; }
+    .selection-chip { max-width: 260px; }
+    .selection-bar { display: flex; align-items: center; gap: 5px; flex-wrap: nowrap; overflow-x: auto; padding: 3px 8px; border-radius: 9px; background: #e9f2f6; border: 1.5px solid #157a94; color: #0f4c5c; font-size: 12.5px; flex: 0 0 auto; }
+    .selection-bar.hidden { display: none !important; }
+    .selection-bar strong { white-space: nowrap; }
+    .selbar-btn { display: inline-flex; align-items: center; gap: 4px; padding: 3px 9px; min-height: 30px; border-radius: 8px; background: #ffffff; border: 1px solid #157a94; color: #136c82; font-size: 12.5px; font-weight: 700; white-space: nowrap; cursor: pointer; }
+    .selbar-btn:hover { background: #157a94; color: #ffffff; }
+    .filter-status { display: inline-flex; align-items: center; gap: 5px; padding: 1px 4px 1px 8px; border-radius: 999px; background: #fff7ed; border: 1px solid #f59e0b; color: #9a3412; font-weight: 700; white-space: nowrap; }
+    .filter-status.hidden { display: none !important; }
+    .filter-status button { padding: 1px 7px; min-height: 24px; border-radius: 999px; background: #b45309; color: #ffffff; font-weight: 800; font-size: 11.5px; cursor: pointer; }
+    .status-legend { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; color: #475569; font-size: 11px; }
+    .lg-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-left: 5px; }
+    .lg-dot:first-child { margin-left: 0; }
+    .lg-ok { background: #22c55e; } .lg-warn { background: #f59e0b; }
+    .lg-alert { background: #dc2626; } .lg-off { background: #94a3b8; }
+    @media (max-width: 1500px) { .status-legend { display: none; } }
+    .card-state-label { position: absolute; top: 3px; left: 3px; z-index: 3; max-width: calc(100% - 6px); overflow: hidden; text-overflow: ellipsis; padding: 1px 6px; border-radius: 999px; font-size: 10px; font-weight: 800; line-height: 1.35; color: #ffffff; white-space: nowrap; box-shadow: 0 1px 3px rgba(0,0,0,.3); pointer-events: none; }
+    .card-state-label.state-alert { background: #dc2626; }
+    .card-state-label.state-hand, .card-state-label.state-locked { background: #d97706; }
+    .card-state-label.state-offline { background: #64748b; }
+    .pc-card.state-alert { border-color: #dc2626 !important; box-shadow: inset 0 0 0 1px #dc2626; }
+    .pc-card.state-hand, .pc-card.state-locked { border-color: #f59e0b !important; box-shadow: inset 0 0 0 1px #f59e0b; }
+    .pc-card.state-offline { border-color: #cbd5e1 !important; }
+    .pc-card.pc-selected { box-shadow: inset 0 0 0 2px #157a94; }
+    /* Chế độ đơn giản: chỉ Khóa/Chặn, Gửi/Thu, Kiểm tra, Trình chiếu */
+    body.simple-mode [data-simple-hide] { display: none !important; }
+    /* Cỡ chữ lớn cho máy chiếu */
+    body.large-text .topbar, body.large-text .commandbar { font-size: 15px; }
+    body.large-text .brand h1 { font-size: 19px; }
+    body.large-text .room-name { font-size: 15px; }
+    body.large-text .pill-btn, body.large-text .kpi-chip,
+    body.large-text .qbtn, body.large-text .menu-btn,
+    body.large-text .menu-item, body.large-text .selbar-btn { font-size: 15px; min-height: 38px; }
+    body.large-text .statusbar { font-size: 14.5px; }
+    body.large-text .card-head { height: 25px; }
+    body.large-text .card-user-name { font-size: 14.5px; }
+    body.large-text .machine-number-big { font-size: 1.1rem; min-width: 2rem; }
+    body.large-text .card-state-label { font-size: 12.5px; }
+    body.large-text .card-overlay-app { font-size: 12px; height: 20px; }

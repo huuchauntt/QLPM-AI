@@ -37,11 +37,29 @@ const WHEEL_DELTA: i32 = 120;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RemoteInputPlan {
-    Move { nx: i32, ny: i32 },
-    Button { nx: i32, ny: i32, button: u8, down: bool },
-    Wheel { nx: i32, ny: i32, delta: i32 },
-    Key { key_code: u16, down: bool, modifiers: u8 },
-    Text { text: String },
+    Move {
+        nx: i32,
+        ny: i32,
+    },
+    Button {
+        nx: i32,
+        ny: i32,
+        button: u8,
+        down: bool,
+    },
+    Wheel {
+        nx: i32,
+        ny: i32,
+        delta: i32,
+    },
+    Key {
+        key_code: u16,
+        down: bool,
+        modifiers: u8,
+    },
+    Text {
+        text: String,
+    },
 }
 
 impl RemoteInputPlan {
@@ -54,7 +72,11 @@ impl RemoteInputPlan {
                 ["trái", "phải", "giữa"][*button as usize]
             ),
             Self::Wheel { delta, .. } => format!("Đã cuộn chuột từ xa (delta {delta})"),
-            Self::Key { key_code, down, modifiers } => format!(
+            Self::Key {
+                key_code,
+                down,
+                modifiers,
+            } => format!(
                 "Đã {} phím VK 0x{key_code:02X} từ xa (modifiers 0x{modifiers:02X})",
                 if *down { "nhấn" } else { "nhả" }
             ),
@@ -232,7 +254,9 @@ pub fn plan_remote_input(
     text: &str,
 ) -> Result<RemoteInputPlan, String> {
     if modifiers & !(MOD_SHIFT | MOD_CTRL | MOD_ALT | MOD_WIN) != 0 {
-        return Err(format!("RemoteInput.modifiers không hợp lệ: {modifiers:#04x}"));
+        return Err(format!(
+            "RemoteInput.modifiers không hợp lệ: {modifiers:#04x}"
+        ));
     }
     let mouse_coords = |x: u16, y: u16| -> Result<(i32, i32), String> {
         if x > 1000 || y > 1000 {
@@ -315,9 +339,7 @@ pub fn execute_remote_input_checked<F>(
 where
     F: Fn() -> bool,
 {
-    let _exec_guard = input_exec_lock()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let _exec_guard = input_exec_lock().lock().unwrap_or_else(|e| e.into_inner());
     if is_locked() {
         // Thả phím/nút từ xa đang giữ (kể cả phím phải) trước khi
         // từ chối — nhưng CHỈ khi thật có phím/nút đang giữ. Thả vô
@@ -346,10 +368,7 @@ where
 
 /// Thực thi kế hoạch. `screen_locked` = overlay khóa QLPM-AI đang hiện:
 /// từ chối mọi thao tác và nêu rõ lý do (không điều khiển khi đang khóa).
-pub fn execute_remote_input(
-    plan: &RemoteInputPlan,
-    screen_locked: bool,
-) -> Result<String, String> {
+pub fn execute_remote_input(plan: &RemoteInputPlan, screen_locked: bool) -> Result<String, String> {
     execute_remote_input_checked(plan, || screen_locked)
 }
 
@@ -373,9 +392,7 @@ fn release_all_inputs_if_held_locked() -> bool {
 /// sinh không bị kẹt phím/nút chuột nếu giáo viên mất kết nối hoặc
 /// khóa máy giữa chừng một tổ hợp phím.
 pub fn release_all_inputs() {
-    let _exec_guard = input_exec_lock()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let _exec_guard = input_exec_lock().lock().unwrap_or_else(|e| e.into_inner());
     let held = take_held_inputs();
     #[cfg(windows)]
     {
@@ -393,17 +410,14 @@ pub fn release_all_inputs() {
 /// move tới liên tục): không có gì đang giữ thì không spam nhả
 /// phím và không phá tổ hợp Ctrl+Alt+Shift+U đang giữ tay thật.
 pub fn release_all_inputs_if_held() -> bool {
-    let _exec_guard = input_exec_lock()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let _exec_guard = input_exec_lock().lock().unwrap_or_else(|e| e.into_inner());
     release_all_inputs_if_held_locked()
 }
 
 #[cfg(windows)]
 mod win32 {
     use super::{
-        is_extended_key, release_key_vks, RemoteInputPlan, MOD_ALT, MOD_CTRL, MOD_SHIFT,
-        MOD_WIN,
+        is_extended_key, release_key_vks, RemoteInputPlan, MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_WIN,
     };
     use std::mem::size_of;
 
@@ -601,7 +615,12 @@ mod win32 {
             RemoteInputPlan::Move { nx, ny } => {
                 inputs.push(mouse(*nx, *ny, 0, MOUSEEVENTF_MOVE));
             }
-            RemoteInputPlan::Button { nx, ny, button, down } => {
+            RemoteInputPlan::Button {
+                nx,
+                ny,
+                button,
+                down,
+            } => {
                 // Di chuyển tới đúng điểm trước, rồi nhấn/nhả tại điểm đó.
                 inputs.push(mouse(*nx, *ny, 0, MOUSEEVENTF_MOVE));
                 let flag = match (button, down) {
@@ -618,7 +637,11 @@ mod win32 {
                 inputs.push(mouse(*nx, *ny, 0, MOUSEEVENTF_MOVE));
                 inputs.push(mouse(*nx, *ny, *delta as u32, MOUSEEVENTF_WHEEL));
             }
-            RemoteInputPlan::Key { key_code, down, modifiers } => {
+            RemoteInputPlan::Key {
+                key_code,
+                down,
+                modifiers,
+            } => {
                 let mods = modifier_vks(*modifiers);
                 if *down {
                     for vk in &mods {
@@ -703,29 +726,48 @@ mod tests {
     fn plan_validates_each_kind() {
         assert_eq!(
             plan_remote_input(1, 500, 250, 0, 0, 0, 0, "").unwrap(),
-            RemoteInputPlan::Move { nx: 32_768, ny: 16_384 }
+            RemoteInputPlan::Move {
+                nx: 32_768,
+                ny: 16_384
+            }
         );
         assert!(matches!(
             plan_remote_input(2, 0, 1000, 1, 0, 0, 0, "").unwrap(),
-            RemoteInputPlan::Button { button: 1, down: true, .. }
+            RemoteInputPlan::Button {
+                button: 1,
+                down: true,
+                ..
+            }
         ));
         assert!(plan_remote_input(2, 0, 0, 3, 0, 0, 0, "").is_err());
         assert!(plan_remote_input(1, 1001, 0, 0, 0, 0, 0, "").is_err());
         assert!(plan_remote_input(4, 0, 0, 0, 0, 0, 0, "").is_err());
         assert_eq!(
             plan_remote_input(4, 0, 0, 0, -3, 0, 0, "").unwrap(),
-            RemoteInputPlan::Wheel { nx: 0, ny: 0, delta: -360 }
+            RemoteInputPlan::Wheel {
+                nx: 0,
+                ny: 0,
+                delta: -360
+            }
         );
         assert_eq!(
             plan_remote_input(4, 0, 0, 0, 120, 0, 0, "").unwrap(),
-            RemoteInputPlan::Wheel { nx: 0, ny: 0, delta: 120 }
+            RemoteInputPlan::Wheel {
+                nx: 0,
+                ny: 0,
+                delta: 120
+            }
         );
         assert!(plan_remote_input(5, 0, 0, 0, 0, 0, 0, "").is_err());
         assert!(plan_remote_input(5, 0, 0, 0, 0, 0x100, 0, "").is_err());
         assert!(plan_remote_input(5, 0, 0, 0, 0, 65, 0x10, "").is_err());
         assert!(matches!(
             plan_remote_input(6, 0, 0, 0, 0, 0x0D, MOD_CTRL, "").unwrap(),
-            RemoteInputPlan::Key { key_code: 0x0D, down: false, modifiers: MOD_CTRL }
+            RemoteInputPlan::Key {
+                key_code: 0x0D,
+                down: false,
+                modifiers: MOD_CTRL
+            }
         ));
         assert!(plan_remote_input(7, 0, 0, 0, 0, 0, 0, "").is_err());
         assert!(plan_remote_input(7, 0, 0, 0, 0, 0, 0, "a\u{7}b").is_err());
@@ -778,7 +820,11 @@ mod tests {
             assert!(!held.is_empty());
             let mut slot = Some(held);
             assert!(take_held_if_any(&mut slot).is_some());
-            assert_eq!(take_held_if_any(&mut slot), None, "gói move sau không thả lại");
+            assert_eq!(
+                take_held_if_any(&mut slot),
+                None,
+                "gói move sau không thả lại"
+            );
         }
         // Chỉ modifier đang giữ cũng phải thả.
         let mut slot = Some(HeldInputs {
@@ -850,7 +896,6 @@ mod tests {
         assert!(held.keys.is_empty() && held.modifiers == 0);
     }
 
-
     #[test]
     fn release_includes_right_side_modifier_keys() {
         let mut held = HeldInputs::default();
@@ -872,10 +917,16 @@ mod tests {
         );
         let vks = release_key_vks(&held);
         for right in [0xA1u16, 0xA3, 0xA5, 0x5C] {
-            assert!(vks.contains(&right), "thiếu phím phải 0x{right:02X}: {vks:?}");
+            assert!(
+                vks.contains(&right),
+                "thiếu phím phải 0x{right:02X}: {vks:?}"
+            );
         }
         for left_or_generic in [0xA0u16, 0xA2, 0xA4, 0x5B, 0x10, 0x11, 0x12, 0x41] {
-            assert!(vks.contains(&left_or_generic), "thiếu 0x{left_or_generic:02X}");
+            assert!(
+                vks.contains(&left_or_generic),
+                "thiếu 0x{left_or_generic:02X}"
+            );
         }
         // Không trùng lặp.
         let mut deduped = vks.clone();

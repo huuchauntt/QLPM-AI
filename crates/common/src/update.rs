@@ -77,6 +77,50 @@ pub fn version_newer(candidate: &str, current: &str) -> bool {
     }
 }
 
+/// Dấu phiên bản nhúng trong `MayTram.exe` để máy giáo viên nhận diện
+/// đúng bản của file thầy chọn ở thư mục bất kỳ, kể cả khi file đã đổi
+/// tên. Agent ghi dấu này vào `health.txt` sau xác thực nên chuỗi luôn
+/// có mặt trong chương trình thật; gói cũ chưa có dấu chỉ nhận diện
+/// được qua phiên bản ghi trong tên file ZIP/file chọn.
+pub const MAYTRAM_VERSION_MARKER_PREFIX: &str = "QLPM-AI-MAYTRAM-VERSION=";
+
+pub fn maytram_version_marker(version: &str) -> String {
+    format!("{MAYTRAM_VERSION_MARKER_PREFIX}{version}")
+}
+
+fn version_at(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            let start = i;
+            while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
+                i += 1;
+            }
+            let candidate = text[start..i].trim_end_matches('.');
+            if candidate.matches('.').count() == 2 && parse_version(candidate).is_some() {
+                return Some(candidate.to_string());
+            }
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+/// Nhận diện phiên bản gói học sinh: ưu tiên dấu nhúng trong file,
+/// sau đó phiên bản trong tên nguồn (ví dụ gói tải
+/// `QLPM-AI-v1.12.0-windows-x64.zip`). Không đoán khi không có dấu.
+pub fn detect_package_version(data: &[u8], source_name: &str) -> Option<String> {
+    let text = String::from_utf8_lossy(data);
+    if let Some(at) = text.find(MAYTRAM_VERSION_MARKER_PREFIX) {
+        if let Some(version) = version_at(&text[at + MAYTRAM_VERSION_MARKER_PREFIX.len()..]) {
+            return Some(version);
+        }
+    }
+    version_at(source_name)
+}
+
 pub fn sha256_hex(data: &[u8]) -> String {
     hex_encode(&sha256(data))
 }
@@ -227,7 +271,8 @@ pub fn verify_manifest(
     verifying_key
         .verify(&manifest_msg(version, size, sha_hex), &signature)
         .map_err(|_| {
-            "Chữ ký gói cập nhật không khớp khóa công khai đã ghim của máy giáo viên; từ chối gói.".to_string()
+            "Chữ ký gói cập nhật không khớp khóa công khai đã ghim của máy giáo viên; từ chối gói."
+                .to_string()
         })
 }
 
@@ -274,11 +319,10 @@ pub fn validate_pe_executable(data: &[u8]) -> Result<(), String> {
     if section_count == 0 || section_count > 96 {
         return Err(invalid("số section không hợp lý"));
     }
-    let optional_size =
-        read_u16(coff_offset + 16).ok_or_else(|| invalid("thiếu kích thước optional header"))?
-            as usize;
-    let characteristics =
-        read_u16(coff_offset + 18).ok_or_else(|| invalid("thiếu cờ COFF"))?;
+    let optional_size = read_u16(coff_offset + 16)
+        .ok_or_else(|| invalid("thiếu kích thước optional header"))?
+        as usize;
+    let characteristics = read_u16(coff_offset + 18).ok_or_else(|| invalid("thiếu cờ COFF"))?;
     // IMAGE_FILE_EXECUTABLE_IMAGE phải bật, IMAGE_FILE_DLL phải tắt:
     // MayTram.exe là chương trình chạy được, không phải thư viện/object.
     if characteristics & 0x0002 == 0 || characteristics & 0x2000 != 0 {
@@ -315,8 +359,8 @@ pub fn validate_pe_executable(data: &[u8]) -> Result<(), String> {
     }
     for index in 0..section_count as usize {
         let section = optional_end + index * 40;
-        let raw_size = read_u32(section + 16).ok_or_else(|| invalid("section thiếu dung lượng"))?
-            as u64;
+        let raw_size =
+            read_u32(section + 16).ok_or_else(|| invalid("section thiếu dung lượng"))? as u64;
         let raw_offset =
             read_u32(section + 20).ok_or_else(|| invalid("section thiếu vị trí dữ liệu"))? as u64;
         if raw_size > 0 {
@@ -405,6 +449,21 @@ mod tests {
     }
 
     #[test]
+    fn package_version_detected_from_marker_then_source_name() {
+        let marker = maytram_version_marker("1.12.0");
+        let data = minimal_pe_fixture(marker.as_bytes());
+        assert_eq!(
+            detect_package_version(&data, "MayTram.exe").as_deref(),
+            Some("1.12.0")
+        );
+        assert_eq!(
+            detect_package_version(b"old", "QLPM-AI-v1.11.0-windows-x64.zip").as_deref(),
+            Some("1.11.0")
+        );
+        assert_eq!(detect_package_version(b"old", "MayTram.exe"), None);
+    }
+
+    #[test]
     fn ed25519_manifest_sign_verify_tamper_and_wrong_key() {
         let teacher = UpdateSigningKey::generate();
         let pinned = teacher.public_key_hex();
@@ -423,7 +482,9 @@ mod tests {
         assert!(verify_package(Some(&pinned), "1.3.1", &tampered, &sha, &sig).is_err());
         // Đổi phiên bản/dung lượng trong manifest: chữ ký không khớp.
         assert!(verify_package(Some(&pinned), "1.3.2", &data, &sha, &sig).is_err());
-        assert!(verify_manifest(Some(&pinned), "1.3.1", data.len() as u64 + 1, &sha, &sig).is_err());
+        assert!(
+            verify_manifest(Some(&pinned), "1.3.1", data.len() as u64 + 1, &sha, &sig).is_err()
+        );
 
         // Khóa khác ký (học sinh tự sinh cặp khóa): bị từ chối.
         let attacker = UpdateSigningKey::generate();

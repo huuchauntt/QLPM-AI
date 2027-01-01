@@ -12,11 +12,24 @@
       const status = document.getElementById("rm-control-status");
       if (viewBtn) viewBtn.setAttribute("aria-pressed", remoteControlActive ? "false" : "true");
       if (ctrlBtn) ctrlBtn.setAttribute("aria-pressed", remoteControlActive ? "true" : "false");
+      const examProtected = typeof examGuardMachineProtected === "function"
+        && typeof remoteMachineId !== "undefined" && remoteMachineId
+        && examGuardMachineProtected(remoteMachineId);
+      if (ctrlBtn) {
+        ctrlBtn.disabled = !!examProtected;
+        ctrlBtn.title = examProtected
+          ? "Máy đang thuộc ca kiểm tra chưa thu đủ bài: chỉ xem màn hình, chưa điều khiển chuột/phím được"
+          : "Điều khiển chuột và bàn phím của máy học sinh đang xem";
+      }
       if (viewport) viewport.classList.toggle("remote-controlling", remoteControlActive);
       if (status) {
-        status.textContent = remoteControlActive
+        status.textContent = (!liveMode || forceDemoPreview)
+          ? "Demo · dữ liệu giả: khung hình mẫu, chuột/phím chỉ mô phỏng tại chỗ, không gửi tới máy thật."
+          : remoteControlActive
           ? "ĐANG ĐIỀU KHIỂN — chuột và bàn phím gửi tới máy học sinh. Bấm Chỉ xem để dừng điều khiển."
-          : "Chế độ Chỉ xem — ảnh HD cập nhật khoảng 0,5 giây/lần (poll riêng 1 máy). Bấm Điều khiển để dùng chuột và bàn phím.";
+          : examProtected
+            ? "Máy đang thuộc ca kiểm tra chưa thu đủ bài — chỉ xem màn hình, nút Điều khiển tạm khóa tới khi thu/kết thúc ca."
+            : "Chế độ Chỉ xem — ảnh HD cập nhật khoảng 0,5 giây/lần (poll riêng 1 máy). Bấm Điều khiển để dùng chuột và bàn phím.";
       }
     }
 
@@ -120,7 +133,9 @@
       if (!s || s.status === "offline") return;
       ensureStationSignals(s);
       document.getElementById("rm-id").textContent = stationNumberLabel(s);
-      document.getElementById("rm-title").textContent = `${stationDisplayName(s)} (${s.row}) — Màn hình trực tiếp`;
+      document.getElementById("rm-title").textContent = (!liveMode || forceDemoPreview)
+        ? `${stationDisplayName(s)} (${s.row}) — Demo · dữ liệu giả (không phải ảnh màn hình thật)`
+        : `${stationDisplayName(s)} (${s.row}) — Màn hình trực tiếp`;
       const signals = [
         s.locked ? "Đang khóa" : "",
         s.hand ? "Giơ tay" : "",
@@ -178,6 +193,18 @@
       openRemoteModal(selected[0].uid, startControlling);
     }
 
+    // Máy nguồn "Chiếu bài bạn" đang phát ở thông số chiếu riêng:
+    // modal Điều khiển HD không được đổi thông số của nó (xin HD
+    // 1280x720/700ms hay tụt thumb 480x270/2500ms đều hỏng hình cả
+    // lớp đang xem), giống hover xem trước đã né. Server cũng bỏ
+    // qua SetStreamMode tới máy nguồn; né ở đây để không gửi lệnh
+    // thừa và không phụ thuộc một phía.
+    function isBroadcastExhibitSource(machineId) {
+      return !!machineId
+        && typeof broadcastStatus !== "undefined" && !!broadcastStatus.active
+        && broadcastStatus.source_machine_id === machineId;
+    }
+
     function openRemoteModal(uidOrId, startControlling = false) {
       const s = stations.find(x => x.uid === uidOrId || x.id === uidOrId);
       if (!s || s.status === "offline") {
@@ -199,17 +226,29 @@
       closeAllPopups();
       if (liveMode && !forceDemoPreview && remoteMachineId && remoteMachineId !== s.machineId) {
         const previous = remoteMachineId;
-        postApi(`/api/action/stream-mode?mode=thumb&targets=${encodeURIComponent(previous)}`).catch(() => {});
+        // Mở modal máy khác không được làm máy trước tụt về thumb
+        // nếu máy trước là nguồn Chiếu bài bạn.
+        if (!isBroadcastExhibitSource(previous)) {
+          postApi(`/api/action/stream-mode?mode=thumb&targets=${encodeURIComponent(previous)}`).catch(() => {});
+        }
       }
       inspectedUid = s.uid;
       inspectedId = s.id;
-      remoteControlActive = !!startControlling;
+      remoteControlActive = !!startControlling
+        && !(typeof examGuardMachineProtected === "function"
+          && examGuardMachineProtected(s.machineId));
+      if (startControlling && !remoteControlActive) {
+        addLog("alert", ` Máy ${stationNumberLabel(s)} thuộc ca kiểm tra chưa thu đủ bài: mở ở chế độ Chỉ xem, chưa điều khiển HD được.`);
+      }
       remoteLastAppsHtml = "";
       document.getElementById("remote-modal").classList.remove("hidden");
       refreshOpenRemoteModal();
       if (liveMode && !forceDemoPreview && s.machineId) {
         remoteMachineId = s.machineId;
-        postApi(`/api/action/stream-mode?mode=hd&targets=${encodeURIComponent(s.machineId)}`).catch(() => {});
+        // Chính máy nguồn: đã ở thông số chiếu, không xin HD modal.
+        if (!isBroadcastExhibitSource(s.machineId)) {
+          postApi(`/api/action/stream-mode?mode=hd&targets=${encodeURIComponent(s.machineId)}`).catch(() => {});
+        }
         if (remotePollTimer) clearInterval(remotePollTimer);
         // Single-station lightweight HD polling (500 ms) via /api/station/<id>.
         remotePollTimer = setInterval(() => {
@@ -239,6 +278,9 @@
       } else {
         thumbTick = Date.now();
         refreshOpenRemoteModal();
+        const status = document.getElementById("rm-control-status");
+        if (status) status.textContent = "[Demo] Đã mô phỏng làm mới ảnh máy mẫu — không có ảnh màn hình thật.";
+        addLog("info", `[Demo] Mô phỏng làm mới ảnh ${stationNumberLabel(s)} (dữ liệu giả)`);
       }
     }
 
@@ -267,7 +309,7 @@
       } else {
         addLog("alert", liveMode && !forceDemoPreview
           ? "Chưa chụp được ảnh: máy học sinh chưa gửi ảnh màn hình về."
-          : "Chưa chụp được ảnh ở chế độ Demo — kết nối Live Server rồi chụp lại.");
+          : "Demo · dữ liệu giả: không có ảnh màn hình thật để chụp lưu; quay lại Live Server rồi chụp.");
       }
       // Keep the HD modal open; capturing is not an exit action.
     }
@@ -275,6 +317,13 @@
     function setRemoteControl(active) {
       if (active) {
         const s = stations.find(x => x.uid === inspectedUid);
+        if (s && typeof examGuardMachineProtected === "function"
+            && examGuardMachineProtected(s.machineId)) {
+          addLog("alert", ` Máy ${stationNumberLabel(s)} thuộc ca kiểm tra chưa thu đủ bài: chỉ xem màn hình, chưa điều khiển HD được.`);
+          remoteControlActive = false;
+          updateRemoteControlUI();
+          return;
+        }
         if (!remoteModalIsOpen() || !s || s.status === "offline") {
           addLog("alert", "Chưa chọn máy để điều khiển: thầy chọn đúng 1 máy đang trực tuyến trên lưới rồi bấm Điều khiển HD.");
           remoteControlActive = false;
@@ -304,7 +353,10 @@
       if (!skipServerNotify && liveMode && !forceDemoPreview && remoteMachineId) {
         const mid = remoteMachineId;
         remoteMachineId = null;
-        postApi(`/api/action/stream-mode?mode=thumb&targets=${encodeURIComponent(mid)}`).catch(() => {});
+        // Đóng modal không tụt máy nguồn Chiếu bài bạn về thumb.
+        if (!isBroadcastExhibitSource(mid)) {
+          postApi(`/api/action/stream-mode?mode=thumb&targets=${encodeURIComponent(mid)}`).catch(() => {});
+        }
       } else {
         remoteMachineId = null;
       }
@@ -320,7 +372,15 @@
       const station = stations.find(x => x.uid === inspectedUid);
       const target = remoteMachineId || (station && station.machineId);
       if (!target) return;
-      if (!liveMode || forceDemoPreview) return;
+      if (!liveMode || forceDemoPreview) {
+        const status = document.getElementById("rm-control-status");
+        if (status && Number(input.kind) !== 1) {
+          const what = Number(input.key) === 27 ? "phím Esc"
+            : input.text ? "văn bản" : Number(input.kind) >= 5 ? "phím" : "chuột";
+          status.textContent = `[Demo] Đã mô phỏng gửi ${what} tới máy mẫu — không gửi máy thật.`;
+        }
+        return;
+      }
       const params = new URLSearchParams({
         kind: String(input.kind),
         x: String(Math.max(0, Math.min(1000, Math.round(input.x || 0)))),

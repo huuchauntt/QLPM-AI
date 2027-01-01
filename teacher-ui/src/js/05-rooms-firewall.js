@@ -1,7 +1,104 @@
     // === LIVE SERVER BRIDGE (QLPM_AI_Server --serve) ===
+    let liveBackgroundBroadcast = false;
+    let liveBackgroundMobileLan = false;
+    function liveBackgroundWarning() {
+      const parts = [];
+      if (liveBackgroundBroadcast) parts.push("phiên Trình chiếu thật vẫn đang chạy ở nền");
+      if (liveBackgroundMobileLan) parts.push("Kết nối Điện thoại LAN thật vẫn đang bật ở nền");
+      return parts.length ? ` Cảnh báo: ${parts.join("; ")} — quay lại Live để dừng/tắt.` : "";
+    }
+    function clearSensitiveDemoInputs() {
+      ["room-name-input", "room-code-input", "room-code-confirm-input",
+        "teacher-password-input", "teacher-password-confirm-input"].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) { el.value = ""; if (id !== "room-name-input") el.type = "password"; }
+      });
+      ["room-code-show", "teacher-password-show"].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.checked = false;
+      });
+    }
+    function refreshPanelsForMode() {
+      if (typeof renderRooms === "function") renderRooms();
+      if (typeof loadRoomSchedule === "function") loadRoomSchedule();
+      if (typeof loadUpdateStatus === "function") loadUpdateStatus();
+      if ((!liveMode || forceDemoPreview) && typeof demoPairingGuard === "function") demoPairingGuard("panel Cài máy HS");
+      if (typeof refreshMobileLanStatus === "function") refreshMobileLanStatus();
+      if (typeof renderLogs === "function") renderLogs();
+      if (typeof updateCommunicationPanel === "function") updateCommunicationPanel();
+      if (typeof renderRulesPanel === "function") renderRulesPanel();
+      if (typeof renderAppsPanel === "function") renderAppsPanel();
+      if (typeof loadAttendancePanel === "function") loadAttendancePanel();
+      if (typeof syncMobileDrawerUI === "function") syncMobileDrawerUI();
+      if (typeof syncBroadcastScopeText === "function") syncBroadcastScopeText();
+      if (typeof populateBroadcastStudents === "function") populateBroadcastStudents();
+      if (typeof loadBroadcastMonitors === "function") loadBroadcastMonitors();
+    }
+    function formatLiveDataTime(at = lastLiveDataAt) {
+      if (!at) return "--:--";
+      const d = at instanceof Date ? at : new Date(at);
+      if (Number.isNaN(d.getTime())) return "--:--";
+      return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+    }
+    function applyDisconnectedCommandLock() {
+      document.body.classList.toggle("live-disconnected", !!liveDisconnected);
+      const banner = document.getElementById("live-disconnect-banner");
+      if (banner) banner.classList.toggle("hidden", !liveDisconnected);
+      const text = document.getElementById("live-disconnect-text");
+      if (text) text.textContent = `Mất kết nối, dữ liệu lúc ${formatLiveDataTime()}`;
+      const selectors = ".commandbar button, .selection-bar button, "
+        + ".topbar button:not(#conn-badge), #pc-grid-root button";
+      document.querySelectorAll(selectors).forEach(btn => {
+        if (liveDisconnected) {
+          if (!btn.hasAttribute("data-disconnect-prev-disabled")) {
+            btn.setAttribute("data-disconnect-prev-disabled", btn.disabled ? "1" : "0");
+          }
+          btn.disabled = true;
+          btn.setAttribute("aria-disabled", "true");
+        } else if (btn.hasAttribute("data-disconnect-prev-disabled")) {
+          btn.disabled = btn.getAttribute("data-disconnect-prev-disabled") === "1";
+          btn.removeAttribute("data-disconnect-prev-disabled");
+          if (!btn.disabled) btn.removeAttribute("aria-disabled");
+        }
+      });
+    }
+    function clearLiveDisconnected() {
+      if (!liveDisconnected) return;
+      liveDisconnected = false;
+      applyDisconnectedCommandLock();
+    }
+    function handleLiveDisconnect() {
+      const wasLive = liveMode && !forceDemoPreview;
+      if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+      if (wasLive) {
+        // Đang Live mất Server LAN: KHÔNG tự chuyển sang Demo. Giữ
+        // nguyên lưới/panel/dữ liệu thật gần nhất, làm mờ + băng đỏ +
+        // khóa nút lệnh, tự kết nối lại. Demo chỉ mở khi giáo viên
+        // tự bấm "Xem thử Demo" trên băng cảnh báo.
+        const firstDrop = !liveDisconnected;
+        liveDisconnected = true;
+        if (!lastLiveDataAt) lastLiveDataAt = new Date();
+        closeAllPopups();
+        updateConnectionBadge();
+        renderGrid();
+        applyDisconnectedCommandLock();
+        if (firstDrop) {
+          addLog("alert", `Mất kết nối Server LAN: giữ lưới máy thật gần nhất (dữ liệu lúc ${formatLiveDataTime()}), các nút lệnh đã khóa; giao diện tự kết nối lại mỗi 3 giây. Demo chỉ mở khi thầy tự chọn.`);
+        }
+      } else {
+        liveMode = false;
+        serverInfo = null;
+        if (typeof resetBroadcastStatusInactive === "function") resetBroadcastStatusInactive();
+        updateConnectionBadge();
+        syncRowControls();
+        renderGrid();
+      }
+      scheduleReconnect();
+    }
     function inferAppType(appName) {
       const low = String(appName || "").toLowerCase();
       if (low.includes("desktop") || low.includes("sạch")) return "clean_desktop";
+      if (low.includes("chrome") || low.includes("edge") || low.includes("cốc cốc") || low.includes("coccoc") || low.includes("firefox")) return "browser";
       if (low.includes("python") || low.includes("idle") || low.includes("code")) return "python";
       if (low.includes("word") || low.includes("notepad") || low.includes("paint")) return "word";
       if (low.includes("excel")) return "excel";
@@ -14,7 +111,15 @@
       const badge = document.getElementById("conn-badge");
       const sub = document.getElementById("header-subtitle");
       const detail = document.getElementById("server-detail-text");
-      if (liveMode && !forceDemoPreview && serverInfo) {
+      if (liveMode && !forceDemoPreview && liveDisconnected) {
+        const room = (serverInfo && serverInfo.room_name) || "Phòng Tin học";
+        badge.className = "pill-btn";
+        badge.innerHTML = '<span class="live-dot off"></span>Mất kết nối';
+        badge.title = `Mất kết nối Server LAN. Đang giữ lưới máy thật gần nhất, dữ liệu lúc ${formatLiveDataTime()}; các nút lệnh đã khóa. Bấm để kết nối lại ngay.`;
+        sub.textContent = room;
+        sub.title = room;
+        if (detail) detail.textContent = `Mất kết nối, dữ liệu lúc ${formatLiveDataTime()} · Phòng ${room} · Giao diện tự kết nối lại mỗi 3 giây; Demo chỉ mở khi thầy tự chọn.`;
+      } else if (liveMode && !forceDemoPreview && serverInfo) {
         const room = serverInfo.room_name || "Phòng Tin học";
         badge.className = "pill-btn";
         badge.innerHTML = '<span class="live-dot"></span>Live';
@@ -24,22 +129,32 @@
         if (detail) detail.textContent = `${serverInfo.name} ${serverInfo.version} · Phòng ${room} · Cổng điều khiển TCP ${serverInfo.tcp_port} · Đã xác thực`;
       } else if (liveMode && forceDemoPreview && serverInfo) {
         badge.className = "pill-btn";
-        badge.innerHTML = '<span class="live-dot off"></span>Xem thử Demo';
-        badge.title = "Đang xem giao diện mẫu. Bấm để quay lại Live Server.";
-        sub.textContent = "Giao diện mẫu";
-        sub.title = "Giao diện mẫu";
-        if (detail) detail.textContent = `${serverInfo.name} ${serverInfo.version} · Server đang chạy ở nền, đang xem giao diện mẫu`;
+        badge.innerHTML = `<span class="live-dot off"></span>Xem thử Demo · ${stations.length} máy mẫu`;
+        badge.title = "Demo dùng cùng giao diện thật, chỉ khác dữ liệu giả (40 máy mẫu, 4 dãy); lệnh chỉ mô phỏng, không gửi tới máy thật. Bấm để quay lại Live Server.";
+        sub.textContent = "Phòng Tin học mẫu (Demo)";
+        sub.title = "Demo: cùng giao diện thật, chỉ khác dữ liệu giả; lệnh chỉ mô phỏng";
+        if (detail) detail.textContent = `Demo · dữ liệu giả · Phòng Tin học mẫu · ${stations.length} máy mẫu (server thật đang chạy ở nền, lệnh Demo không gửi máy thật).${liveBackgroundWarning()}`;
       } else {
         badge.className = "pill-btn";
-        badge.innerHTML = '<span class="live-dot off"></span>Demo · Kết nối lại';
-        badge.title = "Chưa tìm thấy Server LAN. Bấm để kết nối lại.";
-        sub.textContent = "Chưa kết nối";
-        sub.title = "Chưa kết nối Server LAN";
-        if (detail) detail.textContent = "Mở QLPM_AI_Server trên máy giáo viên để giám sát trực tiếp.";
+        badge.innerHTML = `<span class="live-dot off"></span>Demo · ${stations.length} máy mẫu`;
+        badge.title = "Chưa tìm thấy Server LAN, đang xem Demo 40 máy mẫu: cùng giao diện thật, chỉ khác dữ liệu giả, lệnh chỉ mô phỏng. Bấm để kết nối lại.";
+        sub.textContent = "Phòng Tin học mẫu (Demo)";
+        sub.title = "Chưa kết nối Server LAN — Demo dùng cùng giao diện thật, chỉ khác dữ liệu giả";
+        if (detail) detail.textContent = "Demo · dữ liệu giả · Phòng Tin học mẫu · 40 máy mẫu. Mở QLPM_AI_Server trên máy giáo viên để giám sát trực tiếp.";
         // No live server: firewall state is unknown again (neutral chip,
         // no warning log) and a later non-ok state should warn afresh.
         updateFirewallBadge(null, "", { neutral: true });
       }
+      const gridLabel = document.getElementById("grid-mode-label-text");
+      const gridLabelWrap = document.getElementById("grid-mode-label");
+      const demo = !liveMode || forceDemoPreview;
+      if (gridLabel) gridLabel.textContent = demo ? "Lưới máy mẫu · Demo"
+        : liveDisconnected ? `Lưới trực tiếp · dữ liệu lúc ${formatLiveDataTime()}` : "Lưới trực tiếp";
+      if (gridLabelWrap) gridLabelWrap.title = demo
+        ? "Demo · dữ liệu giả: lưới 40 máy mẫu, cùng giao diện thật"
+        : liveDisconnected
+          ? `Mất kết nối: lưới máy thật gần nhất, dữ liệu lúc ${formatLiveDataTime()}; nút lệnh đã khóa`
+          : "Lưới màn hình trực tiếp của cả phòng";
     }
 
     async function fetchJsonWithTimeout(url, timeoutMs = 2000) {
@@ -66,12 +181,14 @@
     }
 
     async function copyRoomSecret() {
-      const room = (serverInfo && serverInfo.room_name) || "Phòng Tin học";
+      const demo = !liveMode || forceDemoPreview;
+      const room = demo ? "Phòng Tin học mẫu (Demo)"
+        : ((serverInfo && serverInfo.room_name) || "Phòng Tin học");
       await showNoticeModal({
-        title: "Thông tin phòng máy",
-        message: `Tên phòng đang dùng: ${room}\n\nMã phòng là mã do thầy tự đặt cho phòng này (không hiện lại vì bảo mật). Khi cài máy học sinh: nhấp đúp CaiDat_QLPM_AI.exe, chọn đúng tên phòng "${room}" trong danh sách quét phòng, rồi nhập mã phòng đó.\n\nThầy dạy nhiều phòng: bấm nút "Hồ sơ phòng" ở trên, tạo hồ sơ cho từng phòng rồi bấm tên phòng để chuyển, không cần khởi động lại.`,
+        title: demo ? "Demo · dữ liệu giả — Thông tin phòng mẫu" : "Thông tin phòng máy",
+        message: `${demo ? "Demo · dữ liệu giả: không hiện tên phòng/mã phòng thật.\n\n" : ""}Tên phòng đang dùng: ${room}\n\nMã phòng là mã do thầy tự đặt cho phòng này (không hiện lại vì bảo mật). Khi cài máy học sinh: nhấp đúp CaiDat_QLPM_AI.exe, chọn đúng tên phòng "${room}" trong danh sách quét phòng, rồi nhập mã phòng đó.\n\nThầy dạy nhiều phòng: bấm nút "Hồ sơ phòng" ở trên, tạo hồ sơ cho từng phòng rồi bấm tên phòng để chuyển, không cần khởi động lại.`,
       });
-      addLog("info", `Phòng hiện tại: ${room} — máy học sinh chọn đúng tên phòng rồi nhập mã phòng do thầy đặt`);
+      addLog("info", `${demo ? "[Demo] " : ""}Phòng hiện tại: ${room} — máy học sinh chọn đúng tên phòng rồi nhập mã phòng do thầy đặt`);
     }
 
 
@@ -121,8 +238,22 @@
       let data = {};
       try { data = await res.json(); } catch (e) { data = { ok: false, error: `HTTP ${res.status}` }; }
       if (!res.ok || data.ok === false) {
-        throw new Error(data.error || `HTTP ${res.status}`);
+        const err = new Error(data.error || `HTTP ${res.status}`);
+        err.status = res.status;
+        // Ca kiểm tra chặn lệnh (409): giữ nguyên dữ liệu ca để giao
+        // diện hiện nút mở đúng ca thay vì chỉ báo lỗi chung.
+        err.examBlocker = data.exam_blocker || null;
+        err.skippedMachineIds = Array.isArray(data.skipped_machine_ids)
+          ? data.skipped_machine_ids : [];
+        if (err.examBlocker && typeof refreshExamGuard === "function") refreshExamGuard();
+        throw err;
       }
+      // Lệnh cả phòng bỏ qua máy thuộc ca: báo rõ máy bị bỏ qua, không
+      // để thầy tưởng đã gửi đủ cả phòng.
+      if (Number(data.skipped_exam || 0) > 0 && data.message) {
+        addLog("alert", ` ${data.message}`);
+      }
+      if (data.exam_blocker && typeof refreshExamGuard === "function") refreshExamGuard();
       return data;
     }
 
@@ -253,7 +384,8 @@
 
     async function loadRooms() {
       if (!liveMode || forceDemoPreview) {
-        setRoomsStatus("Chưa kết nối Live Server nên chưa xem được hồ sơ phòng. Thầy mở QLPM_AI_Server trên máy giáo viên rồi bấm lại.", true);
+        setRoomsStatus("Demo · dữ liệu giả: hồ sơ phòng mẫu bên dưới chỉ để xem giao diện, không chuyển/sửa/xóa phòng thật. Quay lại Live Server để thao tác phòng thật.", true);
+        renderRooms();
         return;
       }
       try {
@@ -266,7 +398,46 @@
     function renderRooms() {
       const list = document.getElementById("rooms-list");
       if (!list) return;
+      const demo = !liveMode || forceDemoPreview;
+      ["room-name-input", "room-code-input", "room-code-confirm-input", "room-code-show", "btn-room-save", "btn-room-cancel-edit"].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) {
+          el.disabled = demo;
+          if (demo) el.title = "Demo · dữ liệu giả: biểu mẫu phòng mẫu bị khóa, không tạo/sửa phòng thật";
+        }
+      });
       list.textContent = "";
+      if (!liveMode || forceDemoPreview) {
+        // Cùng panel/nút như thật nhưng dữ liệu phòng là mẫu và mọi nút
+        // đều khóa: không lộ tên phòng thật, không chạm phòng thật.
+        [["Phòng Tin học mẫu (Demo)", true], ["Phòng Tin học 2 mẫu (Demo)", false]].forEach(([name, active]) => {
+          const chip = document.createElement("span");
+          chip.className = "room-chip" + (active ? " room-active" : "");
+          const selectBtn = document.createElement("button");
+          selectBtn.className = "room-select";
+          selectBtn.textContent = name;
+          selectBtn.disabled = true;
+          selectBtn.title = "Demo · dữ liệu giả: không chuyển phòng thật trong Demo";
+          chip.appendChild(selectBtn);
+          if (active) {
+            const badge = document.createElement("span");
+            badge.className = "room-badge";
+            badge.textContent = "Đang xem mẫu";
+            chip.appendChild(badge);
+          }
+          ["Sửa", "Xóa"].forEach(label => {
+            const btn = document.createElement("button");
+            btn.className = "room-tool" + (label === "Xóa" ? " room-delete" : "");
+            btn.textContent = label;
+            btn.disabled = true;
+            btn.title = "Demo · dữ liệu giả: không sửa/xóa phòng thật trong Demo";
+            chip.appendChild(btn);
+          });
+          list.appendChild(chip);
+        });
+        setRoomsStatus("Demo · dữ liệu giả: hai phòng mẫu, biểu mẫu bị khóa; không chuyển/tạo/sửa/xóa phòng thật.", true);
+        return;
+      }
       if (!roomsState.length) {
         const span = document.createElement("span");
         span.textContent = "Chưa có hồ sơ phòng nào.";
@@ -307,16 +478,33 @@
     }
 
     async function selectRoomProfile(room) {
+      if (!liveMode || forceDemoPreview) {
+        setRoomsStatus("Demo · dữ liệu giả: không chuyển phòng thật trong Demo. Thầy quay lại Live Server rồi chuyển phòng.", true);
+        return;
+      }
       if (roomsBusy || room.active) return;
       const current = roomsState.find(r => r.active);
-      const ok = await showConfirmModal({
-        title: `Chuyển sang phòng "${room.name}"`,
-        message: `Chuyển sang phòng "${room.name}" ngay bây giờ?\n\n` +
-          `Máy học sinh của phòng hiện tại${current ? ` "${current.name}"` : ""} sẽ ngắt kết nối. ` +
-          `Máy học sinh của phòng "${room.name}" (đã cài đúng tên phòng + mã phòng này) sẽ tự dò và kết nối, không cần khởi động lại chương trình.`,
-        confirmText: "Chuyển phòng",
-      });
-      if (!ok) return;
+      const switchNote = `Máy học sinh của phòng hiện tại${current ? ` "${current.name}"` : ""} sẽ ngắt kết nối. `
+        + `Máy học sinh của phòng "${room.name}" (đã cài đúng tên phòng + mã phòng này) sẽ tự dò và kết nối, không cần khởi động lại chương trình.`;
+      // Còn khóa tạm thời/khóa mặc định đang mở tạm thời thì nhắc
+      // trước với đủ lựa chọn mở rồi chuyển / giữ nguyên / ở lại;
+      // không còn gì thì hỏi xác nhận chuyển phòng như cũ.
+      const leave = typeof confirmLeaveRoomWithLocks === "function"
+        ? await confirmLeaveRoomWithLocks({
+            title: `Chuyển sang phòng "${room.name}"`,
+            verb: "chuyển phòng",
+            extraMessage: switchNote,
+          })
+        : "none";
+      if (leave === "stay") return;
+      if (leave === "none") {
+        const ok = await showConfirmModal({
+          title: `Chuyển sang phòng "${room.name}"`,
+          message: `Chuyển sang phòng "${room.name}" ngay bây giờ?\n\n${switchNote}`,
+          confirmText: "Chuyển phòng",
+        });
+        if (!ok) return;
+      }
       roomsBusy = true;
       setRoomsStatus(`Đang chuyển sang phòng "${room.name}"…`);
       try {
@@ -333,6 +521,10 @@
     }
 
     function startRoomEdit(room) {
+      if (!liveMode || forceDemoPreview) {
+        setRoomsStatus("Demo · dữ liệu giả: không sửa hồ sơ phòng thật trong Demo.", true);
+        return;
+      }
       editingRoomId = room.id;
       document.getElementById("room-name-input").value = room.name;
       document.getElementById("room-code-input").value = "";
@@ -354,13 +546,14 @@
 "Mã phòng (đúng 4 ký tự chữ/số)";
       setBtnLabel(document.getElementById("btn-room-save"), "plus", "Tạo phòng");
       document.getElementById("btn-room-cancel-edit").classList.add("hidden");
-      setRoomsStatus("");
+      setRoomsStatus((!liveMode || forceDemoPreview)
+        ? "Demo · dữ liệu giả: biểu mẫu phòng mẫu bị khóa." : "");
     }
 
     async function saveRoomProfile() {
       if (roomsBusy) return;
       if (!liveMode || forceDemoPreview) {
-        setRoomsStatus("Chưa kết nối Live Server nên chưa lưu được hồ sơ phòng.", true);
+        setRoomsStatus("Demo · dữ liệu giả: không lưu hồ sơ phòng thật trong Demo. Thầy quay lại Live Server rồi lưu.", true);
         return;
       }
       const name = document.getElementById("room-name-input").value.trim();
@@ -395,6 +588,18 @@
           return;
         }
       }
+      // Sửa tên/mã phòng đang dùng sẽ ngắt máy của phòng cũ như
+      // chuyển phòng: nhắc khóa trước, không chặn cứng.
+      if (editing && editing.active && (name !== editing.name || code)
+          && typeof confirmLeaveRoomWithLocks === "function") {
+        const leave = await confirmLeaveRoomWithLocks({
+          title: `Sửa phòng đang dùng "${editing.name}"`,
+          verb: "lưu sửa phòng",
+          stayText: "Chưa lưu, ở lại phòng này",
+          extraMessage: "Lưu sửa tên/mã phòng đang dùng sẽ áp dụng ngay và máy học sinh của phòng cũ sẽ ngắt; các máy cần chọn đúng tên phòng mới và nhập mã phòng mới nếu thầy vừa đổi mã.",
+        });
+        if (leave === "stay") return;
+      }
       roomsBusy = true;
       const saveBtn = document.getElementById("btn-room-save");
       saveBtn.disabled = true;
@@ -418,7 +623,42 @@
     }
 
     async function deleteRoomProfile(room) {
+      if (!liveMode || forceDemoPreview) {
+        setRoomsStatus("Demo · dữ liệu giả: không xóa hồ sơ phòng thật trong Demo.", true);
+        return;
+      }
       if (roomsBusy) return;
+      // Xóa phòng đang dùng = rời phòng này sang phòng còn lại: nhắc
+      // khóa trước như chuyển phòng (lựa chọn trong hộp nhắc đã gồm
+      // đồng ý xóa, không hỏi hai lần).
+      if (room.active && typeof confirmLeaveRoomWithLocks === "function") {
+        const leave = await confirmLeaveRoomWithLocks({
+          title: `Xóa hồ sơ phòng "${room.name}"`,
+          verb: "xóa phòng",
+          extraMessage: "Đây là phòng đang dùng: chương trình sẽ chuyển sang phòng còn lại, máy học sinh của phòng này sẽ ngắt và không kết nối được nữa cho đến khi thầy tạo lại đúng tên phòng + mã phòng.",
+        });
+        if (leave === "stay") return;
+        if (leave !== "none") {
+          // Đã chọn mở/giữ nguyên và xóa trong hộp nhắc khóa.
+          roomsBusy = true;
+          try {
+            const data = await roomsRequest(
+              `/api/rooms/${encodeURIComponent(room.id)}/delete`,
+              { confirm: true }
+            );
+            if (editingRoomId === room.id) cancelRoomEdit();
+            applyRoomsData(data);
+            setRoomsStatus(data.message || `Đã xóa phòng "${room.name}".`);
+            addLog("info", ` ${data.message || `Đã xóa phòng "${room.name}"`}`);
+            pollLiveServer(true);
+          } catch (err) {
+            setRoomsStatus(String(err && err.message ? err.message : err), true);
+          } finally {
+            roomsBusy = false;
+          }
+          return;
+        }
+      }
       const ok = await showConfirmModal({
         title: `Xóa hồ sơ phòng "${room.name}"`,
         message: `Xóa hồ sơ phòng "${room.name}"?\n\n` +
@@ -466,9 +706,12 @@
         currentFirewallMessage = "";
         firewallWarnedKey = null;
         if (chip) {
-          chip.className = "fw-chip fw-unchecked pill-btn";
-          chip.innerHTML = icon("shield") + "Tường lửa: chưa kiểm tra";
-          chip.title = "Trạng thái tường lửa / cổng điều khiển sẽ hiện sau khi kết nối Live Server";
+          const demo = !liveMode || forceDemoPreview;
+          chip.className = demo ? "fw-chip fw-ok pill-btn" : "fw-chip fw-unchecked pill-btn";
+          chip.innerHTML = icon("shield") + (demo ? "Tường lửa: đã mở (Demo)" : "Tường lửa: chưa kiểm tra");
+          chip.title = demo
+            ? "Demo · dữ liệu giả: trạng thái tường lửa mẫu; không kiểm tra/sửa tường lửa thật trong Demo"
+            : "Trạng thái tường lửa / cổng điều khiển sẽ hiện sau khi kết nối Live Server";
         }
         if (repairBtn) repairBtn.classList.remove("fw-repair-attention");
         return;
@@ -589,6 +832,18 @@
     async function probeServerConnection(manual = false) {
       if (manual && liveMode && forceDemoPreview) {
         forceDemoPreview = false;
+        explicitDemoChoice = false;
+        if (liveSnapshotRows && liveSnapshotStations) {
+          rows = JSON.parse(JSON.stringify(liveSnapshotRows));
+          stations = JSON.parse(JSON.stringify(liveSnapshotStations));
+        }
+        liveBackgroundBroadcast = false;
+        liveBackgroundMobileLan = false;
+        if (typeof restoreLiveExam === "function") restoreLiveExam();
+        const collectBox = document.getElementById("collect-result");
+        if (collectBox) collectBox.className = "collect-result";
+        if (typeof refreshBroadcastStatus === "function") refreshBroadcastStatus();
+        if (typeof refreshMobileLanStatus === "function") refreshMobileLanStatus();
         rows = liveMeta.rows.length ? [...liveMeta.rows] : [...DEFAULT_ROWS];
         syncRowControls();
         updateConnectionBadge();
@@ -597,6 +852,7 @@
         loadFilePaths();
         classLogEverLive = true;
         loadClassLog();
+        refreshPanelsForMode();
         addLog("info", "Đã chuyển về chế độ Live Server thật");
         if (serverInfo) updateFirewallBadge(serverInfo.firewall_state, serverInfo.firewall_message);
         return;
@@ -604,10 +860,24 @@
       try {
         const info = await fetchJsonWithTimeout(`${API_BASE}/api/info`, 1800);
         stopReconnect();
+        if (!manual && explicitDemoChoice && forceDemoPreview) {
+          // Giáo viên đã tự chọn Demo: server quay lại cũng không tự
+          // kéo ra khỏi Demo; chỉ ghi nhận server thật ở nền.
+          serverInfo = info;
+          updateConnectionBadge();
+          return;
+        }
         const wasOffline = !liveMode;
+        const wasDisconnected = liveDisconnected;
         liveMode = true;
         forceDemoPreview = false;
+        explicitDemoChoice = false;
+        clearLiveDisconnected();
+        lastLiveDataAt = new Date();
+        liveBackgroundBroadcast = false;
+        liveBackgroundMobileLan = false;
         serverInfo = info;
+        if (typeof restoreLiveExam === "function") restoreLiveExam();
         if (typeof updateMobileLanDot === "function") updateMobileLanDot(!!info.mobile_lan_enabled);
         if (typeof applyBroadcastStatus === "function" && typeof info.broadcast_active === "boolean") {
           applyBroadcastStatus({ active: info.broadcast_active, label: info.broadcast_label || "" });
@@ -627,6 +897,7 @@
         loadFilePaths();
         classLogEverLive = true;
         loadClassLog();
+        refreshPanelsForMode();
         if (!pollTimer) {
           pollTimer = setInterval(() => {
             if (liveMode && !forceDemoPreview && !editLayoutMode) {
@@ -634,7 +905,7 @@
             }
           }, 2500);
         }
-        if (wasOffline || manual) {
+        if (wasOffline || manual || wasDisconnected) {
           addLog("info", `Đã kết nối ${info.name} ${info.version} (TCP ${info.tcp_port})`);
         }
         // Refresh the firewall chip on every successful /api/info probe;
@@ -644,31 +915,39 @@
         if (IS_MOBILE_LAN && !currentApiToken) {
           return;
         }
-        liveMode = false;
-        serverInfo = null;
-        if (pollTimer) {
-          clearInterval(pollTimer);
-          pollTimer = null;
+        handleLiveDisconnect();
+        if (manual && !liveDisconnected) {
+          addLog("alert", "[Demo] Chưa tìm thấy QLPM_AI_Server đang chạy — đang ở chế độ Demo, giao diện sẽ tự kết nối lại mỗi 3 giây");
+        } else if (manual) {
+          addLog("alert", `Vẫn chưa kết nối lại được Server LAN — giữ lưới máy thật, dữ liệu lúc ${formatLiveDataTime()}; giao diện tự thử lại mỗi 3 giây`);
         }
-        // Server unreachable: any "Đang chiếu" bar is stale state, not a
-        // live broadcast we can still stop from here. Reset to inactive;
-        // a successful reconnect re-reads the real broadcast status.
-        if (typeof resetBroadcastStatusInactive === "function") resetBroadcastStatusInactive();
-        updateConnectionBadge();
-        scheduleReconnect();
-        if (manual) {
-          addLog("alert", "Chưa tìm thấy QLPM_AI_Server đang chạy — Tiếp tục ở chế độ Demo, giao diện sẽ tự kết nối lại mỗi 3 giây");
-        }
-        syncRowControls();
-        renderGrid();
       }
     }
 
     function switchToDemoPreview() {
+      // Chỉ đường này mở Demo, và chỉ khi giáo viên tự bấm chọn.
+      explicitDemoChoice = true;
+      if (liveMode && !forceDemoPreview) {
+        liveSnapshotRows = JSON.parse(JSON.stringify(rows));
+        liveSnapshotStations = JSON.parse(JSON.stringify(stations));
+        clearLiveDisconnected();
+        liveBackgroundBroadcast = !!((serverInfo && serverInfo.broadcast_active)
+          || (typeof broadcastStatus !== "undefined" && broadcastStatus.active));
+        liveBackgroundMobileLan = !!((serverInfo && serverInfo.mobile_lan_enabled)
+          || (typeof mobileLanStatusData !== "undefined" && mobileLanStatusData && mobileLanStatusData.enabled && !mobileLanStatusData.demo));
+      }
       forceDemoPreview = true;
+      clearSensitiveDemoInputs();
+      // Mỗi lần mở Demo nạp đúng phòng mẫu 40 máy/4 dãy (layout Demo cũ
+      // trong localStorage được di trú ở loadLayoutFromStorage,
+      // layout thật theo phòng không bị chạm tới).
       rows = [...DEFAULT_ROWS];
       stations = JSON.parse(JSON.stringify(DEFAULT_STATIONS));
       loadLayoutFromStorage();
+      if (stations.length !== DEMO_MACHINE_COUNT || rows.length !== DEFAULT_ROWS.length) {
+        rows = [...DEFAULT_ROWS];
+        stations = JSON.parse(JSON.stringify(DEFAULT_STATIONS));
+      }
       selectedUids.clear();
       selectAllExplicit = false;
       lastClickedUid = "";
@@ -677,12 +956,18 @@
       // Demo preview must not keep showing a live "Đang chiếu" bar (its
       // Dừng chiếu would look like it stops the real broadcast). The
       // real status is re-read when returning to Live.
-      if (typeof resetBroadcastStatusInactive === "function") resetBroadcastStatusInactive();
+      if (typeof seedDemoBroadcast === "function") seedDemoBroadcast();
+      else if (typeof resetBroadcastStatusInactive === "function") resetBroadcastStatusInactive();
       syncRowControls();
       updateConnectionBadge();
+      updateFirewallBadge(null, "", { neutral: true });
       updateFilesPanel();
+      if (typeof activateDemoExam === "function") activateDemoExam();
+      const collectBox = document.getElementById("collect-result");
+      if (collectBox) collectBox.className = "collect-result";
+      refreshPanelsForMode();
       renderGrid();
-      addLog("info", "Đang xem giao diện mẫu (12 máy) — Bấm huy hiệu trên tiêu đề để quay lại Live Server");
+      addLog("info", `[Demo] Xem thử Demo · 40 máy mẫu (4 dãy x 10): cùng giao diện thật, chỉ khác dữ liệu giả, lệnh chỉ mô phỏng không gửi máy thật. Ảnh màn hình/file/QR-PIN/tường lửa/ca thi thật không chạy trong Demo.${liveBackgroundWarning()} Bấm huy hiệu Demo trên tiêu đề để quay lại Live Server.`);
     }
 
     function mergeLiveStations(liveList) {
@@ -925,7 +1210,7 @@
     }
 
     async function pollLiveServer(manual = false) {
-      if (!liveMode || forceDemoPreview) {
+      if (!liveMode || forceDemoPreview || liveDisconnected) {
         if (manual) {
           // Button is still on screen after a server drop: a manual scan
           // should visibly retry the connection instead of doing nothing.
@@ -983,6 +1268,7 @@
             });
           }
           thumbTick = Date.now();
+          lastLiveDataAt = new Date();
           mergeLiveStations(Array.isArray(liveList) ? liveList : []);
           if (Array.isArray(acks)) {
             acks.slice().reverse().forEach(ack => {
@@ -1019,12 +1305,7 @@
           // Server may have restarted (new token): drop to offline state and
           // keep probing; a page reload is still needed for the new token,
           // so tell the teacher instead of silently freezing the grid.
-          liveMode = false;
-          serverInfo = null;
-          if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
-          if (typeof resetBroadcastStatusInactive === "function") resetBroadcastStatusInactive();
-          updateConnectionBadge();
-          scheduleReconnect();
+          handleLiveDisconnect();
           if (manual) {
             addLog("alert", ` Quét lại thất bại: không liên lạc được với máy chủ QLPM-AI (${err && err.message ? err.message : err}) — giao diện sẽ tự kết nối lại mỗi 3 giây, nếu vẫn không được hãy tải lại trang`);
           }

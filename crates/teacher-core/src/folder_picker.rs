@@ -26,6 +26,23 @@ pub fn pick_folder(title: &str, initial_dir: Option<&Path>) -> Result<Option<Pat
     }
 }
 
+/// Mở hộp thoại chọn file cập nhật học sinh (`MayTram.exe` hoặc gói
+/// ZIP chứa file đó). `initial_dir` là thư mục lần chọn gần nhất.
+pub fn pick_update_package(initial_dir: Option<&Path>) -> Result<Option<PathBuf>, String> {
+    #[cfg(all(windows, not(test)))]
+    {
+        windows_pick::pick_update_package(initial_dir)
+    }
+    #[cfg(any(not(windows), test))]
+    {
+        let _ = initial_dir;
+        Err(
+            "Hộp thoại chọn file cập nhật chỉ mở được trên Windows (máy giáo viên); bản chạy này không phải Windows nên chưa chọn được file."
+                .to_string(),
+        )
+    }
+}
+
 #[cfg(all(windows, not(test)))]
 mod windows_pick {
     use std::ffi::c_void;
@@ -151,5 +168,106 @@ mod windows_pick {
             unsafe { CoUninitialize() };
         }
         result
+    }
+
+    #[repr(C)]
+    struct OpenFileNameW {
+        l_struct_size: u32,
+        hwnd_owner: Hwnd,
+        h_instance: Hwnd,
+        lpstr_filter: *const u16,
+        lpstr_custom_filter: *mut u16,
+        n_max_cust_filter: u32,
+        n_filter_index: u32,
+        lpstr_file: *mut u16,
+        n_max_file: u32,
+        lpstr_file_title: *mut u16,
+        n_max_file_title: u32,
+        lpstr_initial_dir: *const u16,
+        lpstr_title: *const u16,
+        flags: u32,
+        n_file_offset: u16,
+        n_file_extension: u16,
+        lpstr_def_ext: *const u16,
+        l_cust_data: isize,
+        lpfn_hook: *mut c_void,
+        lp_template_name: *const u16,
+        pv_reserved: *mut c_void,
+        dw_reserved: u32,
+        flags_ex: u32,
+    }
+
+    #[link(name = "comdlg32")]
+    extern "system" {
+        fn GetOpenFileNameW(ofn: *mut OpenFileNameW) -> i32;
+        fn CommDlgExtendedError() -> u32;
+    }
+
+    pub fn pick_update_package(initial_dir: Option<&Path>) -> Result<Option<PathBuf>, String> {
+        const OFN_HIDEREADONLY: u32 = 0x0000_0004;
+        const OFN_NOCHANGEDIR: u32 = 0x0000_0008;
+        const OFN_PATHMUSTEXIST: u32 = 0x0000_0800;
+        const OFN_FILEMUSTEXIST: u32 = 0x0000_1000;
+        const OFN_EXPLORER: u32 = 0x0008_0000;
+
+        let filter: Vec<u16> = "Gói cập nhật QLPM-AI (MayTram.exe, *.zip)\0MayTram.exe;*.zip\0File MayTram.exe\0MayTram.exe\0Gói ZIP QLPM-AI\0*.zip\0\0"
+            .encode_utf16()
+            .collect();
+        let title = wide("Chọn file cập nhật máy học sinh (MayTram.exe hoặc gói ZIP)");
+        let initial_w: Option<Vec<u16>> = initial_dir
+            .filter(|p| p.is_dir())
+            .map(|p| wide(&p.to_string_lossy()));
+        let mut file_buf = vec![0u16; 32_768];
+        let mut info = OpenFileNameW {
+            l_struct_size: std::mem::size_of::<OpenFileNameW>() as u32,
+            hwnd_owner: unsafe { GetForegroundWindow() },
+            h_instance: std::ptr::null_mut(),
+            lpstr_filter: filter.as_ptr(),
+            lpstr_custom_filter: std::ptr::null_mut(),
+            n_max_cust_filter: 0,
+            n_filter_index: 1,
+            lpstr_file: file_buf.as_mut_ptr(),
+            n_max_file: file_buf.len() as u32,
+            lpstr_file_title: std::ptr::null_mut(),
+            n_max_file_title: 0,
+            lpstr_initial_dir: initial_w
+                .as_ref()
+                .map(|w| w.as_ptr())
+                .unwrap_or(std::ptr::null()),
+            lpstr_title: title.as_ptr(),
+            flags: OFN_EXPLORER
+                | OFN_FILEMUSTEXIST
+                | OFN_PATHMUSTEXIST
+                | OFN_NOCHANGEDIR
+                | OFN_HIDEREADONLY,
+            n_file_offset: 0,
+            n_file_extension: 0,
+            lpstr_def_ext: std::ptr::null(),
+            l_cust_data: 0,
+            lpfn_hook: std::ptr::null_mut(),
+            lp_template_name: std::ptr::null(),
+            pv_reserved: std::ptr::null_mut(),
+            dw_reserved: 0,
+            flags_ex: 0,
+        };
+        if unsafe { GetOpenFileNameW(&mut info) } == 0 {
+            let code = unsafe { CommDlgExtendedError() };
+            if code == 0 {
+                return Ok(None); // Thầy bấm Hủy.
+            }
+            return Err(format!(
+                "Không mở được hộp thoại chọn file cập nhật của Windows (mã {code:#x}). Thầy thử lại hoặc dùng file MayTram.exe cạnh máy giáo viên."
+            ));
+        }
+        let len = file_buf
+            .iter()
+            .position(|c| *c == 0)
+            .unwrap_or(file_buf.len());
+        let path = String::from_utf16_lossy(&file_buf[..len]);
+        if path.trim().is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(PathBuf::from(path)))
+        }
     }
 }

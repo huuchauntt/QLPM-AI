@@ -19,12 +19,26 @@ pub fn room_setup_window(_legacy: bool) -> Option<(String, String)> {
     None
 }
 
+/// Nhắc khóa khi Thoát hẳn chương trình giáo viên (menu khay hệ
+/// thống). Đóng cửa sổ chỉ ẩn xuống khay, máy chủ vẫn chạy nên không
+/// nhắc ở đường đó. `warning` trả nội dung nhắc khi còn khóa tạm
+/// thời (màn hình/Internet/USB) hoặc khóa mặc định đang mở tạm thời,
+/// `None` khi không còn gì để nhắc. `unlock_and_restore` mở khóa tạm
+/// thời và khóa lại mặc định; lỗi/chưa mở hết thì không Thoát, giáo
+/// viên chọn lại Thoát rồi giữ nguyên nếu vẫn muốn dừng.
+#[derive(Clone)]
+pub struct QuitLockGuard {
+    pub warning: std::sync::Arc<dyn Fn() -> Option<String> + Send + Sync>,
+    pub unlock_and_restore: std::sync::Arc<dyn Fn() -> Result<(), String> + Send + Sync>,
+}
+
 #[cfg(not(windows))]
 pub fn run_tray(
     _room_name: std::sync::Arc<std::sync::Mutex<String>>,
     _http_port: u16,
     _tcp_port: u16,
     _udp_port: u16,
+    _quit_guard: Option<QuitLockGuard>,
 ) {
 }
 
@@ -210,6 +224,7 @@ pub fn run_app_window(
     _udp_port: u16,
     _data_dir: std::path::PathBuf,
     _show_initially: bool,
+    _quit_guard: Option<QuitLockGuard>,
 ) {
 }
 
@@ -241,7 +256,7 @@ pub use win::{
 
 #[cfg(windows)]
 mod win {
-    use super::{dpi_awareness_fallback_chain, DpiAwarenessStep};
+    use super::{dpi_awareness_fallback_chain, DpiAwarenessStep, QuitLockGuard};
     use std::ffi::c_void;
     use std::ptr::{null, null_mut};
     use std::sync::OnceLock;
@@ -940,7 +955,19 @@ mod win {
             }
             let make_font = |height: i32, weight: i32| {
                 CreateFontW(
-                    height, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 0, 0,
+                    height,
+                    0,
+                    0,
+                    0,
+                    weight,
+                    0,
+                    0,
+                    0,
+                    1,
+                    0,
+                    0,
+                    0,
+                    0,
                     wide("Segoe UI").as_ptr(),
                 )
             };
@@ -949,7 +976,18 @@ mod win {
             let font_title = make_font(-30, 700);
             // Dải tiêu đề xanh dầu + vạch vàng, đồng bộ bộ cài học sinh.
             control(hwnd, "STATIC", "", 0, 0, 0, w, 86, ID_SETUP_HEADER_BG, font);
-            control(hwnd, "STATIC", "QLPM-AI", 0, 28, 10, 300, 40, ID_SETUP_HEADER_TITLE, font_title);
+            control(
+                hwnd,
+                "STATIC",
+                "QLPM-AI",
+                0,
+                28,
+                10,
+                300,
+                40,
+                ID_SETUP_HEADER_TITLE,
+                font_title,
+            );
             control(
                 hwnd,
                 "STATIC",
@@ -962,7 +1000,18 @@ mod win {
                 ID_SETUP_HEADER_SUB,
                 font,
             );
-            control(hwnd, "STATIC", "", 0, 0, 86, w, 5, ID_SETUP_HEADER_STRIPE, font);
+            control(
+                hwnd,
+                "STATIC",
+                "",
+                0,
+                0,
+                86,
+                w,
+                5,
+                ID_SETUP_HEADER_STRIPE,
+                font,
+            );
             let label = |text: &str, y: i32, height: i32| {
                 control(hwnd, "STATIC", text, 0, 28, y, 544, height, 0, font)
             };
@@ -987,7 +1036,11 @@ mod win {
                 ID_NAME,
                 font,
             );
-            step("2. Mã phòng do thầy tự chọn (đúng 4 ký tự chữ/số, ví dụ A1B2):", 202, 40);
+            step(
+                "2. Mã phòng do thầy tự chọn (đúng 4 ký tự chữ/số, ví dụ A1B2):",
+                202,
+                40,
+            );
             edit_control(
                 hwnd,
                 "",
@@ -1029,7 +1082,7 @@ mod win {
                 label("Lưu ý: máy này đã có mã phòng cũ. Để trống ô mã phòng sẽ giữ mã cũ, máy học sinh đã cài vẫn kết nối. Đặt mã mới thì cần cài lại máy học sinh bằng mã mới.", 384, 60);
             }
             label(
-                "Bước tiếp theo trong giao diện giám sát: Cài đặt > Mật khẩu GV & ghép nối — đặt mật khẩu giáo viên một lần, rồi tạo mã ghép nối 6 số để cài từng máy học sinh mà không gõ mật khẩu tại máy học sinh.",
+                "Bước tiếp theo: đặt mật khẩu giáo viên một lần trong Cài máy HS. Cài máy học sinh chỉ cần chọn tên phòng và nhập mã phòng 4 ký tự, không cần mã ghép nối 6 số.",
                 if legacy { 452 } else { 392 },
                 58,
             );
@@ -1148,6 +1201,13 @@ mod win {
     static APP_QUIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     static FALLBACK_NOTICE_PENDING: std::sync::atomic::AtomicBool =
         std::sync::atomic::AtomicBool::new(false);
+    static QUIT_LOCK_GUARD: OnceLock<QuitLockGuard> = OnceLock::new();
+
+    fn set_quit_lock_guard(guard: Option<QuitLockGuard>) {
+        if let Some(guard) = guard {
+            let _ = QUIT_LOCK_GUARD.set(guard);
+        }
+    }
 
     unsafe fn show_tray_menu(hwnd: Hwnd, right_button: bool) {
         let mut pt = Point::default();
@@ -1270,6 +1330,40 @@ mod win {
                 });
             }
             ID_MENU_EXIT => {
+                // Còn khóa tạm thời/khóa mặc định đang mở tạm thời thì
+                // nhắc trước khi dừng hẳn máy chủ: Yes = mở khóa tạm
+                // thời + khóa lại mặc định rồi Thoát, No = giữ nguyên
+                // trạng thái khóa và Thoát, Cancel = ở lại chương
+                // trình. Không chặn cứng: giữ nguyên vẫn Thoát được.
+                if let Some(guard) = QUIT_LOCK_GUARD.get() {
+                    if let Some(warning) = (guard.warning)() {
+                        const MB_YESNOCANCEL: u32 = 0x0003;
+                        const MB_ICONWARNING: u32 = 0x0030;
+                        const MB_DEFBUTTON3: u32 = 0x0200;
+                        const IDYES: i32 = 6;
+                        const IDNO: i32 = 7;
+                        let choice = MessageBoxW(
+                            hwnd,
+                            wide(&warning).as_ptr(),
+                            wide("QLPM-AI — Còn khóa chưa xử lí").as_ptr(),
+                            MB_YESNOCANCEL | MB_ICONWARNING | MB_DEFBUTTON3,
+                        );
+                        if choice == IDYES {
+                            if let Err(err) = (guard.unlock_and_restore)() {
+                                message(
+                                    hwnd,
+                                    &format!(
+                                        "Em chưa mở/chuẩn hóa hết khóa nên chưa Thoát để tránh máy còn khóa mà thầy không biết.\n\n{err}\n\nThầy mở giao diện giám sát, xem bảng trạng thái khóa ở menu Khóa/Chặn, hoặc chọn Thoát lại rồi bấm No nếu vẫn muốn giữ nguyên trạng thái khóa và dừng chương trình."
+                                    ),
+                                    MB_ICONERROR,
+                                );
+                                return;
+                            }
+                        } else if choice != IDNO {
+                            return;
+                        }
+                    }
+                }
                 APP_QUIT.store(true, std::sync::atomic::Ordering::SeqCst);
                 DestroyWindow(hwnd);
             }
@@ -1285,7 +1379,9 @@ mod win {
         http_port: u16,
         tcp_port: u16,
         udp_port: u16,
+        quit_guard: Option<QuitLockGuard>,
     ) {
+        set_quit_lock_guard(quit_guard);
         let tip_room = room_name
             .lock()
             .map(|name| name.clone())
@@ -1630,7 +1726,9 @@ mod win {
         udp_port: u16,
         data_dir: std::path::PathBuf,
         show_initially: bool,
+        quit_guard: Option<QuitLockGuard>,
     ) {
+        set_quit_lock_guard(quit_guard);
         let tip_room = room_name
             .lock()
             .map(|name| name.clone())
@@ -1656,7 +1754,7 @@ mod win {
                 }
                 unsafe { open_browser_ui() };
             }
-            run_tray(room_name, http_port, tcp_port, udp_port);
+            run_tray(room_name, http_port, tcp_port, udp_port, None);
             return;
         }
 
@@ -1682,7 +1780,7 @@ mod win {
             };
             if RegisterClassExW(&wc) == 0 {
                 FALLBACK_NOTICE_PENDING.store(true, std::sync::atomic::Ordering::SeqCst);
-                run_tray(room_name, http_port, tcp_port, udp_port);
+                run_tray(room_name, http_port, tcp_port, udp_port, None);
                 return;
             }
             // Size to the work area (taskbar excluded), capped.
@@ -1718,7 +1816,7 @@ mod win {
             );
             if hwnd.is_null() {
                 FALLBACK_NOTICE_PENDING.store(true, std::sync::atomic::Ordering::SeqCst);
-                run_tray(room_name, http_port, tcp_port, udp_port);
+                run_tray(room_name, http_port, tcp_port, udp_port, None);
                 return;
             }
             APP_HWND.store(hwnd as isize, std::sync::atomic::Ordering::SeqCst);
@@ -1774,7 +1872,7 @@ mod win {
                     } else {
                         FALLBACK_NOTICE_PENDING.store(true, std::sync::atomic::Ordering::SeqCst);
                     }
-                    run_tray(room_name, http_port, tcp_port, udp_port);
+                    run_tray(room_name, http_port, tcp_port, udp_port, None);
                     return;
                 }
             };

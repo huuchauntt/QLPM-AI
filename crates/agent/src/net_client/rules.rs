@@ -161,7 +161,10 @@ pub(super) fn reconcile_browser_lock_with_ops(
         (Some(scope), Some(target)) if scope == target => match apply_scope(scope) {
             Ok(msg) => Ok((
                 Some(desired),
-                format!("Subnet máy giáo viên đã đổi nên áp dụng lại {}: {msg}", scope.label()),
+                format!(
+                    "Subnet máy giáo viên đã đổi nên áp dụng lại {}: {msg}",
+                    scope.label()
+                ),
             )),
             Err(err) => Err((Some(current_applied), err)),
         },
@@ -336,9 +339,7 @@ pub(super) fn set_rules_ack_summary(
         (true, Some(a)) if a.internet_lock => {
             "internet_lock=bật (đã áp dụng khóa mọi trình duyệt ngoài LAN)".to_string()
         }
-        (true, Some(_)) => {
-            "internet_lock=bật theo yêu cầu nhưng CHƯA áp dụng được".to_string()
-        }
+        (true, Some(_)) => "internet_lock=bật theo yêu cầu nhưng CHƯA áp dụng được".to_string(),
         (true, None) => {
             "internet_lock=bật theo yêu cầu nhưng trạng thái áp dụng chưa rõ do lỗi".to_string()
         }
@@ -390,7 +391,10 @@ pub(super) fn set_rules_ack_summary(
     } else {
         "app_lock=tắt (background scanner không chặn ứng dụng/phần mềm cấm)".to_string()
     };
-    let sensitive_part = if rules.sensitive_keywords && execute_os_actions && !background_scanner_running {
+    let sensitive_part = if rules.sensitive_keywords
+        && execute_os_actions
+        && !background_scanner_running
+    {
         "sensitive_keywords=bật theo yêu cầu nhưng CHƯA thực thi vì background scanner không chạy trong phiên này"
             .to_string()
     } else if rules.sensitive_keywords {
@@ -415,7 +419,6 @@ pub(super) fn set_rules_ack_summary(
     );
     (ok, summary)
 }
-
 
 /// One SafeGuard finding queued while no teacher session is connected
 /// (scanner runs from agent startup, before discovery succeeds). Drained
@@ -484,7 +487,10 @@ impl SharedRulesState {
     }
 
     pub fn applied_browser_lock(&self) -> Option<AppliedBrowserLock> {
-        *self.applied_browser.lock().unwrap_or_else(|e| e.into_inner())
+        *self
+            .applied_browser
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn safeguard_running(&self) -> bool {
@@ -505,10 +511,9 @@ impl SharedRulesState {
     /// Teacher unlock forgives recent rule+title pairs for 10 minutes (C7).
     pub fn forgive_recent(&self) {
         let now = Instant::now();
-        if let (Ok(mut forgiven), Ok(recent)) = (
-            self.forgiven.lock(),
-            self.recent_violations.lock(),
-        ) {
+        if let (Ok(mut forgiven), Ok(recent)) =
+            (self.forgiven.lock(), self.recent_violations.lock())
+        {
             for (rule, title) in recent.iter() {
                 forgiven.forgive(rule, title, now);
             }
@@ -516,7 +521,12 @@ impl SharedRulesState {
     }
 
     pub fn drain_queued_violations(&self) -> Vec<QueuedViolation> {
-        std::mem::take(&mut *self.queued_violations.lock().unwrap_or_else(|e| e.into_inner()))
+        std::mem::take(
+            &mut *self
+                .queued_violations
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        )
     }
 
     /// Đưa violation chưa gửi được (hàng đợi ghi đầy) trở lại đầu hàng
@@ -561,7 +571,10 @@ impl SharedRulesState {
         execute_os_actions: bool,
         terminate_running_browsers: bool,
     ) -> (bool, String) {
-        let _guard = self.reconcile_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = self
+            .reconcile_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let desired = self.desired_rules();
         let current = self.applied_browser_lock();
         let applied_subnet = self
@@ -587,22 +600,30 @@ impl SharedRulesState {
         );
         match result {
             Ok((applied, msg)) => {
-                *self.applied_browser.lock().unwrap_or_else(|e| e.into_inner()) = applied;
-                *self.applied_subnet.lock().unwrap_or_else(|e| e.into_inner()) =
-                    subnet.to_string();
+                *self
+                    .applied_browser
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = applied;
+                *self
+                    .applied_subnet
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = subnet.to_string();
                 (true, msg)
             }
             Err((applied, err)) => {
                 // If the proven applied scope already equals the desired
                 // scope, the (re)apply ran against this subnet; record it
                 // so a retry does not force-reapply and re-kill browsers.
-                if applied.map(|a| a.effective_scope())
-                    == Some(desired_scope(desired))
-                {
-                    *self.applied_subnet.lock().unwrap_or_else(|e| e.into_inner()) =
-                        subnet.to_string();
+                if applied.map(|a| a.effective_scope()) == Some(desired_scope(desired)) {
+                    *self
+                        .applied_subnet
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()) = subnet.to_string();
                 }
-                *self.applied_browser.lock().unwrap_or_else(|e| e.into_inner()) = applied;
+                *self
+                    .applied_browser
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = applied;
                 (false, err)
             }
         }

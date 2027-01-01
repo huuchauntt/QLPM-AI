@@ -1,4 +1,3 @@
-
 use super::*;
 use qlpm_common::protocol::{read_frame, write_frame};
 use qlpm_common::wire::{encode_hello_with_capabilities, AGENT_CAPABILITIES_CURRENT};
@@ -120,7 +119,7 @@ fn recv_teacher(stream: &mut TcpStream, session: &mut SecureSession) -> TeacherP
 fn handshake_failure_reasons_distinguish_timeout_closed_and_garbage() {
     let timeout = handshake_failure_reason("Quá hạn chờ khung dữ liệu/heartbeat");
     assert!(timeout.contains("handshake timeout"), "{timeout}");
-    assert!(timeout.contains("10 giây"), "{timeout}");
+    assert!(timeout.contains("30 giây"), "{timeout}");
     let closed = handshake_failure_reason("Kết nối đã đóng");
     assert!(closed.contains("trước khi gửi Hello"), "{closed}");
     assert_ne!(timeout, closed);
@@ -666,7 +665,9 @@ fn routine_ack_noise_filter_keeps_errors_and_important_events() {
     );
     assert!(ev.iter().any(|(k, _)| *k == "app-open"));
     assert!(ev.iter().any(|(k, _)| *k == "tab-open"));
-    assert!(app_activity_events(&[], "", "", &["WINWORD.EXE".into()], "x", "WINWORD.EXE").is_empty());
+    assert!(
+        app_activity_events(&[], "", "", &["WINWORD.EXE".into()], "x", "WINWORD.EXE").is_empty()
+    );
 }
 
 #[test]
@@ -698,11 +699,11 @@ fn attendance_and_activity_log_persist_filter_noise_and_allow_name_fix() {
     );
     assert!(wait_until(1000, || {
         server
-            .attendance_entries(&today)
+            .attendance_entries(&today, None)
             .map(|v| v.len() == 1)
             .unwrap_or(false)
     }));
-    let entry = server.attendance_entries(&today).unwrap()[0].clone();
+    let entry = server.attendance_entries(&today, None).unwrap()[0].clone();
     assert_eq!(entry.room, "Phòng Tin 1");
     assert_eq!(entry.machine_number, "07");
     assert_eq!(entry.user_name, "HS07");
@@ -782,7 +783,7 @@ fn attendance_and_activity_log_persist_filter_noise_and_allow_name_fix() {
 
     let kinds = |server: &TeacherServerHandle| -> Vec<String> {
         server
-            .activity_entries(&today)
+            .activity_entries(&today, None)
             .unwrap()
             .iter()
             .map(|e| e.kind.clone())
@@ -818,7 +819,7 @@ fn attendance_and_activity_log_persist_filter_noise_and_allow_name_fix() {
         );
     }
     let details: Vec<String> = server
-        .activity_entries(&today)
+        .activity_entries(&today, None)
         .unwrap()
         .iter()
         .map(|e| e.detail.clone())
@@ -844,7 +845,7 @@ fn attendance_and_activity_log_persist_filter_noise_and_allow_name_fix() {
         "Nguyễn Văn An (7A10)"
     );
     assert_eq!(
-        server.attendance_entries(&today).unwrap()[0].student_name,
+        server.attendance_entries(&today, None).unwrap()[0].student_name,
         "Nguyễn Văn An"
     );
     assert!(kinds(&server).iter().any(|k| k == "attendance-updated"));
@@ -858,7 +859,7 @@ fn attendance_and_activity_log_persist_filter_noise_and_allow_name_fix() {
         .join("Phòng Tin 1")
         .join(format!("{today}.tsv"))
         .exists());
-    let csv = server.attendance_csv(&today).unwrap();
+    let csv = server.attendance_csv(&today, None).unwrap();
     assert_eq!(&csv[..3], &[0xEF, 0xBB, 0xBF]);
     assert!(String::from_utf8_lossy(&csv).contains("Nguyễn Văn An"));
 
@@ -1962,6 +1963,16 @@ fn machine_number_persists_per_room_and_bubble_pushed_on_reconnect() {
             chat_enabled: false,
         }
     );
+    // Máy học sinh đã nhận gói bong bóng; trạng thái phía giáo viên
+    // được áp ngay sau khi ghi socket nên chờ nó cập nhật thay vì đọc
+    // tức thì (đua với luồng kết nối khi máy tải nặng).
+    assert!(wait_until(1000, || {
+        server
+            .connected_stations()
+            .first()
+            .map(|snap| snap.bubble_enabled && !snap.chat_enabled)
+            .unwrap_or(false)
+    }));
     let snap = server.connected_stations()[0].clone();
     assert_eq!(snap.machine_number, "07");
     assert!(snap.bubble_enabled && !snap.chat_enabled);
@@ -2473,12 +2484,7 @@ fn pairing_claim(port: u16, secret: &str, code: &str) -> TeacherPacket {
 /// `real_proof=false` sends a garbage proof: used for claims the
 /// server must reject as "no active code" before any PBKDF2 work, so
 /// the debug test suite does not pay 600k iterations per rejection.
-fn pairing_claim_inner(
-    port: u16,
-    secret: &str,
-    code: &str,
-    real_proof: bool,
-) -> TeacherPacket {
+fn pairing_claim_inner(port: u16, secret: &str, code: &str, real_proof: bool) -> TeacherPacket {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(30)))
@@ -2526,13 +2532,17 @@ fn pairing_claim_inner(
             sealed_password_hash,
         )
         .expect("sealed payload must open with the pairing code");
-        assert!(qlpm_common::password::is_current_password_hash(&payload.password_hash));
+        assert!(qlpm_common::password::is_current_password_hash(
+            &payload.password_hash
+        ));
         // Khóa công khai ký cập nhật phải đi kèm để bộ cài ghim; khóa
         // riêng không bao giờ nằm trong dữ liệu niêm phong.
         let public_key = payload
             .update_public_key
             .expect("pairing payload must carry the update public key to pin");
-        assert!(qlpm_common::update::is_valid_update_public_key_hex(&public_key));
+        assert!(qlpm_common::update::is_valid_update_public_key_hex(
+            &public_key
+        ));
         // Hash nhận được phải đúng là hash đã lưu trên máy giáo viên
         // (kiểm tra ở thân test qua file teacher_password.conf).
     }
@@ -2542,21 +2552,19 @@ fn pairing_claim_inner(
 #[test]
 fn pairing_code_claims_password_hash_once_and_reset_cancels_code() {
     let dir = temp_data_dir("pairing");
-    let server = TeacherServer::start(
-        "127.0.0.1",
-        0,
-        0,
-        TEST_SECRET.into(),
-        dir.clone(),
-    )
-    .unwrap();
+    let server = TeacherServer::start("127.0.0.1", 0, 0, TEST_SECRET.into(), dir.clone()).unwrap();
     let port = server.bound_tcp_port();
 
     // No teacher password yet: no code can be generated, and a correct
     // room-code claim says exactly that (not a wrong-code rejection).
     assert!(server.generate_pairing_code().is_err());
     match pairing_claim(port, TEST_SECRET, TEST_SECRET) {
-        TeacherPacket::PairingResult { accepted, reason_code, message, .. } => {
+        TeacherPacket::PairingResult {
+            accepted,
+            reason_code,
+            message,
+            ..
+        } => {
             assert!(!accepted);
             assert_eq!(reason_code, qlpm_common::pairing::PAIRING_PASSWORD_NOT_SET);
             assert!(message.contains("chưa đặt mật khẩu"), "{message}");
@@ -2582,8 +2590,10 @@ fn pairing_code_claims_password_hash_once_and_reset_cancels_code() {
     let info = server.generate_pairing_code().unwrap();
     let code = info.code.clone();
     assert_eq!(code.len(), 6);
-    assert!(info.expires_in_secs > 0
-        && info.expires_in_secs <= qlpm_common::pairing::PAIRING_CODE_TTL_SECS);
+    assert!(
+        info.expires_in_secs > 0
+            && info.expires_in_secs <= qlpm_common::pairing::PAIRING_CODE_TTL_SECS
+    );
     let wrong = if code == "000000" { "000001" } else { "000000" };
     match pairing_claim(port, TEST_SECRET, wrong) {
         TeacherPacket::PairingResult {
@@ -2620,10 +2630,7 @@ fn pairing_code_claims_password_hash_once_and_reset_cancels_code() {
             ..
         } => {
             assert!(!accepted);
-            assert_eq!(
-                reason_code,
-                qlpm_common::pairing::PAIRING_NO_ACTIVE_CODE
-            );
+            assert_eq!(reason_code, qlpm_common::pairing::PAIRING_NO_ACTIVE_CODE);
         }
         other => panic!("expected no-active-code PairingResult, got {other:?}"),
     }
@@ -2642,10 +2649,7 @@ fn pairing_code_claims_password_hash_once_and_reset_cancels_code() {
             ..
         } => {
             assert!(!accepted);
-            assert_eq!(
-                reason_code,
-                qlpm_common::pairing::PAIRING_NO_ACTIVE_CODE
-            );
+            assert_eq!(reason_code, qlpm_common::pairing::PAIRING_NO_ACTIVE_CODE);
         }
         other => panic!("expected cancelled-code PairingResult, got {other:?}"),
     }
@@ -2654,10 +2658,11 @@ fn pairing_code_claims_password_hash_once_and_reset_cancels_code() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-
 #[test]
 fn h264_profile_falls_back_to_jpeg_for_unsupported_and_reports_codec() {
-    use qlpm_common::wire::{AGENT_CAP_BROADCAST_H264, AGENT_CAP_BROADCAST_VIEWER, BROADCAST_MODE_LOCKED};
+    use qlpm_common::wire::{
+        AGENT_CAP_BROADCAST_H264, AGENT_CAP_BROADCAST_VIEWER, BROADCAST_MODE_LOCKED,
+    };
 
     let dir = temp_data_dir("bc_h264");
     fs::create_dir_all(&dir).unwrap();
@@ -2667,10 +2672,17 @@ fn h264_profile_falls_back_to_jpeg_for_unsupported_and_reports_codec() {
     // Máy chỉ có viewer (agent cũ hơn/không có bộ giải mã): không bao
     // giờ nhận gói H.264, luôn nhận JPEG dự phòng.
     let (mut c_jpeg, mut s_jpeg) = connect_agent_with_capabilities(
-        port, TEST_SECRET, "MAY01", "Jpeg", AGENT_CAP_BROADCAST_VIEWER,
+        port,
+        TEST_SECRET,
+        "MAY01",
+        "Jpeg",
+        AGENT_CAP_BROADCAST_VIEWER,
     );
     let (mut c_h264, mut s_h264) = connect_agent_with_capabilities(
-        port, TEST_SECRET, "MAY02", "H264",
+        port,
+        TEST_SECRET,
+        "MAY02",
+        "H264",
         AGENT_CAP_BROADCAST_VIEWER | AGENT_CAP_BROADCAST_H264,
     );
     assert!(wait_until(2000, || server.connected_stations().len() == 2));
@@ -2691,13 +2703,22 @@ fn h264_profile_falls_back_to_jpeg_for_unsupported_and_reports_codec() {
     assert_eq!(status.profile, "h264");
     assert_eq!(status.fps, 24);
     let json = status.to_json();
-    for field in ["\"codec\"", "\"codec_error\"", "\"bitrate_kbps\"", "\"h264_count\"",
-                  "\"jpeg_fallback_count\"", "\"bytes_sent\"", "\"keyframes_sent\""] {
+    for field in [
+        "\"codec\"",
+        "\"codec_error\"",
+        "\"bitrate_kbps\"",
+        "\"h264_count\"",
+        "\"jpeg_fallback_count\"",
+        "\"bytes_sent\"",
+        "\"keyframes_sent\"",
+    ] {
         assert!(json.contains(field), "status JSON thiếu {field}: {json}");
     }
 
     // Máy JPEG-only: Start rồi khung JPEG, không gói H.264 nào.
-    c_jpeg.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    c_jpeg
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
     let mut saw_start = false;
     let mut saw_jpeg = false;
     for _ in 0..200 {
@@ -2719,7 +2740,9 @@ fn h264_profile_falls_back_to_jpeg_for_unsupported_and_reports_codec() {
     // Máy quảng bá H.264: trên Windows có Media Foundation nhận
     // H264Start+khung khóa; nơi không có bộ mã hóa (Linux CI) cả
     // phiên rơi về JPEG và trạng thái báo rõ jpeg-fallback.
-    c_h264.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    c_h264
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
     let mut saw_h264_frame = false;
     let mut saw_jpeg_fallback = false;
     for _ in 0..400 {
@@ -2727,7 +2750,10 @@ fn h264_profile_falls_back_to_jpeg_for_unsupported_and_reports_codec() {
             TeacherPacket::BroadcastStart { .. } | TeacherPacket::BroadcastH264Start { .. } => {}
             TeacherPacket::BroadcastH264Frame { keyframe, data, .. } => {
                 assert!(!data.is_empty());
-                if keyframe { saw_h264_frame = true; break; }
+                if keyframe {
+                    saw_h264_frame = true;
+                    break;
+                }
             }
             TeacherPacket::BroadcastFrame { jpeg_bytes, .. } => {
                 assert!(jpeg_bytes.starts_with(&[0xFF, 0xD8]));
@@ -2739,28 +2765,43 @@ fn h264_profile_falls_back_to_jpeg_for_unsupported_and_reports_codec() {
     }
     assert!(saw_h264_frame || saw_jpeg_fallback);
     if saw_jpeg_fallback && !qlpm_common::h264::h264_encoder_available() {
-        assert!(wait_until(3000, || {
-            let st = server.broadcast_status();
-            st.codec == "jpeg-fallback" && !st.codec_error.is_empty()
-                && st.h264_count == 0 && st.jpeg_fallback_count == 2
-        }), "trạng thái phải báo JPEG dự phòng rõ ràng: {:?}", server.broadcast_status());
+        assert!(
+            wait_until(3000, || {
+                let st = server.broadcast_status();
+                st.codec == "jpeg-fallback"
+                    && !st.codec_error.is_empty()
+                    && st.h264_count == 0
+                    && st.jpeg_fallback_count == 2
+            }),
+            "trạng thái phải báo JPEG dự phòng rõ ràng: {:?}",
+            server.broadcast_status()
+        );
     }
 
     // Ack lỗi H.264 (id riêng) không làm ngắt phiên.
-    send_agent(&mut c_h264, &mut s_h264, &AgentPacket::ActionAck {
-        request_id: 30 | (1u64 << 62),
-        ok: false,
-        summary: "Không tạo được bộ giải mã H.264; máy này nhận JPEG dự phòng.".to_string(),
-    });
+    send_agent(
+        &mut c_h264,
+        &mut s_h264,
+        &AgentPacket::ActionAck {
+            request_id: 30 | (1u64 << 62),
+            ok: false,
+            summary: "Không tạo được bộ giải mã H.264; máy này nhận JPEG dự phòng.".to_string(),
+        },
+    );
     assert!(wait_until(3000, || server.broadcast_status().active));
 
     let mut got_stop = false;
     std::thread::scope(|scope| {
         let stopper = scope.spawn(|| server.stop_broadcast(31));
         for _ in 0..600 {
-            let Ok(raw) = read_frame(&mut c_jpeg) else { break };
+            let Ok(raw) = read_frame(&mut c_jpeg) else {
+                break;
+            };
             let pt = s_jpeg.open(&raw).unwrap();
-            if matches!(TeacherPacket::decode(&pt), Ok(TeacherPacket::BroadcastStop { request_id: 31 })) {
+            if matches!(
+                TeacherPacket::decode(&pt),
+                Ok(TeacherPacket::BroadcastStop { request_id: 31 })
+            ) {
                 got_stop = true;
                 break;
             }
@@ -2788,7 +2829,9 @@ fn h264_profile_student_source_reports_jpeg_fallback_and_relays() {
     let status = server
         .start_broadcast(
             40,
-            BroadcastSource::Student { machine_id: "MAY01".to_string() },
+            BroadcastSource::Student {
+                machine_id: "MAY01".to_string(),
+            },
             BROADCAST_MODE_WINDOW,
             24,
             BroadcastProfile::H264,
@@ -2800,22 +2843,37 @@ fn h264_profile_student_source_reports_jpeg_fallback_and_relays() {
     assert!(status.active);
     assert_eq!(status.profile, "h264");
     assert_eq!(status.codec, "jpeg-fallback");
-    assert!(status.codec_error.contains("bài mẫu"), "{}", status.codec_error);
+    assert!(
+        status.codec_error.contains("bài mẫu"),
+        "{}",
+        status.codec_error
+    );
 
-    c_src.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    c_src
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
     match recv_teacher(&mut c_src, &mut s_src) {
         TeacherPacket::SetStreamMode { hd: true, .. } => {}
         other => panic!("expected SetStreamMode(hd=true) on source, got {other:?}"),
     }
-    c_dst.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    c_dst
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
     match recv_teacher(&mut c_dst, &mut s_dst) {
         TeacherPacket::BroadcastStart { .. } => {}
         other => panic!("expected BroadcastStart on peer, got {other:?}"),
     }
     let raw_jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0, 9, 8, 7, 0xFF, 0xD9];
-    send_agent(&mut c_src, &mut s_src, &AgentPacket::ScreenThumb {
-        width: 640, height: 360, format: "jpeg".to_string(), image_bytes: raw_jpeg.clone(),
-    });
+    send_agent(
+        &mut c_src,
+        &mut s_src,
+        &AgentPacket::ScreenThumb {
+            width: 640,
+            height: 360,
+            format: "jpeg".to_string(),
+            image_bytes: raw_jpeg.clone(),
+        },
+    );
     match recv_teacher(&mut c_dst, &mut s_dst) {
         TeacherPacket::BroadcastFrame { jpeg_bytes, .. } => assert_eq!(jpeg_bytes, raw_jpeg),
         other => panic!("expected relayed JPEG frame, got {other:?}"),
@@ -2833,17 +2891,30 @@ fn student_update_sends_package_and_skips_old_agent() {
     let package = qlpm_common::update::minimal_pe_fixture(b"fake student agent package");
     std::fs::write(&pkg, &package).unwrap();
     std::env::set_var("QLPM_STUDENT_EXE", &pkg);
-    let handle = TeacherServer::start("127.0.0.1", 0, 0, TEST_SECRET.to_string(), dir.clone()).unwrap();
+    let handle =
+        TeacherServer::start("127.0.0.1", 0, 0, TEST_SECRET.to_string(), dir.clone()).unwrap();
     let port = handle.bound_tcp_port();
     let (mut stream, mut session) = connect_agent(port, TEST_SECRET, "MAY01", "hs");
-    let (old_stream, _old_session) = connect_agent_with_capabilities(port, TEST_SECRET, "MAY02", "hs2", 0);
+    let (old_stream, _old_session) =
+        connect_agent_with_capabilities(port, TEST_SECRET, "MAY02", "hs2", 0);
     // MAY03: agent v1.3.0 cũ chỉ có SELF_UPDATE (HMAC khóa phòng), chưa
     // ghim khóa Ed25519: phải báo cài thủ công, không phát gói.
     let (hmac_stream, _hmac_session) = connect_agent_with_capabilities(
-        port, TEST_SECRET, "MAY03", "hs3", qlpm_common::wire::AGENT_CAP_SELF_UPDATE,
+        port,
+        TEST_SECRET,
+        "MAY03",
+        "hs3",
+        qlpm_common::wire::AGENT_CAP_SELF_UPDATE,
     );
     assert!(wait_until(2000, || handle.connected_stations().len() == 3));
-    let sent = handle.start_update(42, Some(&["MAY01".into(), "MAY02".into(), "MAY03".into()]), qlpm_common::update::UPDATE_MODE_NOW, 45).unwrap();
+    let sent = handle
+        .start_update(
+            42,
+            Some(&["MAY01".into(), "MAY02".into(), "MAY03".into()]),
+            qlpm_common::update::UPDATE_MODE_NOW,
+            45,
+        )
+        .unwrap();
     assert_eq!(sent, 1);
     // Khóa công khai trong file phía giáo viên kiểm chứng được chữ ký
     // phát xuống; seed riêng không nằm trong gói tin.
@@ -2855,12 +2926,25 @@ fn student_update_sends_package_and_skips_old_agent() {
         .trim()
         .to_string();
     match recv_teacher(&mut stream, &mut session) {
-        TeacherPacket::UpdateBegin { version, total_size, sha256_hex, signature, .. } => {
+        TeacherPacket::UpdateBegin {
+            version,
+            total_size,
+            sha256_hex,
+            signature,
+            ..
+        } => {
             assert_eq!(version, env!("CARGO_PKG_VERSION"));
             assert_eq!(total_size, package.len() as u64);
-            assert_eq!(signature.len(), qlpm_common::update::UPDATE_SIGNATURE_HEX_LEN);
+            assert_eq!(
+                signature.len(),
+                qlpm_common::update::UPDATE_SIGNATURE_HEX_LEN
+            );
             qlpm_common::update::verify_package(
-                Some(&pinned), &version, &package, &sha256_hex, &signature,
+                Some(&pinned),
+                &version,
+                &package,
+                &sha256_hex,
+                &signature,
             )
             .expect("teacher signature must verify with the pinned public key");
         }
@@ -2878,16 +2962,1464 @@ fn student_update_sends_package_and_skips_old_agent() {
         other => panic!("Expected UpdateCommit, got {other:?}"),
     }
     let status = handle.update_status();
-    assert!(status.machines.iter().any(|(id, state, _, msg)| id == "MAY02" && state == "failed" && msg.contains("bản cũ")));
-    assert!(status.machines.iter().any(|(id, state, _, msg)| id == "MAY03" && state == "failed" && msg.contains("ghim khóa")), "{:?}", status.machines);
+    assert!(status
+        .machines
+        .iter()
+        .any(|(id, state, _, msg)| id == "MAY02" && state == "failed" && msg.contains("bản cũ")));
+    assert!(
+        status
+            .machines
+            .iter()
+            .any(|(id, state, _, msg)| id == "MAY03"
+                && state == "failed"
+                && msg.contains("ghim khóa")),
+        "{:?}",
+        status.machines
+    );
     // Agent báo đã tải xong -> trạng thái staged.
-    send_agent(&mut stream, &mut session, &AgentPacket::UpdateStatus {
-        request_id: 42, state: qlpm_common::update::UPDATE_STATE_STAGED, percent: 100,
-        version: env!("CARGO_PKG_VERSION").into(), message: "Đã tải".into(),
-    });
-    assert!(wait_until(2000, || handle.update_status().machines.iter()
+    send_agent(
+        &mut stream,
+        &mut session,
+        &AgentPacket::UpdateStatus {
+            request_id: 42,
+            state: qlpm_common::update::UPDATE_STATE_STAGED,
+            percent: 100,
+            version: env!("CARGO_PKG_VERSION").into(),
+            message: "Đã tải".into(),
+        },
+    );
+    assert!(wait_until(2000, || handle
+        .update_status()
+        .machines
+        .iter()
         .any(|(id, state, _, _)| id == "MAY01" && state == "staged")));
-    drop(old_stream); drop(hmac_stream); drop(stream);
+    drop(old_stream);
+    drop(hmac_stream);
+    drop(stream);
     handle.shutdown();
     std::env::remove_var("QLPM_STUDENT_EXE");
+}
+
+#[test]
+fn selected_update_package_zip_remembered_and_old_package_rejected() {
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc = 0xffff_ffffu32;
+        for &b in data {
+            crc ^= b as u32;
+            for _ in 0..8 {
+                crc = (crc >> 1) ^ (0xedb8_8320 & (crc & 1).wrapping_neg());
+            }
+        }
+        !crc
+    }
+    fn zip_stored(name: &str, data: &[u8]) -> Vec<u8> {
+        let crc = crc32(data);
+        let mut out = Vec::new();
+        out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(name.as_bytes());
+        out.extend_from_slice(data);
+        let central = out.len();
+        out.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(name.as_bytes());
+        let central_size = out.len() - central;
+        out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&(central_size as u32).to_le_bytes());
+        out.extend_from_slice(&(central as u32).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    let dir = temp_data_dir("update-selected");
+    let other = temp_data_dir("update-selected-other");
+    fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(&other).unwrap();
+    fs::write(dir.join("teacher_config_marker.txt"), "giu-nguyen").unwrap();
+    let marker = qlpm_common::update::maytram_version_marker(env!("CARGO_PKG_VERSION"));
+    let package = qlpm_common::update::minimal_pe_fixture(marker.as_bytes());
+    let zip_path = other.join(format!(
+        "QLPM-AI-v{}-windows-x64.zip",
+        env!("CARGO_PKG_VERSION")
+    ));
+    fs::write(&zip_path, zip_stored("QLPM-AI/MayTram.exe", &package)).unwrap();
+
+    let handle =
+        TeacherServer::start("127.0.0.1", 0, 0, TEST_SECRET.to_string(), dir.clone()).unwrap();
+    let status = handle.select_update_package(&zip_path).unwrap();
+    assert!(status.package_ready, "{}", status.package_message);
+    assert_eq!(status.package_version, env!("CARGO_PKG_VERSION"));
+    assert_eq!(status.package_path, zip_path.display().to_string());
+    assert_eq!(status.package_size, package.len() as u64);
+    assert_eq!(
+        fs::read_to_string(dir.join("teacher_config_marker.txt")).unwrap(),
+        "giu-nguyen"
+    );
+    assert!(fs::read_to_string(dir.join("update_package.conf"))
+        .unwrap()
+        .contains(&zip_path.display().to_string()));
+
+    // Gói cũ/sai phiên bản bị chặn và không ghi đè lựa chọn đang đúng.
+    let old_marker = qlpm_common::update::maytram_version_marker("1.11.0");
+    let old_package = qlpm_common::update::minimal_pe_fixture(old_marker.as_bytes());
+    let old_path = other.join("MayTram.exe");
+    fs::write(&old_path, old_package).unwrap();
+    let err = handle.select_update_package(&old_path).unwrap_err();
+    assert!(err.contains("không khớp máy giáo viên"), "{err}");
+    assert_eq!(
+        handle.update_status().package_path,
+        zip_path.display().to_string()
+    );
+
+    // File không phải MayTram/ZIP và ZIP thiếu MayTram đều bị chặn rõ.
+    let wrong = other.join("QLPM_AI_Server.exe");
+    fs::write(&wrong, &package).unwrap();
+    assert!(handle.select_update_package(&wrong).is_err());
+    let empty_zip = other.join(format!("QLPM-AI-v{}-empty.zip", env!("CARGO_PKG_VERSION")));
+    fs::write(&empty_zip, zip_stored("README.txt", b"hello")).unwrap();
+    assert!(handle
+        .select_update_package(&empty_zip)
+        .unwrap_err()
+        .contains("không chứa MayTram.exe"));
+
+    handle.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&other);
+}
+
+#[test]
+fn manual_locks_survive_reconnect_and_exam_lease_restore() {
+    // Khóa giáo viên đặt tay trước ca không bị mở oan khi máy ngắt
+    // kết nối, ca bắt đầu lúc máy ngoại tuyến, máy kết nối lại giữa
+    // ca rồi ca kết thúc: lease phải chụp trạng thái khóa tay (từ bộ
+    // nhớ trạng thái khóa), không chụp mặc định của station tạo lại.
+    let dir = temp_data_dir("manual_locks_lease");
+    fs::create_dir_all(&dir).unwrap();
+    let server = TeacherServer::start("127.0.0.1", 0, 0, TEST_SECRET.into(), dir.clone()).unwrap();
+    let port = server.bound_tcp_port();
+    let next_req_id = AtomicU64::new(100);
+
+    let (mut stream, mut session) = connect_agent(port, TEST_SECRET, "MAY01", "hs");
+    assert!(wait_until(2000, || server.connected_stations().len() == 1));
+    // Giáo viên khóa tay Internet, mở khóa ứng dụng/từ khóa/Cốc Cốc,
+    // khóa USB (agent báo trạng thái thật về).
+    server
+        .send_to_station(
+            "MAY01",
+            &TeacherPacket::SetRules {
+                request_id: 1,
+                internet_lock: true,
+                app_lock: false,
+                sensitive_keywords: false,
+                coccoc_lock: false,
+            },
+        )
+        .unwrap();
+    match recv_teacher(&mut stream, &mut session) {
+        TeacherPacket::SetRules {
+            internet_lock: true,
+            app_lock: false,
+            ..
+        } => {}
+        other => panic!("expected manual SetRules, got {other:?}"),
+    }
+    send_agent(
+        &mut stream,
+        &mut session,
+        &AgentPacket::UsbLockStatus {
+            locked: true,
+            error: String::new(),
+        },
+    );
+    assert!(wait_until(2000, || {
+        server
+            .station_snapshot("MAY01")
+            .map(|st| st.internet_lock && st.usb_locked && !st.app_lock)
+            .unwrap_or(false)
+    }));
+
+    // Máy ngắt kết nối; ca thi bắt đầu lúc máy ngoại tuyến (chụp lease
+    // từ trạng thái khóa đã nhớ), rồi máy kết nối lại giữa ca.
+    drop(stream);
+    assert!(wait_until(2000, || server.connected_stations().is_empty()));
+    server.capture_exam_lock_leases(&["MAY01".to_string()], "s1", (true, true, true));
+    let (mut stream, mut session) = connect_agent(port, TEST_SECRET, "MAY01", "hs");
+    assert!(wait_until(2000, || server.connected_stations().len() == 1));
+    // Station tạo lại được gieo đúng khóa tay, không phải mặc định.
+    let seeded = server.station_snapshot("MAY01").unwrap();
+    assert!(
+        seeded.internet_lock,
+        "khóa Internet tay phải còn sau kết nối lại"
+    );
+    assert!(seeded.usb_locked, "khóa USB tay phải còn sau kết nối lại");
+    assert!(
+        !seeded.app_lock,
+        "mở khóa ứng dụng tay phải còn sau kết nối lại"
+    );
+
+    // Đồng bộ khóa ca thi khi kết nối lại: chụp lại cùng ca không ghi
+    // đè trạng thái trước ca, rồi áp khóa cả ba phần.
+    server.capture_exam_lock_leases(&["MAY01".to_string()], "s1", (true, true, true));
+    server.apply_exam_locks(&["MAY01".to_string()], (true, true, true), &next_req_id);
+    match recv_teacher(&mut stream, &mut session) {
+        TeacherPacket::SetRules {
+            internet_lock: true,
+            app_lock: true,
+            ..
+        } => {}
+        other => panic!("expected exam SetRules, got {other:?}"),
+    }
+    match recv_teacher(&mut stream, &mut session) {
+        TeacherPacket::SetUsbLock { locked: true, .. } => {}
+        other => panic!("expected exam SetUsbLock, got {other:?}"),
+    }
+
+    // Kết thúc ca: hoàn nguyên về đúng trạng thái trước ca — Internet
+    // và USB vẫn khóa (khóa tay), ứng dụng mở lại như trước ca.
+    server.restore_exam_lock_leases(&["MAY01".to_string()], &next_req_id);
+    match recv_teacher(&mut stream, &mut session) {
+        TeacherPacket::SetRules {
+            internet_lock,
+            app_lock,
+            sensitive_keywords,
+            coccoc_lock,
+            ..
+        } => {
+            assert!(internet_lock, "không được mở oan khóa Internet đặt tay");
+            assert!(!app_lock, "ứng dụng phải về trạng thái mở tay trước ca");
+            assert!(!sensitive_keywords && !coccoc_lock);
+        }
+        other => panic!("expected restore SetRules, got {other:?}"),
+    }
+    match recv_teacher(&mut stream, &mut session) {
+        TeacherPacket::SetUsbLock { locked, .. } => {
+            assert!(locked, "không được mở oan khóa USB đặt tay");
+        }
+        other => panic!("expected restore SetUsbLock, got {other:?}"),
+    }
+    drop(stream);
+
+    // Ca kề bên: máy chưa khóa tay gì thì kết thúc ca vẫn mở khóa ca
+    // thi như thường (Internet mở lại, ứng dụng giữ mặc định khóa).
+    let (mut stream2, mut session2) = connect_agent(port, TEST_SECRET, "MAY02", "hs2");
+    assert!(wait_until(2000, || {
+        server.station_snapshot("MAY02").is_some()
+    }));
+    server.capture_exam_lock_leases(&["MAY02".to_string()], "s1", (true, false, true));
+    server.apply_exam_locks(&["MAY02".to_string()], (true, false, true), &next_req_id);
+    match recv_teacher(&mut stream2, &mut session2) {
+        TeacherPacket::SetRules {
+            internet_lock: true,
+            app_lock: true,
+            ..
+        } => {}
+        other => panic!("expected exam SetRules for MAY02, got {other:?}"),
+    }
+    server.restore_exam_lock_leases(&["MAY02".to_string()], &next_req_id);
+    match recv_teacher(&mut stream2, &mut session2) {
+        TeacherPacket::SetRules {
+            internet_lock,
+            app_lock,
+            ..
+        } => {
+            assert!(
+                !internet_lock,
+                "khóa Internet của ca phải mở khi kết thúc ca"
+            );
+            assert!(app_lock, "khóa ứng dụng mặc định phải giữ nguyên");
+        }
+        other => panic!("expected restore SetRules for MAY02, got {other:?}"),
+    }
+    drop(stream2);
+    server.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Phát một ca kiểm tra lý thuyết gắn phòng `room` cho các máy cho
+/// trước, trực tiếp qua ExamManager (không qua HTTP).
+fn start_exam_in_room(server: &TeacherServerHandle, room: &str, machines: &[&str]) -> String {
+    let manager = server.exam_manager();
+    let exam_id = manager
+        .save_exam(
+            "Đề kiểm tra cách ly phòng",
+            "Tin học",
+            "7",
+            "[MCQ|diem=1] Câu 1: Thủ đô?\nA. Huế  *B. Hà Nội\n",
+            Vec::new(),
+        )
+        .unwrap();
+    let roster = machines
+        .iter()
+        .enumerate()
+        .map(|(i, machine)| {
+            (
+                format!("HS{:02}", i + 1),
+                format!("Học sinh {}", i + 1),
+                machine.to_string(),
+            )
+        })
+        .collect();
+    manager
+        .create_session_with_practical_in_room(
+            room,
+            &exam_id,
+            "7A9",
+            15,
+            true,
+            true,
+            roster,
+            qlpm_common::practical::PracticalConfig::default(),
+            Vec::new(),
+        )
+        .unwrap()
+}
+
+#[test]
+fn switch_room_blocked_during_unfinished_exam_and_allowed_after_finish() {
+    const KEY2: &str = "derived-key-phong-2-0123456789abcdef";
+    let dir = temp_data_dir("switch-exam-block");
+    let server = TeacherServer::start_with_room_name(
+        "127.0.0.1",
+        0,
+        0,
+        TEST_SECRET.into(),
+        "Phòng Tin 1".into(),
+        dir.clone(),
+    )
+    .unwrap();
+    let port = server.bound_tcp_port();
+    let (_client, _session) = connect_agent(port, TEST_SECRET, "MAY01", "HS Phòng 1");
+    assert!(wait_until(1000, || server.connected_stations().len() == 1));
+    start_exam_in_room(&server, "Phòng Tin 1", &["MAY01", "MAY02"]);
+
+    // Giữa ca chưa kết thúc: chuyển phòng bị chặn, phòng đang phục vụ
+    // và máy đang kết nối giữ nguyên.
+    let err = server.switch_room("Phòng Tin 2", KEY2).unwrap_err();
+    assert!(err.contains("ca kiểm tra chưa kết thúc"), "{err}");
+    assert!(err.contains("Phòng Tin 1"), "{err}");
+    assert_eq!(server.room_name(), "Phòng Tin 1");
+    assert_eq!(server.connected_stations().len(), 1);
+    // Chọn lại đúng phòng + khóa hiện tại không phải chuyển phòng.
+    assert_eq!(server.switch_room("Phòng Tin 1", TEST_SECRET).unwrap(), 0);
+
+    // Kết thúc ca xong mới chuyển được.
+    server.exam_manager().finish(true).unwrap();
+    assert_eq!(server.switch_room("Phòng Tin 2", KEY2).unwrap(), 1);
+    assert_eq!(server.room_name(), "Phòng Tin 2");
+
+    server.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn broadcast_and_screen_lock_blocked_during_theory_exam() {
+    use qlpm_common::wire::BROADCAST_MODE_LOCKED;
+    let dir = temp_data_dir("exam-broadcast-lock-block");
+    let server = TeacherServer::start_with_room_name(
+        "127.0.0.1",
+        0,
+        0,
+        TEST_SECRET.into(),
+        "Phòng Tin 1".into(),
+        dir.clone(),
+    )
+    .unwrap();
+    let port = server.bound_tcp_port();
+    let (_client, _session) = connect_agent(port, TEST_SECRET, "MAY01", "HS Phòng 1");
+    assert!(wait_until(1000, || server.connected_stations().len() == 1));
+    start_exam_in_room(&server, "Phòng Tin 1", &["MAY01"]);
+
+    // Chiếu tới máy đang thi lý thuyết: chặn, lỗi rõ, không phát chiếu.
+    let err = server
+        .start_broadcast(
+            10,
+            BroadcastSource::Teacher { monitor_index: 0 },
+            BROADCAST_MODE_LOCKED,
+            10,
+            BroadcastProfile::Slide,
+            Some(&["MAY01".to_string()]),
+            false,
+            None,
+        )
+        .unwrap_err();
+    assert!(err.contains("ca kiểm tra lớp 7A9"), "{err}");
+    assert!(err.contains("đang làm bài"), "{err}");
+    assert!(err.contains("còn 1 học sinh chưa thu đủ bài"), "{err}");
+    assert!(!server.broadcast_status().active);
+
+    // Khóa màn hình máy đang thi: đích chỉ định chặn hẳn ở mọi đường;
+    // cả lớp bỏ qua máy thuộc ca và báo máy bỏ qua.
+    let lock = TeacherPacket::SetScreenLock {
+        request_id: 11,
+        locked: true,
+        message: "Khóa".into(),
+    };
+    let err = server
+        .send_to_targets(&["MAY01".to_string()], &lock)
+        .unwrap_err();
+    assert!(err.contains("ca kiểm tra lớp 7A9"), "{err}");
+    let report = server.send_to_all_report(&lock).unwrap();
+    assert_eq!(report.sent, 0);
+    assert_eq!(report.skipped_exam_machine_ids, vec!["MAY01".to_string()]);
+    let blocker = report.exam_blocker.expect("blocker ca kiểm tra");
+    assert_eq!(blocker.class_name, "7A9");
+    assert_eq!(blocker.state, "running");
+    assert_eq!(blocker.uncollected_count, 1);
+    assert_eq!(blocker.open_action, "open_active_session");
+    assert!(server.send_to_station("MAY01", &lock).is_err());
+
+    // Mở khóa không bị chặn; khóa máy ngoài ca không bị chặn bởi ca
+    // (lỗi chỉ vì máy không kết nối).
+    let unlock = TeacherPacket::SetScreenLock {
+        request_id: 12,
+        locked: false,
+        message: "Mở".into(),
+    };
+    assert_eq!(
+        server
+            .send_to_targets(&["MAY01".to_string()], &unlock)
+            .unwrap(),
+        1
+    );
+    let err = server
+        .send_to_targets(&["MAY99".to_string()], &lock)
+        .unwrap_err();
+    assert!(err.contains("không đang kết nối"), "{err}");
+
+    // Kết thúc ca xong khóa màn hình lại được.
+    server.exam_manager().finish(true).unwrap();
+    assert_eq!(
+        server
+            .send_to_targets(&["MAY01".to_string()], &lock)
+            .unwrap(),
+        1
+    );
+
+    server.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn stream_mode_skips_exhibit_source_for_hd_and_thumb() {
+    use qlpm_common::wire::BROADCAST_MODE_WINDOW;
+    let dir = temp_data_dir("stream-exhibit-skip");
+    fs::create_dir_all(&dir).unwrap();
+    let server = TeacherServer::start("127.0.0.1", 0, 0, TEST_SECRET.into(), dir.clone()).unwrap();
+    let port = server.bound_tcp_port();
+    let (mut c_src, mut s_src) = connect_agent(port, TEST_SECRET, "MAY01", "Nguồn");
+    let (mut c_dst, mut s_dst) = connect_agent(port, TEST_SECRET, "MAY02", "Đích");
+    assert!(wait_until(2000, || server.connected_stations().len() == 2));
+
+    server
+        .start_broadcast(
+            30,
+            BroadcastSource::Student {
+                machine_id: "MAY01".to_string(),
+            },
+            BROADCAST_MODE_WINDOW,
+            10,
+            BroadcastProfile::Slide,
+            None,
+            false,
+            None,
+        )
+        .expect("start exhibit broadcast");
+    // Máy nguồn nhận thông số chiếu; máy đích nhận BroadcastStart.
+    match recv_teacher(&mut c_src, &mut s_src) {
+        TeacherPacket::SetStreamMode { hd: true, .. } => {}
+        other => panic!("expected exhibit SetStreamMode on source, got {other:?}"),
+    }
+    match recv_teacher(&mut c_dst, &mut s_dst) {
+        TeacherPacket::BroadcastStart { .. } => {}
+        other => panic!("expected BroadcastStart on peer, got {other:?}"),
+    }
+
+    let thumb = TeacherPacket::SetStreamMode {
+        request_id: 31,
+        hd: false,
+        width: 480,
+        height: 270,
+        interval_ms: 2500,
+        quality: 70,
+    };
+    let hd = TeacherPacket::SetStreamMode {
+        request_id: 32,
+        hd: true,
+        width: 1280,
+        height: 720,
+        interval_ms: 700,
+        quality: 72,
+    };
+    // Danh sách gồm cả nguồn: chỉ máy đích nhận thumb, nguồn giữ
+    // nguyên thông số chiếu (không gói nào tới nguồn).
+    assert_eq!(
+        server
+            .send_to_targets(&["MAY01".to_string(), "MAY02".to_string()], &thumb)
+            .unwrap(),
+        1
+    );
+    match recv_teacher(&mut c_dst, &mut s_dst) {
+        TeacherPacket::SetStreamMode { hd: false, .. } => {}
+        other => panic!("expected thumb SetStreamMode on peer, got {other:?}"),
+    }
+    c_src
+        .set_read_timeout(Some(Duration::from_millis(300)))
+        .unwrap();
+    assert!(
+        read_frame(&mut c_src).is_err(),
+        "máy nguồn không được nhận thumb làm tụt thông số chiếu"
+    );
+    // Cả lớp xin HD: cũng chỉ máy đích, nguồn không bị đổi thông số.
+    assert_eq!(server.send_to_all(&hd).unwrap(), 1);
+    match recv_teacher(&mut c_dst, &mut s_dst) {
+        TeacherPacket::SetStreamMode { hd: true, .. } => {}
+        other => panic!("expected HD SetStreamMode on peer, got {other:?}"),
+    }
+    assert!(
+        read_frame(&mut c_src).is_err(),
+        "máy nguồn không được nhận HD của modal/hover"
+    );
+    // Đường một máy: bỏ qua lặng lẽ, không lỗi.
+    server.send_to_station("MAY01", &thumb).unwrap();
+    assert!(read_frame(&mut c_src).is_err());
+
+    // Dừng chiếu: nguồn được khôi phục thumb bởi chính đường chiếu,
+    // sau đó stream-mode tới nguồn hoạt động lại như thường.
+    server.stop_broadcast(33);
+    c_src
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    match recv_teacher(&mut c_src, &mut s_src) {
+        TeacherPacket::SetStreamMode { hd: false, .. } => {}
+        other => panic!("expected thumb restore after exhibit stop, got {other:?}"),
+    }
+    assert_eq!(
+        server.send_to_targets(&["MAY01".to_string()], &hd).unwrap(),
+        1
+    );
+    match recv_teacher(&mut c_src, &mut s_src) {
+        TeacherPacket::SetStreamMode { hd: true, .. } => {}
+        other => panic!("expected HD after exhibit stop, got {other:?}"),
+    }
+
+    server.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn checkin_blocked_explicit_and_skipped_whole_class_during_theory_exam() {
+    let dir = temp_data_dir("exam-checkin-block");
+    let server = TeacherServer::start_with_room_name(
+        "127.0.0.1",
+        0,
+        0,
+        TEST_SECRET.into(),
+        "Phòng Tin 1".into(),
+        dir.clone(),
+    )
+    .unwrap();
+    let port = server.bound_tcp_port();
+    let (mut c_exam, mut s_exam) = connect_agent(port, TEST_SECRET, "MAY01", "Đang thi");
+    let (mut c_free, mut s_free) = connect_agent(port, TEST_SECRET, "MAY02", "Ngoài ca");
+    assert!(wait_until(2000, || server.connected_stations().len() == 2));
+    start_exam_in_room(&server, "Phòng Tin 1", &["MAY01"]);
+
+    let checkin = TeacherPacket::RequestCheckIn {
+        request_id: 40,
+        prompt: "Nhập họ tên và lớp".into(),
+    };
+    // Đích chỉ định có máy đang thi: chặn hẳn, không gửi máy nào,
+    // kể cả máy ngoài ca trong cùng danh sách.
+    let err = server
+        .send_checkin(Some(&["MAY01".to_string(), "MAY02".to_string()]), &checkin)
+        .unwrap_err();
+    assert!(err.contains("ca kiểm tra lớp 7A9"), "{err}");
+    assert!(err.contains("còn 1 học sinh chưa thu đủ bài"), "{err}");
+    assert!(err.contains("MAY01"), "{err}");
+    assert!(server
+        .send_to_targets(&["MAY01".to_string()], &checkin)
+        .is_err());
+    assert!(server.send_to_station("MAY01", &checkin).is_err());
+    for (client, _session) in [(&mut c_exam, &mut s_exam), (&mut c_free, &mut s_free)] {
+        client
+            .set_read_timeout(Some(Duration::from_millis(300)))
+            .unwrap();
+        // Chỉ có thể còn SetBubble lúc kết nối; không RequestCheckIn.
+        loop {
+            match read_frame(client) {
+                Ok(frame) => {
+                    let pkt = TeacherPacket::decode(&_session.open(&frame).unwrap()).unwrap();
+                    assert!(
+                        matches!(pkt, TeacherPacket::SetBubble { .. }),
+                        "điểm danh bị chặn không được tới máy nào: {pkt:?}"
+                    );
+                }
+                Err(_) => break,
+            }
+        }
+    }
+    assert!(server
+        .connected_stations()
+        .iter()
+        .all(|st| !st.checkin_pending));
+
+    // Đích cả lớp: bỏ qua máy đang thi, báo đúng máy bỏ qua, máy
+    // ngoài ca vẫn nhận điểm danh và chỉ máy đó chờ điểm danh.
+    let (sent, skipped) = server.send_checkin(None, &checkin).unwrap();
+    assert_eq!(sent, 1);
+    assert_eq!(skipped, vec!["MAY01".to_string()]);
+    c_free
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    match recv_teacher(&mut c_free, &mut s_free) {
+        TeacherPacket::RequestCheckIn { .. } => {}
+        other => panic!("expected RequestCheckIn on free machine, got {other:?}"),
+    }
+    assert!(read_frame(&mut c_exam).is_err(), "máy đang thi bị bỏ qua");
+    let stations = server.connected_stations();
+    assert!(
+        !stations
+            .iter()
+            .find(|st| st.machine_id == "MAY01")
+            .unwrap()
+            .checkin_pending
+    );
+    assert!(
+        stations
+            .iter()
+            .find(|st| st.machine_id == "MAY02")
+            .unwrap()
+            .checkin_pending
+    );
+    // Đường cả lớp chung cũng tự bỏ qua máy đang thi.
+    assert_eq!(server.send_to_all(&checkin).unwrap(), 1);
+    match recv_teacher(&mut c_free, &mut s_free) {
+        TeacherPacket::RequestCheckIn { .. } => {}
+        other => panic!("expected second RequestCheckIn on free machine, got {other:?}"),
+    }
+
+    // Kết thúc ca: điểm danh đích chỉ định tới máy cũ lại được.
+    server.exam_manager().finish(true).unwrap();
+    let (sent, skipped) = server
+        .send_checkin(Some(&["MAY01".to_string()]), &checkin)
+        .unwrap();
+    assert_eq!((sent, skipped.len()), (1, 0));
+    c_exam
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    match recv_teacher(&mut c_exam, &mut s_exam) {
+        TeacherPacket::RequestCheckIn { .. } => {}
+        other => panic!("expected RequestCheckIn after exam finish, got {other:?}"),
+    }
+    // Agent báo hoãn điểm danh (máy đang thi, đua thời gian): cờ chờ
+    // điểm danh được gỡ, không treo badge.
+    assert!(
+        server
+            .connected_stations()
+            .iter()
+            .find(|st| st.machine_id == "MAY01")
+            .unwrap()
+            .checkin_pending
+    );
+    send_agent(
+        &mut c_exam,
+        &mut s_exam,
+        &AgentPacket::ActionAck {
+            request_id: 40,
+            ok: false,
+            summary: "Máy đang làm bài kiểm tra lý thuyết: đã hoãn điểm danh để không chiếm màn hình làm bài, giáo viên gửi lại sau ca thi nhé".into(),
+        },
+    );
+    assert!(wait_until(1000, || !server
+        .connected_stations()
+        .iter()
+        .find(|st| st.machine_id == "MAY01")
+        .unwrap()
+        .checkin_pending));
+
+    server.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn dangerous_commands_blocked_explicit_skipped_whole_class_during_exam() {
+    // Bảng quy tắc phía máy chủ: mọi lệnh nguy hiểm tới máy thuộc ca
+    // chưa thu đủ đều bị chặn ở đích chỉ định (không máy nào nhận,
+    // kể cả máy ngoài ca trong cùng danh sách) và bị bỏ qua + báo
+    // máy khi gửi cả lớp. Lệnh cứu hộ (hủy tắt máy, mở khóa màn
+    // hình, gửi lại đúng trạng thái khóa ca đang giữ) vẫn qua.
+    let dir = temp_data_dir("exam-dangerous-guard");
+    fs::create_dir_all(&dir).unwrap();
+    let server = TeacherServer::start_with_room_name(
+        "127.0.0.1",
+        0,
+        0,
+        TEST_SECRET.into(),
+        "Phòng Tin 1".into(),
+        dir.clone(),
+    )
+    .unwrap();
+    let port = server.bound_tcp_port();
+    let (mut c_exam, mut s_exam) = connect_agent(port, TEST_SECRET, "MAY01", "HS thi");
+    let (mut c_free, mut s_free) = connect_agent(port, TEST_SECRET, "MAY02", "HS ngoài ca");
+    assert!(wait_until(1000, || server.connected_stations().len() == 2));
+    let session_id = start_exam_in_room(&server, "Phòng Tin 1", &["MAY01"]);
+
+    let dangerous = vec![
+        TeacherPacket::Power {
+            request_id: 101,
+            mode: 1,
+            delay_secs: 0,
+            reason: String::new(),
+        },
+        TeacherPacket::Power {
+            request_id: 102,
+            mode: 2,
+            delay_secs: 0,
+            reason: String::new(),
+        },
+        TeacherPacket::ClearDesktop {
+            request_id: 103,
+            archive_first: true,
+            preserve_shortcuts: true,
+        },
+        TeacherPacket::CloseApp {
+            request_id: 104,
+            process_name: "WINWORD.EXE".into(),
+            force: true,
+        },
+        TeacherPacket::CloseAllStudentApps {
+            request_id: 105,
+            extra_preserve: Vec::new(),
+            force: true,
+        },
+        TeacherPacket::LaunchApp {
+            request_id: 106,
+            program: "notepad.exe".into(),
+            args: Vec::new(),
+            maximize: false,
+        },
+        TeacherPacket::PushFile {
+            request_id: 107,
+            dest_subdir: "BaiTap".into(),
+            filename: "de.txt".into(),
+            data: b"de".to_vec(),
+            open_mode: 0,
+            open_subdir: String::new(),
+        },
+        TeacherPacket::CollectFiles {
+            request_id: 108,
+            source_dir: "NopBai".into(),
+            max_bytes: 1024,
+        },
+        TeacherPacket::RemoteInput {
+            request_id: 109,
+            kind: 2,
+            x: 500,
+            y: 500,
+            button: 0,
+            wheel: 0,
+            key_code: 0,
+            modifiers: 0,
+            text: String::new(),
+        },
+        TeacherPacket::SetScreenLock {
+            request_id: 110,
+            locked: true,
+            message: "Khóa".into(),
+        },
+        // Mở Internet giữa ca (ca lý thuyết đang khóa Internet + ứng dụng).
+        TeacherPacket::SetHardInternetLock {
+            request_id: 111,
+            enabled: false,
+            teacher_lan_subnet: String::new(),
+        },
+        // Khóa thêm USB lệch cấu hình ca cũng bị chặn.
+        TeacherPacket::SetUsbLock {
+            request_id: 112,
+            locked: true,
+        },
+    ];
+    for packet in &dangerous {
+        let err = server
+            .send_to_targets_report(&["MAY01".to_string(), "MAY02".to_string()], packet)
+            .unwrap_err();
+        assert!(
+            err.message.contains("ca kiểm tra lớp 7A9"),
+            "{}",
+            err.message
+        );
+        assert_eq!(err.skipped_exam_machine_ids, vec!["MAY01".to_string()]);
+        let blocker = err.exam_blocker.expect("blocker cho UI mở đúng ca");
+        assert_eq!(blocker.session_id, session_id);
+        assert_eq!(blocker.open_action, "open_active_session");
+        assert!(server.send_to_station("MAY01", packet).is_err());
+    }
+    // Không máy nào nhận gói nguy hiểm bị chặn (chỉ còn SetBubble
+    // lúc kết nối).
+    for (client, session) in [(&mut c_exam, &mut s_exam), (&mut c_free, &mut s_free)] {
+        client
+            .set_read_timeout(Some(Duration::from_millis(300)))
+            .unwrap();
+        loop {
+            match read_frame(client) {
+                Ok(frame) => {
+                    let pkt = TeacherPacket::decode(&session.open(&frame).unwrap()).unwrap();
+                    assert!(
+                        matches!(pkt, TeacherPacket::SetBubble { .. }),
+                        "lệnh bị chặn không được tới máy nào: {pkt:?}"
+                    );
+                }
+                Err(_) => break,
+            }
+        }
+    }
+
+    // Cả lớp: bỏ qua máy thuộc ca, máy ngoài ca vẫn nhận, báo rõ.
+    let clear = TeacherPacket::ClearDesktop {
+        request_id: 120,
+        archive_first: true,
+        preserve_shortcuts: true,
+    };
+    let report = server.send_to_all_report(&clear).unwrap();
+    assert_eq!(report.sent, 1);
+    assert_eq!(report.skipped_exam_machine_ids, vec!["MAY01".to_string()]);
+    assert!(
+        report.message.contains("bỏ qua 1 máy"),
+        "{}",
+        report.message
+    );
+    assert!(report.message.contains("MAY01"), "{}", report.message);
+    c_free
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    assert!(matches!(
+        recv_teacher(&mut c_free, &mut s_free),
+        TeacherPacket::ClearDesktop { .. }
+    ));
+    c_exam
+        .set_read_timeout(Some(Duration::from_millis(300)))
+        .unwrap();
+    assert!(read_frame(&mut c_exam).is_err(), "máy thuộc ca bị bỏ qua");
+
+    // Lệnh cứu hộ vẫn tới máy thuộc ca: hủy tắt máy, mở khóa màn hình.
+    let cancel = TeacherPacket::Power {
+        request_id: 121,
+        mode: 3,
+        delay_secs: 0,
+        reason: String::new(),
+    };
+    assert_eq!(
+        server
+            .send_to_targets(&["MAY01".to_string()], &cancel)
+            .unwrap(),
+        1
+    );
+    c_exam
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    assert!(matches!(
+        recv_teacher(&mut c_exam, &mut s_exam),
+        TeacherPacket::Power { mode: 3, .. }
+    ));
+
+    // Khóa lệch trạng thái ca qua send_rules: mở Internet bị chặn ở
+    // đích chỉ định, bỏ qua khi cả lớp; gửi lại đúng trạng thái ca
+    // đang giữ (Internet khóa + ứng dụng khóa) thì qua.
+    let err = server
+        .send_rules_report(
+            Some(&["MAY01".to_string()]),
+            130,
+            Some(false),
+            Some(true),
+            None,
+            None,
+        )
+        .unwrap_err();
+    assert!(err.message.contains("đổi quy tắc khóa"), "{}", err.message);
+    let report = server
+        .send_rules_report(None, 131, Some(false), Some(true), None, None)
+        .unwrap();
+    assert_eq!(report.sent, 1);
+    assert_eq!(report.skipped_exam_machine_ids, vec!["MAY01".to_string()]);
+    assert!(matches!(
+        recv_teacher(&mut c_free, &mut s_free),
+        TeacherPacket::SetRules { .. }
+    ));
+    let report = server
+        .send_rules_report(
+            Some(&["MAY01".to_string()]),
+            132,
+            Some(true),
+            Some(true),
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(report.sent, 1);
+    assert!(matches!(
+        recv_teacher(&mut c_exam, &mut s_exam),
+        TeacherPacket::SetRules { .. }
+    ));
+    // Đổi từ khóa nhạy cảm giữa ca cũng là lệch trạng thái.
+    assert!(server
+        .send_rules(
+            Some(&["MAY01".to_string()]),
+            133,
+            Some(true),
+            Some(true),
+            Some(false),
+            None,
+        )
+        .is_err());
+
+    // Thu thường + gửi thư mục: đích chỉ định chặn, cả lớp bỏ qua.
+    let collect = TeacherPacket::CollectFiles {
+        request_id: 140,
+        source_dir: "NopBai".into(),
+        max_bytes: 1024,
+    };
+    assert!(server
+        .send_collect(Some(&["MAY01".to_string()]), &collect, false)
+        .is_err());
+    let report = server.send_collect_report(None, &collect, false).unwrap();
+    assert_eq!(report.sent, 1);
+    assert_eq!(report.skipped_exam_machine_ids, vec!["MAY01".to_string()]);
+    assert!(matches!(
+        recv_teacher(&mut c_free, &mut s_free),
+        TeacherPacket::CollectFiles { .. }
+    ));
+    let folder = vec![TeacherPacket::PushFile {
+        request_id: 141,
+        dest_subdir: "BaiTap/ThuMuc".into(),
+        filename: "a.txt".into(),
+        data: b"a".to_vec(),
+        open_mode: 0,
+        open_subdir: String::new(),
+    }];
+    assert!(server
+        .send_folder_packets(Some(&["MAY01".to_string()]), &folder, "ThuMuc", 1)
+        .is_err());
+    let report = server
+        .send_folder_packets_report(None, &folder, "ThuMuc", 1)
+        .unwrap();
+    assert_eq!(report.sent, 1);
+    assert_eq!(report.skipped_exam_machine_ids, vec!["MAY01".to_string()]);
+    assert!(matches!(
+        recv_teacher(&mut c_free, &mut s_free),
+        TeacherPacket::PushFile { .. }
+    ));
+
+    // Cập nhật bị chặn nêu lớp/trạng thái/số chưa thu + blocker mở ca.
+    let status = server.update_status();
+    let blocker = status.exam_blocker.expect("update status có blocker");
+    assert_eq!(blocker.session_id, session_id);
+    assert_eq!(blocker.class_name, "7A9");
+    assert_eq!(blocker.state, "running");
+    assert_eq!(blocker.uncollected_count, 1);
+    let err = server
+        .start_update_report(150, None, qlpm_common::update::UPDATE_MODE_NOW, 0)
+        .unwrap_err();
+    assert!(err.message.contains("lớp 7A9"), "{}", err.message);
+    assert!(err.message.contains("đang làm bài"), "{}", err.message);
+    assert!(
+        err.message.contains("còn 1 học sinh chưa thu đủ bài"),
+        "{}",
+        err.message
+    );
+    assert_eq!(
+        err.exam_blocker.expect("blocker cập nhật").session_id,
+        session_id
+    );
+
+    // Kết thúc ca: lệnh nguy hiểm tới máy cũ lại được, hết blocker.
+    server.exam_manager().finish(true).unwrap();
+    assert!(server.update_status().exam_blocker.is_none());
+    assert_eq!(
+        server
+            .send_to_targets(&["MAY01".to_string()], &clear)
+            .unwrap(),
+        1
+    );
+
+    server.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn exam_guard_by_session_state_lobby_pause_expire_closing_finish() {
+    // Ca chờ chưa mở phòng chờ: giáo viên vẫn chuẩn bị máy được.
+    // Mở phòng chờ: mọi máy của phòng được bảo vệ. Tạm dừng/hết
+    // giờ/đang thu để kết thúc: vẫn bảo vệ máy chưa thu đủ. Kết
+    // thúc xong: hết bảo vệ.
+    let dir = temp_data_dir("exam-guard-states");
+    fs::create_dir_all(&dir).unwrap();
+    let server = TeacherServer::start_with_room_name(
+        "127.0.0.1",
+        0,
+        0,
+        TEST_SECRET.into(),
+        "Phòng Tin 1".into(),
+        dir.clone(),
+    )
+    .unwrap();
+    let port = server.bound_tcp_port();
+    let (_c1, _s1) = connect_agent(port, TEST_SECRET, "MAY01", "HS 1");
+    let (_c2, _s2) = connect_agent(port, TEST_SECRET, "MAY02", "HS 2");
+    assert!(wait_until(1000, || server.connected_stations().len() == 2));
+    let manager = server.exam_manager();
+    let exam_id = manager
+        .save_exam(
+            "Đề trạng thái",
+            "Tin học",
+            "7",
+            "[MCQ|diem=1] Câu 1: Thủ đô?\nA. Huế  *B. Hà Nội\n",
+            Vec::new(),
+        )
+        .unwrap();
+    manager
+        .create_session_with_attendance_in_room(
+            "Phòng Tin 1",
+            &exam_id,
+            "7A9",
+            15,
+            true,
+            true,
+            vec![(
+                "HS01".into(),
+                "Học sinh 1".into(),
+                "MAY01".into(),
+                "present".into(),
+            )],
+            qlpm_common::practical::PracticalConfig::default(),
+            Vec::new(),
+            true,
+        )
+        .unwrap();
+    let clear = TeacherPacket::ClearDesktop {
+        request_id: 201,
+        archive_first: true,
+        preserve_shortcuts: true,
+    };
+    assert!(server.update_status().exam_blocker.is_none());
+    assert_eq!(
+        server
+            .send_to_targets(&["MAY01".to_string()], &clear)
+            .unwrap(),
+        1
+    );
+
+    // Phòng chờ mở: máy chưa gắn tên trong danh sách (MAY02) cũng
+    // được bảo vệ vì màn chọn danh tính hiện trên mọi máy.
+    manager.open_lobby("Phòng Tin 1").unwrap();
+    let err = server
+        .send_to_targets_report(&["MAY02".to_string()], &clear)
+        .unwrap_err();
+    let blocker = err.exam_blocker.expect("blocker phòng chờ");
+    assert!(blocker.lobby_open);
+    assert_eq!(blocker.state, "waiting");
+    assert!(
+        blocker.state_label.contains("phòng chờ"),
+        "{}",
+        blocker.state_label
+    );
+    let report = server.send_to_all_report(&clear).unwrap();
+    assert_eq!(report.sent, 0);
+    assert_eq!(report.skipped_exam_machine_ids.len(), 2);
+    assert!(server.update_status().exam_blocker.is_some());
+    manager.close_lobby().unwrap();
+    assert_eq!(
+        server
+            .send_to_targets(&["MAY01".to_string()], &clear)
+            .unwrap(),
+        1
+    );
+
+    // Ca đang chạy -> tạm dừng -> hết giờ -> đang thu để kết thúc:
+    // máy chưa thu đủ vẫn được bảo vệ ở mọi trạng thái.
+    start_exam_in_room(&server, "Phòng Tin 1", &["MAY01"]);
+    manager.pause().unwrap();
+    let err = server
+        .send_to_targets_report(&["MAY01".to_string()], &clear)
+        .unwrap_err();
+    assert_eq!(err.exam_blocker.unwrap().state, "paused");
+    manager.resume().unwrap();
+    manager.set_session_ends_unix_for_test(1);
+    let err = server
+        .send_to_targets_report(&["MAY01".to_string()], &clear)
+        .unwrap_err();
+    let blocker = err.exam_blocker.unwrap();
+    assert_eq!(blocker.state, "expired");
+    assert!(
+        blocker.state_label.contains("hết giờ"),
+        "{}",
+        blocker.state_label
+    );
+    let (finished, pending) = manager.finish(false).unwrap();
+    assert!(!finished);
+    assert_eq!(pending, 1);
+    let err = server
+        .send_to_targets_report(&["MAY01".to_string()], &clear)
+        .unwrap_err();
+    assert_eq!(err.exam_blocker.unwrap().state, "closing");
+    manager.finish(true).unwrap();
+    assert!(server.update_status().exam_blocker.is_none());
+    assert_eq!(
+        server
+            .send_to_targets(&["MAY01".to_string()], &clear)
+            .unwrap(),
+        1
+    );
+    server.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn archived_unfinished_session_still_guards_and_blocks_update() {
+    // Ca đã lưu riêng chưa thu đủ cùng phòng vẫn bảo vệ máy của ca
+    // và chặn cập nhật; blocker chỉ đúng ca đó để UI chọn lại ca
+    // trước khi mở, không mở nhầm ca đang chọn.
+    let dir = temp_data_dir("exam-guard-archived");
+    fs::create_dir_all(&dir).unwrap();
+    let server = TeacherServer::start_with_room_name(
+        "127.0.0.1",
+        0,
+        0,
+        TEST_SECRET.into(),
+        "Phòng Tin 1".into(),
+        dir.clone(),
+    )
+    .unwrap();
+    let port = server.bound_tcp_port();
+    let (_c1, _s1) = connect_agent(port, TEST_SECRET, "MAY01", "HS 1");
+    let (_c2, _s2) = connect_agent(port, TEST_SECRET, "MAY02", "HS 2");
+    assert!(wait_until(1000, || server.connected_stations().len() == 2));
+    let session_a = start_exam_in_room(&server, "Phòng Tin 1", &["MAY01"]);
+    server.exam_manager().finish(true).unwrap();
+    let session_b = start_exam_in_room(&server, "Phòng Tin 1", &["MAY02"]);
+    // Ca B hết giờ chưa thu đủ, giáo viên chọn lại ca cũ đã kết
+    // thúc để xem: ca B được lưu riêng, không còn là ca đang chọn.
+    server.exam_manager().set_session_ends_unix_for_test(1);
+    server
+        .exam_manager()
+        .select_session(&session_a, false, "Phòng Tin 1")
+        .unwrap();
+    let clear = TeacherPacket::ClearDesktop {
+        request_id: 211,
+        archive_first: true,
+        preserve_shortcuts: true,
+    };
+    let err = server
+        .send_to_targets_report(&["MAY02".to_string()], &clear)
+        .unwrap_err();
+    let blocker = err.exam_blocker.expect("blocker ca lưu riêng");
+    assert_eq!(blocker.session_id, session_b);
+    assert_eq!(blocker.state, "expired");
+    assert!(!blocker.active);
+    assert_eq!(blocker.open_action, "select_session");
+    // Máy của ca đã kết thúc không bị ca lưu riêng chặn nhầm.
+    assert_eq!(
+        server
+            .send_to_targets(&["MAY01".to_string()], &clear)
+            .unwrap(),
+        1
+    );
+    // Cập nhật vẫn bị ca lưu riêng chặn, blocker chỉ đúng ca đó.
+    let blocker = server
+        .update_status()
+        .exam_blocker
+        .expect("ca lưu riêng chặn cập nhật");
+    assert_eq!(blocker.session_id, session_b);
+    assert_eq!(blocker.open_action, "select_session");
+
+    server.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn same_machine_id_other_room_gets_no_exam_payload_or_lease_restore() {
+    const KEY2: &str = "derived-key-phong-2-0123456789abcdef";
+    let dir = temp_data_dir("exam-room-isolation");
+    let server = TeacherServer::start_with_room_name(
+        "127.0.0.1",
+        0,
+        0,
+        TEST_SECRET.into(),
+        "Phòng Tin 1".into(),
+        dir.clone(),
+    )
+    .unwrap();
+    let port = server.bound_tcp_port();
+    let next_req_id = AtomicU64::new(100);
+
+    // Ca ở phòng 1, MAY01 có lease khóa chưa hoàn nguyên khi ca kết
+    // thúc (máy ngắt kết nối trước khi hoàn nguyên).
+    let (client1, _session1) = connect_agent(port, TEST_SECRET, "MAY01", "HS Phòng 1");
+    assert!(wait_until(1000, || server.connected_stations().len() == 1));
+    let session_id = start_exam_in_room(&server, "Phòng Tin 1", &["MAY01"]);
+    server.capture_exam_lock_leases_in_room(
+        "Phòng Tin 1",
+        &["MAY01".to_string()],
+        &session_id,
+        (true, false, true),
+    );
+    assert!(exam_lock_lease(&server.shared, "Phòng Tin 1", "MAY01").is_some());
+    assert!(exam_lock_lease(&server.shared, "Phòng Tin 2", "MAY01").is_none());
+    server.exam_manager().finish(true).unwrap();
+    drop(client1);
+    assert!(wait_until(1000, || server.connected_stations().is_empty()));
+    server.switch_room("Phòng Tin 2", KEY2).unwrap();
+
+    // MAY01 của phòng 2 kết nối: không nhận đề ca phòng 1, không bị
+    // hoàn nguyên lease phòng 1, lease phòng 1 giữ nguyên.
+    let (mut client2, mut session2) = connect_agent(port, KEY2, "MAY01", "HS Phòng 2");
+    assert!(wait_until(1000, || server.connected_stations().len() == 1));
+    server.restore_exam_lock_leases_in_room("Phòng Tin 1", &["MAY01".to_string()], &next_req_id);
+    client2
+        .set_read_timeout(Some(Duration::from_millis(700)))
+        .unwrap();
+    // Gói đầu tiên là bong bóng số máy; sau đó không gói kiểm tra nào.
+    let frame = read_frame(&mut client2).unwrap();
+    let first = TeacherPacket::decode(&session2.open(&frame).unwrap()).unwrap();
+    assert!(
+        matches!(first, TeacherPacket::SetBubble { .. }),
+        "chỉ bong bóng số máy, không đề/khóa ca phòng 1: {first:?}"
+    );
+    assert!(
+        read_frame(&mut client2).is_err(),
+        "máy phòng 2 trùng mã không được nhận gói kiểm tra của ca phòng 1"
+    );
+    assert!(
+        exam_lock_lease(&server.shared, "Phòng Tin 1", "MAY01").is_some(),
+        "lease phòng 1 phải giữ nguyên khi đang ở phòng 2"
+    );
+    drop(client2);
+    assert!(wait_until(1000, || server.connected_stations().is_empty()));
+
+    // Quay lại phòng 1, MAY01 kết nối lại: lease được hoàn nguyên
+    // đúng máy này (Internet mở lại như trước ca, ứng dụng giữ khóa
+    // mặc định) và lease bị xóa.
+    server.switch_room("Phòng Tin 1", TEST_SECRET).unwrap();
+    let (mut client1, mut session1) = connect_agent(port, TEST_SECRET, "MAY01", "HS Phòng 1");
+    assert!(wait_until(1000, || server.connected_stations().len() == 1));
+    let mut restored = false;
+    for _ in 0..4 {
+        match recv_teacher(&mut client1, &mut session1) {
+            TeacherPacket::SetRules {
+                internet_lock,
+                app_lock,
+                ..
+            } => {
+                assert!(
+                    !internet_lock,
+                    "khóa Internet của ca phải mở khi hoàn nguyên"
+                );
+                assert!(app_lock, "khóa ứng dụng mặc định phải giữ nguyên");
+                restored = true;
+                break;
+            }
+            TeacherPacket::ExamControl { .. } | TeacherPacket::ExamPracticalControl { .. } => {}
+            other => panic!("gói không mong đợi khi hoàn nguyên lease: {other:?}"),
+        }
+    }
+    assert!(
+        restored,
+        "lease phòng 1 phải được hoàn nguyên khi quay lại phòng 1"
+    );
+    // Gói hoàn nguyên tới máy trước khi luồng kết nối xóa lease khỏi
+    // map/lưu đĩa, nên chờ trạng thái cuối thay vì đọc tức thì.
+    assert!(wait_until(1000, || {
+        exam_lock_lease(&server.shared, "Phòng Tin 1", "MAY01").is_none()
+    }));
+    drop(client1);
+
+    server.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn legacy_exam_lock_lease_file_without_room_loads_into_current_room() {
+    let dir = temp_data_dir("lease-legacy");
+    fs::create_dir_all(&dir).unwrap();
+    // File lease cũ 8 cột, thiếu phòng: máy, session, 6 bit khóa.
+    fs::write(
+        dir.join("exam_lock_leases.tsv"),
+        "MAY01\ts-old\t1\t0\t0\t1\t1\t1\n",
+    )
+    .unwrap();
+    let server = TeacherServer::start_with_room_name(
+        "127.0.0.1",
+        0,
+        0,
+        TEST_SECRET.into(),
+        "Phòng Tin 1".into(),
+        dir.clone(),
+    )
+    .unwrap();
+    // Dòng cũ được gán phòng hiện tại lúc nạp, không mất lease và
+    // không thuộc phòng khác.
+    let lease = exam_lock_lease(&server.shared, "Phòng Tin 1", "MAY01")
+        .expect("lease cũ phải nạp được vào phòng hiện tại");
+    assert_eq!(lease.session_id, "s-old");
+    assert!(lease.pre_internet && lease.applied_usb);
+    assert!(exam_lock_lease(&server.shared, "Phòng Tin 2", "MAY01").is_none());
+
+    // Lần ghi tiếp theo ghi lại theo định dạng mới có phòng (9 cột).
+    let port = server.bound_tcp_port();
+    let (_client, _session) = connect_agent(port, TEST_SECRET, "MAY02", "HS");
+    assert!(wait_until(1000, || server.connected_stations().len() == 1));
+    server.capture_exam_lock_leases_in_room(
+        "Phòng Tin 1",
+        &["MAY02".to_string()],
+        "s-new",
+        (true, false, true),
+    );
+    let text = fs::read_to_string(dir.join("exam_lock_leases.tsv")).unwrap();
+    for line in text.lines() {
+        let fields: Vec<&str> = line.split('\t').collect();
+        assert_eq!(fields.len(), 9, "dòng lease mới phải có phòng: {line}");
+        assert_eq!(fields[0], "Phòng Tin 1", "{line}");
+    }
+    assert!(text.contains("MAY01"), "lease cũ không được mất: {text}");
+
+    server.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn expire_watchdog_collects_without_status_poll_after_submit_at_expiry() {
+    let dir = temp_data_dir("expire-watchdog");
+    let server = TeacherServer::start_with_room_name(
+        "127.0.0.1",
+        0,
+        0,
+        TEST_SECRET.into(),
+        "Phòng Tin 1".into(),
+        dir.clone(),
+    )
+    .unwrap();
+    let port = server.bound_tcp_port();
+    let (mut client1, mut session1) = connect_agent(port, TEST_SECRET, "MAY01", "HS 1");
+    let (mut client2, mut session2) = connect_agent(port, TEST_SECRET, "MAY02", "HS 2");
+    assert!(wait_until(1000, || server.connected_stations().len() == 2));
+    let session_id = start_exam_in_room(&server, "Phòng Tin 1", &["MAY01", "MAY02"]);
+
+    // Hết giờ, panel Kiểm tra đóng (không poll /api/exam/status):
+    // MAY01 nộp đúng giây hết giờ, MAY02 vẫn phải nhận lệnh thu từ
+    // luồng nền phía máy giáo viên.
+    server.exam_manager().set_session_ends_unix_for_test(1);
+    send_agent(
+        &mut client1,
+        &mut session1,
+        &AgentPacket::ExamAnswer {
+            session_id: session_id.clone(),
+            seq: 1,
+            answers: qlpm_common::exam::encode_answers(&[]),
+            submitted: true,
+            focus_warnings: 0,
+        },
+    );
+    // Gói khóa/SetRules lúc bắt đầu ca có thể còn xếp hàng trước lệnh
+    // thu tùy nhịp luồng kết nối; bỏ qua các gói đó, chỉ chờ lệnh thu.
+    // CI Windows tải nặng: hạn đọc 5 giây của handshake có thể hết
+    // trước khi luồng nền phát lệnh thu, nên nới hạn chờ ở ca này.
+    client2
+        .set_read_timeout(Some(Duration::from_secs(30)))
+        .unwrap();
+    loop {
+        match recv_teacher(&mut client2, &mut session2) {
+            TeacherPacket::ExamControl {
+                session_id: got,
+                action: 2,
+                ..
+            } => {
+                assert_eq!(got, session_id);
+                break;
+            }
+            TeacherPacket::SetRules { .. }
+            | TeacherPacket::ExamStart { .. }
+            | TeacherPacket::ExamControl { .. }
+            | TeacherPacket::ExamPracticalControl { .. } => {}
+            other => panic!("MAY02 phải nhận lệnh thu bài hết giờ, got {other:?}"),
+        }
+    }
+    // Phát thành công thì cờ chờ phát bị xóa, không phát trùng.
+    assert!(wait_until(1000, || {
+        !server.exam_manager().expire_broadcast_pending()
+    }));
+    client2
+        .set_read_timeout(Some(Duration::from_millis(200)))
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_millis(1200);
+    while Instant::now() < deadline {
+        let Ok(frame) = read_frame(&mut client2) else {
+            continue;
+        };
+        let pt = session2.open(&frame).unwrap();
+        let packet = TeacherPacket::decode(&pt).unwrap();
+        assert!(
+            !matches!(packet, TeacherPacket::ExamControl { action: 2, .. }),
+            "lệnh thu hết giờ không được phát trùng vô hạn: {packet:?}"
+        );
+    }
+
+    drop(client1);
+    drop(client2);
+    server.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn lock_status_summary_separates_temporary_from_default_locks() {
+    // (màn hình, Internet, USB, ứng dụng, từ khóa, Cốc Cốc)
+    let summary = summarize_lock_states([
+        // Khóa tạm thời màn hình + Internet, mặc định nguyên vẹn.
+        (true, true, false, true, true, true),
+        // Khóa tạm thời USB, SafeGuard đang mở tạm thời.
+        (false, false, true, false, true, true),
+        // Sạch: không khóa tạm thời, mặc định đang khóa.
+        (false, false, false, true, true, true),
+    ]);
+    assert_eq!(summary.total, 3);
+    assert_eq!(summary.screen_locked, 1);
+    assert_eq!(summary.internet_locked, 1);
+    assert_eq!(summary.usb_locked, 1);
+    assert_eq!(summary.app_locked, 2);
+    assert_eq!(summary.temporary_machines, 2);
+    assert_eq!(summary.default_opened_machines, 1);
+    assert!(summary.has_temporary());
+    assert!(summary.has_default_opened());
+    assert!(summary.has_deviation());
+
+    // Mặc định đang khóa không phải "khóa tạm thời" để mở lúc Thoát.
+    let clean = summarize_lock_states([(false, false, false, true, true, true)]);
+    assert!(!clean.has_deviation());
 }

@@ -196,6 +196,26 @@ pub(super) fn teacher_command_activity(packet: &TeacherPacket) -> Option<(&'stat
             "student-update",
             "Giáo viên hủy cập nhật máy học sinh".to_string(),
         )),
+        TeacherPacket::ExamStart { student_name, .. } => Some((
+            "exam-start",
+            format!("Giáo viên phát bài kiểm tra cho {student_name}"),
+        )),
+        TeacherPacket::ExamControl { action, .. } => Some((
+            "exam-control",
+            format!("Giáo viên điều khiển ca kiểm tra (lệnh {action})"),
+        )),
+        TeacherPacket::ExamPracticalStart { folder_name, .. } => Some((
+            "exam-practical-start",
+            format!("Giáo viên phát phần thực hành, thư mục ca thi {folder_name}"),
+        )),
+        TeacherPacket::ExamPracticalControl { action, .. } => Some((
+            "exam-practical-control",
+            format!("Giáo viên điều khiển phần thực hành (lệnh {action})"),
+        )),
+        TeacherPacket::ExamPracticalFileChunk { .. } => None,
+        TeacherPacket::ExamReceipt { .. }
+        | TeacherPacket::ExamProbe { .. }
+        | TeacherPacket::ExamLobby { .. } => None,
         TeacherPacket::UpdateChunk { .. } | TeacherPacket::UpdateCommit { .. } => None,
         TeacherPacket::Challenge { .. }
         | TeacherPacket::Welcome { .. }
@@ -313,7 +333,19 @@ pub(super) fn app_activity_events(
     fn ignored(app: &str) -> bool {
         let a = app.to_ascii_lowercase();
         a.is_empty()
-            || matches!(a.as_str(), "explorer.exe" | "maytram.exe" | "desktop sạch" | "desktop sach" | "shellexperiencehost.exe" | "startmenuexperiencehost.exe" | "searchhost.exe" | "textinputhost.exe" | "applicationframehost.exe" | "systemsettings.exe")
+            || matches!(
+                a.as_str(),
+                "explorer.exe"
+                    | "maytram.exe"
+                    | "desktop sạch"
+                    | "desktop sach"
+                    | "shellexperiencehost.exe"
+                    | "startmenuexperiencehost.exe"
+                    | "searchhost.exe"
+                    | "textinputhost.exe"
+                    | "applicationframehost.exe"
+                    | "systemsettings.exe"
+            )
     }
     let mut out = Vec::new();
     if prev_apps.is_empty() && prev_active.is_empty() {
@@ -329,13 +361,27 @@ pub(super) fn app_activity_events(
             out.push(("app-close", format!("Tắt ứng dụng: {app}")));
         }
     }
-    let browser = ["chrome.exe", "msedge.exe", "browser.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe"];
+    let browser = [
+        "chrome.exe",
+        "msedge.exe",
+        "browser.exe",
+        "firefox.exe",
+        "brave.exe",
+        "opera.exe",
+        "vivaldi.exe",
+    ];
     if browser.iter().any(|b| new_active.eq_ignore_ascii_case(b))
         && !new_title.trim().is_empty()
         && new_title != prev_title
         && !prev_title.is_empty()
     {
-        out.push(("tab-open", format!("Mở/đổi tab: {}", new_title.chars().take(160).collect::<String>())));
+        out.push((
+            "tab-open",
+            format!(
+                "Mở/đổi tab: {}",
+                new_title.chars().take(160).collect::<String>()
+            ),
+        ));
     }
     out.truncate(12);
     out

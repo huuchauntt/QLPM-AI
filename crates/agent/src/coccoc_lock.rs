@@ -65,25 +65,70 @@ pub const INTERNET_FIREWALL_RULE_PREFIX: &str = "QLPM_Block_Internet_";
 pub const LEGACY_ALLOW_RULE: &str = "QLPM_Allow_Teacher_LAN";
 
 pub const BROWSER_EXECUTABLES: &[(&str, &str)] = &[
-    ("CocCoc", r"%LOCALAPPDATA%\CocCoc\Browser\Application\browser.exe"),
-    ("CocCoc_PF", r"%ProgramFiles%\CocCoc\Browser\Application\browser.exe"),
-    ("CocCoc_PF86", r"%ProgramFiles(x86)%\CocCoc\Browser\Application\browser.exe"),
-    ("Chrome", r"%ProgramFiles%\Google\Chrome\Application\chrome.exe"),
-    ("Chrome_PF86", r"%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe"),
-    ("Chrome_User", r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe"),
-    ("Edge", r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe"),
-    ("Edge_PF", r"%ProgramFiles%\Microsoft\Edge\Application\msedge.exe"),
+    (
+        "CocCoc",
+        r"%LOCALAPPDATA%\CocCoc\Browser\Application\browser.exe",
+    ),
+    (
+        "CocCoc_PF",
+        r"%ProgramFiles%\CocCoc\Browser\Application\browser.exe",
+    ),
+    (
+        "CocCoc_PF86",
+        r"%ProgramFiles(x86)%\CocCoc\Browser\Application\browser.exe",
+    ),
+    (
+        "Chrome",
+        r"%ProgramFiles%\Google\Chrome\Application\chrome.exe",
+    ),
+    (
+        "Chrome_PF86",
+        r"%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe",
+    ),
+    (
+        "Chrome_User",
+        r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe",
+    ),
+    (
+        "Edge",
+        r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe",
+    ),
+    (
+        "Edge_PF",
+        r"%ProgramFiles%\Microsoft\Edge\Application\msedge.exe",
+    ),
     ("Firefox", r"%ProgramFiles%\Mozilla Firefox\firefox.exe"),
-    ("Firefox_PF86", r"%ProgramFiles(x86)%\Mozilla Firefox\firefox.exe"),
-    ("Brave", r"%ProgramFiles%\BraveSoftware\Brave-Browser\Application\brave.exe"),
-    ("Brave_User", r"%LOCALAPPDATA%\BraveSoftware\Brave-Browser\Application\brave.exe"),
+    (
+        "Firefox_PF86",
+        r"%ProgramFiles(x86)%\Mozilla Firefox\firefox.exe",
+    ),
+    (
+        "Brave",
+        r"%ProgramFiles%\BraveSoftware\Brave-Browser\Application\brave.exe",
+    ),
+    (
+        "Brave_User",
+        r"%LOCALAPPDATA%\BraveSoftware\Brave-Browser\Application\brave.exe",
+    ),
     ("Opera", r"%LOCALAPPDATA%\Programs\Opera\opera.exe"),
     ("OperaGX", r"%LOCALAPPDATA%\Programs\Opera GX\opera.exe"),
     ("Vivaldi", r"%LOCALAPPDATA%\Vivaldi\Application\vivaldi.exe"),
-    ("Vivaldi_PF", r"%ProgramFiles%\Vivaldi\Application\vivaldi.exe"),
-    ("Yandex", r"%LOCALAPPDATA%\Yandex\YandexBrowser\Application\browser.exe"),
-    ("Firefox_User", r"%LOCALAPPDATA%\Mozilla Firefox\firefox.exe"),
-    ("Edge_User", r"%LOCALAPPDATA%\Microsoft\Edge\Application\msedge.exe"),
+    (
+        "Vivaldi_PF",
+        r"%ProgramFiles%\Vivaldi\Application\vivaldi.exe",
+    ),
+    (
+        "Yandex",
+        r"%LOCALAPPDATA%\Yandex\YandexBrowser\Application\browser.exe",
+    ),
+    (
+        "Firefox_User",
+        r"%LOCALAPPDATA%\Mozilla Firefox\firefox.exe",
+    ),
+    (
+        "Edge_User",
+        r"%LOCALAPPDATA%\Microsoft\Edge\Application\msedge.exe",
+    ),
 ];
 
 /// Browser image names terminated when hard lock is enabled (no tree kill).
@@ -687,8 +732,28 @@ pub fn is_valid_urlblocklist_value(data: &str) -> bool {
             c.is_ascii_alphanumeric()
                 || matches!(
                     c,
-                    '.' | '*' | '_' | '~' | ':' | '/' | '?' | '#' | '[' | ']' | '@' | '!'
-                        | '$' | '&' | '\'' | '(' | ')' | '+' | ',' | ';' | '=' | '%' | '-'
+                    '.' | '*'
+                        | '_'
+                        | '~'
+                        | ':'
+                        | '/'
+                        | '?'
+                        | '#'
+                        | '['
+                        | ']'
+                        | '@'
+                        | '!'
+                        | '$'
+                        | '&'
+                        | '\''
+                        | '('
+                        | ')'
+                        | '+'
+                        | ','
+                        | ';'
+                        | '='
+                        | '%'
+                        | '-'
                 )
         })
 }
@@ -740,7 +805,9 @@ pub fn is_valid_browser_backup_entry(
         "NewTabPageLocation" => {
             ty == "REG_SZ"
                 && data.len() <= 2048
-                && !data.chars().any(|c| c.is_control() || c.is_whitespace() || c == '"')
+                && !data
+                    .chars()
+                    .any(|c| c.is_control() || c.is_whitespace() || c == '"')
                 && (data.is_empty()
                     || data.starts_with("http://")
                     || data.starts_with("https://")
@@ -787,8 +854,16 @@ pub fn parse_registry_backup_with(
         let value_name = unescape_field(fields[1]);
         let ty_raw = unescape_field(fields[2]);
         let data_raw = unescape_field(fields[3]);
-        let value_type = if ty_raw == "-" { None } else { Some(ty_raw.as_str()) };
-        let value_data = if data_raw == "-" { None } else { Some(data_raw.as_str()) };
+        let value_type = if ty_raw == "-" {
+            None
+        } else {
+            Some(ty_raw.as_str())
+        };
+        let value_data = if data_raw == "-" {
+            None
+        } else {
+            Some(data_raw.as_str())
+        };
         if !allow(&hive_key, &value_name, value_type, value_data) {
             return Err(format!(
                 "Mục sao lưu registry ngoài danh sách cho phép hoặc sai kiểu/dữ liệu theo khóa: '{hive_key}\\{value_name}' — từ chối khôi phục"
@@ -837,17 +912,13 @@ pub fn write_file_atomic(path: &Path, body: &str) -> Result<(), String> {
     use std::io::Write;
     let tmp = path.with_extension("tsv.tmp");
     {
-        let mut file = std::fs::File::create(&tmp).map_err(|e| {
-            format!("Không ghi được tệp tạm '{}': {e}", tmp.display())
-        })?;
-        file.write_all(body.as_bytes()).map_err(|e| {
-            format!("Không ghi được tệp tạm '{}': {e}", tmp.display())
-        })?;
+        let mut file = std::fs::File::create(&tmp)
+            .map_err(|e| format!("Không ghi được tệp tạm '{}': {e}", tmp.display()))?;
+        file.write_all(body.as_bytes())
+            .map_err(|e| format!("Không ghi được tệp tạm '{}': {e}", tmp.display()))?;
         let _ = file.sync_all();
     }
-    std::fs::rename(&tmp, path).map_err(|e| {
-        format!("Không lưu được tệp '{}': {e}", path.display())
-    })
+    std::fs::rename(&tmp, path).map_err(|e| format!("Không lưu được tệp '{}': {e}", path.display()))
 }
 
 /// Parse `reg query <key> /v <name>` output into `(type, data)`.
@@ -895,9 +966,7 @@ mod exec {
     use crate::win_os::run_hidden_command;
 
     fn run_argv(argv: &[String]) -> Result<String, String> {
-        let (program, args) = argv
-            .split_first()
-            .ok_or_else(|| "Lệnh rỗng.".to_string())?;
+        let (program, args) = argv.split_first().ok_or_else(|| "Lệnh rỗng.".to_string())?;
         run_hidden_command(program, args)
             .map_err(|e| format!("Lệnh '{}' thất bại: {e}", argv.join(" ")))
     }
@@ -916,7 +985,12 @@ mod exec {
         parse_reg_query_value(&out, value_name)
     }
 
-    fn reg_add(hive_key: &str, value_name: &str, value_type: &str, value_data: &str) -> Result<(), String> {
+    fn reg_add(
+        hive_key: &str,
+        value_name: &str,
+        value_type: &str,
+        value_data: &str,
+    ) -> Result<(), String> {
         run_argv(&[
             "reg.exe".into(),
             "add".into(),
@@ -994,8 +1068,8 @@ mod exec {
             return Ok(false);
         };
         let data_matches = if pol.value_type == "REG_DWORD" {
-            let current = u32::from_str_radix(data.trim().trim_start_matches("0x"), 16)
-                .unwrap_or(u32::MAX);
+            let current =
+                u32::from_str_radix(data.trim().trim_start_matches("0x"), 16).unwrap_or(u32::MAX);
             let ours = pol.value_data.parse::<u32>().unwrap_or(u32::MAX - 1);
             ty == pol.value_type && current == ours
         } else {
@@ -1029,9 +1103,7 @@ mod exec {
                 )
             }) {
                 let res = match (&entry.value_type, &entry.value_data) {
-                    (Some(ty), Some(data)) => {
-                        reg_add(&entry.hive_key, &entry.value_name, ty, data)
-                    }
+                    (Some(ty), Some(data)) => reg_add(&entry.hive_key, &entry.value_name, ty, data),
                     _ => reg_delete_value(&entry.hive_key, &entry.value_name),
                 };
                 if let Err(e) = res {
@@ -1125,9 +1197,9 @@ mod exec {
         };
         let mut backup_changed = !backup_path.is_file();
         for pol in &plan.registry_policies {
-            let covered = entries.iter().any(|entry| {
-                entry.hive_key == pol.hive_key && entry.value_name == pol.value_name
-            });
+            let covered = entries
+                .iter()
+                .any(|entry| entry.hive_key == pol.hive_key && entry.value_name == pol.value_name);
             if !covered {
                 let current = reg_query(&pol.hive_key, &pol.value_name);
                 // Giá trị gốc sai kiểu/dữ liệu theo policy (trường tự
@@ -1166,9 +1238,14 @@ mod exec {
         }
 
         for pol in &plan.registry_policies {
-            if let Err(e) = reg_add(&pol.hive_key, &pol.value_name, pol.value_type, &pol.value_data) {
-                let rb = restore_registry(plan)
-                    .unwrap_or_else(|re| format!("rollback cũng lỗi: {re}"));
+            if let Err(e) = reg_add(
+                &pol.hive_key,
+                &pol.value_name,
+                pol.value_type,
+                &pol.value_data,
+            ) {
+                let rb =
+                    restore_registry(plan).unwrap_or_else(|re| format!("rollback cũng lỗi: {re}"));
                 return Err(format!("Áp dụng policy thất bại ({e}); đã rollback: {rb}"));
             }
         }
@@ -1272,9 +1349,7 @@ mod exec {
 /// Cốc Cốc scope, Internet scope, or a teacher-enabled transition).
 pub fn apply_lock_plan(plan: &CocCocLockPlan) -> Result<String, String> {
     if !plan.hard_lock {
-        return Ok(
-            "Khóa trình duyệt đang tắt: không ghi policy/firewall nào.".to_string(),
-        );
+        return Ok("Khóa trình duyệt đang tắt: không ghi policy/firewall nào.".to_string());
     }
     #[cfg(windows)]
     {
@@ -1316,7 +1391,10 @@ mod tests {
     #[test]
     fn cidr_parse_is_strict() {
         assert_eq!(parse_ipv4_cidr("192.168.1.0/24").unwrap(), (0xC0A80100, 24));
-        assert_eq!(parse_ipv4_cidr("192.168.1.55/24").unwrap(), (0xC0A80100, 24));
+        assert_eq!(
+            parse_ipv4_cidr("192.168.1.55/24").unwrap(),
+            (0xC0A80100, 24)
+        );
         assert_eq!(parse_ipv4_cidr("0.0.0.0/0").unwrap(), (0, 0));
         assert_eq!(parse_ipv4_cidr("10.0.0.1/32").unwrap(), (0x0A000001, 32));
         for bad in [
@@ -1354,7 +1432,11 @@ mod tests {
             let complement = cidr_complement(network, pfx);
             let lan_size: u64 = 1u64 << (32 - pfx);
             let covered: u64 = complement.iter().map(|(_, p)| 1u64 << (32 - p)).sum();
-            assert_eq!(covered, (1u64 << 32) - lan_size, "complement size for {subnet}");
+            assert_eq!(
+                covered,
+                (1u64 << 32) - lan_size,
+                "complement size for {subnet}"
+            );
             for (net, p) in &complement {
                 let block_end = *net as u64 + (1u64 << (32 - p));
                 let lan_end = network as u64 + lan_size;
@@ -1400,8 +1482,14 @@ mod tests {
             assert_eq!(argv[0], "netsh.exe");
             assert!(argv.iter().any(|a| a == "action=block"));
             let remote = argv.iter().find(|a| a.starts_with("remoteip=")).unwrap();
-            assert!(!remote.contains("192.168.1.0/24"), "LAN itself must not be blocked: {remote}");
-            assert!(remote.contains("0.0.0.0/1") || remote.contains("2000::/3"), "{remote}");
+            assert!(
+                !remote.contains("192.168.1.0/24"),
+                "LAN itself must not be blocked: {remote}"
+            );
+            assert!(
+                remote.contains("0.0.0.0/1") || remote.contains("2000::/3"),
+                "{remote}"
+            );
             assert!(argv.iter().any(|a| a == "profile=any"));
             assert!(!argv.iter().any(|a| a.contains(LEGACY_ALLOW_RULE)));
         }
@@ -1414,7 +1502,9 @@ mod tests {
         assert!(unlock.registry_policies.is_empty());
         assert!(unlock.firewall_add_commands.is_empty());
         assert!(!unlock.firewall_delete_commands.is_empty());
-        assert!(apply_lock_plan(&unlock).unwrap().contains("không ghi policy"));
+        assert!(apply_lock_plan(&unlock)
+            .unwrap()
+            .contains("không ghi policy"));
 
         assert!(build_coccoc_lock_plan(&domains, "192.168.1.0/24 & calc", true).is_err());
     }
@@ -1436,15 +1526,25 @@ mod tests {
             .registry_policies
             .iter()
             .all(|p| p.hive_key.contains(r"Policies\CocCoc\")));
-        assert!(coccoc.registry_policies.iter().any(|p| {
-            p.value_name == "BackgroundModeEnabled" && p.value_data == "0"
-        }));
+        assert!(coccoc
+            .registry_policies
+            .iter()
+            .any(|p| { p.value_name == "BackgroundModeEnabled" && p.value_data == "0" }));
         assert!(!coccoc.firewall_add_commands.is_empty());
         for argv in &coccoc.firewall_add_commands {
             let joined = argv.join(" ");
             assert!(joined.contains(COCCOC_FIREWALL_RULE_PREFIX), "{joined}");
-            assert!(joined.to_ascii_lowercase().contains("browser.exe"), "{joined}");
-            for untouched in ["chrome.exe", "msedge.exe", "firefox.exe", "winword.exe", "scratch"] {
+            assert!(
+                joined.to_ascii_lowercase().contains("browser.exe"),
+                "{joined}"
+            );
+            for untouched in [
+                "chrome.exe",
+                "msedge.exe",
+                "firefox.exe",
+                "winword.exe",
+                "scratch",
+            ] {
                 assert!(
                     !joined.to_ascii_lowercase().contains(untouched),
                     "CocCoc-only plan must not touch {untouched}: {joined}"
@@ -1476,10 +1576,14 @@ mod tests {
         }));
         // Program-independent Internet rules: 4 All_* incl IPv6 global.
         for suffix in ["All_TCP", "All_UDP", "All_TCP6", "All_UDP6"] {
-            assert!(internet.firewall_add_commands.iter().any(|argv| {
-                argv.join(" ").contains(&format!("{INTERNET_FIREWALL_RULE_PREFIX}{suffix}"))
-                    && !argv.iter().any(|a| a.starts_with("program="))
-            }), "missing {suffix}");
+            assert!(
+                internet.firewall_add_commands.iter().any(|argv| {
+                    argv.join(" ")
+                        .contains(&format!("{INTERNET_FIREWALL_RULE_PREFIX}{suffix}"))
+                        && !argv.iter().any(|a| a.starts_with("program="))
+                }),
+                "missing {suffix}"
+            );
         }
         assert!(internet.registry_policies.len() > coccoc.registry_policies.len());
         assert!(internet.firewall_add_commands.len() > coccoc.firewall_add_commands.len());
@@ -1594,9 +1698,11 @@ mod tests {
         let strange = "HKLM\\SOFTWARE\\Policies\\Google\\Chrome\tHomepageLocation\tREG_SZ\thttps://evil.example\n";
         assert!(parse_registry_backup(strange).is_err());
         // URLBlocklist chỉ nhận tên số.
-        let bad_blocklist = "HKLM\\SOFTWARE\\Policies\\Google\\Chrome\\URLBlocklist\tEvil\tREG_SZ\tx\n";
+        let bad_blocklist =
+            "HKLM\\SOFTWARE\\Policies\\Google\\Chrome\\URLBlocklist\tEvil\tREG_SZ\tx\n";
         assert!(parse_registry_backup(bad_blocklist).is_err());
-        let ok_blocklist = "HKLM\\SOFTWARE\\Policies\\Google\\Chrome\\URLBlocklist\t12\tREG_SZ\ttiktok.com\n";
+        let ok_blocklist =
+            "HKLM\\SOFTWARE\\Policies\\Google\\Chrome\\URLBlocklist\t12\tREG_SZ\ttiktok.com\n";
         assert_eq!(parse_registry_backup(ok_blocklist).unwrap().len(), 1);
         // Trùng mục và kiểu giá trị lạ bị từ chối.
         let dup = format!("{ok_blocklist}{ok_blocklist}");
@@ -1607,9 +1713,15 @@ mod tests {
 
     #[test]
     fn derives_lan_subnet_from_teacher_ip() {
-        assert_eq!(derive_lan_subnet_from_ip("10.20.30.4:45450"), "10.20.30.0/24");
+        assert_eq!(
+            derive_lan_subnet_from_ip("10.20.30.4:45450"),
+            "10.20.30.0/24"
+        );
         assert_eq!(derive_lan_subnet_from_ip("172.16.8.100"), "172.16.8.0/24");
-        assert_eq!(derive_lan_subnet_from_ip("127.0.0.1:45450"), "192.168.1.0/24");
+        assert_eq!(
+            derive_lan_subnet_from_ip("127.0.0.1:45450"),
+            "192.168.1.0/24"
+        );
         assert_eq!(derive_lan_subnet_from_ip("invalid"), "192.168.1.0/24");
         assert_eq!(derive_lan_subnet_from_ip("999.1.1.1"), "192.168.1.0/24");
     }
@@ -1619,10 +1731,12 @@ mod tests {
         // Sai kiểu theo khóa.
         let wrong_type = "HKLM\\SOFTWARE\\Policies\\Google\\Chrome\tQuicAllowed\tREG_SZ\t0\n";
         assert!(parse_registry_backup(wrong_type).is_err());
-        let expand = "HKLM\\SOFTWARE\\Policies\\Google\\Chrome\tQuicAllowed\tREG_EXPAND_SZ\t%PATH%\n";
+        let expand =
+            "HKLM\\SOFTWARE\\Policies\\Google\\Chrome\tQuicAllowed\tREG_EXPAND_SZ\t%PATH%\n";
         assert!(parse_registry_backup(expand).is_err());
         // Dữ liệu ngoài khoảng policy.
-        let out_of_range = "HKLM\\SOFTWARE\\Policies\\Google\\Chrome\tQuicAllowed\tREG_DWORD\t0x9\n";
+        let out_of_range =
+            "HKLM\\SOFTWARE\\Policies\\Google\\Chrome\tQuicAllowed\tREG_DWORD\t0x9\n";
         assert!(parse_registry_backup(out_of_range).is_err());
         // NewTabPageLocation chỉ http/https/about.
         let bad_tab = "HKLM\\SOFTWARE\\Policies\\Google\\Chrome\tNewTabPageLocation\tREG_SZ\tjavascript:alert(1)\n";
@@ -1639,7 +1753,8 @@ mod tests {
             MAX_URLBLOCKLIST_ENTRIES + 1
         );
         assert!(parse_registry_backup(&too_many).is_err());
-        let spaced = "HKLM\\SOFTWARE\\Policies\\Google\\Chrome\\URLBlocklist\t1\tREG_SZ\ttik tok.com\n";
+        let spaced =
+            "HKLM\\SOFTWARE\\Policies\\Google\\Chrome\\URLBlocklist\t1\tREG_SZ\ttik tok.com\n";
         assert!(parse_registry_backup(spaced).is_err());
     }
 
@@ -1662,5 +1777,4 @@ mod tests {
             MAX_URLBLOCKLIST_ENTRIES.to_string()
         );
     }
-
 }

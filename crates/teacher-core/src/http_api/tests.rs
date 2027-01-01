@@ -1,4 +1,3 @@
-
 use super::*;
 use crate::lan_server::TeacherServer;
 use qlpm_common::crypto::{hex_encode, random_bytes};
@@ -63,6 +62,62 @@ fn broadcast_audio_field_defaults_off_and_rejects_garbage() {
     assert_eq!(parse_broadcast_audio(Some("1")).unwrap(), true);
     assert!(parse_broadcast_audio(Some("maybe")).is_err());
     assert!(parse_broadcast_audio(Some("2")).is_err());
+}
+
+#[test]
+fn checkin_response_reports_skipped_exam_machines() {
+    // Điểm danh cả lớp: response báo số máy đang thi bị bỏ qua kèm
+    // mã máy để giao diện không đánh dấu chờ điểm danh nhầm.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let client = thread::spawn(move || {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let mut resp = String::new();
+        stream.read_to_string(&mut resp).unwrap();
+        resp
+    });
+    let (mut server_stream, _) = listener.accept().unwrap();
+    respond_checkin_result(
+        &mut server_stream,
+        7,
+        Ok(crate::lan_server::DispatchReport {
+            sent: 2,
+            skipped_exam_machine_ids: vec!["MAY01".to_string(), "MAY03".to_string()],
+            exam_blocker: None,
+            message: String::new(),
+        }),
+    );
+    drop(server_stream);
+    let resp = client.join().unwrap();
+    assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+    assert!(resp.contains(r#""sent":2"#), "{resp}");
+    assert!(resp.contains(r#""skipped_exam":2"#), "{resp}");
+    assert!(
+        resp.contains(r#""skipped_machine_ids":["MAY01","MAY03"]"#),
+        "{resp}"
+    );
+
+    // Đích chỉ định bị chặn: lỗi rõ để giáo viên hoãn điểm danh.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let client = thread::spawn(move || {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let mut resp = String::new();
+        stream.read_to_string(&mut resp).unwrap();
+        resp
+    });
+    let (mut server_stream, _) = listener.accept().unwrap();
+    respond_checkin_result(
+        &mut server_stream,
+        8,
+        Err(ActionError::server_error(
+            "Chưa gửi điểm danh được: máy MAY01 đang làm bài kiểm tra lý thuyết chưa nộp",
+        )),
+    );
+    drop(server_stream);
+    let resp = client.join().unwrap();
+    assert!(resp.starts_with("HTTP/1.1 500"), "{resp}");
+    assert!(resp.contains("đang làm bài kiểm tra lý thuyết"), "{resp}");
 }
 
 #[test]
@@ -498,8 +553,14 @@ fn rooms_api_token_auth_crud_switch_and_no_code_or_key_leak() {
             switched_cb.lock().unwrap().push(name.to_string())
         }),
     };
-    let (http_port, http_shutdown) =
-        start_http_bridge("127.0.0.1:0", server.clone(), Some(html_path), None, Some(hooks)).unwrap();
+    let (http_port, http_shutdown) = start_http_bridge(
+        "127.0.0.1:0",
+        server.clone(),
+        Some(html_path),
+        None,
+        Some(hooks),
+    )
+    .unwrap();
     let index = String::from_utf8_lossy(&http_request(
         http_port,
         format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{http_port}\r\nConnection: close\r\n\r\n")
@@ -1092,8 +1153,14 @@ fn paths_settings_send_files_usb_lock_and_exam_collect_api() {
         thread::sleep(Duration::from_millis(10));
     }
 
-    let (http_port, http_shutdown) =
-        start_http_bridge("127.0.0.1:0", server.clone(), Some(html_path.clone()), None, None).unwrap();
+    let (http_port, http_shutdown) = start_http_bridge(
+        "127.0.0.1:0",
+        server.clone(),
+        Some(html_path.clone()),
+        None,
+        None,
+    )
+    .unwrap();
     let index_resp = String::from_utf8_lossy(&http_request(
         http_port,
         format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{http_port}\r\nConnection: close\r\n\r\n")
@@ -1376,6 +1443,31 @@ fn attendance_and_activity_log_apis_contract_auth_and_csv_export() {
         })
         .unwrap();
 
+    // Same machine id in another room: the default view must not mix
+    // the two rooms, the all-rooms view must show both.
+    let entry_room2 = store
+        .record_checkin(
+            "Phòng Tin 2",
+            "MAY01",
+            "01",
+            "HS01",
+            "Tran Thi B",
+            "8A11",
+            &LocalDateTime::new("2026-12-27", "08:58:00").unwrap(),
+        )
+        .unwrap();
+    store
+        .append_activity(&ActivityEntry {
+            at: "2026-12-27T08:59:30".into(),
+            room: "Phòng Tin 2".into(),
+            machine_id: "MAY01".into(),
+            machine_number: "01".into(),
+            student_name: "Tran Thi B (8A11)".into(),
+            kind: "hand-raise".into(),
+            detail: "Giơ tay phòng 2".into(),
+        })
+        .unwrap();
+
     let server = TeacherServer::start_with_room_name(
         "127.0.0.1",
         0,
@@ -1442,6 +1534,38 @@ fn attendance_and_activity_log_apis_contract_auth_and_csv_export() {
         assert!(resp.contains(field), "missing {field} in {resp}");
     }
     assert!(resp.contains(&format!(r#""id":"{}""#, entry.id)), "{resp}");
+    // Default room scope = current room only.
+    assert!(resp.contains(r#""room_filter":"Phòng Tin 1""#), "{resp}");
+    assert!(
+        !resp.contains("Tran Thi B"),
+        "phòng khác lọt vào mặc định: {resp}"
+    );
+    let resp_all = authed_request(
+        http_port,
+        &token,
+        "GET",
+        "/api/attendance?date=2026-12-27&room=all",
+        b"",
+    );
+    assert!(resp_all.contains(r#""room_filter":"all""#), "{resp_all}");
+    assert!(
+        resp_all.contains("Nguyen Van A") && resp_all.contains("Tran Thi B"),
+        "{resp_all}"
+    );
+    assert!(resp_all.contains(r#""room":"Phòng Tin 2""#), "{resp_all}");
+    let encode_room = |raw: &str| -> String { raw.bytes().map(|b| format!("%{b:02X}")).collect() };
+    let resp_room2 = authed_request(
+        http_port,
+        &token,
+        "GET",
+        &format!(
+            "/api/attendance?date=2026-12-27&room={}",
+            encode_room("Phòng Tin 2")
+        ),
+        b"",
+    );
+    assert!(resp_room2.contains("Tran Thi B"), "{resp_room2}");
+    assert!(!resp_room2.contains("Nguyen Van A"), "{resp_room2}");
 
     // Teacher fixes the mistyped name/class by id (URL-encoded UTF-8).
     let encode = |raw: &str| -> String { raw.bytes().map(|b| format!("%{b:02X}")).collect() };
@@ -1455,6 +1579,15 @@ fn attendance_and_activity_log_apis_contract_auth_and_csv_export() {
     assert!(resp.contains(r#""ok":true"#), "{resp}");
     assert!(resp.contains(r#""student_name":"Nguyễn Văn An""#), "{resp}");
     assert!(resp.contains(r#""class_name":"7A10""#), "{resp}");
+    // Editing by id is not limited to the current-room view.
+    let path = format!(
+        "/api/attendance/update?id={}&student_name={}",
+        entry_room2.id,
+        encode("Trần Thị Bình")
+    );
+    let resp = authed_request(http_port, &token, "POST", &path, b"");
+    assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+    assert!(resp.contains(r#""room":"Phòng Tin 2""#), "{resp}");
     // Unknown id -> 404 with a clear error; empty name -> 400.
     let resp = authed_request(
         http_port,
@@ -1485,6 +1618,20 @@ fn attendance_and_activity_log_apis_contract_auth_and_csv_export() {
     ] {
         assert!(resp.contains(field), "missing {field} in {resp}");
     }
+    assert!(resp.contains(r#""room_filter":"Phòng Tin 1""#), "{resp}");
+    assert!(
+        !resp.contains("Giơ tay phòng 2"),
+        "nhật ký phòng khác lọt vào mặc định: {resp}"
+    );
+    let resp_all = authed_request(
+        http_port,
+        &token,
+        "GET",
+        "/api/activity-log?date=2026-12-27&room=all",
+        b"",
+    );
+    assert!(resp_all.contains("Giơ tay phòng 2"), "{resp_all}");
+    assert!(resp_all.contains(r#""room":"Phòng Tin 2""#), "{resp_all}");
     let resp = authed_request(
         http_port,
         &token,
@@ -1537,6 +1684,31 @@ fn attendance_and_activity_log_apis_contract_auth_and_csv_export() {
             !text.contains(TEST_SECRET),
             "room secret must never be exported"
         );
+        // Default CSV = current room only, Phòng column always present.
+        assert!(text.contains("Phòng"), "{text}");
+        assert!(
+            !text.contains("Phòng Tin 2"),
+            "CSV mặc định lẫn phòng khác: {text}"
+        );
+    }
+    // CSV with room=all exports exactly the all-rooms view.
+    for (path, needle) in [
+        (
+            "/api/attendance/export?date=2026-12-27&room=all",
+            "Trần Thị Bình",
+        ),
+        (
+            "/api/activity-log/export?date=2026-12-27&room=all",
+            "Giơ tay phòng 2",
+        ),
+    ] {
+        let resp = authed_request(http_port, &token, "GET", path, b"");
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+        assert!(
+            resp.contains(needle),
+            "thiếu {needle} trong CSV room=all: {resp}"
+        );
+        assert!(resp.contains("Phòng Tin 2"), "{resp}");
     }
 
     http_shutdown.store(true, Ordering::SeqCst);
@@ -1660,8 +1832,14 @@ fn send_open_modes_folder_and_class_log_survive_restart() {
         }
         thread::sleep(Duration::from_millis(10));
     }
-    let (http_port, http_shutdown) =
-        start_http_bridge("127.0.0.1:0", server.clone(), Some(html_path.clone()), None, None).unwrap();
+    let (http_port, http_shutdown) = start_http_bridge(
+        "127.0.0.1:0",
+        server.clone(),
+        Some(html_path.clone()),
+        None,
+        None,
+    )
+    .unwrap();
     let index_resp = String::from_utf8_lossy(&http_request(
         http_port,
         format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{http_port}\r\nConnection: close\r\n\r\n")
@@ -2029,9 +2207,15 @@ fn mobile_lan_default_off_qr_pin_lockout_token_isolation_and_disable() {
 
     let server =
         TeacherServer::start("127.0.0.1", 0, 0, TEST_SECRET.to_string(), dir.clone()).unwrap();
-    let (desktop_port, http_shutdown) =
-        start_http_bridge_with_mobile_port("127.0.0.1:0", server.clone(), Some(ui_path), None, None, 0)
-            .unwrap();
+    let (desktop_port, http_shutdown) = start_http_bridge_with_mobile_port(
+        "127.0.0.1:0",
+        server.clone(),
+        Some(ui_path),
+        None,
+        None,
+        0,
+    )
+    .unwrap();
 
     let desktop_html_resp = String::from_utf8_lossy(&http_request(
         desktop_port,
@@ -2311,7 +2495,10 @@ fn broadcast_and_monitors_http_endpoints() {
     assert!(started.contains(r#""audio_enabled":false"#), "{started}");
     assert!(started.contains(r#""audio_active":false"#), "{started}");
     assert!(started.contains(r#""audio_packets_sent":0"#), "{started}");
-    assert!(started.contains(r#""audio_packets_dropped":0"#), "{started}");
+    assert!(
+        started.contains(r#""audio_packets_dropped":0"#),
+        "{started}"
+    );
 
     let info_active = authed_request(port, &token, "GET", "/api/info", b"");
     assert!(
@@ -2323,7 +2510,13 @@ fn broadcast_and_monitors_http_endpoints() {
     assert!(status.starts_with("HTTP/1.1 200 OK"), "{status}");
     assert!(status.contains(r#""active":true"#), "{status}");
 
-    let bad_profile = authed_request(port, &token, "POST", "/api/broadcast/start", br#"{"kind":"teacher","profile":"4k"}"#);
+    let bad_profile = authed_request(
+        port,
+        &token,
+        "POST",
+        "/api/broadcast/start",
+        br#"{"kind":"teacher","profile":"4k"}"#,
+    );
     assert!(bad_profile.starts_with("HTTP/1.1 400"), "{bad_profile}");
     let video = authed_request(port, &token, "POST", "/api/broadcast/start", br#"{"kind":"teacher","monitor":"0","mode":"window","profile":"video","fps":"10","targets":"all"}"#);
     assert!(video.starts_with("HTTP/1.1 200 OK"), "{video}");
@@ -2337,7 +2530,10 @@ fn broadcast_and_monitors_http_endpoints() {
     let with_audio = authed_request(port, &token, "POST", "/api/broadcast/start", br#"{"kind":"teacher","monitor":"0","mode":"window","profile":"video","fps":"18","targets":"all","audio":true}"#);
     assert!(with_audio.starts_with("HTTP/1.1 200 OK"), "{with_audio}");
     assert!(with_audio.contains(r#""active":true"#), "{with_audio}");
-    assert!(with_audio.contains(r#""audio_enabled":true"#), "{with_audio}");
+    assert!(
+        with_audio.contains(r#""audio_enabled":true"#),
+        "{with_audio}"
+    );
     #[cfg(not(windows))]
     {
         let mut status_audio = String::new();
@@ -2348,11 +2544,23 @@ fn broadcast_and_monitors_http_endpoints() {
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        assert!(status_audio.contains(r#""audio_enabled":true"#), "{status_audio}");
-        assert!(status_audio.contains(r#""audio_active":false"#), "{status_audio}");
+        assert!(
+            status_audio.contains(r#""audio_enabled":true"#),
+            "{status_audio}"
+        );
+        assert!(
+            status_audio.contains(r#""audio_active":false"#),
+            "{status_audio}"
+        );
         assert!(status_audio.contains("Windows"), "{status_audio}");
     }
-    let bad_audio = authed_request(port, &token, "POST", "/api/broadcast/start", br#"{"kind":"teacher","audio":"maybe"}"#);
+    let bad_audio = authed_request(
+        port,
+        &token,
+        "POST",
+        "/api/broadcast/start",
+        br#"{"kind":"teacher","audio":"maybe"}"#,
+    );
     assert!(bad_audio.starts_with("HTTP/1.1 400"), "{bad_audio}");
 
     let stopped = authed_request(port, &token, "POST", "/api/broadcast/stop", b"");
@@ -2404,7 +2612,13 @@ fn room_schedule_api_create_conflict_delete_occurrence_and_series() {
 
     // Thứ 3 tiết 3 sáng, lặp học kỳ 07/09/2026-19/12/2026.
     let body = r#"{"weekday":3,"session":"morning","period":3,"class_name":"7A9","subject":"Tin học","teacher":"Trần Hữu Châu","semester_start":"2026-09-07","semester_end":"2026-12-19"}"#;
-    let created = authed_request(http_port, &token, "POST", "/api/room-schedule", body.as_bytes());
+    let created = authed_request(
+        http_port,
+        &token,
+        "POST",
+        "/api/room-schedule",
+        body.as_bytes(),
+    );
     assert!(created.starts_with("HTTP/1.1 200 OK"), "{created}");
     assert!(created.contains("7A9"), "{created}");
     let entry_id = created
@@ -2416,7 +2630,13 @@ fn room_schedule_api_create_conflict_delete_occurrence_and_series() {
     assert!(!entry_id.is_empty());
 
     // Trùng cùng phòng/thứ/buổi/tiết -> 409 kèm lớp đang giữ chỗ.
-    let conflict = authed_request(http_port, &token, "POST", "/api/room-schedule", body.as_bytes());
+    let conflict = authed_request(
+        http_port,
+        &token,
+        "POST",
+        "/api/room-schedule",
+        body.as_bytes(),
+    );
     assert!(conflict.starts_with("HTTP/1.1 409"), "{conflict}");
     assert!(conflict.contains("Trùng lịch"), "{conflict}");
 
@@ -2447,7 +2667,10 @@ fn room_schedule_api_create_conflict_delete_occurrence_and_series() {
         "/api/room-schedule?week_start=2026-09-07",
         b"",
     );
-    assert!(!week_after.contains("\"date\":\"2026-09-08\""), "{week_after}");
+    assert!(
+        !week_after.contains("\"date\":\"2026-09-08\""),
+        "{week_after}"
+    );
     let next_week = authed_request(
         http_port,
         &token,
@@ -2465,7 +2688,10 @@ fn room_schedule_api_create_conflict_delete_occurrence_and_series() {
         "/api/room-schedule?room_name=Ph%C3%B2ng%20kh%C3%A1c",
         b"",
     );
-    assert!(bad_room.starts_with("HTTP/1.1 400") || bad_room.contains("Phòng Tin học 1"), "{bad_room}");
+    assert!(
+        bad_room.starts_with("HTTP/1.1 400") || bad_room.contains("Phòng Tin học 1"),
+        "{bad_room}"
+    );
     let unconfirmed = authed_request(
         http_port,
         &token,
@@ -2487,8 +2713,374 @@ fn room_schedule_api_create_conflict_delete_occurrence_and_series() {
 
     // Sửa lịch là desktop-only (điện thoại chỉ xem).
     assert!(is_desktop_only_route("POST", "/api/room-schedule"));
-    assert!(is_desktop_only_route("POST", "/api/room-schedule/abc/delete"));
+    assert!(is_desktop_only_route(
+        "POST",
+        "/api/room-schedule/abc/delete"
+    ));
     assert!(!is_desktop_only_route("GET", "/api/room-schedule"));
+
+    http_shutdown.store(true, Ordering::SeqCst);
+    server.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rooms_api_switch_edit_delete_blocked_during_unfinished_exam() {
+    const KEY2: &str = "derived-key-phong-2-0123456789abcdef";
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("qlpm_http_rooms_exam_{nanos}"));
+    fs::create_dir_all(&dir).unwrap();
+    let mut store = RoomStore::load_or_migrate(
+        dir.join(crate::rooms::ROOMS_FILE_NAME),
+        Some(dir.join("teacher_config.conf")),
+        Some(("Phòng Tin học 1".into(), TEST_SECRET.into())),
+    )
+    .unwrap();
+    let room2 = store
+        .create_with_key("Phòng Tin học 2".into(), KEY2.into())
+        .unwrap();
+    let room1_id = store.active_id().to_string();
+    let server = TeacherServer::start_with_room_name(
+        "127.0.0.1",
+        0,
+        0,
+        TEST_SECRET.into(),
+        "Phòng Tin học 1".into(),
+        dir.clone(),
+    )
+    .unwrap();
+    // Ca kiểm tra chưa kết thúc ở phòng 1.
+    let manager = server.exam_manager();
+    let exam_id = manager
+        .save_exam(
+            "Đề chặn chuyển phòng",
+            "Tin học",
+            "7",
+            "[MCQ|diem=1] Câu 1: Thủ đô?\nA. Huế  *B. Hà Nội\n",
+            Vec::new(),
+        )
+        .unwrap();
+    manager
+        .create_session_with_practical_in_room(
+            "Phòng Tin học 1",
+            &exam_id,
+            "7A9",
+            15,
+            true,
+            true,
+            vec![("HS01".into(), "Nguyễn Văn A".into(), "MAY01".into())],
+            qlpm_common::practical::PracticalConfig::default(),
+            Vec::new(),
+        )
+        .unwrap();
+    let switched = Arc::new(Mutex::new(Vec::<String>::new()));
+    let switched_cb = Arc::clone(&switched);
+    let hooks = Some(RoomHooks {
+        store: Arc::new(Mutex::new(store)),
+        on_room_switched: Arc::new(move |name: &str| {
+            switched_cb.lock().unwrap().push(name.to_string())
+        }),
+    });
+    let call_rooms = |action: RoomsAction<'_>| -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut client = TcpStream::connect(addr).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let (mut stream, _) = listener.accept().unwrap();
+        respond_rooms(&mut stream, &server, &hooks, action);
+        drop(stream);
+        let mut resp = String::new();
+        client.read_to_string(&mut resp).unwrap();
+        resp
+    };
+
+    // Chọn phòng 2 giữa ca: 400, hồ sơ + máy chủ vẫn ở phòng 1.
+    let resp = call_rooms(RoomsAction::Select(&room2.id));
+    assert!(resp.starts_with("HTTP/1.1 400"), "{resp}");
+    assert!(resp.contains("ca kiểm tra chưa kết thúc"), "{resp}");
+    assert_eq!(server.room_name(), "Phòng Tin học 1");
+    assert!(switched.lock().unwrap().is_empty());
+    {
+        let store = hooks.as_ref().unwrap().store.lock().unwrap();
+        assert_eq!(
+            store.active_id(),
+            room1_id,
+            "hồ sơ phòng không được đổi khi bị chặn"
+        );
+    }
+    // Đổi tên phòng đang dùng giữa ca cũng bị chặn trước khi sửa hồ sơ.
+    let resp = call_rooms(RoomsAction::Edit(
+        &room1_id,
+        r#"{"name":"Phòng Tin học 1B","code":"P1B1"}"#.as_bytes(),
+    ));
+    assert!(resp.starts_with("HTTP/1.1 400"), "{resp}");
+    assert!(resp.contains("ca kiểm tra chưa kết thúc"), "{resp}");
+    // Xóa phòng đang dùng giữa ca cũng bị chặn, hồ sơ còn nguyên.
+    let resp = call_rooms(RoomsAction::Delete(&room1_id, br#"{"confirm":true}"#));
+    assert!(resp.starts_with("HTTP/1.1 400"), "{resp}");
+    assert!(resp.contains("ca kiểm tra chưa kết thúc"), "{resp}");
+    {
+        let store = hooks.as_ref().unwrap().store.lock().unwrap();
+        assert_eq!(store.summaries().len(), 2);
+        assert_eq!(store.active().unwrap().name, "Phòng Tin học 1");
+    }
+
+    // Kết thúc ca xong chọn phòng 2 qua HTTP chạy bình thường.
+    manager.finish(true).unwrap();
+    let resp = call_rooms(RoomsAction::Select(&room2.id));
+    assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+    assert_eq!(server.room_name(), "Phòng Tin học 2");
+    assert_eq!(switched.lock().unwrap().as_slice(), ["Phòng Tin học 2"]);
+
+    server.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn exam_guard_http_desktop_mobile_and_update_blocker() {
+    // Cùng một guard phía máy chủ cho máy giáo viên và điện thoại
+    // LAN: đích chỉ định có máy thuộc ca trả 409 kèm exam_blocker
+    // (đủ dữ liệu mở đúng ca), cả lớp trả 200 kèm máy bỏ qua.
+    // Trạng thái/bắt đầu cập nhật cũng nêu lớp/trạng thái/số chưa thu.
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("qlpm_http_exam_guard_{nanos}"));
+    fs::create_dir_all(&dir).unwrap();
+    let ui_path = dir.join("index.html");
+    fs::write(
+        &ui_path,
+        r#"<script>const T="__QLPM_TOKEN__";const M="__QLPM_CLIENT_MODE__";</script>"#,
+    )
+    .unwrap();
+    let server = TeacherServer::start_with_room_name(
+        "127.0.0.1",
+        0,
+        0,
+        TEST_SECRET.into(),
+        "Phòng Tin 1".into(),
+        dir.clone(),
+    )
+    .unwrap();
+    fn connect_agent(port: u16, machine_id: &str) -> TcpStream {
+        let mut agent = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        agent
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let server_nonce = match TeacherPacket::read_from(&mut agent).unwrap() {
+            TeacherPacket::Challenge { server_nonce } => server_nonce,
+            other => panic!("Expected Challenge, got {other:?}"),
+        };
+        let agent_nonce = hex_encode(&random_bytes(16));
+        AgentPacket::Hello {
+            machine_id: machine_id.into(),
+            hostname: format!("PC-{machine_id}"),
+            student_name: "Học sinh".into(),
+            mac_address: "AA:BB:CC:DD:EE:01".into(),
+            agent_nonce: agent_nonce.clone(),
+            proof: agent_proof(TEST_SECRET, &agent_nonce, &server_nonce, machine_id),
+        }
+        .write_to(&mut agent)
+        .unwrap();
+        agent.flush().unwrap();
+        match TeacherPacket::read_from(&mut agent).unwrap() {
+            TeacherPacket::Welcome { accepted, .. } => assert!(accepted),
+            other => panic!("Expected Welcome, got {other:?}"),
+        }
+        agent
+    }
+    let _agent_exam = connect_agent(server.bound_tcp_port(), "MAY01");
+    let _agent_free = connect_agent(server.bound_tcp_port(), "MAY02");
+    for _ in 0..100 {
+        if server.connected_stations().len() == 2 {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(server.connected_stations().len(), 2);
+    let manager = server.exam_manager();
+    let exam_id = manager
+        .save_exam(
+            "Đề guard HTTP",
+            "Tin học",
+            "7",
+            "[MCQ|diem=1] Câu 1: Thủ đô?\nA. Huế  *B. Hà Nội\n",
+            Vec::new(),
+        )
+        .unwrap();
+    let session_id = manager
+        .create_session_with_practical_in_room(
+            "Phòng Tin 1",
+            &exam_id,
+            "7A9",
+            15,
+            true,
+            true,
+            vec![("HS01".into(), "Học sinh 1".into(), "MAY01".into())],
+            qlpm_common::practical::PracticalConfig::default(),
+            Vec::new(),
+        )
+        .unwrap();
+    let (desktop_port, http_shutdown) = start_http_bridge_with_mobile_port(
+        "127.0.0.1:0",
+        server.clone(),
+        Some(ui_path),
+        None,
+        None,
+        0,
+    )
+    .unwrap();
+    let desktop_html = String::from_utf8_lossy(&http_request(
+        desktop_port,
+        format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{desktop_port}\r\nConnection: close\r\n\r\n")
+            .as_bytes(),
+    ))
+    .into_owned();
+    let marker = r#"const T=""#;
+    let token_start = desktop_html.find(marker).unwrap() + marker.len();
+    let token_end = desktop_html[token_start..].find('"').unwrap() + token_start;
+    let desktop_token = desktop_html[token_start..token_end].to_string();
+
+    // Đích chỉ định: 409 + blocker mở đúng ca.
+    let resp = authed_request(
+        desktop_port,
+        &desktop_token,
+        "POST",
+        "/api/action/clear-desktop?targets=MAY01",
+        b"",
+    );
+    assert!(resp.starts_with("HTTP/1.1 409"), "{resp}");
+    assert!(
+        resp.contains(&format!(r#""session_id":"{session_id}""#)),
+        "{resp}"
+    );
+    assert!(resp.contains(r#""class_name":"7A9""#), "{resp}");
+    assert!(resp.contains(r#""state":"running""#), "{resp}");
+    assert!(resp.contains(r#""uncollected_count":1"#), "{resp}");
+    assert!(
+        resp.contains(r#""open_action":"open_active_session""#),
+        "{resp}"
+    );
+    assert!(
+        resp.contains(r#""skipped_machine_ids":["MAY01"]"#),
+        "{resp}"
+    );
+    // Tắt máy + mở Internet giữa ca cũng 409.
+    for path in [
+        "/api/action/power?mode=shutdown&targets=MAY01",
+        "/api/action/internet-lock?enabled=false&targets=MAY01",
+        "/api/action/close-all?targets=MAY01",
+        "/api/action/collect?targets=MAY01",
+    ] {
+        let resp = authed_request(desktop_port, &desktop_token, "POST", path, b"");
+        assert!(resp.starts_with("HTTP/1.1 409"), "{path}: {resp}");
+        assert!(resp.contains("exam_blocker"), "{path}: {resp}");
+    }
+    // Cả lớp: máy ngoài ca nhận, máy thuộc ca bị bỏ qua + báo rõ.
+    let resp = authed_request(
+        desktop_port,
+        &desktop_token,
+        "POST",
+        "/api/action/clear-desktop?targets=all",
+        b"",
+    );
+    assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+    assert!(resp.contains(r#""sent":1"#), "{resp}");
+    assert!(resp.contains(r#""skipped_exam":1"#), "{resp}");
+    assert!(
+        resp.contains(r#""skipped_machine_ids":["MAY01"]"#),
+        "{resp}"
+    );
+    assert!(resp.contains("bỏ qua 1 máy"), "{resp}");
+
+    // Cập nhật: trạng thái và bắt đầu đều nêu ca chặn.
+    let resp = authed_request(
+        desktop_port,
+        &desktop_token,
+        "GET",
+        "/api/update/status",
+        b"",
+    );
+    assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+    assert!(resp.contains(r#""exam_blocked":true"#), "{resp}");
+    assert!(
+        resp.contains(&format!(r#""session_id":"{session_id}""#)),
+        "{resp}"
+    );
+    let resp = authed_request(
+        desktop_port,
+        &desktop_token,
+        "POST",
+        "/api/update/start?targets=all",
+        b"",
+    );
+    assert!(resp.starts_with("HTTP/1.1 409"), "{resp}");
+    assert!(resp.contains("lớp 7A9"), "{resp}");
+    assert!(resp.contains("còn 1 học sinh chưa thu đủ bài"), "{resp}");
+    assert!(
+        resp.contains(r#""open_action":"open_active_session""#),
+        "{resp}"
+    );
+
+    // Điện thoại LAN: cùng guard, cùng định dạng báo cáo.
+    let enabled = authed_request(
+        desktop_port,
+        &desktop_token,
+        "POST",
+        "/api/mobile/enable",
+        br#"{"ttl_minutes":120}"#,
+    );
+    assert!(enabled.starts_with("HTTP/1.1 200 OK"), "{enabled}");
+    let en_body = enabled.split("\r\n\r\n").nth(1).unwrap_or("");
+    let mobile_port = json_u64_field(en_body, "port").expect("mobile port") as u16;
+    let pin = json_str_field(en_body, "pin")
+        .expect("mobile pin")
+        .to_string();
+    let login_body = format!(r#"{{"pin":"{pin}"}}"#);
+    let login_ok = String::from_utf8_lossy(&http_request(
+        mobile_port,
+        format!(
+            "POST /api/mobile/login HTTP/1.1\r\nHost: 127.0.0.1:{mobile_port}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            login_body.len(),
+            login_body
+        )
+        .as_bytes(),
+    ))
+    .into_owned();
+    assert!(login_ok.starts_with("HTTP/1.1 200 OK"), "{login_ok}");
+    let mobile_token = json_str_field(&login_ok, "token")
+        .expect("mobile token")
+        .to_string();
+    let resp = authed_request(
+        mobile_port,
+        &mobile_token,
+        "POST",
+        "/api/action/power?mode=restart&targets=MAY01",
+        b"",
+    );
+    assert!(resp.starts_with("HTTP/1.1 409"), "{resp}");
+    assert!(
+        resp.contains(&format!(r#""session_id":"{session_id}""#)),
+        "{resp}"
+    );
+    let resp = authed_request(
+        mobile_port,
+        &mobile_token,
+        "POST",
+        "/api/action/clear-desktop?targets=all",
+        b"",
+    );
+    assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+    assert!(
+        resp.contains(r#""skipped_machine_ids":["MAY01"]"#),
+        "{resp}"
+    );
 
     http_shutdown.store(true, Ordering::SeqCst);
     server.shutdown();

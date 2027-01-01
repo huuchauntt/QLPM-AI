@@ -80,10 +80,8 @@ fn save_teacher_password_hash(data_dir: &std::path::Path, hash: &str) -> Result<
     let body = format!(
         "# QLPM-AI: hash mat khau giao vien (PBKDF2). Khong chua mat khau goc.\n# Dat lai mat khau trong giao dien may giao vien: Cai dat > Mat khau GV & ghep noi.\nteacher_password_hash={hash}\n"
     );
-    fs::write(&tmp, body)
-        .map_err(|e| format!("Không ghi được hash mật khẩu giáo viên: {e}"))?;
-    fs::rename(&tmp, &path)
-        .map_err(|e| format!("Không lưu được hash mật khẩu giáo viên: {e}"))
+    fs::write(&tmp, body).map_err(|e| format!("Không ghi được hash mật khẩu giáo viên: {e}"))?;
+    fs::rename(&tmp, &path).map_err(|e| format!("Không lưu được hash mật khẩu giáo viên: {e}"))
 }
 
 /// Trạng thái hiển thị trong giao diện giáo viên. Không bao giờ chứa
@@ -332,7 +330,11 @@ pub(super) fn handle_pairing_claim(
     // theo IP ở tầng session.
     {
         let verifier = PairingClaimVerifier::new(
-            &room.derived_key, &room.derived_key, client_nonce, server_nonce);
+            &room.derived_key,
+            &room.derived_key,
+            client_nonce,
+            server_nonce,
+        );
         if verifier.verify(claim_id, proof) {
             // Đúng mã phòng nhưng máy giáo viên chưa đặt mật khẩu: báo
             // đúng nguyên nhân (bộ cài cài thủ công thử ghim khóa sẽ
@@ -345,8 +347,12 @@ pub(super) fn handle_pairing_claim(
                     "Đúng phòng, đúng mã phòng nhưng máy giáo viên chưa đặt mật khẩu bảo vệ nên chưa gửi được cấu hình và khóa công khai cập nhật để ghim. Thầy đặt mật khẩu trên máy giáo viên (Cài đặt > Mật khẩu GV & ghép nối) rồi cài lại máy học sinh.".to_string(),
                     Vec::new(),
                 );
-                return (packet, accepted,
-                    "Ghép nối bằng mã phòng bị từ chối: máy giáo viên chưa đặt mật khẩu.".to_string());
+                return (
+                    packet,
+                    accepted,
+                    "Ghép nối bằng mã phòng bị từ chối: máy giáo viên chưa đặt mật khẩu."
+                        .to_string(),
+                );
             };
             // Kèm khóa công khai ký cập nhật để bộ cài quyền quản trị
             // ghim trên máy học sinh; khóa riêng không rời máy này.
@@ -424,8 +430,13 @@ pub(super) fn handle_pairing_claim(
                 "Mã ghép nối hoặc mã phòng chưa đúng. Thầy kiểm tra lại tên phòng, mã phòng và mã ghép nối 6 số (còn {attempts_left} lần thử trước khi mã bị hủy)."
             )
         };
-        let (packet, accepted) =
-            result(false, PAIRING_WRONG_CODE, attempts_left, message, Vec::new());
+        let (packet, accepted) = result(
+            false,
+            PAIRING_WRONG_CODE,
+            attempts_left,
+            message,
+            Vec::new(),
+        );
         return (
             packet,
             accepted,
@@ -438,10 +449,8 @@ pub(super) fn handle_pairing_claim(
     // Đúng mã: tiêu thụ ngay (một lần duy nhất) rồi mới niêm phong hash
     // kèm khóa công khai ký cập nhật để bộ cài ghim.
     guard.pairing = None;
-    let sealed = verifier.seal_password_hash_and_update_key(
-        &hash,
-        &shared.update_signing_key.public_key_hex(),
-    );
+    let sealed = verifier
+        .seal_password_hash_and_update_key(&hash, &shared.update_signing_key.public_key_hex());
     let (packet, accepted) = result(
         true,
         PAIRING_OK,
