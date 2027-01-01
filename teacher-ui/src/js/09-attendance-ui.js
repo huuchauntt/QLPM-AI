@@ -88,11 +88,6 @@
           logs.push(...keptLocal, ...loadedNewestFirst);
         }
         renderLogs();
-        // Startup lines written before the first connection are real
-        // events of today: post them now (oldest first), once.
-        logs.slice().reverse().forEach(entry => {
-          if (entry.pending) { entry.pending = false; persistClassLogEntry(entry); }
-        });
       } catch (err) {
         // Older server without /api/class-log: keep the in-page log and
         // retry on the next successful connection probe.
@@ -108,6 +103,7 @@
       text = String(text || "")
         .replace(/[\u{1F000}-\u{1FAFF}\u{2300}-\u{27BF}\u{25A0}-\u{25FF}\uFE0F]/gu, "")
         .replace(/\s{2,}/g, " ").trim();
+      if ((!liveMode || forceDemoPreview) && !/^\[?Demo\b/i.test(text)) text = `[Demo] ${text}`;
       const toast = document.getElementById("status-toast");
       if (toast) toast.textContent = text;
       // The class log is for teaching events, not the normal screenshot /
@@ -119,10 +115,10 @@
         return;
       }
       const entry = { time: currentHHMM(), type, text };
-      if (forceDemoPreview) entry.demo = true;
-      else if (liveMode) persistClassLogEntry(entry);
-      else if (!classLogEverLive) entry.pending = true;
-      else entry.demo = true; // server dropped: do not post stale lines later
+      // Chưa Live hoặc đang xem Demo đều là dòng giả: không bao giờ
+      // gửi lên nhật ký lớp thật khi kết nối sau đó.
+      if (!liveMode || forceDemoPreview) entry.demo = true;
+      else persistClassLogEntry(entry);
       logs.unshift(entry);
       if (logs.length > 1000) logs.length = 1000;
       renderLogs();
@@ -132,15 +128,20 @@
       const el = document.getElementById("event-log");
       if (!el) return;
       // Show every loaded line (the list scrolls), not just the newest few.
-      const visible = logs.filter(l => !isRoutineScreenLog(l.type, l.text));
+      const demo = !liveMode || forceDemoPreview;
+      const visible = logs.filter(l => !l.placeholder && !!l.demo === demo
+        && !isRoutineScreenLog(l.type, l.text));
       const count = document.getElementById("event-log-count");
-      if (count) count.textContent = visible.length ? `${visible.length} dòng hôm nay` : "Live";
+      if (count) count.textContent = demo
+        ? `Demo · ${visible.length} dòng mẫu`
+        : (visible.length ? `${visible.length} dòng hôm nay` : "Live");
       el.innerHTML = visible.length ? visible.map(l => {
         const dot = l.type === "alert" ? "bg-[#fdb666]" : l.type === "hand" ? "bg-[#ffd467]" : "bg-[#157a94]";
         return `<li class="flex items-start gap-2 p-1.5 rounded-lg bg-[#f8fbfc] border border-[#e8f2f5]">
           <span class="w-2 h-2 rounded-full mt-1 shrink-0 ${dot}"></span>
           <div class="min-w-0">
             <span class="font-mono text-[#64748b] mr-1">${escapeHtml(l.time)}</span>
+            ${l.demo ? `<span class="font-bold text-[#92400e] mr-1">[Demo]</span>` : ""}
             <span class="text-[#1e293b]">${escapeHtml(l.text)}</span>
           </div>
         </li>`;

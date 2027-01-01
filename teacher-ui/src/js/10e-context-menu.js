@@ -48,6 +48,7 @@
         if (typeof run === "function") run();
       });
       ctxMenuEl.addEventListener("keydown", (ev) => {
+        if (ev.key === "Tab" || ev.key === "Escape") { ev.preventDefault(); closeCtxMenu(); return; }
         if (ev.key !== "ArrowDown" && ev.key !== "ArrowUp"
             && ev.key !== "Home" && ev.key !== "End") return;
         const items = Array.from(ctxMenuEl.querySelectorAll(".menu-item:not(:disabled)"));
@@ -101,14 +102,15 @@
       head.className = "ctx-head";
       const titleEl = document.createElement("div");
       titleEl.className = "ctx-title";
-      titleEl.textContent = title;
-      titleEl.title = title;
+      const demo = !liveMode || forceDemoPreview;
+      titleEl.textContent = demo ? `[Demo] ${title}` : title;
+      titleEl.title = demo ? `Demo · dữ liệu giả · ${title}` : title;
       head.appendChild(titleEl);
       if (hint) {
         const hintEl = document.createElement("div");
         hintEl.className = "ctx-hint";
-        hintEl.textContent = hint;
-        hintEl.title = hint;
+        hintEl.textContent = demo ? `Dữ liệu giả · ${hint}` : hint;
+        hintEl.title = hintEl.textContent;
         head.appendChild(hintEl);
       }
       menu.appendChild(head);

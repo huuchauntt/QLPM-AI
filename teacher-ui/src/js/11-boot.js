@@ -90,10 +90,26 @@
           resolveDialogModal(false);
           return;
         }
+        if (ev.key === "Tab") {
+          const ids = ["qlpm-dialog-cancel", "qlpm-dialog-extra", "qlpm-dialog-ok"];
+          const buttons = ids.map(id => document.getElementById(id))
+            .filter(btn => btn && btn.style.display !== "none" && !btn.classList.contains("hidden"));
+          if (buttons.length) {
+            ev.preventDefault();
+            const idx = buttons.indexOf(document.activeElement);
+            const next = ev.shiftKey
+              ? buttons[(idx <= 0 ? buttons.length : idx) - 1]
+              : buttons[(idx + 1) % buttons.length];
+            next.focus();
+          }
+          return;
+        }
         if (ev.key === "Enter" && !ev.shiftKey && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
           ev.preventDefault();
           const active = document.activeElement;
-          resolveDialogModal(active && active.id === "qlpm-dialog-cancel" ? false : true);
+          if (active && active.id === "qlpm-dialog-cancel") resolveDialogModal(false);
+          else if (active && active.id === "qlpm-dialog-extra") resolveDialogModal("extra");
+          else if (active && active.id === "qlpm-dialog-ok") resolveDialogModal(true);
           return;
         }
         return;

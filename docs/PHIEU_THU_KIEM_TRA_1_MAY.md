@@ -1,6 +1,6 @@
-# Phiếu thử kiểm tra lý thuyết + thực hành hỗn hợp + ngân hàng đề trên 1 máy cô lập (QLPM-AI v1.12.7)
+# Phiếu thử kiểm tra lý thuyết + thực hành hỗn hợp + ngân hàng đề trên 1 máy cô lập (QLPM-AI v1.12.8)
 
-Chuẩn bị: cập nhật máy giáo viên và 1 máy học sinh cô lập lên cùng bản v1.12.7 (giải nén thư mục mới, Chrome chặn thì Edge > Keep). Các phần ghi phiên bản cũ là mốc lịch sử của tính năng đó; khi thử bản hiện tại, tiêu đề phải hiện **QLPM-AI v1.12.7** và làm Phần P, Phần Q, Phần R, Phần S sau các phần liên quan. Che mã
+Chuẩn bị: cập nhật máy giáo viên và 1 máy học sinh cô lập lên cùng bản v1.12.8 (giải nén thư mục mới, Chrome chặn thì Edge > Keep). Các phần ghi phiên bản cũ là mốc lịch sử của tính năng đó; khi thử bản hiện tại, tiêu đề phải hiện **QLPM-AI v1.12.8** và làm Phần P, Phần Q, Phần R, Phần S, Phần T sau các phần liên quan. Che mã
 phòng/mật khẩu khi chụp ảnh gửi lại.
 
 Đề mẫu đợt 2 nên có đủ: 1 câu `[MULTI]`, 1 câu `[MATCH]`, 1 nhóm
@@ -323,3 +323,24 @@ Che mã phòng/mật khẩu khi chụp màn hình.
 | S5 | Mở lần lượt Kiểm tra, Lịch phòng, Cập nhật máy HS, Cài máy HS, Kết nối Điện thoại, Trình chiếu, Gửi/Thu, Điểm danh/App đang mở | Cùng panel/nút như thật; chỗ không chạy thật ghi rõ **Demo · dữ liệu giả** (ca thi, QR/PIN, mã ghép nối, tường lửa, file/ảnh màn hình thật), không báo thành công giả như thật | ☐ |
 | S6 | Bấm huy hiệu Demo để quay lại Live | Quay đúng phòng/máy thật, layout thật theo phòng giữ nguyên, không còn 40 máy mẫu trong lưới Live | ☐ |
 | S7 | (Nếu máy từng mở Demo bản cũ) Mở lại Demo sau khi nâng cấp | Thấy ngay 40 máy/4 dãy, không còn phòng mẫu cũ ít máy do bộ nhớ trình duyệt | ☐ |
+
+
+## Phần T — v1.12.8: rà từng panel Demo so với Live ở 1366×768
+
+Chuẩn bị: máy giáo viên mở cửa sổ/màn hình 1366×768, tiêu đề hiện
+**QLPM-AI v1.12.8**. Nếu đang Live và có dữ liệu thật, ghi nhớ một tên
+đề/ca/học sinh/điểm thật để đối chiếu không bị hiện trong Demo; che mã
+phòng/mật khẩu khi chụp màn hình. Bấm huy hiệu để vào Demo, thử lần lượt
+từng mục, rồi quay lại Live kiểm tra dữ liệu/form thật còn nguyên.
+
+| # | Việc làm | Kết quả đạt | ☐ |
+|---|---|---|---|
+| T1 | Từ Live có đề/ca/bài làm thật, chuyển sang Demo rồi mở **Kiểm tra** | Chỉ thấy đề/ca/lớp/học sinh/điểm mẫu ghi rõ Demo; không thấy tên đề/ca/học sinh/điểm/form/mật khẩu/file thật | ☐ |
+| T2 | Mở đủ 5 tab Kiểm tra: Ra đề & Ngân hàng, Ca thi, Tổ chức & Thu bài, Chấm bài, Tổng hợp & Phúc khảo | Mỗi tab có bảng/dữ liệu mẫu như bố cục thật (roster, đã nộp/vắng/miễn thi, chấm tự luận/thực hành, phổ điểm/bảng điểm, sửa đáp án/thống kê/lịch sử); nút bấm mô phỏng tại chỗ hoặc báo rõ không đọc/tải file thật, không nút chết | ☐ |
+| T3 | Mở **Gửi/Thu** | Thấy đường dẫn gửi/thu mẫu và danh sách file mẫu có nút Gửi từng file; Gửi cả thư mục/Lưu đường dẫn/Làm mới mô phỏng, chọn thư mục thật bị mờ kèm lí do | ☐ |
+| T4 | Mở **Cài đặt > Kết nối Điện thoại** | Thấy bố cục đang bật như thật nhưng QR ghi QR mẫu không quét được, PIN/URL ghi mẫu; Bật/Tắt/Đổi PIN/Sửa tường lửa chỉ mô phỏng, sao chép URL mẫu bị chặn | ☐ |
+| T5 | Mở **Trình chiếu** | Thấy thanh/trạng thái đang chiếu mẫu (máy đích, H.264/JPEG, fps, âm thanh, khung rớt) ghi rõ Demo; Bắt đầu/Dừng chỉ mô phỏng mẫu, không chiếu/dừng phiên thật | ☐ |
+| T6 | Mở Giám sát, Khóa/Chặn, Máy, Cài máy HS, Cập nhật máy HS, Hồ sơ phòng, Lịch phòng, Điểm danh/App đang mở, Điều khiển HD, Thông báo/giao tiếp, Khóa phần mềm & nội dung | Cùng panel/nút như thật, dữ liệu mẫu ghi rõ Demo; nút không chạy thật bị mờ kèm lí do hoặc mô phỏng tại chỗ; Cài máy không hiện mã phòng/mật khẩu thật, Cập nhật không phát gói thật | ☐ |
+| T7 | Chuột phải một máy và cả phòng; thử WOL máy ngoại tuyến đã chọn, Gửi cả thư mục, Tắt/Khởi động lại/Dọn Desktop rồi Hủy | Menu/hộp xác nhận ghi rõ Demo; WOL chỉ bật máy ngoại tuyến đã chọn; Enter chỉ kích hoạt nút đang focus, Tab không thoát khỏi hộp thoại | ☐ |
+| T8 | Xem nhật ký lớp học trong Demo, làm vài lệnh mô phỏng, rồi quay lại Live | Nhật ký Demo ghi [Demo], tách riêng khỏi nhật ký thật; quay Live không thấy dòng Demo lẫn vào nhật ký thật và dữ liệu/form/ca thật còn nguyên | ☐ |
+| T9 | Để **Vừa cả phòng**, mở panel Kiểm tra/Điện thoại/Trình chiếu ở 1366×768 | Lưới 40 máy 4 dãy × 10 không cuộn dọc; panel không tràn ngang, nút/chữ không bị che | ☐ |

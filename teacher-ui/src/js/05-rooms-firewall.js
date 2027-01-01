@@ -27,20 +27,27 @@
         badge.className = "pill-btn";
         badge.innerHTML = '<span class="live-dot off"></span>Xem thử Demo · 40 máy mẫu';
         badge.title = "Demo dùng cùng giao diện thật, chỉ khác dữ liệu giả (40 máy mẫu, 4 dãy); lệnh chỉ mô phỏng, không gửi tới máy thật. Bấm để quay lại Live Server.";
-        sub.textContent = "Dữ liệu giả · cùng giao diện thật";
+        sub.textContent = "Phòng Tin học mẫu (Demo)";
         sub.title = "Demo: cùng giao diện thật, chỉ khác dữ liệu giả; lệnh chỉ mô phỏng";
-        if (detail) detail.textContent = `${serverInfo.name} ${serverInfo.version} · Server đang chạy ở nền, đang xem Demo 40 máy mẫu (dữ liệu giả, lệnh không gửi máy thật)`;
+        if (detail) detail.textContent = "Demo · dữ liệu giả · Phòng Tin học mẫu · 40 máy mẫu (server thật đang chạy ở nền, lệnh Demo không gửi máy thật)";
       } else {
         badge.className = "pill-btn";
         badge.innerHTML = '<span class="live-dot off"></span>Demo · 40 máy mẫu';
         badge.title = "Chưa tìm thấy Server LAN, đang xem Demo 40 máy mẫu: cùng giao diện thật, chỉ khác dữ liệu giả, lệnh chỉ mô phỏng. Bấm để kết nối lại.";
-        sub.textContent = "Chưa kết nối · dữ liệu giả";
+        sub.textContent = "Phòng Tin học mẫu (Demo)";
         sub.title = "Chưa kết nối Server LAN — Demo dùng cùng giao diện thật, chỉ khác dữ liệu giả";
-        if (detail) detail.textContent = "Mở QLPM_AI_Server trên máy giáo viên để giám sát trực tiếp. Demo hiện 40 máy mẫu (dữ liệu giả), lệnh chỉ mô phỏng.";
+        if (detail) detail.textContent = "Demo · dữ liệu giả · Phòng Tin học mẫu · 40 máy mẫu. Mở QLPM_AI_Server trên máy giáo viên để giám sát trực tiếp.";
         // No live server: firewall state is unknown again (neutral chip,
         // no warning log) and a later non-ok state should warn afresh.
         updateFirewallBadge(null, "", { neutral: true });
       }
+      const gridLabel = document.getElementById("grid-mode-label-text");
+      const gridLabelWrap = document.getElementById("grid-mode-label");
+      const demo = !liveMode || forceDemoPreview;
+      if (gridLabel) gridLabel.textContent = demo ? "Lưới máy mẫu · Demo" : "Lưới trực tiếp";
+      if (gridLabelWrap) gridLabelWrap.title = demo
+        ? "Demo · dữ liệu giả: lưới 40 máy mẫu, cùng giao diện thật"
+        : "Lưới màn hình trực tiếp của cả phòng";
     }
 
     async function fetchJsonWithTimeout(url, timeoutMs = 2000) {
@@ -67,12 +74,14 @@
     }
 
     async function copyRoomSecret() {
-      const room = (serverInfo && serverInfo.room_name) || "Phòng Tin học";
+      const demo = !liveMode || forceDemoPreview;
+      const room = demo ? "Phòng Tin học mẫu (Demo)"
+        : ((serverInfo && serverInfo.room_name) || "Phòng Tin học");
       await showNoticeModal({
-        title: "Thông tin phòng máy",
-        message: `Tên phòng đang dùng: ${room}\n\nMã phòng là mã do thầy tự đặt cho phòng này (không hiện lại vì bảo mật). Khi cài máy học sinh: nhấp đúp CaiDat_QLPM_AI.exe, chọn đúng tên phòng "${room}" trong danh sách quét phòng, rồi nhập mã phòng đó.\n\nThầy dạy nhiều phòng: bấm nút "Hồ sơ phòng" ở trên, tạo hồ sơ cho từng phòng rồi bấm tên phòng để chuyển, không cần khởi động lại.`,
+        title: demo ? "Demo · dữ liệu giả — Thông tin phòng mẫu" : "Thông tin phòng máy",
+        message: `${demo ? "Demo · dữ liệu giả: không hiện tên phòng/mã phòng thật.\n\n" : ""}Tên phòng đang dùng: ${room}\n\nMã phòng là mã do thầy tự đặt cho phòng này (không hiện lại vì bảo mật). Khi cài máy học sinh: nhấp đúp CaiDat_QLPM_AI.exe, chọn đúng tên phòng "${room}" trong danh sách quét phòng, rồi nhập mã phòng đó.\n\nThầy dạy nhiều phòng: bấm nút "Hồ sơ phòng" ở trên, tạo hồ sơ cho từng phòng rồi bấm tên phòng để chuyển, không cần khởi động lại.`,
       });
-      addLog("info", `Phòng hiện tại: ${room} — máy học sinh chọn đúng tên phòng rồi nhập mã phòng do thầy đặt`);
+      addLog("info", `${demo ? "[Demo] " : ""}Phòng hiện tại: ${room} — máy học sinh chọn đúng tên phòng rồi nhập mã phòng do thầy đặt`);
     }
 
 
@@ -282,6 +291,14 @@
     function renderRooms() {
       const list = document.getElementById("rooms-list");
       if (!list) return;
+      const demo = !liveMode || forceDemoPreview;
+      ["room-name-input", "room-code-input", "room-code-confirm-input", "room-code-show", "btn-room-save", "btn-room-cancel-edit"].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) {
+          el.disabled = demo;
+          if (demo) el.title = "Demo · dữ liệu giả: biểu mẫu phòng mẫu bị khóa, không tạo/sửa phòng thật";
+        }
+      });
       list.textContent = "";
       if (!liveMode || forceDemoPreview) {
         // Cùng panel/nút như thật nhưng dữ liệu phòng là mẫu và mọi nút
@@ -580,10 +597,11 @@
         currentFirewallMessage = "";
         firewallWarnedKey = null;
         if (chip) {
-          chip.className = "fw-chip fw-unchecked pill-btn";
-          chip.innerHTML = icon("shield") + "Tường lửa: chưa kiểm tra";
-          chip.title = (!liveMode || forceDemoPreview)
-            ? "Demo · dữ liệu giả: không kiểm tra/sửa tường lửa thật trong Demo; quay lại Live Server để kiểm tra và sửa thật"
+          const demo = !liveMode || forceDemoPreview;
+          chip.className = demo ? "fw-chip fw-ok pill-btn" : "fw-chip fw-unchecked pill-btn";
+          chip.innerHTML = icon("shield") + (demo ? "Tường lửa: đã mở (Demo)" : "Tường lửa: chưa kiểm tra");
+          chip.title = demo
+            ? "Demo · dữ liệu giả: trạng thái tường lửa mẫu; không kiểm tra/sửa tường lửa thật trong Demo"
             : "Trạng thái tường lửa / cổng điều khiển sẽ hiện sau khi kết nối Live Server";
         }
         if (repairBtn) repairBtn.classList.remove("fw-repair-attention");
@@ -705,6 +723,11 @@
     async function probeServerConnection(manual = false) {
       if (manual && liveMode && forceDemoPreview) {
         forceDemoPreview = false;
+        if (typeof restoreLiveExam === "function") restoreLiveExam();
+        const collectBox = document.getElementById("collect-result");
+        if (collectBox) collectBox.className = "collect-result";
+        if (typeof refreshBroadcastStatus === "function") refreshBroadcastStatus();
+        if (typeof refreshMobileLanStatus === "function") refreshMobileLanStatus();
         rows = liveMeta.rows.length ? [...liveMeta.rows] : [...DEFAULT_ROWS];
         syncRowControls();
         updateConnectionBadge();
@@ -724,6 +747,7 @@
         liveMode = true;
         forceDemoPreview = false;
         serverInfo = info;
+        if (typeof restoreLiveExam === "function") restoreLiveExam();
         if (typeof updateMobileLanDot === "function") updateMobileLanDot(!!info.mobile_lan_enabled);
         if (typeof applyBroadcastStatus === "function" && typeof info.broadcast_active === "boolean") {
           applyBroadcastStatus({ active: info.broadcast_active, label: info.broadcast_label || "" });
@@ -800,11 +824,23 @@
       // Demo preview must not keep showing a live "Đang chiếu" bar (its
       // Dừng chiếu would look like it stops the real broadcast). The
       // real status is re-read when returning to Live.
-      if (typeof resetBroadcastStatusInactive === "function") resetBroadcastStatusInactive();
+      if (typeof seedDemoBroadcast === "function") seedDemoBroadcast();
+      else if (typeof resetBroadcastStatusInactive === "function") resetBroadcastStatusInactive();
       syncRowControls();
       updateConnectionBadge();
       updateFirewallBadge(null, "", { neutral: true });
       updateFilesPanel();
+      if (typeof activateDemoExam === "function") activateDemoExam();
+      const collectBox = document.getElementById("collect-result");
+      if (collectBox) collectBox.className = "collect-result";
+      if (typeof renderRooms === "function") renderRooms();
+      if (typeof loadRoomSchedule === "function") loadRoomSchedule();
+      if (typeof loadUpdateStatus === "function") loadUpdateStatus();
+      if (typeof demoPairingGuard === "function") demoPairingGuard("panel Cài máy HS");
+      if (typeof refreshMobileLanStatus === "function") refreshMobileLanStatus();
+      if (typeof renderLogs === "function") renderLogs();
+      if (typeof updateCommunicationPanel === "function") updateCommunicationPanel();
+      if (typeof renderRulesPanel === "function") renderRulesPanel();
       renderGrid();
       addLog("info", "[Demo] Xem thử Demo · 40 máy mẫu (4 dãy x 10): cùng giao diện thật, chỉ khác dữ liệu giả, lệnh chỉ mô phỏng không gửi máy thật. Ảnh màn hình/file/QR-PIN/tường lửa/ca thi thật không chạy trong Demo. Bấm huy hiệu Demo trên tiêu đề để quay lại Live Server.");
     }

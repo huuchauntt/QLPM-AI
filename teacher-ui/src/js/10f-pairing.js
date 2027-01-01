@@ -128,11 +128,21 @@
       const countdown = document.getElementById("pairing-code-countdown");
       if (countdown) countdown.textContent =
         "Demo · dữ liệu giả: không tạo mã ghép nối thật, không hiện mã phòng/mật khẩu thật. Cài máy thật: quay lại Live Server, máy học sinh chọn đúng tên phòng và nhập mã phòng 4 ký tự.";
+      ["teacher-password-input", "teacher-password-confirm-input", "teacher-password-show", "btn-teacher-password-save", "btn-pairing-generate", "btn-pairing-cancel"].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) { el.disabled = true; el.title = "Demo · dữ liệu giả: không đặt mật khẩu/tạo mã thật trong Demo"; }
+      });
+      const display = document.getElementById("pairing-code-display");
+      if (display) { display.textContent = "MẪU · GIẢ"; display.classList.remove("pairing-code-live"); }
       setPairingStatus(`Demo · dữ liệu giả: ${actionText} chỉ xem giao diện, không chạy thật và không gửi tới máy thật. Thầy quay lại Live Server để thao tác thật.`, true);
       return true;
     }
     async function loadTeacherPasswordStatus(options = {}) {
       if (demoPairingGuard("panel Cài máy HS")) return null;
+      ["teacher-password-input", "teacher-password-confirm-input", "teacher-password-show", "btn-teacher-password-save", "btn-pairing-generate", "btn-pairing-cancel"].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.disabled = false;
+      });
       const fromPoll = !!options.fromPoll;
       try {
         const data = await pairingRequest("/api/settings/teacher-password");

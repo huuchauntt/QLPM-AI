@@ -48,20 +48,22 @@ elements.set("exam-summary-distribution", stubElement());
 elements.set("exam-summary-table", stubElement());
 const harness = `
   let examPollTimer = null;
-  let examState = { session: null, activeTab: "questions" }; let liveMode = true; let forceDemoPreview = false;
+  let examState = { session: null, activeTab: "questions" }; let liveMode = true; let forceDemoPreview = false; function examIsDemo(){return !liveMode||forceDemoPreview;} function examDemoStatus(){}
   ${exam.slice(start, end)}
   return { toggleExamPanel, examPanelIsOpen };
 `;
 const api = new Function(
   "document", "closeAllPopups", "renderExamRoster", "examRequireLive",
   "loadExamList", "examBankRefreshFilters", "loadExamStatus", "loadExamSessions",
-  "loadExamEssay", "loadExamPractical",
+  "loadExamEssay", "loadExamPractical", "renderExamViolations", "renderExamEssay",
+  "renderExamPractical", "renderExamCorrect", "renderExamStats", "escapeHtml", "icon",
   harness,
 )(
   { getElementById: (id) => elements.get(id) || null },
   () => {}, () => {}, () => true,
   async () => {}, async () => {}, async () => {}, async () => {},
-  async () => {}, async () => {},
+  async () => {}, async () => {}, () => {}, () => {}, () => {}, () => {}, () => {},
+  (s) => String(s ?? ""), () => "",
 );
 
 let stopped = 0;

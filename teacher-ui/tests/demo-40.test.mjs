@@ -92,7 +92,7 @@ assert.ok(roomsJs.includes("Xem thử Demo · 40 máy mẫu"), "badge Demo 40 m�
 assert.ok(roomsJs.includes("cùng giao diện thật, chỉ khác dữ liệu giả"), "badge/log nêu cùng giao diện thật");
 assert.ok(gridJs.includes("Xem thử Demo · 40 máy mẫu"), "nút xem thử 40 máy mẫu");
 for (const [file, needle] of [
-  ["teacher-ui/src/js/10h-exam.js", "ca thi/bài làm thật không chạy trong Demo"],
+  ["teacher-ui/src/js/10h-exam.js", "ca kiểm tra mẫu đủ 5 tab"],
   ["teacher-ui/src/js/10d-schedule.js", "lịch phòng mẫu"],
   ["teacher-ui/src/js/10g-update.js", "Gói cập nhật mẫu · dữ liệu giả"],
   ["teacher-ui/src/js/10b-mobile.js", "không tạo QR/PIN thật"],
@@ -128,6 +128,43 @@ const computeFitColsFor = new Function("GRID_COLS_MIN", "GRID_COLS_MAX", "gridCo
   `${fitSrc}; return computeFitColsFor;`)(3, 10, 4);
 assert.equal(computeFitColsFor([10, 10, 10, 10], 1338, 622, true, false), 10,
   "40 máy 4 dãy ở vùng lưới 1366x768 = 10 cột, vừa một khung hình");
+
+// --- Từng panel Demo giống thật + không lọt dữ liệu thật ---
+const examJs = read("teacher-ui/src/js/10h-exam.js");
+for (const needle of ["demoExamState", "activateDemoExam", "restoreLiveExam",
+  "examApi(path", "không gọi máy chủ kiểm tra thật trong Demo",
+  "Không đọc/tải phiếu chấm thật", "Không đọc gói đề/sao lưu thật",
+  "phổ điểm/phúc khảo", "chấm tự luận/thực hành", "demo-ca-7a9"]) {
+  assert.ok(examJs.includes(needle), `panel Kiểm tra Demo chứa ${needle}`);
+}
+for (const fn of ["examSaveEssayScore", "examSaveAllEssayScores", "examSavePracticalScore",
+  "examAcceptPracticalAuto", "examPracticalAutosave", "examTransfer",
+  "examHandleViolation", "examCorrectAnswer", "examGradingFileChosen"]) {
+  const at = examJs.indexOf(`function ${fn}`);
+  assert.ok(at >= 0 && examJs.slice(at, at + 500).includes("examIsDemo()"),
+    `${fn} có cổng Demo trước API thật`);
+}
+const filesJs = read("teacher-ui/src/js/08-actions-files.js");
+for (const needle of ["DEMO_SEND_FILES", "BaiThucHanh_Tin7.docx", "mô phỏng gửi cả thư mục mẫu", "[Demo] Đã khóa chuột"]) {
+  assert.ok(filesJs.includes(needle), `Gửi/Thu Demo chứa ${needle}`);
+}
+const mobileJs = read("teacher-ui/src/js/10b-mobile.js");
+for (const needle of ["demoMobileLanStatus", "QR mẫu", "654321", "không mở cổng Điện thoại LAN"]) {
+  assert.ok(mobileJs.includes(needle), `Điện thoại Demo chứa ${needle}`);
+}
+const bcJs = read("teacher-ui/src/js/10c-broadcast.js");
+for (const needle of ["seedDemoBroadcast", "trạng thái chiếu mẫu", "h264_count", "audio_packets_sent"]) {
+  assert.ok(bcJs.includes(needle), `Trình chiếu Demo chứa ${needle}`);
+}
+const logJs = read("teacher-ui/src/js/09-attendance-ui.js");
+assert.ok(!logJs.includes("entry.pending = true"), "log Demo không pending gửi lên server thật");
+assert.ok(logJs.includes("!!l.demo === demo"), "nhật ký lọc riêng Demo/Live");
+assert.ok(read("teacher-ui/src/partials/body.html").includes("LibreOffice</button>"), "không còn nút Python IDLE");
+assert.ok(!read("teacher-ui/src/partials/body.html").includes("Python IDLE"), "panel mở app không có Python");
+const onlineDemo = DEFAULT_STATIONS.filter(s => s.status !== "offline");
+assert.ok(onlineDemo.filter(s => s.rules.app_lock).length >= 32, "đa số máy mẫu khóa SafeGuard mặc định");
+assert.ok(onlineDemo.filter(s => !s.rules.internet_lock).length >= 32, "đa số máy mẫu mở Internet mặc định");
+assert.ok(onlineDemo.filter(s => !s.usb_locked).length >= 32, "đa số máy mẫu mở USB mặc định");
 
 // --- Dist đồng bộ ---
 const dist = read("teacher-ui/dist/index.html");

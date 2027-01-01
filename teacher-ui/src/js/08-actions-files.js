@@ -192,7 +192,7 @@
           }
         } else {
           targets.forEach(s => { s.locked = true; s.blank = false; });
-          addLog("alert", `Đã khóa chuột & phím trên ${scope}`);
+          addLog("alert", `[Demo] Đã khóa chuột & phím trên ${scope}`);
         }
       } else if (action === "unlock") {
         if (isLive) {
@@ -204,7 +204,7 @@
           }
         } else {
           targets.forEach(s => { s.locked = false; s.blank = false; s.mode = "normal"; });
-          addLog("info", `Đã mở khóa toàn bộ ${scope}`);
+          addLog("info", `[Demo] Đã mở khóa toàn bộ ${scope}`);
         }
       } else if (action === "blank") {
         const turningOn = targets.some(s => !s.blank);
@@ -221,7 +221,7 @@
           }
         } else {
           targets.forEach(s => { s.blank = !s.blank; });
-          addLog("info", `Đã bật/tắt Che màn hình trên ${scope}`);
+          addLog("info", `[Demo] Đã bật/tắt Che màn hình trên ${scope}`);
         }
       } else if (action === "collect") {
         if (isLive) {
@@ -256,7 +256,7 @@
             addLog("alert", `Lỗi Clear Desktop: ${err.message}`);
           }
         } else {
-          addLog("info", `Đã Clear Desktop an toàn trên ${scope} (giữ nguyên shortcut dạy học và thư mục ThiThucHanh_, chuyển tệp rác vào lưu tạm có dấu thời gian)`);
+          addLog("info", `[Demo] Đã Clear Desktop an toàn trên ${scope} (giữ nguyên shortcut dạy học và thư mục ThiThucHanh_, chuyển tệp rác vào lưu tạm có dấu thời gian)`);
         }
       } else if (action === "wol_on") {
         const offStations = stations.filter(s => s.status === "offline");
@@ -276,10 +276,12 @@
             }
           }
         } else {
-          if (offStations.length === 0) {
-            addLog("info", "Tất cả các máy trong phòng hiện đang bật (không có máy ngoại tuyến cần Wake-on-LAN)");
+          const demoOff = selectedUids.size > 0 && !selectAllExplicit
+            ? offStations.filter(s => selectedUids.has(s.uid)) : offStations;
+          if (demoOff.length === 0) {
+            addLog("info", "[Demo] Máy đã chọn đang bật hoặc không có máy ngoại tuyến cần Wake-on-LAN");
           } else {
-            offStations.forEach(s => {
+            demoOff.forEach(s => {
               s.status = "online";
               s.appType = "word";
               s.appName = "Vừa bật (WOL)";
@@ -287,7 +289,7 @@
               s.student = s.student === "(Chưa đăng nhập)" ? "Sẵn sàng đăng nhập" : s.student;
               s.cpu = 11; s.ram = 32;
             });
-            addLog("info", ` Đã phát gói Wake-on-LAN (Magic Packet 102 byte) bật ${offStations.length} máy từ xa!`);
+            addLog("info", ` [Demo] Đã mô phỏng Wake-on-LAN (Magic Packet 102 byte) bật ${demoOff.length} máy mẫu; không gửi gói thật.`);
           }
         }
       } else if (action === "power_off" || action === "power_restart") {
@@ -402,7 +404,7 @@
         s.mode = "normal";
         if (s.alert) { s.alert = false; s.status = "online"; }
       });
-      addLog("alert", ` Đã TẮT HẾT toàn bộ ứng dụng đang chạy (${closedTotal} tiến trình HS) trên ${scope} (giữ nguyên Windows & MayTram)`);
+      addLog("alert", ` [Demo] Đã TẮT HẾT toàn bộ ứng dụng đang chạy (${closedTotal} tiến trình HS) trên ${scope} (giữ nguyên Windows & MayTram)`);
       renderGrid();
     }
 
@@ -413,8 +415,8 @@
       const titleEl = document.getElementById("launch-fleet-title");
       const subEl = document.getElementById("launch-fleet-sub");
       const customBtn = document.getElementById("launch-custom-btn");
-      if (titleEl) titleEl.innerHTML = `${icon("apps")} Mở 1 Ứng dụng — ${escapeHtml(scope)}`;
-      if (subEl) subEl.textContent = `Phát lệnh mở tới ${scope}`;
+      if (titleEl) titleEl.innerHTML = `${icon("apps")} ${!liveMode || forceDemoPreview ? "[Demo] " : ""}Mở 1 Ứng dụng — ${escapeHtml(scope)}`;
+      if (subEl) subEl.textContent = !liveMode || forceDemoPreview ? `Demo · dữ liệu giả: chỉ mô phỏng mở ứng dụng trên ${scope}` : `Phát lệnh mở tới ${scope}`;
       if (customBtn) customBtn.textContent = hasSubset ? "Phát máy chọn" : "Phát cả phòng";
       document.getElementById("launch-fleet-modal").classList.remove("hidden");
     }
@@ -455,7 +457,7 @@
         s.mode = "normal";
         if (s.alert) { s.alert = false; s.status = "online"; }
       });
-      addLog("info", ` Đã mở "${label}" (${exeName})${maxFlag} trên ${targets.length} máy (${scope})`);
+      addLog("info", ` [Demo] Đã mở "${label}" (${exeName})${maxFlag} trên ${targets.length} máy (${scope})`);
       renderGrid();
     }
 
@@ -567,6 +569,14 @@
 
     // === Send / collect folders, send-file list, exam collect ===
     let lastPathsErrorKey = "";
+    const DEMO_SEND_DIR = "Demo\\BaiTapGui (dữ liệu giả)";
+    const DEMO_COLLECT_DIR = "Demo\\BaiDaThu (dữ liệu giả)";
+    const DEMO_SEND_FILES = [
+      { name: "BaiThucHanh_Tin7.docx", size: 24576 },
+      { name: "BangDiem_Mau.xlsx", size: 18432 },
+      { name: "ThuatToan_Scratch.sb3", size: 98304 },
+      { name: "HuongDan_BaiTap.pdf", size: 512000 },
+    ];
 
     function setFilesStatus(text, kind = "", scroll = false) {
       const el = document.getElementById("files-status");
@@ -594,12 +604,20 @@
       const box = document.getElementById("send-file-list");
       if (!box) return;
       const live = liveMode && !forceDemoPreview;
+      const visibleFiles = live ? sendFiles : DEMO_SEND_FILES;
       const key = JSON.stringify([sendFilesState, sendFilesError, live, pathsBusy, sendOpenMode,
-        sendFiles.map(f => [f.name, f.size])]);
+        visibleFiles.map(f => [f.name, f.size])]);
       if (key === sendFilesRenderKey) return;
       sendFilesRenderKey = key;
       if (!live) {
-        box.innerHTML = `<div class="files-note">Demo · dữ liệu giả: không đọc thư mục/file thật trên máy giáo viên. Gửi file chọn từ máy GV trong Demo chỉ mô phỏng trên 40 máy mẫu, không gửi tới máy thật.</div>`;
+        box.innerHTML = `<div class="files-note">Demo · dữ liệu giả: danh sách file mẫu trong <code>${escapeHtml(DEMO_SEND_DIR)}</code>; không đọc thư mục/file thật.</div>` +
+          visibleFiles.map(f => `
+        <div class="send-file-row">
+          <span class="send-file-name" title="${escapeHtml(f.name)}">${icon("file", "ic-sm")} ${escapeHtml(f.name)}</span>
+          <span class="send-file-size">${escapeHtml(formatBytes(f.size))}</span>
+          <button data-keep-open="1" data-action="send-from-folder" data-filename="${escapeHtml(f.name)}"
+            class="files-btn" title="[Demo] Mô phỏng gửi file mẫu ${escapeHtml(f.name)} tới ${escapeHtml(commandScopeText())}">${icon("upload", "ic-sm")}Gửi</button>
+        </div>`).join("");
         return;
       }
       if (sendFilesState === "loading") {
@@ -635,9 +653,9 @@
       if (scope) scope.textContent = `${live ? "" : "Demo · dữ liệu giả · "}Phạm vi: ${commandScopeText()} · ${sendOpenLabel()}`;
       const sendFolderBtn = document.getElementById("btn-send-folder");
       if (sendFolderBtn) {
-        sendFolderBtn.disabled = pathsBusy || !live;
+        sendFolderBtn.disabled = pathsBusy;
         sendFolderBtn.title = !live
-          ? "Gửi cả thư mục cần kết nối Live Server trên máy giáo viên (thư mục gửi nằm trên máy giáo viên)"
+          ? "[Demo] Mô phỏng gửi cả thư mục mẫu tới máy mẫu; không đọc/gửi thư mục thật"
           : `Gửi toàn bộ thư mục gửi${filePaths.send_dir ? ` "${filePaths.send_dir}"` : " đã chọn"} (kể cả thư mục con, giữ nguyên cấu trúc) vào Desktop\\BaiTap trên máy đã chọn (chưa chọn: cả phòng) — ${sendOpenSuffix()}`;
       }
       const pickerBtn = document.getElementById("btn-send-file-picker");
@@ -648,8 +666,8 @@
       const sendInput = document.getElementById("send-dir-input");
       const collectInput = document.getElementById("collect-dir-input");
       // Demo không hiện đường dẫn thật đã nhớ; quay Live sẽ nạp lại.
-      if (sendInput && document.activeElement !== sendInput) sendInput.value = live ? (filePaths.send_dir || "") : "";
-      if (collectInput && document.activeElement !== collectInput) collectInput.value = live ? (filePaths.collect_dir || "") : "";
+      if (sendInput && document.activeElement !== sendInput) sendInput.value = live ? (filePaths.send_dir || "") : DEMO_SEND_DIR;
+      if (collectInput && document.activeElement !== collectInput) collectInput.value = live ? (filePaths.collect_dir || "") : DEMO_COLLECT_DIR;
       const pathBtnTitles = {
         "btn-pick-send-dir": "Mở hộp thoại chọn thư mục gửi bài trên máy giáo viên và lưu lại",
         "btn-pick-collect-dir": "Mở hộp thoại chọn thư mục lưu bài đã thu trên máy giáo viên và lưu lại",
@@ -659,9 +677,11 @@
       Object.entries(pathBtnTitles).forEach(([id, title]) => {
         const btn = document.getElementById(id);
         if (!btn) return;
-        btn.disabled = pathsBusy || !live;
+        const pick = id.startsWith("btn-pick-");
+        btn.disabled = pathsBusy || (!live && pick);
         btn.title = live ? title
-          : "Cần kết nối Live Server trên máy giáo viên để chọn/lưu thư mục";
+          : pick ? "Demo · dữ liệu giả: không mở hộp thoại chọn thư mục thật; đường dẫn mẫu chỉ để xem giao diện"
+          : `[Demo] ${title} (chỉ mô phỏng trên dữ liệu mẫu)`;
       });
       const row = document.getElementById("exam-collect-row");
       const toggle = document.getElementById("exam-collect-toggle");
@@ -700,9 +720,9 @@
 
     async function loadSendFiles(manual = false) {
       if (!liveMode || forceDemoPreview) {
-        sendFilesState = "offline";
+        sendFilesState = "demo";
         updateFilesPanel();
-        if (manual) addLog("alert", "Chưa xem được thư mục gửi ở chế độ Demo — kết nối Live Server rồi thử lại.");
+        if (manual) setFilesStatus(`[Demo] Thư mục gửi mẫu có ${DEMO_SEND_FILES.length} file giả; không đọc thư mục thật.`, "ok");
         return;
       }
       sendFilesState = "loading";
@@ -731,7 +751,8 @@
 
     async function saveFilePaths() {
       if (!liveMode || forceDemoPreview) {
-        addLog("alert", "Chưa lưu được đường dẫn ở chế độ Demo — kết nối Live Server rồi lưu lại.");
+        const msg = `[Demo] Đã mô phỏng lưu đường dẫn mẫu: gửi ${DEMO_SEND_DIR} · thu ${DEMO_COLLECT_DIR}; không ghi cấu hình thật.`;
+        setFilesStatus(msg, "ok"); addLog("info", msg); updateFilesPanel();
         return;
       }
       const sendDir = (document.getElementById("send-dir-input")?.value || "").trim();
@@ -762,7 +783,8 @@
     async function pickFolder(kind) {
       const label = kind === "collect" ? "thư mục lưu bài đã thu" : "thư mục gửi bài";
       if (!liveMode || forceDemoPreview) {
-        addLog("alert", `Chưa chọn được ${label} ở chế độ Demo — kết nối Live Server trên máy giáo viên rồi chọn lại.`);
+        const msg = `[Demo] Không mở hộp thoại chọn ${label} thật; panel đang hiện đường dẫn mẫu để xem giao diện.`;
+        setFilesStatus(msg, "error"); addLog("alert", msg);
         return;
       }
       if (pathsBusy) return;
@@ -815,9 +837,8 @@
         return;
       }
       if (!liveMode || forceDemoPreview) {
-        const msg = `Chưa gửi được file "${name}" từ thư mục gửi ở chế độ Demo — kết nối Live Server rồi gửi lại.`;
-        setFilesStatus(msg, "error");
-        addLog("alert", msg);
+        const msg = `[Demo] Đã mô phỏng gửi file mẫu "${name}" tới ${targets.length} máy mẫu (${scope}) — vào Desktop\\BaiTap, ${sendOpenSuffix()}; không gửi file thật.`;
+        setFilesStatus(msg, "ok", true); addLog("info", msg);
         return;
       }
       const tq = targetQueryParam(targets);
@@ -853,9 +874,12 @@
       const targets = getTargetStations();
       const scope = commandScopeText();
       if (!liveMode || forceDemoPreview) {
-        const msg = "Chưa gửi được cả thư mục ở chế độ Demo — thư mục gửi nằm trên máy giáo viên, cần kết nối Live Server rồi gửi lại.";
-        setFilesStatus(msg, "error");
-        addLog("alert", msg);
+        if (!targets.length) {
+          const msg = "[Demo] Không mô phỏng gửi cả thư mục: không có máy mẫu trực tuyến trong phạm vi hiện tại.";
+          setFilesStatus(msg, "error"); addLog("alert", msg); return;
+        }
+        const msg = `[Demo] Đã mô phỏng gửi cả thư mục mẫu ${DEMO_SEND_DIR} (${DEMO_SEND_FILES.length} file giả) tới ${targets.length} máy mẫu (${scope}), giữ cấu trúc thư mục con — ${sendOpenSuffix()}; không đọc/gửi thư mục thật.`;
+        setFilesStatus(msg, "ok", true); addLog("info", msg);
         return;
       }
       if (!filePaths.send_dir) {
@@ -906,8 +930,8 @@
     function setExamCollect(on) {
       examCollect = !!on;
       updateFilesPanel();
-      addLog(examCollect ? "alert" : "info", examCollect
+      addLog(examCollect ? "alert" : "info", `${!liveMode || forceDemoPreview ? "[Demo] " : ""}` + (examCollect
         ? "Đã BẬT chế độ kiểm tra: lần thu bài tới, lưu và kiểm chứng xong sẽ tự xóa bài trong Desktop\\NopBai trên máy học sinh"
-        : "Đã tắt chế độ kiểm tra: thu bài thường, bài vẫn còn trên máy học sinh");
+        : "Đã tắt chế độ kiểm tra: thu bài thường, bài vẫn còn trên máy học sinh"));
     }
 

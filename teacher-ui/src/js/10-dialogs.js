@@ -44,8 +44,13 @@
       }
       _dialogLastFocus = document.activeElement;
       _dialogIsConfirm = !!showCancel;
-      titleEl.textContent = title;
-      msgEl.textContent = message;
+      const demoDialog = typeof liveMode !== "undefined"
+        && (!liveMode || (typeof forceDemoPreview !== "undefined" && forceDemoPreview));
+      titleEl.textContent = demoDialog && showCancel && !String(title).startsWith("[Demo]")
+        ? `[Demo] ${title}` : title;
+      msgEl.textContent = demoDialog && showCancel
+        ? `${message}\n\nDemo · dữ liệu giả: xác nhận chỉ mô phỏng trên máy mẫu, không chạm máy thật.`
+        : message;
       okBtn.textContent = confirmText;
       cancelBtn.textContent = cancelText;
       cancelBtn.style.display = showCancel ? "" : "none";

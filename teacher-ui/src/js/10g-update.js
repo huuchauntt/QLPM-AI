@@ -77,6 +77,13 @@
       if (startBtn) startBtn.disabled = demo || !ready || active || !!updateExamBlocker;
       if (pickBtn) pickBtn.disabled = demo || active;
       if (adjacentBtn) adjacentBtn.disabled = demo || active;
+      ["update-pause", "update-resume", "update-retry", "update-cancel", "update-mode", "update-delay"].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) {
+          el.disabled = demo;
+          if (demo) el.title = "Demo · dữ liệu giả: không phát/tạm dừng/hủy cập nhật thật trong Demo";
+        }
+      });
       if (!card) return;
       if (!data) {
         card.className = "update-package-card is-error";
@@ -130,14 +137,14 @@
       const statusEl = document.getElementById("update-status");
       const listEl = document.getElementById("update-machine-list");
       const scopeEl = document.getElementById("update-scope");
-      if (scopeEl) scopeEl.textContent = `Phạm vi hiện tại: ${commandScopeText()} (chưa chọn máy = cả phòng)`;
+      if (scopeEl) scopeEl.textContent = `${!liveMode || forceDemoPreview ? "Demo · dữ liệu giả · " : ""}Phạm vi hiện tại: ${commandScopeText()} (chưa chọn máy = cả phòng)`;
       if (!liveMode || forceDemoPreview) {
         if (statusEl) statusEl.textContent = "Demo · dữ liệu giả: danh sách 40 máy mẫu bên dưới chỉ để xem giao diện; không chọn file, không phát cập nhật tới máy thật.";
         renderUpdateExamBlocker(null);
         renderUpdatePackage({ demo: true, package_ready: true, active: false,
           package_source: "MayTram.exe mẫu trong Demo (không phải file thật)",
-          package_version: "1.12.7", teacher_version: "1.12.7",
-          package_size: 0, package_sha256: "",
+          package_version: "1.12.8", teacher_version: "1.12.8",
+          package_size: 7340032, package_sha256: "demo00000000du-lieu-gia00000000",
           data_dir: "Demo (không có server_data thật)",
           package_message: "SHA-256/chữ ký thật chỉ kiểm tra ở Live Server." });
         if (listEl) {

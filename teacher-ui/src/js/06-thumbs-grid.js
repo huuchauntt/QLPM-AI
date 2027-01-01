@@ -1017,7 +1017,8 @@
       }
       ensureStationSignals(s);
       inspectedId = s.id;
-      document.getElementById("insp-id").textContent = stationNumberLabel(s);
+      document.getElementById("insp-id").textContent = (!liveMode || forceDemoPreview)
+        ? `${stationNumberLabel(s)} · Demo` : stationNumberLabel(s);
       const inspNameInput = document.getElementById("insp-student-name");
       if (inspNameInput && document.activeElement !== inspNameInput) {
         const rawStudent = String(s.student || "").trim();
@@ -1285,7 +1286,7 @@
       const statusText = stationStatusText(station);
       const statusIcon = station.blank ? "eye-off" : station.locked ? "lock"
         : station.hand ? "hand" : station.alert ? "alert" : "";
-      const meta = [station.row,
+      const meta = [(!liveMode || forceDemoPreview) ? "Demo · dữ liệu giả" : "", station.row,
         station.status === "offline" ? "" : (station.appName || ""), usbStatusText(station),
         liveMode && !forceDemoPreview && station.status !== "offline" && station.machineId
           ? "ảnh HD 1280×720" : ""]

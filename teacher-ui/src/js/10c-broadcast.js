@@ -39,6 +39,7 @@
     let broadcastBytesSample = null;
     let broadcastBusy = false;
     let broadcastPollTimer = null;
+    let demoBroadcastStopped = false;
 
     // Chuỗi trạng thái tiếng ngắn cho thanh đang chiếu / hộp thoại.
     function broadcastProfileText() {
@@ -186,7 +187,8 @@
       syncBroadcastProfile();
       applyBroadcastStatus(broadcastStatus);
       if (!liveMode || forceDemoPreview) {
-        setBroadcastStatusText("Demo · dữ liệu giả: panel Trình chiếu hiện cùng giao diện/nút như thật, nhưng không chiếu thật tới máy học sinh.", true);
+        if (!broadcastStatus.active && !demoBroadcastStopped) seedDemoBroadcast();
+        setBroadcastStatusText("Demo · dữ liệu giả: đang hiện trạng thái chiếu mẫu (thanh Đang chiếu, codec, tiếng, thống kê); không chiếu thật tới máy học sinh.", true);
       }
       if (liveMode && !forceDemoPreview) {
         refreshBroadcastStatus();
@@ -361,6 +363,32 @@
     function resetBroadcastStatusInactive() {
       applyBroadcastStatus({ active: false });
     }
+    function demoBroadcastStatus(kind = "teacher") {
+      const profile = typeof syncBroadcastProfile === "function" ? syncBroadcastProfile() : "h264";
+      const fpsSel = document.getElementById("bc-fps-select");
+      const fps = Number((fpsSel && fpsSel.value) || (profile === "h264" ? 24 : profile === "video" ? 18 : 10));
+      const audio = kind === "teacher" && !!(document.getElementById("bc-audio-checkbox") || {}).checked;
+      return {
+        active: true, kind, mode: 1, monitor_index: 0,
+        source_machine_id: kind === "student" ? "MAY03" : "",
+        label: kind === "student" ? "[Demo] Bài mẫu Máy 03 (dữ liệu giả)" : "[Demo] Màn hình GV mẫu (dữ liệu giả)",
+        fps, current_fps: fps, target_count: 37, compatible_count: 36, unsupported_count: 1,
+        frames_sent: 12480, frames_dropped: 18, profile,
+        jpeg_quality: 72, max_width: 1280, max_height: 720, adaptive_level: 0,
+        machines: [{ machine_id: "MAY14 (mẫu)", codec: "jpeg", dropped: 7 }, { machine_id: "MAY27 (mẫu)", codec: "h264", dropped: 4 }],
+        audio_enabled: audio, audio_active: audio, audio_error: "",
+        audio_packets_sent: audio ? 8420 : 0, audio_packets_dropped: audio ? 12 : 0,
+        codec: profile === "h264" ? "h264" : "jpeg", codec_error: "",
+        bitrate_kbps: profile === "h264" ? 2400 : 0,
+        h264_count: profile === "h264" ? 34 : 0,
+        jpeg_fallback_count: profile === "h264" ? 2 : 36,
+        bytes_sent: 188743680, h264_bytes_sent: 150994944, jpeg_bytes_sent: 37748736, keyframes_sent: 520,
+      };
+    }
+    function seedDemoBroadcast() {
+      demoBroadcastStopped = false;
+      applyBroadcastStatus(demoBroadcastStatus("teacher"));
+    }
 
     async function refreshBroadcastStatus() {
       if (!liveMode || forceDemoPreview) return;
@@ -373,7 +401,11 @@
     async function startBroadcast() {
       if (broadcastBusy) return;
       if (!liveMode || forceDemoPreview) {
-        setBroadcastStatusText("Demo · dữ liệu giả: không chiếu thật tới máy học sinh trong Demo; quay lại Live Server để chiếu thật.", true);
+        demoBroadcastStopped = false;
+        applyBroadcastStatus(demoBroadcastStatus(broadcastTab));
+        setBroadcastStatusText("[Demo] Đã mô phỏng bắt đầu chiếu mẫu tới 36/37 máy mẫu; không chiếu thật.", true);
+        addLog("info", "[Demo] Đã mô phỏng bắt đầu trình chiếu mẫu; không gửi hình tới máy thật");
+        closeBroadcastModal();
         return;
       }
       const modeInput = document.querySelector('input[name="bc-mode"]:checked');
@@ -439,9 +471,11 @@
 
     async function stopBroadcast() {
       if (broadcastBusy) return;
-      if (forceDemoPreview) {
-        setBroadcastStatusText("Demo · dữ liệu giả: nút Dừng chiếu trong Demo không dừng phiên chiếu thật ở nền; thầy quay lại Live Server để dừng thật.", true);
-        addLog("alert", "[Demo] Không dừng chiếu thật từ Demo — quay lại Live Server rồi bấm Dừng chiếu");
+      if (!liveMode || forceDemoPreview) {
+        demoBroadcastStopped = true;
+        applyBroadcastStatus({ active: false });
+        setBroadcastStatusText("[Demo] Đã dừng chiếu mẫu; phiên chiếu thật ở nền (nếu có) không bị chạm tới.", true);
+        addLog("info", "[Demo] Đã dừng trình chiếu mẫu; không dừng phiên thật ở nền");
         return;
       }
       if (!liveMode) {

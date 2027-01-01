@@ -320,12 +320,13 @@
       const dirs = Array.isArray(result.dirs) ? result.dirs.filter(Boolean) : (result.dir ? [result.dir] : []);
       const warn = files === 0;
       box.className = `collect-result show${warn ? " warn" : ""}`;
+      const demo = !liveMode || forceDemoPreview;
       box.innerHTML = `<div>
-          <strong>${warn ? `${icon("alert")} Thu bài: 0 tệp` : `${icon("download")} Thu bài: ${files} tệp · ${escapeHtml(formatBytes(bytes))}`}</strong>
+          <strong>${demo ? "[Demo] " : ""}${warn ? `${icon("alert")} Thu bài: 0 tệp` : `${icon("download")} Thu bài: ${files} tệp · ${escapeHtml(formatBytes(bytes))}`}</strong>
           ${result.machines ? `<span> · ${escapeHtml(String(result.machines))} máy đích</span>` : ""}
           ${dirs.length ? `<div>Thư mục bài đã thu: ${dirs.map(d => `<code>${escapeHtml(d)}</code>`).join(" · ")}</div>` : ""}
           ${warn ? `<div>Học sinh có thể chưa đặt file vào <code>Desktop\\NopBai</code>. Hãy nhắc học sinh đặt đúng thư mục rồi thu lại.</div>` : ""}
-          ${result.exam ? `<div><strong>Chế độ kiểm tra:</strong> bài đã lưu và kiểm chứng trên máy giáo viên thì tự xóa trên máy học sinh.</div>` : ""}
+          ${result.exam ? `<div><strong>Chế độ kiểm tra:</strong> ${demo ? "mô phỏng thu và xóa bài trên máy mẫu; không chạm máy thật." : "bài đã lưu và kiểm chứng trên máy giáo viên thì tự xóa trên máy học sinh."}</div>` : ""}
           ${result.note ? `<div>${escapeHtml(result.note)}</div>` : ""}
         </div>
         <span style="display:inline-flex;gap:.4rem"><button class="panel-btn panel-btn-primary" onclick="openCollectedFolder()" title="Mở thư mục bài đã thu trên máy giáo viên">${icon("folder")}Mở thư mục thu</button><button class="panel-btn" onclick="document.getElementById('collect-result').className='collect-result'" title="Đóng thông báo kết quả thu bài">${icon("x", "ic-sm")}Đóng</button></span>`;
@@ -474,7 +475,7 @@
       if (!String(text).trim()) { addLog("alert", "Hãy nhập nội dung tin nhắn trước khi gửi."); focusTeacherMessage(); return; }
       try {
         const res = await sendTeacherMessageTo(targets, title, text);
-        addLog("info", ` Đã gửi tin nhắn tới ${res.sent ?? targets.length} máy (${commandScopeText()})`);
+        addLog("info", ` ${res.demo ? "[Demo] " : ""}Đã gửi tin nhắn tới ${res.sent ?? targets.length} máy (${commandScopeText()})`);
       } catch (err) {
         addLog("alert", `Lỗi gửi tin nhắn: ${err.message}`);
       }
@@ -507,6 +508,7 @@
       const sum = summarizeCommunication(targets);
       if (summary) {
         summary.innerHTML = [
+(!liveMode || forceDemoPreview ? `<span class="station-badge badge-hand">Demo · dữ liệu giả</span>` : ""),
 `<span class="station-badge badge-selected">${escapeHtml(commandScopeText())}</span>`,
 `<span class="station-badge ${sum.bubbleOn ? "badge-bubble-on" : "badge-bubble-off"}">${icon("bubble", "ic-sm")}Bong bóng bật ${sum.bubbleOn}/${sum.total}${sum.bubbleLocked ? ` · khóa ${sum.bubbleLocked}` : ""}</span>`,
 `<span class="station-badge ${sum.chatOpen ? "badge-chat-open" : "badge-chat-closed"}">${icon("message", "ic-sm")}Giao tiếp mở ${sum.chatOpen}/${sum.total}</span>`,
@@ -738,7 +740,7 @@
       if (!scopeEl && !document.getElementById("lock-status-board")) return;
       syncClassroomRulesFromStations();
       const targets = getTargetStations();
-      if (scopeEl) scopeEl.textContent = `Phạm vi hiện tại: ${commandScopeText()}`;
+      if (scopeEl) scopeEl.textContent = `${!liveMode || forceDemoPreview ? "Demo · dữ liệu giả · " : ""}Phạm vi hiện tại: ${commandScopeText()}`;
       CLASS_RULE_KEYS.forEach(key => {
         const statusEl = document.getElementById(`rule-status-${key}`);
         const reported = targets.map(s => ruleValueOf(s, key)).filter(v => v !== null);

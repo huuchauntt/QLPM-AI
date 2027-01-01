@@ -116,7 +116,7 @@ function makeWorld() {
     querySelectorAll: (sel) => (sel === "[data-exam-guard]" ? [guardBtn] : []),
   };
   const fn = new Function(
-    "document", "examState", "liveMode", "forceDemoPreview", "serverInfo",
+    "document", "examState", "liveMode", "forceDemoPreview", "examIsDemo", "serverInfo",
     "stations", "selectedUids", "selectAllExplicit", "roomsState",
     "escapeHtml", "icon", "examClock", "addLog", "examApi",
     "examPanelIsOpen", "toggleExamPanel", "loadExamStatus",
@@ -130,7 +130,7 @@ function makeWorld() {
        examGuardScope, setSessions:(s,a)=>{examGuardSessions=s;examGuardActiveSession=a;},
        getRemote:()=>remoteControlActive, setRemote:(v)=>{remoteControlActive=v;} };`);
   world.api = fn(
-    documentStub, world.examState, true, false, world.serverInfo,
+    documentStub, world.examState, true, false, () => false, world.serverInfo,
     world.stations, world.selectedUids, false, world.roomsState,
     (s) => String(s ?? ""), () => "", (s) => `${Math.floor(s / 60)} phút`,
     () => {},

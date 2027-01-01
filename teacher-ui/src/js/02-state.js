@@ -62,12 +62,14 @@
         const rules = offline
           ? { internet_lock: null, app_lock: null, sensitive_keywords: null, coccoc_lock: null }
           : {
-              internet_lock: ![6, 17, 26, 35].includes(n),
-              app_lock: n % 4 === 0,
-              sensitive_keywords: n % 6 !== 0,
-              coccoc_lock: n % 3 === 0
+              // Mặc định phòng thật: SafeGuard/từ khóa/Cốc Cốc khóa,
+              // Internet mở; chỉ vài máy lệch để xem cảnh báo.
+              internet_lock: [6, 17, 26].includes(n),
+              app_lock: ![8, 19, 30].includes(n),
+              sensitive_keywords: ![10, 24].includes(n),
+              coccoc_lock: ![13, 28].includes(n)
             };
-        const agentVersion = n === 34 ? "1.11.0" : (n % 9 === 0 ? "1.12.6" : "1.12.7");
+        const agentVersion = n === 34 ? "1.11.0" : (n % 9 === 0 ? "1.12.7" : "1.12.8");
         return {
           uid: `s${n}`,
           machineId: `MAY${num}`,
@@ -101,7 +103,7 @@
           hand: !offline && hand,
           student_message: offline ? "" : (messageAt.get(n) || ""),
           checkin_pending: !offline && checkin,
-          usb_locked: offline ? null : ![6, 17, 20, 26, 35].includes(n),
+          usb_locked: offline ? null : [6, 17, 26].includes(n),
           usb_lock_error: n === 20 ? "Demo: chưa khóa được USB (dữ liệu giả)" : "",
           agent_version: agentVersion,
           update_supported: n !== 34,

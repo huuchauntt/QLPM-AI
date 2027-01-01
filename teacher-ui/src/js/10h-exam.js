@@ -64,17 +64,22 @@
       el.style.fontWeight = isError ? "700" : "";
     }
 
+    function examIsDemo() { return !liveMode || forceDemoPreview; }
     function examRequireLive() {
-      if (!liveMode || forceDemoPreview) {
-        examSetStatus("Demo · dữ liệu giả: panel Kiểm tra hiện cùng giao diện/nút như thật, nhưng đề/ca thi/bài làm thật không chạy trong Demo và lệnh không gửi máy thật. Thầy quay lại Live Server để tạo/mở ca thật (nhập file đề/danh sách lớp vẫn đọc được tại đây).", true);
+      if (examIsDemo()) {
+        examSetStatus("Demo · dữ liệu giả: panel Kiểm tra đang hiện đề/ca/bài mẫu cùng bố cục thật; lệnh chỉ mô phỏng tại chỗ, không gửi máy thật và không chạm dữ liệu thật.", true);
         return false;
       }
       return true;
+    }
+    function examDemoStatus(text) {
+      examSetStatus(`[Demo] ${text} (dữ liệu giả, không chạm dữ liệu/máy thật).`);
     }
 
     // Cùng mẫu fetch + authHeaders như scheduleRequest; preview cần đọc cả
     // thân ok:false nên có allowOkFalse.
     async function examApi(path, body = null, allowOkFalse = false) {
+      if (examIsDemo()) throw new Error("Demo · dữ liệu giả: không gọi máy chủ kiểm tra thật trong Demo");
       const opts = { cache: "no-store", headers: authHeaders() };
       if (body !== null) {
         opts.method = "POST";
@@ -139,8 +144,8 @@
     function renderExamSessionBanner() {
       const banner = document.getElementById("exam-session-banner");
       if (!banner) return;
-      if (!liveMode || forceDemoPreview) {
-        banner.textContent = "Demo · dữ liệu giả: chưa chọn ca mẫu; đề/ca thi/bài làm thật không hiện và không chạy trong Demo.";
+      if (examIsDemo() && !(examState.session && examState.session.demo)) {
+        banner.textContent = "Demo · dữ liệu giả: đang nạp ca mẫu; đề/ca thi/bài làm thật không hiện và không chạy trong Demo.";
         return;
       }
       const session = examState.session;
@@ -150,7 +155,7 @@
       }
       const sum = session.summary || {};
       const pending = (sum.pending_essay || 0) + (sum.practical_pending || 0);
-      banner.innerHTML = `<strong>Ca đang chọn:</strong> ${escapeHtml(session.title || "")} · Lớp ${escapeHtml(session.class_name || "")} · <strong>${escapeHtml(examSessionStateLabel(session))}</strong> · Đã nộp ${sum.submitted ?? 0}/${sum.total ?? 0}` +
+      banner.innerHTML = `${session.demo ? "<strong>Demo · dữ liệu giả.</strong> " : ""}<strong>Ca đang chọn:</strong> ${escapeHtml(session.title || "")} · Lớp ${escapeHtml(session.class_name || "")} · <strong>${escapeHtml(examSessionStateLabel(session))}</strong> · Đã nộp ${sum.submitted ?? 0}/${sum.total ?? 0}` +
         (pending ? ` · Chờ chấm ${pending} mục` : " · Không còn mục chờ chấm") +
         (session.state === "waiting" ? ` · Đã xác nhận danh tính ${sum.lobby_confirmed ?? 0}/${sum.lobby_present ?? 0} có mặt` : "") +
         (["running", "paused", "expired", "closing"].includes(session.state) ? ` · Còn ${examClock(session.remaining_secs)}` : "");
@@ -247,6 +252,7 @@
       return { ids, unknown };
     }
     function examGuardMachineProtected(machineId) {
+      if (examIsDemo()) return false;
       if (!machineId || !examGuardBlockingSessions().length) return false;
       const prot = examGuardProtected();
       return prot.ids.has(machineId) || prot.unknown;
@@ -516,8 +522,8 @@
       const dist = document.getElementById("exam-summary-distribution");
       const table = document.getElementById("exam-summary-table");
       if (!dist || !table) return;
-      if (!liveMode || forceDemoPreview) {
-        dist.innerHTML = `<div class="panel-note">Demo · dữ liệu giả: không hiện phổ điểm/bảng điểm thật trong Demo.</div>`;
+      if (examIsDemo() && !(examState.session && examState.session.demo)) {
+        dist.innerHTML = `<div class="panel-note">Demo · dữ liệu giả: đang nạp phổ điểm/bảng điểm mẫu.</div>`;
         table.innerHTML = "";
         return;
       }
@@ -543,7 +549,7 @@
         `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:.45rem">` +
         bands.map(b => `<div style="border:1px solid #cde3e9;border-radius:.7rem;background:#f8fbfc;padding:.5rem .6rem"><strong>${b.label}</strong><br><span style="font-size:1.15rem;font-weight:800">${b.count}</span> học sinh · ${b.pct}%</div>`).join("") +
         `<div style="border:1px solid #86efac;border-radius:.7rem;background:#f0fdf4;padding:.5rem .6rem"><strong>Điểm trung bình</strong><br><span style="font-size:1.15rem;font-weight:800">${average === null ? "—" : average.toFixed(2)}</span> / 10<br><span class="panel-note">Tính trên ${graded.length} bài đã có điểm</span></div>` +
-        `</div><p class="panel-note">Ca ${escapeHtml(session.class_name || "")} · ${escapeHtml(examSessionStateLabel(session))} · Sĩ số ${rows.length} · Đã có điểm ${graded.length} · Chờ chấm ${pending} · Chưa nộp ${notSubmitted} · Vắng ${absent} · Miễn thi ${exempt}. Mốc phổ điểm: Giỏi từ 8,0; Khá từ 6,5; Đạt từ 5,0; Chưa đạt dưới 5,0.</p>`;
+        `</div><p class="panel-note">${session.demo ? "Demo · dữ liệu giả · " : ""}Ca ${escapeHtml(session.class_name || "")} · ${escapeHtml(examSessionStateLabel(session))} · Sĩ số ${rows.length} · Đã có điểm ${graded.length} · Chờ chấm ${pending} · Chưa nộp ${notSubmitted} · Vắng ${absent} · Miễn thi ${exempt}. Mốc phổ điểm: Giỏi từ 8,0; Khá từ 6,5; Đạt từ 5,0; Chưa đạt dưới 5,0.</p>`;
       table.innerHTML =
         `<table style="width:100%;border-collapse:collapse;font-size:.78rem"><thead><tr>` +
         ["STT", "Mã học sinh", "Họ tên", "Trạng thái", "Điểm tự động", "Tự luận", "Thực hành", "Thang 10", "Xếp loại"].map(h => `<th style="text-align:left;border-bottom:1px solid #cde3e9;padding:.25rem .4rem;white-space:nowrap">${h}</th>`).join("") +
@@ -561,7 +567,7 @@
         `</tbody></table>`;
     }
     async function examAppealAll() {
-      if (!examRequireLive()) return;
+      if (examIsDemo()) { examDemoStatus("Không tải gói phúc khảo thật trong Demo; gói mẫu gồm phiếu từng học sinh, mục lục, bảng điểm và phổ điểm"); return; }
       if (!examState.session) { examSetStatus("Chưa chọn ca kiểm tra để tải gói phúc khảo cả lớp.", true); return; }
       try {
         const res = await fetch(`${API_BASE}/api/exam/appeal-all.zip`, { cache: "no-store", headers: authHeaders() });
@@ -585,6 +591,116 @@
       }
     }
 
+
+    // ---------- Ca mẫu Demo: cùng render/nút như thật, dữ liệu giả ----------
+    let examLiveStash = null;
+    const EXAM_FIELD_IDS = ["exam-title","exam-subject","exam-grade","exam-level","exam-tags","exam-text","exam-select","exam-bank-query","exam-bank-filter-subject","exam-bank-filter-grade","exam-bank-filter-level","exam-bank-filter-tag","exam-bank-filter-kind","exam-bank-title","exam-bank-subject","exam-bank-grade","exam-bank-level","exam-bank-tags","exam-bank-password","exam-bank-include-answers","exam-bank-import-password","exam-bank-import-mode","exam-bank-import-duplicates","exam-class","exam-duration","exam-show-score","exam-lock-internet","exam-roster-text","exam-practical-enabled","exam-practical-theory-points","exam-practical-points","exam-practical-autosave","exam-practical-instructions","exam-practical-required","exam-practical-criteria","exam-practical-checks","exam-practical-lock-internet","exam-practical-lock-usb","exam-practical-block-apps","exam-session-select","exam-extend-mins","exam-essay-filter"];
+    const EXAM_HTML_IDS = ["exam-preview","exam-bank-matches","exam-bank-import-preview","exam-readiness","exam-roster","exam-session-summary","exam-lobby-summary","exam-identity-log","exam-students","exam-violations","exam-grading-preview","exam-essay","exam-practical","exam-summary-distribution","exam-summary-table","exam-correct","exam-stats","exam-bank-history","exam-session-banner"];
+    function examSnapshotDom() {
+      const fields = {}, html = {};
+      EXAM_FIELD_IDS.forEach(id => { const el=document.getElementById(id); if(el) fields[id]={value:el.value,checked:!!el.checked}; });
+      EXAM_HTML_IDS.forEach(id => { const el=document.getElementById(id); if(el) html[id]=el.innerHTML; });
+      return { fields, html };
+    }
+    function examRestoreDom(snap) {
+      if (!snap) return;
+      Object.entries(snap.fields || {}).forEach(([id,v]) => { const el=document.getElementById(id); if(el){ el.value=v.value; if("checked" in el) el.checked=!!v.checked; } });
+      Object.entries(snap.html || {}).forEach(([id,v]) => { const el=document.getElementById(id); if(el) el.innerHTML=v; });
+      ["exam-file","exam-bank-import-file","exam-roster-file","exam-practical-starter","exam-grading-file"].forEach(id=>{const el=document.getElementById(id); if(el) el.value="";});
+    }
+    function demoExamState() {
+      const names = (typeof DEMO_STUDENT_NAMES !== "undefined" ? DEMO_STUDENT_NAMES : []).slice(0,12);
+      const scores = [9.25,8.5,7.75,6.5,5.75,4.5,8,7,6,9,0,0];
+      const students = names.map((name,i)=>{
+        const n=i+1, absent=n===11, exempt=n===12, pending=n===3||n===6;
+        return { student_id:`HS${String(n).padStart(2,"0")}`, name:`${name} (mẫu)`, machine_id:absent||exempt?"":`MAY${String(n).padStart(2,"0")}`, machine_number:absent||exempt?"":String(n).padStart(2,"0"), online:!absent&&!exempt, version:"1.12.8", ready:!absent&&!exempt, readiness:"ready", checks:[], seq:1, answered:absent||exempt?0:8, total_questions:8, submitted:!absent&&!exempt, collect_requested:false, focus:n===5?2:0, violations_total:n===5?1:0, violations_new:n===5?1:0, auto_milli:absent||exempt?0:2500+(i%5)*250, essay_milli:pending?0:1000, pending_essay:n===3?1:0, practical_status:absent||exempt?"not_started":"deleted", practical_files:absent||exempt?0:2, practical_auto_milli:absent||exempt?0:3500, practical_manual_milli:n===6?null:4000, practical_final_milli:absent||exempt?0:4000, practical_pending:n===6?1:0, practical_missing:[], practical_message:"", practical_warning:"", practical_inconclusive_checks:0, practical_complete:!absent&&!exempt, score10:scores[i], attendance_status:absent?"absent":exempt?"exempt":"present", identity_status:absent?"absent":exempt?"exempt":"claimed", identity_confirmed:!absent&&!exempt };
+      });
+      const session = { demo:true, id:"demo-ca-7a9", exam_id:"demo-de-1", title:"Kiểm tra mẫu Tin học 7 (Demo)", subject:"Tin học", grade:"7", class_name:"7A9 mẫu", state:"finished", lobby_open:false, remaining_secs:0, duration_mins:30, lock_internet:true, practical_enabled:true, theory_points_milli:5000, practical_points_milli:5000, practical_folder:"ThiThucHanh_Demo_7A9", image_count:1, key_changes:1, summary:{total:12,ready:10,submitted:10,pending_essay:1,practical_pending:1,practical_collected:10,violations_new:1,lobby_confirmed:10,lobby_present:10,lobby_unclaimed:0}, students, identity_log:[{time_text:"08:00",detail:"[Demo] 10 học sinh mẫu đã xác nhận danh tính; 1 vắng, 1 miễn thi."}] };
+      return { demoSample:true, exams:[
+          {id:"demo-de-1",title:"Kiểm tra mẫu Tin học 7 (Demo)",subject:"Tin học",grade:"7",level:"Hỗn hợp",tags:["mẫu","giữa kì"],question_count:8,essay_count:1,total_milli:10000,uses:2,missing_answers:0},
+          {id:"demo-de-2",title:"Ôn tập mẫu mạng máy tính (Demo)",subject:"Tin học",grade:"7",level:"Thông hiểu",tags:["mẫu","mạng"],question_count:6,essay_count:0,total_milli:10000,uses:1,missing_answers:0},
+          {id:"demo-de-3",title:"Thực hành mẫu Word + Excel (Demo)",subject:"Tin học",grade:"8",level:"Vận dụng",tags:["mẫu","thực hành"],question_count:4,essay_count:1,total_milli:10000,uses:0,missing_answers:0}],
+        roster:students.map(s=>({student_id:s.student_id,name:s.name,machine_id:s.machine_id,attendance_status:s.attendance_status})),
+        session,
+        essayItems:[0,1,2,3].map(i=>({machine_id:students[i].machine_id,student_id:students[i].student_id,name:students[i].name,qid:"q8",question_index:8,question_text:"Trình bày cách bảo vệ tài khoản và dữ liệu cá nhân khi dùng mạng.",max_milli:2000,answer_text:`Bài tự luận mẫu ${i+1}: dùng mật khẩu mạnh, không chia sẻ mã xác thực, kiểm tra địa chỉ trang web và sao lưu dữ liệu quan trọng.`,points_milli:i===2?null:1500+i*100,comment:i===2?"":"Bài mẫu rõ ý",submitted:true,guide:"Mẫu: mật khẩu mạnh 0,5; xác thực hai lớp 0,5; nhận diện lừa đảo 0,5; sao lưu 0,5."})),
+        practicalItems:[0,1,2,5].map(i=>({machine_id:students[i].machine_id,student_id:students[i].student_id,name:students[i].name,status:"deleted",auto_milli:3500,manual_milli:i===5?null:4000,final_milli:4000,pending:i===5,message:"[Demo] Đã thu đủ 2 file mẫu và kiểm chứng.",warning:"",inconclusive_checks:0,missing:[],files:[{relative_path:"BaiLam.docx",size:24576,sha256:"demo-sha256-du-lieu-gia"},{relative_path:"BangDiem.xlsx",size:18432,sha256:"demo-sha256-du-lieu-gia"}],checks:[{label:"Có tiêu đề BÀI LÀM",status:"passed",status_label:"Đạt",points_milli:1000,max_milli:1000,detail:"Dữ liệu mẫu"},{label:"Ô D2 dùng SUM",status:i===5?"inconclusive":"passed",status_label:i===5?"Không kết luận được":"Đạt",points_milli:i===5?0:1000,max_milli:1000,detail:"Dữ liệu mẫu"}],criteria:[{id:"c1",label:"Hoàn thành file Word",max_milli:2500,auto_milli:2000,points_milli:i===5?2000:2000,comment:"Mẫu"},{id:"c2",label:"Hoàn thành bảng tính Excel",max_milli:2500,auto_milli:1500,points_milli:i===5?null:2000,comment:""}]})),
+        practicalStarterFiles:[], practicalFolder:"ThiThucHanh_Demo_7A9", images:[],
+        violations:[{id:"demo-v1",machine_id:"MAY05",student_id:"HS05",name:students[4].name,time_text:"08:12",label:"Mất tập trung khỏi cửa sổ thi",severity:2,detail:"Ứng dụng mẫu mở 20 giây",active_app:"Chrome mẫu",window_title:"Trang học tập mẫu",status:"new",teacher_note:""},{id:"demo-v2",machine_id:"MAY03",student_id:"HS03",name:students[2].name,time_text:"08:05",label:"Chuyển ứng dụng được phép",severity:1,detail:"Word mẫu",active_app:"Word",window_title:"BaiLam.docx",status:"reviewed",teacher_note:"Đã nhắc mẫu"}],
+        sessionQuestions:[{id:"q1",kind:"mcq",text:"Thiết bị nào là bộ nhớ trong?",correct:["A"],correct_text:"A"},{id:"q2",kind:"true_false",text:"Xác định đúng/sai về an toàn mạng.",correct:["1","0","1","0"],correct_text:"D,S,D,S"},{id:"q8",kind:"essay",text:"Bảo vệ tài khoản và dữ liệu cá nhân.",correct:["Hướng dẫn chấm mẫu"],correct_text:"Hướng dẫn chấm mẫu"}],
+        keyHistory:[{time_text:"08:40",qid:"q1",old_correct:["B"],new_correct:["A"],changed_students:3,reason:"Sửa đáp án mẫu để xem lịch sử phúc khảo"}],
+        stats:{students_counted:10,questions:[{index:1,kind:"mcq",text:"Thiết bị nào là bộ nhớ trong?",difficulty:"Trung bình",avg_pct:80,full:8,partial:0,wrong:2,blank:0,pending:0,distribution:[{label:"A",count:8,is_correct:true},{label:"B",count:2,is_correct:false}],distractors:[],top_wrong_fill:[]},{index:2,kind:"true_false",text:"An toàn mạng",difficulty:"Khó",avg_pct:55,full:3,partial:5,wrong:2,blank:0,pending:0,distribution:[{label:"Đúng hết",count:3,is_correct:true}],distractors:["Ý 3 sai nhiều (mẫu)"],top_wrong_fill:[]}]},
+        bankFilterIds:null,bankPackageB64:"",gradingFileB64:"",bankPackageName:"",bankPreview:null,transferSelections:{},lobbySelections:{},drafts:{},editingExamId:"demo-de-1",
+        sessions:[{id:"demo-ca-7a9",class_name:"7A9 mẫu",title:"Kiểm tra mẫu Tin học 7 (Demo)",state:"finished",submitted:10,roster_count:12,absent:1,exempt:1,pending_essay:1,active:true},{id:"demo-ca-cho",class_name:"8A12 mẫu",title:"Ca chờ mẫu (Demo)",state:"waiting",submitted:0,roster_count:10,absent:0,exempt:0,pending_essay:0,active:false}],
+        activeTab:examState.activeTab || "questions" };
+    }
+    function renderDemoExamLists() {
+      const sel=document.getElementById("exam-select");
+      if(sel){ sel.innerHTML=examState.exams.map(e=>`<option value="${escapeHtml(e.id)}">${escapeHtml(e.title)} — ${escapeHtml(e.subject)} ${escapeHtml(e.grade)} · ${escapeHtml(e.level)} · #${e.tags.map(escapeHtml).join(" #")} · ${e.question_count} câu (${e.essay_count} tự luận) · 10 điểm · đã dùng ${e.uses} ca</option>`).join(""); sel.value=examState.editingExamId || "demo-de-1"; }
+      const ss=document.getElementById("exam-session-select");
+      if(ss){ ss.innerHTML=examState.sessions.map(x=>`<option value="${escapeHtml(x.id)}"${x.active?" selected":""}>${escapeHtml(x.class_name)} · ${escapeHtml(x.title)} · ${x.state==="finished"?"Đã thu/chờ chấm hoặc hoàn tất":"Chờ mở/phòng chờ"} · ${x.submitted}/${x.roster_count} nộp${x.absent?` · ${x.absent} vắng`:""}${x.exempt?` · ${x.exempt} miễn thi`:""}${x.pending_essay?` · chờ chấm ${x.pending_essay}`:""}${x.active?" · đang chọn":""}</option>`).join(""); }
+      examBankFillFilter("exam-bank-filter-subject",["Tin học"],"Tất cả môn");
+      examBankFillFilter("exam-bank-filter-grade",["7","8"],"Tất cả khối");
+      examBankFillFilter("exam-bank-filter-level",["Thông hiểu","Vận dụng","Hỗn hợp"],"Tất cả mức độ");
+      examBankFillFilter("exam-bank-filter-tag",["mẫu","giữa kì","mạng","thực hành"],"Tất cả nhãn");
+      examBankSelectedChanged();
+    }
+    function renderDemoExamAll() {
+      renderDemoExamLists(); renderExamRoster(); renderExamSession(); renderExamViolations(); renderExamEssay(); renderExamPractical(); renderExamCorrect(); renderExamStats(); renderExamSummary();
+      const preview=document.getElementById("exam-preview");
+      if(preview) preview.innerHTML=`<div style="border:1px solid #86efac;background:#f0fdf4;border-radius:.7rem;padding:.5rem .65rem;color:#14532d"><strong>[Demo] Đề mẫu hợp lệ: 8 câu.</strong> Phần I trắc nghiệm 6 điểm, Phần II tự luận/thực hành 4 điểm; đáp án mẫu hiện ở tab Tổng hợp.</div>`;
+      const matches=document.getElementById("exam-bank-matches");
+      if(matches) matches.innerHTML=`<div class="panel-note" style="margin-top:0">[Demo] Khớp ${examState.exams.length}/${examState.exams.length} bộ đề mẫu. Bấm Tìm/Lọc hoặc Bỏ lọc chỉ mô phỏng trên ngân hàng mẫu.</div>`;
+      const imp=document.getElementById("exam-bank-import-preview");
+      if(imp) imp.innerHTML=`<div style="border:1px solid #86efac;background:#f0fdf4;border-radius:.7rem;padding:.5rem .65rem;color:#14532d"><strong>[Demo] Gói mẫu hợp lệ:</strong> chia sẻ bộ đề (.qlpmde) · có mật khẩu mẫu · 1 bộ đề mẫu, kèm đáp án. Không đọc gói thật trong Demo.</div>`;
+      const ready=document.getElementById("exam-readiness");
+      if(ready) ready.innerHTML=`<div style="border:1px solid #86efac;background:#f0fdf4;border-radius:.7rem;padding:.5rem .65rem;color:#14532d"><strong>[Demo] Sẵn sàng mẫu:</strong> 10/10 máy mẫu trực tuyến, đủ phiên bản, nhận đề/ảnh, khóa và danh tính; 1 vắng, 1 miễn thi giữ dòng.</div>`;
+      const grading=document.getElementById("exam-grading-preview");
+      if(grading) grading.innerHTML=`<div class="panel-note" style="margin-top:0">[Demo] Đối chiếu phiếu chấm mẫu: 2 mục đặt điểm, 0 mục xóa điểm, 1 mục để trống giữ nguyên. Chọn phiếu thật trong Demo bị chặn để không tải điểm thật lên máy chủ.</div>`;
+      const hist=document.getElementById("exam-bank-history");
+      if(hist) hist.innerHTML=`<div style="border:1px solid #d9ebf0;border-radius:.7rem;padding:.5rem .65rem"><strong>[Demo] Kiểm tra mẫu Tin học 7</strong> · đã dùng 2 ca mẫu · 20 lượt học sinh mẫu · 1 cảnh báo cần xem<div class="panel-note">Ca lớp 7A9 mẫu · 10/12 học sinh đã vào bài · trạng thái finished</div><table style="width:100%;border-collapse:collapse;font-size:.78rem"><tbody><tr><td style="padding:.25rem .4rem"><strong>Câu 1</strong> · Trắc nghiệm</td><td>10 bài · 2 ca</td><td>80%</td><td>Đúng 8 · Sai 2</td><td>A: 8 ✓ · B: 2</td></tr></tbody></table></div>`;
+    }
+    function activateDemoExam() {
+      if (examState.demoSample) { renderDemoExamAll(); return; }
+      examLiveStash = { state: examState, dom: examSnapshotDom(), guardSessions: examGuardSessions, guardActive: examGuardActiveSession };
+      examState = demoExamState();
+      examGuardSessions = []; examGuardActiveSession = null;
+      const set=(id,v)=>{const el=document.getElementById(id); if(el) el.value=v;};
+      const check=(id,v)=>{const el=document.getElementById(id); if(el) el.checked=!!v;};
+      set("exam-title","Kiểm tra mẫu Tin học 7 (Demo)"); set("exam-subject","Tin học"); set("exam-grade","7"); set("exam-level","Hỗn hợp"); set("exam-tags","mẫu, giữa kì");
+      set("exam-text","[PHAN|diem=6] Phần I. Trắc nghiệm\n[MCQ] Câu 1: Thiết bị nào là bộ nhớ trong?\n*A. RAM  B. Ổ cứng  C. Màn hình  D. Máy in\n\n[DS] Câu 2: Xác định đúng/sai về an toàn mạng.\n*Ý 1: Không chia sẻ mật khẩu.\nÝ 2: Bấm mọi liên kết lạ.\n\n[PHAN|diem=4] Phần II. Tự luận\n[TL] Câu 8: Trình bày cách bảo vệ tài khoản và dữ liệu cá nhân.");
+      set("exam-bank-password",""); set("exam-bank-import-password",""); check("exam-bank-include-answers",true);
+      set("exam-class","7A9 mẫu"); set("exam-duration","30"); check("exam-show-score",false); check("exam-lock-internet",true);
+      set("exam-roster-text",examState.roster.map(s=>`${s.student_id}, ${s.name}`).join("\n"));
+      check("exam-practical-enabled",true); const pc=document.getElementById("exam-practical-config"); if(pc) pc.classList.remove("hidden");
+      set("exam-practical-theory-points","5"); set("exam-practical-points","5"); set("exam-practical-autosave","60");
+      set("exam-practical-instructions","Mở file dữ liệu mẫu, hoàn thành BaiLam.docx và BangDiem.xlsx trong thư mục ca thi mẫu rồi nộp bài.");
+      set("exam-practical-required","BaiLam.docx\nBangDiem.xlsx");
+      set("exam-practical-criteria","Hoàn thành file Word | 2.5\nHoàn thành bảng tính Excel | 2.5");
+      set("exam-practical-checks","1 | doc_heading_contains | BaiLam.docx | | | BÀI LÀM | 1 | Có tiêu đề BÀI LÀM\n2 | cell_formula_contains | BangDiem.xlsx | Diem | D2 | SUM | 1 | Ô D2 dùng SUM");
+      check("exam-practical-lock-internet",true); check("exam-practical-lock-usb",true); check("exam-practical-block-apps",true);
+      const starter=document.getElementById("exam-practical-starter-list"); if(starter) starter.textContent="[Demo] File dữ liệu mẫu: DuLieuMau.docx, BangDiemMau.xlsx (dữ liệu giả).";
+      ["exam-file","exam-bank-import-file","exam-roster-file","exam-practical-starter","exam-grading-file"].forEach(id=>{const el=document.getElementById(id); if(el) el.value="";});
+      renderDemoExamAll();
+      if (typeof renderExamGuardStrip === "function") renderExamGuardStrip();
+      if (typeof applyExamGuardUI === "function") applyExamGuardUI();
+      examDemoStatus("Đang xem ca kiểm tra mẫu đủ 5 tab: đề/ngân hàng, danh sách lớp, tổ chức/thu bài, chấm tự luận/thực hành, phổ điểm/phúc khảo");
+    }
+    function restoreLiveExam() {
+      if (!examState.demoSample && !examLiveStash) return;
+      if (examLiveStash) {
+        examState = examLiveStash.state;
+        examGuardSessions = examLiveStash.guardSessions || [];
+        examGuardActiveSession = examLiveStash.guardActive || null;
+        examRestoreDom(examLiveStash.dom);
+        examLiveStash = null;
+      } else {
+        examState = { exams: [], roster: [], session: null, essayItems: [], practicalItems: [], practicalStarterFiles: [], practicalFolder: "", images: [], violations: [], sessionQuestions: [], keyHistory: [], stats: null, bankFilterIds: null, bankPackageB64: "", gradingFileB64: "", bankPackageName: "", bankPreview: null, transferSelections: {}, lobbySelections: {}, drafts: {}, editingExamId: "", sessions: [], activeTab: examState.activeTab || "questions" };
+      }
+      renderExamRoster(); renderExamSession(); renderExamViolations(); renderExamEssay(); renderExamPractical(); renderExamCorrect(); renderExamStats(); renderExamSummary();
+      if (typeof renderExamGuardStrip === "function") renderExamGuardStrip();
+      if (typeof applyExamGuardUI === "function") applyExamGuardUI();
+    }
+
     async function toggleExamPanel(ev) {
       // Nút Kiểm tra nằm ngoài panel: không chặn lan truyền thì trình
       // xử lý nhấp chuột toàn cục (11-boot.js) đóng panel ngay trong
@@ -599,17 +715,14 @@
       }
       closeAllPopups("exam-panel");
       panel.classList.remove("hidden");
-      examSwitchTab(examState.activeTab || "questions");
-      renderExamRoster();
-      if (!examRequireLive()) {
-        // Không để danh sách đề/ca thật còn lưu hiện trong Demo.
-        const examSel = document.getElementById("exam-select");
-        if (examSel) examSel.innerHTML = `<option value="">Bộ đề mẫu (Demo · dữ liệu giả)</option>`;
-        const sessionSel = document.getElementById("exam-session-select");
-        if (sessionSel) sessionSel.innerHTML = `<option value="">Ca mẫu (Demo · dữ liệu giả)</option>`;
-        renderExamSession();
+      if (examIsDemo()) {
+        activateDemoExam();
+        examSwitchTab(examState.activeTab || "questions");
         return;
       }
+      restoreLiveExam();
+      examSwitchTab(examState.activeTab || "questions");
+      renderExamRoster();
       await loadExamList();
       await examBankRefreshFilters();
       await loadExamStatus(); await loadExamSessions();
@@ -623,7 +736,7 @@
 
     // ---------- Bộ đề ----------
     async function loadExamList(selectId = "") {
-      if (!examRequireLive()) return;
+      if (examIsDemo()) { activateDemoExam(); if(selectId) examState.editingExamId=selectId; renderDemoExamLists(); examDemoStatus("Đã làm mới danh sách bộ đề mẫu"); return; }
       try {
         const data = await examApi("/api/exam/list");
         examState.exams = Array.isArray(data.exams) ? data.exams : [];
@@ -661,7 +774,7 @@
     }
 
     async function examPreview() {
-      if (!examRequireLive()) return;
+      if (examIsDemo()) { activateDemoExam(); const box=document.getElementById("exam-preview"); if(box) box.innerHTML=`<div style="border:1px solid #86efac;background:#f0fdf4;border-radius:.7rem;padding:.5rem .65rem;color:#14532d"><strong>[Demo] Đề mẫu hợp lệ: 8 câu.</strong> Đáp án mẫu: Câu 1 A; Câu 2 D,S,D,S; tự luận ở cuối.</div>`; examDemoStatus("Xem trước đề mẫu đạt"); return; }
       const box = document.getElementById("exam-preview");
       try {
         const data = await examApi("/api/exam/preview", examFormValues(), true);
@@ -725,7 +838,7 @@
     }
 
     async function examDownloadTemplate() {
-      if (!examRequireLive()) return;
+      if (examIsDemo()) { examDemoStatus("Không tải Word mẫu thật trong Demo; bố cục nút giữ như thật"); return; }
       try {
         const res=await fetch(`${API_BASE}/api/exam/template.docx`,{cache:"no-store",headers:authHeaders()});
         if(!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -736,7 +849,7 @@
       } catch(err){ examSetStatus(`Không tải được Word mẫu: ${err.message}`,true); }
     }
     async function examSave(update=false) {
-      if (!examRequireLive()) return;
+      if (examIsDemo()) { activateDemoExam(); examDemoStatus(update?"Đã mô phỏng cập nhật bộ đề mẫu, giữ nguyên mã đề mẫu":"Đã mô phỏng lưu bộ đề mẫu mới"); renderDemoExamLists(); return; }
       const values = examFormValues();
       if (!values.title) { examSetStatus("Thầy nhập tên bài kiểm tra trước khi lưu bộ đề.", true); return; }
       if (!values.text.trim()) { examSetStatus("Nội dung đề đang trống.", true); return; }
@@ -754,7 +867,7 @@
     }
 
     async function examDeleteSelected() {
-      if (!examRequireLive()) return;
+      if (examIsDemo()) { const ok=await showConfirmModal({title:"Xóa bộ đề mẫu",message:"Xóa bộ đề mẫu đang chọn khỏi ngân hàng mẫu?",confirmText:"Xóa bộ đề",danger:true}); if(ok) examDemoStatus("Đã mô phỏng xóa bộ đề mẫu"); return; }
       const sel = document.getElementById("exam-select");
       const exam = examState.exams.find(e => e.id === (sel && sel.value));
       if (!exam) { examSetStatus("Chưa chọn bộ đề để xóa.", true); return; }
@@ -1229,7 +1342,7 @@
         const warningNote = examState.docxWarnings && examState.docxWarnings.length
           ? ` Lưu ý: ${examState.docxWarnings.join("; ")}.`
           : "";
-        examSetStatus(`Đã đọc file “${file.name}” vào ô nội dung đề.${imageNote}${skippedNote}${warningNote} Thầy kiểm tra/sửa rồi bấm Xem trước.`,
+        examSetStatus(`${examIsDemo()?"[Demo] ":""}Đã đọc file “${file.name}” vào ô nội dung đề.${imageNote}${skippedNote}${warningNote} Thầy kiểm tra/sửa rồi bấm Xem trước.`,
           !!((examState.docxSkippedImages && examState.docxSkippedImages.length)
             || (examState.docxWarnings && examState.docxWarnings.length)));
       } catch (err) {
@@ -1387,7 +1500,7 @@
       examState.roster = roster;
       renderExamRoster();
       examSetStatus(roster.length
-        ? `Đã đọc ${roster.length} học sinh từ ${sourceLabel}. Bấm “Gán máy theo thứ tự máy online” hoặc chọn máy từng dòng.`
+        ? `${examIsDemo()?"[Demo] ":""}Đã đọc ${roster.length} học sinh từ ${sourceLabel}. Bấm “Gán máy theo thứ tự máy online” hoặc chọn máy từng dòng.`
         : `Không đọc được học sinh nào từ ${sourceLabel}. Mỗi dòng cần: Mã, Họ tên (Máy không bắt buộc).`,
         !roster.length);
     }
@@ -1437,8 +1550,8 @@
       const presentCount=examState.roster.filter(st=>(st.attendance_status||"present")==="present").length;
       const missing = presentCount - online.length;
       examSetStatus(missing > 0
-        ? `Chỉ có ${online.length} máy đang trực tuyến cho ${presentCount} học sinh có mặt: ${missing} em chưa có máy. Thầy bật thêm máy hoặc đánh dấu Vắng/Miễn thi, không xóa dòng.`
-        : `Đã gán ${presentCount} học sinh có mặt vào máy theo thứ tự số máy; vắng/miễn thi giữ nguyên dòng.`,
+        ? `${examIsDemo()?"[Demo] ":""}Chỉ có ${online.length} máy đang trực tuyến cho ${presentCount} học sinh có mặt: ${missing} em chưa có máy. Thầy bật thêm máy hoặc đánh dấu Vắng/Miễn thi, không xóa dòng.`
+        : `${examIsDemo()?"[Demo] ":""}Đã gán ${presentCount} học sinh có mặt vào máy theo thứ tự số máy; vắng/miễn thi giữ nguyên dòng.`,
         missing > 0);
     }
 
@@ -1500,6 +1613,7 @@
     }
 
     async function examPracticalStarterFiles(input) {
+      if (examIsDemo()) { input.value=""; examDemoStatus("Không đọc file dữ liệu thực hành thật trong Demo; danh sách file mẫu giữ nguyên"); return; }
       const files = Array.from(input.files || []);
       const total = files.reduce((sum, file) => sum + file.size, 0);
       if (total > 8 * 1024 * 1024) {
@@ -1621,7 +1735,7 @@
     }
 
     async function loadExamPractical() {
-      if (!examRequireLive()) return;
+      if (examIsDemo()) { activateDemoExam(); renderExamPractical(); examDemoStatus("Đã tải bài thực hành mẫu"); return; }
       try {
         const data = await examApi("/api/exam/practical-queue");
         examState.practicalItems = Array.isArray(data.items) ? data.items : [];
@@ -1702,7 +1816,7 @@
     }
 
     async function examDownloadPracticalFile(machineId, relativePath) {
-      if (!examRequireLive()) return;
+      if (examIsDemo()) { examDemoStatus(`Không tải file thực hành mẫu ${relativePath} của ${machineId}; nút chỉ mô phỏng`); return; }
       try {
         const res = await fetch(`${API_BASE}/api/exam/practical-file-download`, {
           method: "POST", cache: "no-store",
@@ -1732,6 +1846,14 @@
     }
 
     async function examSavePracticalScore(idx, cidx) {
+      if (examIsDemo()) {
+        const item0=examState.practicalItems[idx], crit0=item0&&item0.criteria[cidx]; if(!item0||!crit0)return;
+        const pts=parseFloat(document.getElementById(`exam-practical-points-${idx}-${cidx}`).value);
+        if(Number.isNaN(pts)||pts<0||pts*1000>crit0.max_milli){examSetStatus(`[Demo] Điểm tiêu chí mẫu phải từ 0 đến ${crit0.max_milli/1000}.`,true);return;}
+        crit0.points_milli=Math.round(pts*1000); crit0.comment=document.getElementById(`exam-practical-comment-${idx}-${cidx}`).value.trim();
+        item0.pending=item0.criteria.some(c=>c.points_milli===null||c.points_milli===undefined);
+        renderExamPractical(); examDemoStatus(`Đã mô phỏng lưu ${pts} điểm tiêu chí mẫu “${crit0.label}” của ${item0.name}`); return;
+      }
       const item = examState.practicalItems[idx];
       const criterion = item && item.criteria[cidx];
       if (!item || !criterion) return;
@@ -1757,6 +1879,7 @@
     }
 
     async function examAcceptPracticalAuto(idx) {
+      if (examIsDemo()) { const item0=examState.practicalItems[idx]; if(!item0)return; item0.criteria.forEach(c=>{if(c.points_milli===null||c.points_milli===undefined)c.points_milli=c.auto_milli;}); item0.pending=false; renderExamPractical(); examDemoStatus(`Đã mô phỏng chấp nhận điểm tự động mẫu cho ${item0.name}`); return; }
       const item = examState.practicalItems[idx];
       if (!item) return;
       try {
@@ -1770,6 +1893,7 @@
     }
 
     async function examPracticalAutosave() {
+      if (examIsDemo()) { examDemoStatus("Đã mô phỏng yêu cầu tự sao lưu thực hành mẫu cả lớp"); return; }
       try {
         const data = await examApi("/api/exam/practical-autosave", {});
         examSetStatus(`Đã yêu cầu tự sao lưu thực hành ngay (${data.sent || 0} máy nhận lệnh).`);
@@ -1779,6 +1903,7 @@
     }
 
     async function examPracticalAutosaveOne(machineId) {
+      if (examIsDemo()) { examDemoStatus(`Đã mô phỏng tự sao lưu thực hành mẫu máy ${machineId}`); return; }
       try {
         const data = await examApi("/api/exam/practical-autosave", { machine_id: machineId });
         examSetStatus(`Đã yêu cầu máy ${machineId} tự sao lưu thực hành ngay (${data.sent || 0} máy nhận lệnh).`);
@@ -1833,7 +1958,13 @@
     // (phiên bản, WebView2, đồng hồ, khóa, danh tính, nhận đề/ảnh) rồi
     // trả từng mục đạt/lưu ý/chưa đạt kèm lí do. Mục ✗ chặn phát đề.
     async function examCheckReadiness() {
-      if (examRequireLive()) await loadExamStatus(true);
+      if (examIsDemo()) {
+        activateDemoExam(); renderExamRoster();
+        const box=document.getElementById("exam-readiness");
+        if(box) box.innerHTML=`<div style="border:1px solid #86efac;background:#f0fdf4;border-radius:.7rem;padding:.5rem .65rem;color:#14532d"><strong>[Demo] Chi tiết từng máy: 10/10 máy mẫu sẵn sàng</strong> — kết nối, phiên bản 1.12.8, nhận đề/ảnh, khóa Internet/USB, danh tính và đồng hồ đều đạt; 1 vắng, 1 miễn thi giữ dòng.</div>`;
+        examDemoStatus("Kiểm tra sẵn sàng mẫu đạt"); return true;
+      }
+      await loadExamStatus(true);
       renderExamRoster();
       const problems = examReadinessProblems();
       const box = document.getElementById("exam-readiness");
@@ -1877,7 +2008,7 @@
     }
 
     async function examStart(waiting=false) {
-      if (!examRequireLive()) return;
+      if (examIsDemo()) { const ok=await showConfirmModal({title:waiting?"Tạo ca chờ mở":"Phát đề kiểm tra",message:waiting?"Tạo ca chờ mẫu cho lớp 7A9 mẫu?":"Phát đề mẫu cho lớp 7A9 mẫu, 30 phút, khóa Internet?",confirmText:waiting?"Tạo ca chờ mở":"Phát đề"}); if(ok){examDemoStatus(waiting?"Đã mô phỏng tạo ca chờ mẫu":"Đã mô phỏng phát đề mẫu tới 10 máy mẫu"); examSwitchTab("organize");} return; }
       if (!waiting && !(await examCheckReadiness())) {
         examSetStatus("Chưa phát đề được, thầy xử lý các mục chưa sẵn sàng ở trên.", true);
         return;
@@ -1929,7 +2060,7 @@
     }
 
     async function loadExamSessions(){
-      if(!liveMode||forceDemoPreview)return;
+      if(examIsDemo()){activateDemoExam();renderDemoExamLists();examDemoStatus("Đã làm mới danh sách ca mẫu");return;}
       try{
         const data=await examApi("/api/exam/sessions"); examState.sessions=Array.isArray(data.sessions)?data.sessions:[];
         examGuardSessions = examState.sessions;
@@ -1941,7 +2072,7 @@
       }catch(err){examSetStatus(`Không tải được danh sách ca thi: ${err.message}`,true);}
     }
     async function examSelectSession(startWaiting=false){
-      if(!examRequireLive())return;
+      if(examIsDemo()){activateDemoExam();examDemoStatus(startWaiting?"Đã mô phỏng mở ca chờ mẫu và phát đề mẫu":"Đã chọn ca mẫu để xem/chấm");examSwitchTab(startWaiting?"organize":"grading");return;}
       const sel=document.getElementById("exam-session-select"); if(!sel||!sel.value){examSetStatus("Chưa chọn ca thi đã lưu.",true);return;}
       try{
         const data=await examApi("/api/exam/session-select",{session_id:sel.value,start_waiting:!!startWaiting});
@@ -1950,7 +2081,7 @@
       }catch(err){examSetStatus(`Không chọn/mở được ca thi: ${err.message}`,true);}
     }
     async function examDeleteSession(){
-      if(!examRequireLive())return;
+      if(examIsDemo()){const ok=await showConfirmModal({title:"Xóa ca đã lưu",message:"Xóa ca mẫu đã chọn?",confirmText:"Xóa ca",danger:true}); if(ok)examDemoStatus("Đã mô phỏng xóa ca mẫu"); return;}
       const sel=document.getElementById("exam-session-select"); if(!sel||!sel.value){examSetStatus("Chưa chọn ca thi đã lưu để xóa.",true);return;}
       const chosen=(examState.sessions||[]).find(x=>x.id===sel.value);
       const ok=await showConfirmModal({title:"Xóa ca đã lưu",message:`Xóa ca lớp ${chosen?chosen.class_name:""} khỏi danh sách và đĩa? Chỉ xóa được ca chờ mở đã đóng phòng chờ hoặc ca đã kết thúc. Thầy nên tải gói phúc khảo/bảng điểm sao lưu trước khi xóa ca đã kết thúc.`,confirmText:"Xóa ca",cancelText:"Hủy"});
@@ -1960,6 +2091,7 @@
     }
     // ---------- Phòng chờ kiểu B ----------
     async function examLobbyOpen() {
+      if(examIsDemo()){examDemoStatus("Đã mô phỏng mở phòng chờ mẫu");return;}
       if (!examRequireLive()) return;
       try {
         const data = await examApi("/api/exam/lobby-open", {});
@@ -1973,6 +2105,7 @@
       }
     }
     async function examLobbyClose() {
+      if(examIsDemo()){examDemoStatus("Đã mô phỏng đóng phòng chờ mẫu");return;}
       if (!examRequireLive()) return;
       const ok = await showConfirmModal({
         title: "Đóng phòng chờ",
@@ -1990,6 +2123,7 @@
       }
     }
     async function examLobbyStart() {
+      if(examIsDemo()){examDemoStatus("Đã mô phỏng bắt đầu ca mẫu đồng loạt");return;}
       if (!examRequireLive()) return;
       const session = examState.session;
       const sum = (session && session.summary) || {};
@@ -2014,6 +2148,7 @@
       }
     }
     async function examLobbyAssign(studentId, idx, confirmNow) {
+      if(examIsDemo()){examDemoStatus("Đã mô phỏng thao tác phòng chờ mẫu");return;}
       if (!examRequireLive()) return;
       const sel = document.getElementById(`exam-lobby-machine-${idx}`);
       const machineId = sel ? sel.value : "";
@@ -2038,6 +2173,7 @@
       }
     }
     async function examLobbyUnlock(studentId) {
+      if(examIsDemo()){examDemoStatus("Đã mô phỏng thao tác phòng chờ mẫu");return;}
       if (!examRequireLive()) return;
       try {
         await examApi("/api/exam/lobby-unlock", { student_id: studentId });
@@ -2048,6 +2184,7 @@
       }
     }
     async function examLobbyAttendance(studentId, status) {
+      if(examIsDemo()){examDemoStatus("Đã mô phỏng thao tác phòng chờ mẫu");return;}
       if (!examRequireLive()) return;
       try {
         await examApi("/api/exam/lobby-attendance", { student_id: studentId, attendance_status: status });
@@ -2073,7 +2210,7 @@
     }
     // ---------- Trạng thái ca + thao tác ----------
     async function loadExamStatus(silent = false) {
-      if (!liveMode || forceDemoPreview) return;
+      if (examIsDemo()) { activateDemoExam(); renderExamSession(); if(!silent) examDemoStatus("Đã làm mới trạng thái ca mẫu"); return; }
       try {
         const data = await examApi("/api/exam/status");
         examState.session = data.session || null;
@@ -2096,18 +2233,10 @@
     function renderExamSession() {
       const summaryEl = document.getElementById("exam-session-summary");
       const box = document.getElementById("exam-students");
-      if (!liveMode || forceDemoPreview) {
-        if (summaryEl) summaryEl.textContent = "Demo · dữ liệu giả: không hiện ca thi thật; quay lại Live Server để mở ca thật.";
+      if (examIsDemo() && !(examState.session && examState.session.demo)) {
+        if (summaryEl) summaryEl.textContent = "Demo · dữ liệu giả: đang nạp ca mẫu.";
         if (box) box.innerHTML = "";
-        const lobbySummary = document.getElementById("exam-lobby-summary");
-        if (lobbySummary) lobbySummary.textContent = "Demo · dữ liệu giả: phòng chờ thật không chạy trong Demo.";
-        const identityLog = document.getElementById("exam-identity-log");
-        if (identityLog) identityLog.innerHTML = "";
         renderExamSessionBanner(); renderExamSummary();
-        ["exam-lobby-open", "exam-lobby-start", "exam-lobby-close"].forEach(id => {
-          const btn = document.getElementById(id);
-          if (btn) btn.disabled = true;
-        });
         return;
       }
       const session = examState.session;
@@ -2130,7 +2259,7 @@
       const sum = session.summary || {};
       if (summaryEl) {
         summaryEl.innerHTML =
-          `<strong>${escapeHtml(session.title || "")}</strong> · Lớp ${escapeHtml(session.class_name || "")} · ${stateLabel}` +
+          `${session.demo ? "<strong>[Demo] Dữ liệu giả.</strong> " : ""}<strong>${escapeHtml(session.title || "")}</strong> · Lớp ${escapeHtml(session.class_name || "")} · ${stateLabel}` +
           ` · Còn <strong>${examClock(session.remaining_secs)}</strong> / ${session.duration_mins} phút` +
           ` · Đã nộp ${sum.submitted ?? 0}/${sum.total ?? 0} · Máy sẵn sàng ${sum.ready ?? 0}/${sum.total ?? 0}` +
           (session.state === "waiting" ? ` · Danh tính đã xác nhận ${sum.lobby_confirmed ?? 0}/${sum.lobby_present ?? 0} có mặt${sum.lobby_unclaimed ? ` · ${sum.lobby_unclaimed} chưa chọn máy` : ""}` : "") +
@@ -2250,6 +2379,7 @@
     }
 
     async function examExtend() {
+      if (examIsDemo()) { examDemoStatus("Đã mô phỏng gia hạn ca mẫu thêm 5 phút"); return; }
       const mins = parseInt(document.getElementById("exam-extend-mins").value, 10);
       if (!(mins >= 1 && mins <= 600)) { examSetStatus("Số phút gia hạn phải từ 1 đến 600.", true); return; }
       if (await examAction("/api/exam/extend", { mins }, `Đã gia hạn thêm ${mins} phút cho cả lớp.`)) {
@@ -2258,6 +2388,7 @@
     }
 
     async function examCollectAll() {
+      if (examIsDemo()) { const ok=await showConfirmModal({title:"Thu cả lớp",message:"Yêu cầu mọi máy mẫu chưa nộp niêm phong và gửi bài mẫu về ngay?",confirmText:"Thu cả lớp",danger:true}); if(ok)examDemoStatus("Đã mô phỏng thu cả lớp mẫu, 10/10 bài mẫu đã về"); return; }
       const ok = await showConfirmModal({
         title: "Thu bài cả lớp",
         message: "Yêu cầu mọi máy chưa nộp niêm phong và gửi bài về ngay? Học sinh không sửa bài được nữa sau khi máy niêm phong (thầy mở lại từng em nếu cần).",
@@ -2268,6 +2399,7 @@
     }
 
     async function examFinish() {
+      if (examIsDemo()) { const ok=await showConfirmModal({title:"Kết thúc ca kiểm tra",message:"Kết thúc ca mẫu? Bài mẫu niêm phong gửi chậm vẫn được nhận.",confirmText:"Kết thúc ca",danger:true}); if(ok)examDemoStatus("Đã mô phỏng kết thúc ca mẫu"); return; }
       if (!examRequireLive()) return;
       const closing = examState.session && examState.session.state === "closing";
       const ok = await showConfirmModal({
@@ -2293,10 +2425,12 @@
     }
 
     function examCollectOne(machineId) {
+      if (examIsDemo()) { examDemoStatus(`Đã mô phỏng thu bài mẫu máy ${machineId}`); return; }
       examAction("/api/exam/collect", { machine_id: machineId }, `Đã yêu cầu thu bài máy ${machineId}.`);
     }
 
     async function examReopen(machineId) {
+      if (examIsDemo()) { const ok=await showConfirmModal({title:"Mở lại bài đã nộp",message:`Mở lại bài mẫu máy ${machineId} để học sinh mẫu sửa và nộp lại? Điểm chấm tay mẫu cũ sẽ bị xóa.`,confirmText:"Mở lại bài"}); if(ok)examDemoStatus(`Đã mô phỏng mở lại bài mẫu máy ${machineId}`); return; }
       const ok = await showConfirmModal({
         title: "Mở lại bài đã nộp",
         message: `Mở lại bài của máy ${machineId} để học sinh sửa và nộp lại? Điểm chấm tay tự luận/thực hành cũ sẽ bị xóa để chấm lại bản nộp mới. Ca đã hết giờ/kết thúc sẽ chạy lại với tối thiểu 5 phút.`,
@@ -2307,6 +2441,7 @@
     }
 
     async function examExport(kind) {
+      if (examIsDemo()) { examDemoStatus(`Không xuất bảng điểm ${String(kind).toUpperCase()} thật trong Demo; bảng điểm mẫu hiện ở tab Tổng hợp`); return; }
       if (!examRequireLive()) return;
       try {
         const res = await fetch(`${API_BASE}/api/exam/export.${kind}`, {
@@ -2334,6 +2469,7 @@
 
     // ---------- Đợt 2: tạm dừng/chuyển máy/phúc khảo/vi phạm/sửa đáp án/thống kê ----------
     async function examPause() {
+      if (examIsDemo()) { const ok=await showConfirmModal({title:"Tạm dừng ca kiểm tra",message:"Tạm dừng ca mẫu, đóng băng đồng hồ và ứng dụng thực hành mẫu?",confirmText:"Tạm dừng ca"}); if(ok)examDemoStatus("Đã mô phỏng tạm dừng ca mẫu"); return; }
       const ok = await showConfirmModal({
         title: "Tạm dừng ca kiểm tra",
         message: "Tạm dừng cả ca? Đồng hồ đóng băng, máy học sinh khóa nhập liệu và hiện thông báo chờ; bài đã làm giữ nguyên. Bấm Tiếp tục ca để làm tiếp.",
@@ -2344,10 +2480,12 @@
     }
 
     async function examResume() {
+      if (examIsDemo()) { examDemoStatus("Đã mô phỏng tiếp tục ca mẫu"); return; }
       await examAction("/api/exam/resume", {}, "Đã tiếp tục ca kiểm tra.");
     }
 
     async function examProbeSession() {
+      if (examIsDemo()) { examDemoStatus("Dò sẵn sàng mẫu: 10/10 máy mẫu đạt kết nối, phiên bản, nhận đề/ảnh, khóa, danh tính, đồng hồ"); return; }
       if (!examRequireLive()) return;
       examSetStatus("Đang dò sẵn sàng chi tiết từng máy...");
       try {
@@ -2361,6 +2499,7 @@
     }
 
     async function examTransfer(fromMachineId) {
+      if (examIsDemo()) { examDemoStatus(`Đã mô phỏng chuyển bài mẫu từ ${fromMachineId} sang máy mẫu trống, giữ đề đã đảo và thời gian`); return; }
       const select = document.getElementById(`exam-transfer-${fromMachineId}`);
       if (!select || !select.value) { examSetStatus("Chưa chọn máy đích trống để chuyển bài.", true); return; }
       const toMachineId = select.value;
@@ -2412,6 +2551,7 @@
     }
 
     async function examAppeal(machineId) {
+      if (examIsDemo()) { examDemoStatus(`Không mở phiếu phúc khảo thật trong Demo; phiếu mẫu máy ${machineId} gồm đề, bài làm, đáp án, điểm và lịch sử sửa đáp án`); return; }
       if (!examRequireLive()) return;
       try {
         const res = await fetch(`${API_BASE}/api/exam/appeal`, {
@@ -2446,7 +2586,7 @@
     }
 
     async function loadExamViolations() {
-      if (!examRequireLive()) return;
+      if (examIsDemo()) { activateDemoExam(); renderExamViolations(); examDemoStatus("Đã tải nhật ký vi phạm mẫu"); return; }
       try {
         const data = await examApi("/api/exam/violations");
         examState.violations = Array.isArray(data.items) ? data.items : [];
@@ -2481,6 +2621,7 @@
     }
 
     async function examHandleViolation(idx) {
+      if (examIsDemo()) { const item0=examState.violations[idx]; if(!item0)return; item0.status=document.getElementById(`exam-violation-status-${idx}`).value; item0.teacher_note=document.getElementById(`exam-violation-note-${idx}`).value.trim(); renderExamViolations(); examDemoStatus(`Đã mô phỏng lưu xử lí vi phạm mẫu của ${item0.name}`); return; }
       const item = examState.violations[idx];
       if (!item) return;
       try {
@@ -2508,7 +2649,7 @@
     };
 
     async function loadExamSessionQuestions() {
-      if (!examRequireLive()) return;
+      if (examIsDemo()) { activateDemoExam(); renderExamCorrect(); examDemoStatus("Đã tải câu hỏi ca mẫu"); return; }
       try {
         const data = await examApi("/api/exam/session-questions");
         examState.sessionQuestions = Array.isArray(data.questions) ? data.questions : [];
@@ -2560,6 +2701,13 @@
     }
 
     async function examCorrectAnswer() {
+      if (examIsDemo()) {
+        const correctText0=document.getElementById("exam-correct-text").value.trim(); const reason0=document.getElementById("exam-correct-reason").value.trim();
+        if(!correctText0||!reason0){examSetStatus("[Demo] Thầy nhập đáp án mới và lí do sửa mẫu trước khi chấm lại.",true);return;}
+        const ok=await showConfirmModal({title:"Sửa đáp án và chấm lại",message:`Áp đáp án mẫu “${correctText0}” và chấm lại toàn lớp mẫu?`,confirmText:"Chấm lại toàn lớp"});
+        if(ok)examDemoStatus("Đã mô phỏng sửa đáp án và chấm lại lớp mẫu, giữ lịch sử điểm cũ/mới");
+        return;
+      }
       const qid = document.getElementById("exam-correct-qid").value;
       const correctText = document.getElementById("exam-correct-text").value.trim();
       const reason = document.getElementById("exam-correct-reason").value.trim();
@@ -2584,7 +2732,7 @@
     }
 
     async function loadExamStats() {
-      if (!examRequireLive()) return;
+      if (examIsDemo()) { activateDemoExam(); renderExamStats(); examDemoStatus("Đã tải thống kê câu hỏi mẫu"); return; }
       try {
         const data = await examApi("/api/exam/stats");
         examState.stats = data;
@@ -2629,7 +2777,7 @@
 
     // ---------- Chấm tự luận ----------
     async function loadExamEssay() {
-      if (!examRequireLive()) return;
+      if (examIsDemo()) { activateDemoExam(); renderExamEssay(); examDemoStatus("Đã tải bài tự luận mẫu"); return; }
       try {
         const data = await examApi("/api/exam/essay-queue");
         examState.essayItems = Array.isArray(data.items) ? data.items : [];
@@ -2682,6 +2830,7 @@
     }
 
     async function examSaveEssayScore(idx) {
+      if (examIsDemo()) { const item0=examState.essayItems[idx]; if(!item0)return; const pts=parseFloat(document.getElementById(`exam-essay-points-${idx}`).value); if(Number.isNaN(pts)||pts<0||pts*1000>item0.max_milli){examSetStatus(`[Demo] Điểm tự luận mẫu phải từ 0 đến ${item0.max_milli/1000}.`,true);return;} item0.points_milli=Math.round(pts*1000); item0.comment=document.getElementById(`exam-essay-comment-${idx}`).value.trim(); renderExamEssay(); examDemoStatus(`Đã mô phỏng chấm ${pts} điểm tự luận mẫu của ${item0.name}`); return; }
       const item = examState.essayItems[idx];
       if (!item) return;
       const points = parseFloat(document.getElementById(`exam-essay-points-${idx}`).value);
@@ -2709,7 +2858,7 @@
 
     // ---------- Đợt 3: tải gói bài/phiếu chấm, tải phiếu đã chấm lên ----------
     async function examDownloadGrading(path, filename) {
-      if (!examRequireLive()) return;
+      if (examIsDemo()) { examDemoStatus(`Không tải ${filename} thật trong Demo; gói/phiếu mẫu chỉ hiện bố cục`); return; }
       try {
         const res = await fetch(`${API_BASE}/api/exam/${path}`, {
           cache: "no-store", headers: authHeaders(),
@@ -2737,6 +2886,7 @@
     }
 
     async function examGradingFileChosen(input) {
+      if (examIsDemo()) { input.value=""; examState.gradingFileB64=""; const b=document.getElementById("exam-grading-apply"); if(b)b.classList.add("hidden"); examDemoStatus("Không đọc/tải phiếu chấm thật lên máy chủ trong Demo; bảng đối chiếu mẫu giữ nguyên"); return; }
       const file = (input.files || [])[0];
       const preview = document.getElementById("exam-grading-preview");
       const applyBtn = document.getElementById("exam-grading-apply");
@@ -2806,6 +2956,7 @@
     }
 
     async function examGradingApply() {
+      if (examIsDemo()) { examDemoStatus("Đã mô phỏng tổng hợp phiếu chấm mẫu vào bảng điểm thang 10"); return; }
       if (!examState.gradingFileB64) {
         examSetStatus("Thầy chọn phiếu chấm Excel và xem đối chiếu trước đã nhé.", true);
         return;
@@ -2829,6 +2980,7 @@
     }
 
     async function examSaveAllEssayScores() {
+      if (examIsDemo()) { let count=0; examState.essayItems.forEach((item,idx)=>{const input=document.getElementById(`exam-essay-points-${idx}`); const raw=input?input.value:""; if(String(raw).trim()==="")return; const pts=parseFloat(raw); if(!Number.isNaN(pts)&&pts>=0&&pts*1000<=item.max_milli){item.points_milli=Math.round(pts*1000); count++;}}); renderExamEssay(); examDemoStatus(`Đã mô phỏng lưu tất cả ${count} điểm tự luận mẫu trong một lượt`); return; }
       const items = [];
       for (let idx = 0; idx < examState.essayItems.length; idx++) {
         const item = examState.essayItems[idx];
@@ -2886,6 +3038,7 @@
       if ((values || []).includes(current)) sel.value = current;
     }
     async function examBankRefreshFilters() {
+      if (examIsDemo()) { activateDemoExam(); renderDemoExamLists(); return; }
       try {
         const data = await examApi("/api/exam/bank-search", { query: "", subject: "", grade: "", level: "", tag: "", kind: "" });
         examBankFillFilter("exam-bank-filter-subject", data.subjects, "Tất cả môn");
@@ -2895,7 +3048,7 @@
       } catch (err) { /* danh mục lọc nạp lại khi bấm Tìm/Lọc */ }
     }
     async function examBankSearch() {
-      if (!examRequireLive()) return;
+      if (examIsDemo()) { activateDemoExam(); const q=((document.getElementById("exam-bank-query")||{}).value||"").toLowerCase(); const matches=examState.exams.filter(e=>!q||`${e.title} ${e.subject} ${e.grade} ${e.tags.join(" ")}`.toLowerCase().includes(q)); const box=document.getElementById("exam-bank-matches"); if(box)box.innerHTML=`<div class="panel-note" style="margin-top:0">[Demo] Khớp ${matches.length}/${examState.exams.length} bộ đề mẫu.</div>`; examDemoStatus(`Ngân hàng mẫu: ${matches.length} bộ đề khớp`); return; }
       const get = id => (document.getElementById(id) || {}).value || "";
       try {
         const data = await examApi("/api/exam/bank-search", {
@@ -2929,6 +3082,7 @@
       }
     }
     async function examBankClearFilter() {
+      if (examIsDemo()) { activateDemoExam(); ["exam-bank-query","exam-bank-filter-subject","exam-bank-filter-grade","exam-bank-filter-level","exam-bank-filter-tag","exam-bank-filter-kind"].forEach(id=>{const el=document.getElementById(id);if(el)el.value="";}); renderDemoExamAll(); examDemoStatus("Đã bỏ lọc, hiện toàn bộ ngân hàng đề mẫu"); return; }
       examState.bankFilterIds = null;
       for (const id of ["exam-bank-query", "exam-bank-filter-subject", "exam-bank-filter-grade", "exam-bank-filter-level", "exam-bank-filter-tag", "exam-bank-filter-kind"]) {
         const el = document.getElementById(id);
@@ -2946,7 +3100,7 @@
       };
     }
     async function examBankSaveMeta() {
-      if (!examRequireLive()) return;
+      if (examIsDemo()) { examDemoStatus("Đã mô phỏng lưu mức độ/nhãn đề mẫu"); return; }
       const exam = examBankSelected();
       if (!exam) { examSetStatus("Chưa chọn bộ đề để gắn mức độ/nhãn.", true); return; }
       try {
@@ -2958,7 +3112,7 @@
       }
     }
     async function examBankClone() {
-      if (!examRequireLive()) return;
+      if (examIsDemo()) { examDemoStatus("Đã mô phỏng nhân bản đề mẫu"); return; }
       const exam = examBankSelected();
       if (!exam) { examSetStatus("Chưa chọn bộ đề để nhân bản.", true); return; }
       const get = id => ((document.getElementById(id) || {}).value || "").trim();
@@ -2979,7 +3133,7 @@
       }
     }
     async function examBankLoadToEditor(includeAnswers) {
-      if (!examRequireLive()) return;
+      if (examIsDemo()) { activateDemoExam(); examDemoStatus(includeAnswers?"Đã đưa đề mẫu kèm đáp án vào ô soạn":"Đã đưa đề mẫu không kèm đáp án vào ô soạn"); document.getElementById("exam-text").scrollIntoView({behavior:"smooth",block:"center"}); return; }
       const exam = examBankSelected();
       if (!exam) { examSetStatus("Chưa chọn bộ đề để đưa vào ô soạn.", true); return; }
       try {
@@ -3030,7 +3184,7 @@
       return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}`;
     }
     async function examBankExport(all) {
-      if (!examRequireLive()) return;
+      if (examIsDemo()) { examDemoStatus(all?"Không xuất gói chia sẻ tất cả đề thật trong Demo":"Không xuất gói chia sẻ đề thật trong Demo"); return; }
       const includeAnswers = !!(document.getElementById("exam-bank-include-answers") || {}).checked;
       const password = (document.getElementById("exam-bank-password") || {}).value || "";
       const ids = all ? examState.exams.map(e => e.id) : [examBankSelected() && examBankSelected().id].filter(Boolean);
@@ -3059,7 +3213,7 @@
       }
     }
     async function examBankBackup() {
-      if (!examRequireLive()) return;
+      if (examIsDemo()) { examDemoStatus("Không sao lưu ngân hàng/ca thi/bảng điểm thật trong Demo"); return; }
       const password = (document.getElementById("exam-bank-password") || {}).value || "";
       if (!password) {
         const ok = await showConfirmModal({
@@ -3084,6 +3238,7 @@
       }
     }
     async function examBankImportFile(input) {
+      if (examIsDemo()) { input.value=""; examState.bankPackageB64=""; examDemoStatus("Không đọc gói đề/sao lưu thật trong Demo; xem trước gói mẫu giữ nguyên"); return; }
       const file = input.files && input.files[0];
       examState.bankPackageB64 = "";
       examState.bankPackageName = "";
@@ -3111,7 +3266,7 @@
       }
     }
     async function examBankImportPreview() {
-      if (!examRequireLive()) return;
+      if (examIsDemo()) { activateDemoExam(); renderDemoExamAll(); examDemoStatus("Gói mẫu đã kiểm tra đạt"); return; }
       if (!examState.bankPackageB64) { examSetStatus("Thầy chọn file gói .qlpmde/.qlpmbk trước.", true); return; }
       const password = (document.getElementById("exam-bank-import-password") || {}).value || "";
       try {
@@ -3153,7 +3308,7 @@
       }
     }
     async function examBankImport() {
-      if (!examRequireLive()) return;
+      if (examIsDemo()) { const mode=(document.getElementById("exam-bank-import-mode")||{}).value||"merge"; if(mode==="replace"){const ok=await showConfirmModal({title:"Khôi phục thay thế toàn bộ",message:"Thay toàn bộ ngân hàng mẫu bằng gói sao lưu mẫu?",confirmText:"Khôi phục thay thế",danger:true}); if(!ok)return;} examDemoStatus("Đã mô phỏng nhập/khôi phục gói mẫu"); return; }
       if (!examState.bankPackageB64) { examSetStatus("Thầy chọn file gói .qlpmde/.qlpmbk trước.", true); return; }
       const mode = (document.getElementById("exam-bank-import-mode") || {}).value || "merge";
       if (mode === "replace") {
@@ -3191,7 +3346,7 @@
       }
     }
     async function examBankHistory(all) {
-      if (!examRequireLive()) return;
+      if (examIsDemo()) { activateDemoExam(); renderDemoExamAll(); examDemoStatus(all?"Đã tải lịch sử toàn bộ ngân hàng mẫu":"Đã tải lịch sử bộ đề mẫu đang chọn"); return; }
       const exam = examBankSelected();
       if (!all && !exam) { examSetStatus("Chưa chọn bộ đề để xem lịch sử.", true); return; }
       try {

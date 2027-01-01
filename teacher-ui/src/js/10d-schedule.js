@@ -252,8 +252,10 @@
           subject: body.subject, teacher: body.teacher, note: body.note || "Lịch mẫu · dữ liệu giả",
           room_name: "Phòng Tin học mẫu (Demo)",
           date: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` };
-        scheduleState.occurrences = scheduleState.occurrences.filter(o =>
-          !(o.weekday === occ.weekday && o.session === occ.session && o.period === occ.period));
+        if (scheduleState.occurrences.some(o => o.weekday === occ.weekday && o.session === occ.session && o.period === occ.period)) {
+          setScheduleStatus("[Demo] Ô lịch mẫu đã có lớp; lịch thật cũng chặn xếp trùng. Thầy xóa buổi cũ hoặc chọn ô khác.", true);
+          return;
+        }
         scheduleState.occurrences.push(occ);
         scheduleState.entries.push({ id: occ.entry_id });
         renderRoomSchedule();
@@ -278,6 +280,8 @@
 
     async function deleteScheduleOccurrence(entryId, date, className) {
       if (!liveMode || forceDemoPreview) {
+        const ok = await showConfirmModal({ title: "Xóa một buổi trong chuỗi lặp", message: `Xóa riêng buổi ngày ${date} của lớp ${className}? Các tuần còn lại vẫn giữ nguyên.`, confirmText: "Xóa buổi này", danger: true });
+        if (!ok) return;
         scheduleState.occurrences = scheduleState.occurrences.filter(o => o.entry_id !== entryId);
         scheduleState.entries = scheduleState.entries.filter(e => e.id !== entryId);
         renderRoomSchedule();
@@ -306,6 +310,8 @@
 
     async function deleteScheduleSeries(entryId, className) {
       if (!liveMode || forceDemoPreview) {
+        const ok = await showConfirmModal({ title: "Xóa toàn bộ chuỗi lịch", message: `Xóa toàn bộ lịch lặp hằng tuần của lớp ${className} trong học kỳ?`, confirmText: "Xóa cả chuỗi", danger: true });
+        if (!ok) return;
         scheduleState.occurrences = scheduleState.occurrences.filter(o => o.entry_id !== entryId);
         scheduleState.entries = scheduleState.entries.filter(e => e.id !== entryId);
         renderRoomSchedule();

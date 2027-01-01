@@ -174,10 +174,10 @@
           <input id="update-delay" type="number" min="1" max="600" value="45" title="Số phút chờ trước khi áp dụng khi chọn sau giờ học" />
         </label>
         <button id="update-start" class="panel-btn panel-btn-primary" onclick="startStudentUpdate()" title="Phát gói cập nhật đã kiểm tra cho phạm vi máy hiện tại">Bắt đầu cập nhật</button>
-        <button class="panel-btn" onclick="studentUpdateAction('pause','Đã tạm dừng')" title="Tạm dừng phát gói">Tạm dừng</button>
-        <button class="panel-btn" onclick="studentUpdateAction('resume','Đã tiếp tục')" title="Tiếp tục đợt cập nhật">Tiếp tục</button>
+        <button id="update-pause" class="panel-btn" onclick="studentUpdateAction('pause','Đã tạm dừng')" title="Tạm dừng phát gói">Tạm dừng</button>
+        <button id="update-resume" class="panel-btn" onclick="studentUpdateAction('resume','Đã tiếp tục')" title="Tiếp tục đợt cập nhật">Tiếp tục</button>
         <button id="update-retry" class="panel-btn" onclick="studentUpdateAction('retry','Đã thử lại máy lỗi')" title="Thử lại các máy cập nhật lỗi">Thử lại máy lỗi</button>
-        <button class="panel-btn" onclick="studentUpdateAction('cancel','Đã hủy')" title="Hủy đợt cập nhật đang chờ">Hủy đợt</button>
+        <button id="update-cancel" class="panel-btn" onclick="studentUpdateAction('cancel','Đã hủy')" title="Hủy đợt cập nhật đang chờ">Hủy đợt</button>
         <button class="panel-btn" onclick="loadUpdateStatus()" title="Làm mới trạng thái cập nhật">Làm mới</button>
       </div>
       <div id="update-status" class="panel-status" role="status" aria-live="polite"></div>
@@ -1021,7 +1021,7 @@
               <span class="text-[#334155] font-medium">Kéo-thả thẻ để đổi vị trí; sửa tên/số/dãy trên thẻ.</span>
             </div>
             <div class="flex items-center gap-1.5">
-              <button onclick="resetDefaultLayout()" title="Khôi phục sơ đồ mặc định 2 dãy cho cả phòng" class="ribbon-btn px-2.5 py-1 rounded-lg bg-[#f3f7f9] border border-[#cde3e9] text-[#334155] font-semibold cursor-pointer"><svg class="ic " aria-hidden="true"><use href="#i-refresh"></use></svg>Mặc định</button>
+              <button onclick="resetDefaultLayout()" title="Khôi phục sơ đồ mặc định 4 dãy cho cả phòng" class="ribbon-btn px-2.5 py-1 rounded-lg bg-[#f3f7f9] border border-[#cde3e9] text-[#334155] font-semibold cursor-pointer"><svg class="ic " aria-hidden="true"><use href="#i-refresh"></use></svg>Mặc định</button>
               <button onclick="toggleEditLayout()" title="Lưu sơ đồ dãy, vị trí máy và kết thúc chỉnh sơ đồ" class="ribbon-btn px-2.5 py-1 rounded-lg bg-[#ffd467] text-[#1e293b] font-bold cursor-pointer"><svg class="ic " aria-hidden="true"><use href="#i-check"></use></svg>Xong</button>
             </div>
           </div>
@@ -1102,7 +1102,7 @@
       <svg class="ic ic-sm" aria-hidden="true"><use href="#i-info"></use></svg>
       <div id="status-toast" title="Thông báo mới nhất của lớp học (chi tiết đầy đủ ở Chi tiết máy &amp; nhật ký)">Sẵn sàng giám sát</div>
       <div class="grid-controls" aria-label="Điều khiển lưới màn hình trực tiếp">
-        <span class="grid-controls-label" title="Lưới màn hình trực tiếp của cả phòng"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-monitor"></use></svg>Lưới trực tiếp</span>
+        <span id="grid-mode-label" class="grid-controls-label" title="Lưới màn hình trực tiếp của cả phòng"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-monitor"></use></svg><span id="grid-mode-label-text">Lưới trực tiếp</span></span>
         <span id="grid-count" title="Số máy đang hiện trên lưới / tổng số máy trong sơ đồ">Đang hiện 40/40 máy</span>
         <span id="filter-status" class="filter-status hidden"><span id="filter-status-text"></span><button type="button" onclick="clearFilters()" title="Bỏ lọc, hiện lại cả phòng">Bỏ lọc</button></span>
         <span class="status-legend" title="Chú thích trạng thái thẻ máy"><span class="lg-dot lg-ok"></span>Bình thường <span class="lg-dot lg-warn"></span>Giơ tay/Khóa <span class="lg-dot lg-alert"></span>Vi phạm <span class="lg-dot lg-off"></span>Mất kết nối</span>
@@ -1182,7 +1182,7 @@
           <button data-exam-guard="1" onclick="launchOneAppFleet('word', 'Microsoft Word', 'word', 'WINWORD.EXE')" title="Mở Microsoft Word trên máy đang chọn hoặc cả phòng" class="p-2.5 rounded-xl border border-[#d9ebf0] hover:border-[#157a94] bg-[#f8fbfc] font-bold text-[#1e293b] cursor-pointer text-left"><svg class="ic " aria-hidden="true"><use href="#i-file"></use></svg> Word</button>
           <button data-exam-guard="1" onclick="launchOneAppFleet('excel', 'Microsoft Excel', 'excel', 'EXCEL.EXE')" title="Mở Microsoft Excel trên máy đang chọn hoặc cả phòng" class="p-2.5 rounded-xl border border-[#d9ebf0] hover:border-[#157a94] bg-[#f8fbfc] font-bold text-[#1e293b] cursor-pointer text-left"><svg class="ic " aria-hidden="true"><use href="#i-sheet"></use></svg> Excel</button>
           <button data-exam-guard="1" onclick="launchOneAppFleet('ppt', 'PowerPoint', 'ppt', 'POWERPNT.EXE')" title="Mở PowerPoint trên máy đang chọn hoặc cả phòng" class="p-2.5 rounded-xl border border-[#d9ebf0] hover:border-[#157a94] bg-[#f8fbfc] font-bold text-[#1e293b] cursor-pointer text-left"><svg class="ic " aria-hidden="true"><use href="#i-presentation"></use></svg> PowerPoint</button>
-          <button data-exam-guard="1" onclick="launchOneAppFleet('python', 'Python IDLE', 'python', 'pythonw.exe')" title="Mở Python IDLE trên máy đang chọn hoặc cả phòng" class="p-2.5 rounded-xl border border-[#d9ebf0] hover:border-[#157a94] bg-[#f8fbfc] font-bold text-[#1e293b] cursor-pointer text-left"><svg class="ic " aria-hidden="true"><use href="#i-code"></use></svg> Python IDLE</button>
+          <button data-exam-guard="1" onclick="launchOneAppFleet('libreoffice', 'LibreOffice', 'word', 'soffice.exe')" title="Mở LibreOffice trên máy đang chọn hoặc cả phòng" class="p-2.5 rounded-xl border border-[#d9ebf0] hover:border-[#157a94] bg-[#f8fbfc] font-bold text-[#1e293b] cursor-pointer text-left"><svg class="ic " aria-hidden="true"><use href="#i-code"></use></svg> LibreOffice</button>
           <button data-exam-guard="1" onclick="launchOneAppFleet('scratch', 'Scratch 3', 'scratch', 'Scratch 3.exe')" title="Mở Scratch 3 trên máy đang chọn hoặc cả phòng" class="p-2.5 rounded-xl border border-[#d9ebf0] hover:border-[#157a94] bg-[#f8fbfc] font-bold text-[#1e293b] cursor-pointer text-left"><svg class="ic " aria-hidden="true"><use href="#i-blocks"></use></svg> Scratch 3</button>
           <button data-exam-guard="1" onclick="launchOneAppFleet('paint', 'Paint', 'word', 'mspaint.exe')" title="Mở Paint trên máy đang chọn hoặc cả phòng" class="p-2.5 rounded-xl border border-[#d9ebf0] hover:border-[#157a94] bg-[#f8fbfc] font-bold text-[#1e293b] cursor-pointer text-left"><svg class="ic " aria-hidden="true"><use href="#i-palette"></use></svg> Paint</button>
         </div>
