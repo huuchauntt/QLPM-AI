@@ -424,6 +424,30 @@
     .qbtn-exam:hover { background: #136c82; }
     .qbtn-hd { border: 2px solid #0f4c5c; box-shadow: 0 1px 4px rgba(15,76,92,.35); }
     .cmd-sep-strong { width: 2px; height: 26px; background: #a6d9e5; }
+    /* Mất kết nối khi đang Live: giữ lưới thật, làm mờ, băng đỏ,
+       khóa nút lệnh; chỉ nút kết nối lại/Demo tự chọn còn bấm được. */
+    #live-disconnect-banner.hidden { display: none !important; }
+    .live-disconnect-banner {
+      display: flex; align-items: center; gap: 8px; flex-wrap: nowrap;
+      overflow-x: auto; padding: 5px 10px; border-radius: 9px;
+      background: #dc2626; border: 1.5px solid #991b1b; color: #ffffff;
+      font-size: 12.5px; font-weight: 700; flex: 0 0 auto;
+      box-shadow: 0 4px 12px rgba(220,38,38,.28);
+    }
+    .live-disconnect-banner strong { white-space: nowrap; font-size: 13px; }
+    .live-disconnect-banner span { white-space: nowrap; font-weight: 600; }
+    .live-disconnect-banner button {
+      flex: 0 0 auto; white-space: nowrap; padding: 3px 10px; min-height: 28px;
+      border-radius: 8px; background: #ffffff; color: #991b1b; font-size: 12px;
+      font-weight: 800; cursor: pointer; border: 1px solid #fecaca;
+    }
+    body.live-disconnected #pc-grid-root { opacity: .55; filter: grayscale(.35); }
+    body.live-disconnected .commandbar button,
+    body.live-disconnected .selection-bar button,
+    body.live-disconnected .topbar button:not(#conn-badge),
+    body.live-disconnected #pc-grid-root button {
+      pointer-events: none !important; opacity: .5 !important; cursor: not-allowed !important;
+    }
     #exam-guard-strip.hidden { display: none !important; }
     .exam-guard-strip {
       display: flex; align-items: center; gap: 6px; flex-wrap: nowrap;

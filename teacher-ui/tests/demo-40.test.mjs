@@ -167,7 +167,7 @@ assert.ok(onlineDemo.filter(s => !s.rules.internet_lock).length >= 32, "đa số
 assert.ok(onlineDemo.filter(s => !s.usb_locked).length >= 32, "đa số máy mẫu mở USB mặc định");
 
 const roomsJs2 = read("teacher-ui/src/js/05-rooms-firewall.js");
-for (const needle of ["enterDemoAfterDisconnect", "dữ liệu thật gần nhất đã được ẩn",
+for (const needle of ["handleLiveDisconnect", "KHÔNG tự chuyển sang Demo",
   "liveBackgroundWarning", "phiên Trình chiếu thật vẫn đang chạy ở nền",
   "clearSensitiveDemoInputs", "refreshPanelsForMode"]) {
   assert.ok(roomsJs2.includes(needle), `chuyển chế độ Demo chứa ${needle}`);

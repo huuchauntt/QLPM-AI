@@ -798,6 +798,14 @@
       <button type="button" class="selbar-btn" onclick="clearSelection()" title="Bỏ chọn mọi máy; lệnh tiếp theo áp dụng cho cả phòng"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-x"></use></svg>Bỏ chọn</button>
     </div>
 
+    <div id="live-disconnect-banner" class="live-disconnect-banner hidden" role="alert" aria-live="assertive">
+      <strong id="live-disconnect-text">Mất kết nối, dữ liệu lúc --:--</strong>
+      <span>Lưới máy thật gần nhất được giữ nguyên và làm mờ; các nút lệnh đã khóa. Giao diện tự kết nối lại mỗi 3 giây.</span>
+      <span style="flex:1"></span>
+      <button type="button" class="disconnect-allow" onclick="probeServerConnection(true)" title="Thử kết nối lại Server LAN ngay">Kết nối lại ngay</button>
+      <button type="button" class="disconnect-allow" onclick="switchToDemoPreview()" title="Chỉ mở Demo khi thầy tự chọn; dữ liệu thật vẫn được giữ để quay lại khi có kết nối">Xem thử Demo</button>
+    </div>
+
     <div id="exam-guard-strip" class="exam-guard-strip hidden" role="status" aria-live="polite" aria-label="Trạng thái ca kiểm tra"></div>
 
     <div id="broadcast-live-bar" class="hidden" role="status" aria-live="polite">

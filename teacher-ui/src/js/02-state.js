@@ -137,6 +137,14 @@
 
     let liveMode = false;
     let forceDemoPreview = false;
+    // Đang Live mà mất Server LAN: giữ nguyên lưới thật gần nhất ở
+    // trạng thái mất kết nối, KHÔNG tự chuyển sang Demo. Demo chỉ mở
+    // khi giáo viên tự chọn (explicitDemoChoice).
+    let liveDisconnected = false;
+    let lastLiveDataAt = null;
+    let explicitDemoChoice = false;
+    let liveSnapshotRows = null;
+    let liveSnapshotStations = null;
     let serverInfo = null;
     let pollTimer = null;
     let reconnectTimer = null;
