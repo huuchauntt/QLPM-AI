@@ -1,6 +1,6 @@
-# Giới thiệu Chức năng, Nguyên tắc Hoạt động & Quy trình Sử dụng **QLPM-AI v1.12.4**
+# Giới thiệu Chức năng, Nguyên tắc Hoạt động & Quy trình Sử dụng **QLPM-AI v1.12.5**
 
-Tài liệu mô tả từng mục trong giao diện **QLPM-AI v1.12.4**, kiến trúc Windows thật (JPEG/HD, điều khiển chuột/phím từ xa, Watchdog, khóa Win32, khóa USB, khóa Cốc Cốc 4 lớp, cửa sổ WebView2, 100% offline) và quy trình chuẩn cho phòng **30–50 máy**.
+Tài liệu mô tả từng mục trong giao diện **QLPM-AI v1.12.5**, kiến trúc Windows thật (JPEG/HD, điều khiển chuột/phím từ xa, Watchdog, khóa Win32, khóa USB, khóa Cốc Cốc 4 lớp, cửa sổ WebView2, 100% offline) và quy trình chuẩn cho phòng **30–50 máy**.
 
 ---
 
@@ -10,9 +10,9 @@ Giao diện giáo viên thiết kế theo phong cách **NetSupport School (Monit
 
 ### 1.1. Thanh Tiêu đề & Chỉ số nhanh (Header)
 
-| Thành phần | Chức năng | Trạng thái v1.12.4 |
+| Thành phần | Chức năng | Trạng thái v1.12.5 |
 |---|---|---|
-| Logo & tên **QLPM-AI `v1.12.4`** | Nhận diện phiên bản; dải trạng thái ca thi hiện lớp/trạng thái/thời gian còn lại/đã nộp khi còn ca chưa thu đủ | Live |
+| Logo & tên **QLPM-AI `v1.12.5`** | Nhận diện phiên bản; dải trạng thái ca thi hiện lớp/trạng thái/thời gian còn lại/đã nộp khi còn ca chưa thu đủ | Live |
 | Huy hiệu **Live Server / Chế độ Demo** | Trạng thái kết nối tới `QLPM_AI_Server.exe`; bấm để dò lại server | Live |
 | **🏫 Hồ sơ phòng** | Tạo/sửa/xóa/chuyển nhiều phòng học ngay trong ứng dụng không cần khởi động lại | Live |
 | **Sửa tường lửa** | Kiểm tra & sửa tự động tường lửa Windows cho TCP `45450` / UDP `45451` | Live |
@@ -26,7 +26,7 @@ Giao diện giáo viên thiết kế theo phong cách **NetSupport School (Monit
 
 ### 1.2. Thanh Công cụ Hành động (Sticky Action Ribbon / Menu xổ xuống)
 
-| Nút lệnh | Tác dụng | Trạng thái v1.12.4 |
+| Nút lệnh | Tác dụng | Trạng thái v1.12.5 |
 |---|---|---|
 | **Khóa màn hình / Mở khóa màn hình** | Khóa/mở màn hình Win32 topmost + hook `WH_KEYBOARD_LL` (không khóa Task Manager, scale DPI) | Live |
 | **`🌐 Khóa/Mở Internet`** | Khóa cứng 4 lớp Cốc Cốc / trình duyệt (nằm trong menu **Khóa**) | Live |
@@ -38,7 +38,7 @@ Giao diện giáo viên thiết kế theo phong cách **NetSupport School (Monit
 | **Kiểm tra** | Panel 5 tab tổ chức ca lý thuyết/thực hành, phòng chờ, chấm bài, phúc khảo; thu bài hai pha có kiểm SHA-256 | Live |
 | **Khóa USB / Mở USB** | Khóa/mở USB lưu trữ thật (`RemovableStorageDevices` + `USBSTOR Start=4` khi đủ quyền) | Live |
 | **`⛔ Tắt hết App`** / **`🚀 Mở 1 App`** | Đóng toàn bộ ứng dụng học sinh (giữ Windows & `MayTram.exe`) hoặc mở đồng loạt Word/Excel/PowerPoint/Scratch/Paint | Live |
-| **`🧹 Clear Desktop`** | Giữ `.lnk`, `.url`, `BaiTap`, `NopBai`; chuyển rác vào `%LOCALAPPDATA%\QLPM-AI\Archive\clear_<ts>\` | Live |
+| **`🧹 Clear Desktop`** | Giữ `.lnk`, `.url`, `BaiTap`, `NopBai` và mọi thư mục `ThiThucHanh_*` (bài thi thực hành chưa thu đủ vẫn nguyên chỗ, kể cả sau khi ca kết thúc); chuyển rác vào `%LOCALAPPDATA%\QLPM-AI\Archive\clear_<ts>\` | Live |
 | **`📤 Gửi bài`** | **3 chế độ** (chỉ gửi / gửi + mở thư mục / gửi + mở file); gửi 1 tệp (≤16 MB) hoặc **gửi cả thư mục đệ quy** (≤500 tệp, ≤64 MB, ≤15 MB/tệp) vào `Desktop\BaiTap` | Live |
 | **`📥 Thu bài`** | Thu tệp trong `Desktop\NopBai` (≤500 MB) về `server_data\BaiDaThu\<phòng>\<ngày>\<giờ>_<máy>\` (hoặc thư mục GV chọn). **Chế độ kiểm tra:** kiểm kích thước + **SHA-256** trước khi xóa đúng các tệp đã thu | Live |
 | **`⚡ Bật máy (WOL)`** / **Khởi động lại** / **`⏻ Tắt máy`** | Bật bằng Magic Packet; Khởi động lại/Tắt máy bắt chọn máy, hỏi xác nhận, mờ kèm lí do khi chưa chọn và bị chặn tới máy thuộc ca thi | Live |
@@ -52,7 +52,7 @@ Giao diện giáo viên thiết kế theo phong cách **NetSupport School (Monit
 
 ---
 
-## 2. Nguyên tắc Hoạt động (Kiến trúc Kỹ thuật v1.12.4)
+## 2. Nguyên tắc Hoạt động (Kiến trúc Kỹ thuật v1.12.5)
 
 - **Ngôn ngữ & phụ thuộc:** `qlpm-common`, `qlpm-agent`, `qlpm-installer` viết bằng **Rust thuần (0 crate ngoài)**; riêng `qlpm-teacher` trên Windows nhúng **WebView2** qua crate `wry` (`0.53`) để mở cửa sổ chương trình độc lập (không mở trình duyệt).
 - **Mã hóa LAN TCP:** **RFC 8439 ChaCha20-Poly1305 AEAD** + xác thực hai chiều challenge-response + nonce đếm đơn điệu chống phát lại trong phiên + capability negotiation tương thích ngược.
@@ -67,7 +67,7 @@ Giao diện giáo viên thiết kế theo phong cách **NetSupport School (Monit
 
 ```mermaid
 flowchart LR
-    UI["Cửa sổ QLPM-AI (WebView2)<br/>index.html 100% offline, 0 CDN"] <-->|"HTTP/1.1 127.0.0.1:8787<br/>X-QLPM-Token 32B"| SRV["QLPM_AI_Server.exe<br/>(Teacher Core v1.12.4)"]
+    UI["Cửa sổ QLPM-AI (WebView2)<br/>index.html 100% offline, 0 CDN"] <-->|"HTTP/1.1 127.0.0.1:8787<br/>X-QLPM-Token 32B"| SRV["QLPM_AI_Server.exe<br/>(Teacher Core v1.12.5)"]
     SRV -.->|"UDP 45451 Beacon"| A1["MayTram.exe --watchdog<br/>→ --worker (Máy HS)"]
     SRV -.->|"UDP 9/7 WOL 102B"| A2["Máy HS đang tắt"]
     A1 <-->|"TCP 45450 ChaCha20-Poly1305<br/>JPEG 320x180 / HD 1280x720"| SRV
@@ -94,7 +94,7 @@ flowchart TD
     B1 --> B2 --> B3 --> B4 --> B5 --> B6
 ```
 
-### Chức năng hiện có ở v1.12.4
+### Chức năng hiện có ở v1.12.5
 - Trình chiếu màn hình giáo viên & chiếu bài bạn (toàn màn hình khóa hoặc cửa sổ thu phóng; Slide/Video JPEG/H.264 24–30 fps với JPEG dự phòng từng máy), bỏ khung tĩnh, máy chậm tự bỏ khung không kéo cả lớp. Âm thanh kèm hình chiếu tùy chọn (mặc định tắt, chỉ nguồn màn hình GV): thu tiếng đầu ra máy giáo viên, phát đồng bộ tới máy học sinh, máy chậm tự bỏ gói tiếng không kéo chậm hình, lỗi thiết bị tiếng không làm hỏng chiếu hình.
 - Kết nối điều khiển phòng máy từ điện thoại qua Wi-Fi LAN (bật thủ công, mã QR + PIN 6 số chỉ hiện trên máy giáo viên).
 - Lịch phòng máy thứ 2–thứ 7, sáng/chiều 5 tiết, lọc theo phòng, lặp theo học kỳ, chặn trùng lịch, xóa một buổi trong chuỗi lặp.

@@ -1,4 +1,4 @@
-# Thi trong 7 bước (QLPM-AI v1.12.4 trở lên)
+# Thi trong 7 bước (QLPM-AI v1.12.5 trở lên)
 
 Trang này là luồng ngắn để tổ chức một ca kiểm tra trên phòng máy. Chi
 tiết từng dạng câu, thi thực hành hỗn hợp và ngân hàng đề xem
@@ -112,3 +112,4 @@ trước/trong ca thi.
    chương trình giáo viên sang USB/ổ khác sau khi đã thu bài xong.
    Thư mục này giữ đề, ca thi, bài làm, điểm và khóa ký cập nhật máy
    học sinh; mất khóa ký là phải cài thủ công ghim lại từng máy.
+- Dọn Desktop cuối tiết không dời thư mục `ThiThucHanh_*`: bài thực hành chưa thu đủ vẫn nằm nguyên trên Desktop học sinh để thu lại, kể cả khi ca đã kết thúc.

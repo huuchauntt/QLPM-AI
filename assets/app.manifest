@@ -21,7 +21,7 @@
     itself; the installer self-elevates through UAC only when needed.
 -->
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity version="1.12.4.0" processorArchitecture="*" name="QLPM-AI" type="win32"/>
+  <assemblyIdentity version="1.12.5.0" processorArchitecture="*" name="QLPM-AI" type="win32"/>
   <description>QLPM-AI - Quan ly phong may Tin hoc</description>
   <dependency>
     <dependentAssembly>

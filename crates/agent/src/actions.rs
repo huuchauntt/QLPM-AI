@@ -280,9 +280,21 @@ pub fn is_link_or_reparse(meta: &fs::Metadata) -> bool {
     false
 }
 
+/// Thư mục bài thi thực hành do QLPM-AI tạo trên Desktop
+/// (`ThiThucHanh_<Lớp>_<mã ca>`). So khớp tiền tố không phân biệt
+/// hoa/thường như hệ tệp Windows.
+pub fn is_practical_exam_folder_name(name: &str) -> bool {
+    name.len() >= "ThiThucHanh_".len()
+        && name[.."ThiThucHanh_".len()].eq_ignore_ascii_case("ThiThucHanh_")
+}
+
 /// Safely clean a student Desktop directory:
 /// - Preserves `.lnk` teaching shortcuts when `preserve_shortcuts` is true
 /// - Preserves explicitly protected names (`desktop.ini`, `BaiTap`, `NopBai`, etc.)
+/// - Always preserves practical-exam folders (`ThiThucHanh_*`), even
+///   after the exam session has ended and work has not been fully
+///   collected yet; this guard lives on the student agent so no
+///   teacher-side option can accidentally move uncollected work.
 /// - Archives removed items into `archive_root` when `archive_first` is true, or deletes permanently.
 pub fn clear_desktop(
     desktop_dir: &Path,
@@ -321,11 +333,24 @@ pub fn clear_desktop(
             continue;
         }
 
+        // Thư mục thi thực hành luôn được giữ nguyên tại chỗ, kể cả
+        // sau khi ca đã kết thúc mà bài chưa thu đủ. Chỉ giữ thư mục
+        // (kể cả thư mục reparse trong suốt như OneDrive); tệp thường
+        // mang tiền tố này vẫn dọn như tệp rác. Không đọc được siêu
+        // dữ liệu thì giữ lại theo hướng an toàn, không dời/xóa khi
+        // chưa chắc chắn đó không phải thư mục bài thi.
+        let entry_meta = fs::symlink_metadata(&path).ok();
+        if is_practical_exam_folder_name(&name)
+            && entry_meta.as_ref().is_none_or(|meta| metadata_is_dir(meta))
+        {
+            preserved_count += 1;
+            continue;
+        }
+
         // Symlink/junction trên Desktop: chỉ gỡ chính liên kết, tuyệt
         // đối không sao chép/xóa đệ quy theo đích (đích có thể nằm
         // ngoài Desktop). Reparse trong suốt (OneDrive/WOF) xử lý như
         // tệp/thư mục thường ở nhánh dưới.
-        let entry_meta = fs::symlink_metadata(&path).ok();
         if entry_meta
             .as_ref()
             .is_some_and(|meta| is_dangerous_link(&path, meta))
@@ -2721,6 +2746,47 @@ mod tests {
         assert!(archive.join("game_tai_ve.exe").exists());
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn clear_desktop_always_preserves_practical_exam_folders() {
+        // Kể cả sau khi ca kết thúc mà bài chưa thu đủ, và kể cả khi
+        // máy giáo viên gửi tùy chọn không bảo vệ tên nào: thư mục
+        // ThiThucHanh_* ở lại nguyên chỗ, nội dung không bị dời.
+        for archive_first in [true, false] {
+            let root = temp_test_dir("clear_desktop_exam");
+            let desktop = root.join("Desktop");
+            let archive = root.join("Archive");
+            fs::create_dir_all(&desktop).unwrap();
+            for folder in ["ThiThucHanh_7A9_ca1", "thithuchanh_8A9_ca2"] {
+                fs::create_dir_all(desktop.join(folder)).unwrap();
+                fs::write(desktop.join(folder).join("BaiLam.docx"), b"bai chua thu").unwrap();
+            }
+            // Tệp thường mang tiền tố này không phải thư mục bài thi,
+            // vẫn dọn như thường; thư mục khác cũng vẫn dọn.
+            fs::write(desktop.join("ThiThucHanh_ghi_chu.txt"), b"rac").unwrap();
+            fs::create_dir_all(desktop.join("ThuMucRac")).unwrap();
+            fs::write(desktop.join("ThuMucRac").join("x.txt"), b"rac").unwrap();
+
+            let opts = ClearDesktopOptions {
+                archive_first,
+                preserve_shortcuts: false,
+                protected_names: Vec::new(),
+            };
+            let report = clear_desktop(&desktop, &archive, &opts).unwrap();
+            assert_eq!(report.preserved_count, 2, "archive_first={archive_first}");
+            assert_eq!(report.cleaned_count, 2, "archive_first={archive_first}");
+            for folder in ["ThiThucHanh_7A9_ca1", "thithuchanh_8A9_ca2"] {
+                assert_eq!(
+                    fs::read(desktop.join(folder).join("BaiLam.docx")).unwrap(),
+                    b"bai chua thu"
+                );
+                assert!(!archive.join(folder).exists());
+            }
+            assert!(!desktop.join("ThiThucHanh_ghi_chu.txt").exists());
+            assert!(!desktop.join("ThuMucRac").exists());
+            let _ = fs::remove_dir_all(&root);
+        }
     }
 
     #[test]

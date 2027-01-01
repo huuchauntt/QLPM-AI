@@ -167,7 +167,7 @@
       if (action === "clear_desktop"
           && !(await showConfirmModal({
             title: "Dọn Desktop học sinh",
-            message: `Clear Desktop trên ${scope}?\n\nTệp trên Desktop học sinh sẽ được dọn vào thư mục lưu tạm (shortcut dạy học được giữ nguyên). Thầy chắc chắn muốn dọn không?`,
+            message: `Clear Desktop trên ${scope}?\n\nTệp trên Desktop học sinh sẽ được dọn vào thư mục lưu tạm (shortcut dạy học và thư mục ThiThucHanh_ của bài thi thực hành được giữ nguyên, kể cả khi ca đã kết thúc mà bài chưa thu đủ). Thầy chắc chắn muốn dọn không?`,
             confirmText: "Dọn Desktop",
           }))) {
         return;
@@ -256,7 +256,7 @@
             addLog("alert", `Lỗi Clear Desktop: ${err.message}`);
           }
         } else {
-          addLog("info", `Đã Clear Desktop an toàn trên ${scope} (giữ nguyên shortcut dạy học, chuyển tệp rác vào lưu tạm có dấu thời gian)`);
+          addLog("info", `Đã Clear Desktop an toàn trên ${scope} (giữ nguyên shortcut dạy học và thư mục ThiThucHanh_, chuyển tệp rác vào lưu tạm có dấu thời gian)`);
         }
       } else if (action === "wol_on") {
         const offStations = stations.filter(s => s.status === "offline");

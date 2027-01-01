@@ -1,6 +1,6 @@
-# Phiếu thử kiểm tra lý thuyết + thực hành hỗn hợp + ngân hàng đề trên 1 máy cô lập (QLPM-AI v1.12.4)
+# Phiếu thử kiểm tra lý thuyết + thực hành hỗn hợp + ngân hàng đề trên 1 máy cô lập (QLPM-AI v1.12.5)
 
-Chuẩn bị: cập nhật máy giáo viên và 1 máy học sinh cô lập lên cùng bản v1.12.4 (giải nén thư mục mới, Chrome chặn thì Edge > Keep). Các phần ghi phiên bản cũ là mốc lịch sử của tính năng đó; khi thử bản hiện tại, tiêu đề phải hiện **QLPM-AI v1.12.4** và làm Phần P sau các phần liên quan. Che mã
+Chuẩn bị: cập nhật máy giáo viên và 1 máy học sinh cô lập lên cùng bản v1.12.5 (giải nén thư mục mới, Chrome chặn thì Edge > Keep). Các phần ghi phiên bản cũ là mốc lịch sử của tính năng đó; khi thử bản hiện tại, tiêu đề phải hiện **QLPM-AI v1.12.5** và làm Phần P, Phần Q sau các phần liên quan. Che mã
 phòng/mật khẩu khi chụp ảnh gửi lại.
 
 Đề mẫu đợt 2 nên có đủ: 1 câu `[MULTI]`, 1 câu `[MATCH]`, 1 nhóm
@@ -272,3 +272,19 @@ khóa; mở khóa tạm thời không hiện rõ trạng thái hoặc không kh�
 **Khởi động lại**/**Tắt máy** bấm được khi chưa chọn máy hoặc khi máy
 đang thi. Ghi số bước P1–P12, phiên bản đang thử, giờ rút/cắm mạng và
 ảnh đã che mã phòng/mật khẩu khi báo lỗi.
+
+## Phần Q — v1.12.5: Dọn Desktop giữ thư mục ThiThucHanh_
+
+Chuẩn bị trên 1 máy học sinh cô lập: tạo sẵn trên Desktop hai thư mục
+`ThiThucHanh_7A9_thu` và `ThiThucHanh_8A9_thu`, mỗi thư mục có một
+file bài làm thử; thêm một file rác và một thư mục rác trên Desktop.
+Không dùng bài thi thật cho phần này.
+
+| Bước | Thao tác | Dấu hiệu đạt | Kết quả |
+|---|---|---|---|
+| Q1 | Chọn máy thử, bấm **Máy** → **Clear Desktop**, đọc hộp xác nhận rồi xác nhận | Hộp xác nhận nêu rõ thư mục `ThiThucHanh_` được giữ nguyên; sau khi dọn, hai thư mục `ThiThucHanh_*` và file bài làm thử bên trong vẫn nguyên trên Desktop, file/thư mục rác đã rời Desktop vào lưu tạm | ☐ |
+| Q2 | Kết thúc một ca thực hành ngắn (hoặc giả lập ca đã kết thúc, bài chưa thu), chạy lại **Clear Desktop** | Thư mục `ThiThucHanh_*` của ca vẫn nguyên chỗ, mở được file bài làm để thu lại; không bị dời vào Archive | ☐ |
+
+**Không đạt** nếu bất kỳ thư mục `ThiThucHanh_*` nào bị dời/xóa khỏi
+Desktop sau Clear Desktop. Ghi phiên bản đang thử và ảnh Desktop
+trước/sau (che mã phòng/mật khẩu) khi báo lỗi.

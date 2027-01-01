@@ -1,8 +1,8 @@
-# Thi thực hành hỗn hợp lý thuyết + thực hành (QLPM-AI v1.12.4)
+# Thi thực hành hỗn hợp lý thuyết + thực hành (QLPM-AI v1.12.5)
 
 ## 1. Chuẩn bị
 
-1. Cập nhật cả máy giáo viên và máy học sinh lên v1.12.4. Tiêu đề máy giáo viên hiện **QLPM-AI v1.12.4**.
+1. Cập nhật cả máy giáo viên và máy học sinh lên v1.12.5. Tiêu đề máy giáo viên hiện **QLPM-AI v1.12.5**.
 2. Soạn/lưu bộ đề lý thuyết như trước.
 3. Trong panel **Kiểm tra**, tab **Ca thi**, mục **Thi thực hành hỗn hợp**, bật phần thực hành.
 4. Nhập điểm lý thuyết quy đổi và điểm thực hành. Ví dụ 5 + 5.
@@ -77,3 +77,4 @@ Chưa chấm đủ tiêu chí thì tổng là **tạm tính**: tiêu chí đã c
 - Kiểm tra tự động có ba trạng thái **Đạt / Chưa đạt / Không kết luận được**. File quá lớn để nạp kiểm tra chắc chắn (trên 32 MB) hoặc file không đọc chắc chắn được là *không kết luận được*: hàng đợi chấm và phiếu phúc khảo hiện riêng kèm số mục cần giáo viên mở file chấm tay, không coi là chưa đạt.
 - Cảnh báo ứng dụng còn mở/file khóa hiện cho giáo viên cả khi lượt tự sao lưu/thu bài trọn vẹn, tách khỏi lỗi thu bài và không làm lượt thu thành chưa trọn. Hộp xác nhận **Nộp bài** nhắc học sinh lưu file và đóng Word/Excel/PowerPoint/LibreOffice trước khi nộp.
 - Thu bài thường từ `Desktop\NopBai` cũng không thu/xóa file khóa `~$...`/`.~lock...#`; file chính còn file khóa đi kèm được giữ lại trên máy học sinh kèm cảnh báo, đóng ứng dụng rồi thu/xóa lại mới xử lí tiếp.
+- **Clear Desktop** luôn giữ nguyên thư mục `Desktop\ThiThucHanh_<Lớp>_<mã ca>` và mọi thư mục bắt đầu bằng `ThiThucHanh_`, kể cả sau khi ca đã kết thúc mà bài chưa thu đủ; chỉ khi giáo viên tự xóa/tự dời thư mục đó bài mới rời khỏi Desktop.
