@@ -5,4 +5,4 @@
 
 Chưa kiểm chứng trên Windows/máy thật: Clear Desktop với thư mục `ThiThucHanh_*` thật sau ca thực hành chưa thu đủ. Thử một máy cô lập theo Phần Q, rồi 5–10 máy, rồi cả phòng không lấy điểm thật trước khi gộp/gắn thẻ.
 
-Gói tải của bản này: `QLPM-AI-v1.12.5-windows-x64`.
+Gói tải của bản này: `QLPM-AI-v1.12.5-windows-x64` (Chrome chặn file chưa ký số thì tải bằng Microsoft Edge, chọn **Keep**).
