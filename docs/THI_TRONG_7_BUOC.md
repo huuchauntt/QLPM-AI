@@ -1,4 +1,4 @@
-# Thi trong 7 bước (QLPM-AI v1.12.8 trở lên)
+# Thi trong 7 bước (QLPM-AI v1.12.9 trở lên)
 
 Trang này là luồng ngắn để tổ chức một ca kiểm tra trên phòng máy. Chi
 tiết từng dạng câu, thi thực hành hỗn hợp và ngân hàng đề xem

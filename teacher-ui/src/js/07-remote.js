@@ -278,6 +278,9 @@
       } else {
         thumbTick = Date.now();
         refreshOpenRemoteModal();
+        const status = document.getElementById("rm-control-status");
+        if (status) status.textContent = "[Demo] Đã mô phỏng làm mới ảnh máy mẫu — không có ảnh màn hình thật.";
+        addLog("info", `[Demo] Mô phỏng làm mới ảnh ${stationNumberLabel(s)} (dữ liệu giả)`);
       }
     }
 
@@ -369,7 +372,15 @@
       const station = stations.find(x => x.uid === inspectedUid);
       const target = remoteMachineId || (station && station.machineId);
       if (!target) return;
-      if (!liveMode || forceDemoPreview) return;
+      if (!liveMode || forceDemoPreview) {
+        const status = document.getElementById("rm-control-status");
+        if (status && Number(input.kind) !== 1) {
+          const what = Number(input.key) === 27 ? "phím Esc"
+            : input.text ? "văn bản" : Number(input.kind) >= 5 ? "phím" : "chuột";
+          status.textContent = `[Demo] Đã mô phỏng gửi ${what} tới máy mẫu — không gửi máy thật.`;
+        }
+        return;
+      }
       const params = new URLSearchParams({
         kind: String(input.kind),
         x: String(Math.max(0, Math.min(1000, Math.round(input.x || 0)))),

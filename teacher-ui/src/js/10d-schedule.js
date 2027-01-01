@@ -4,6 +4,7 @@
     // các tuần còn lại giữ nguyên; xóa cả chuỗi có xác nhận riêng.
     // Điện thoại LAN chỉ xem (server chặn POST lịch từ mobile).
     let scheduleState = { rooms: [], entries: [], occurrences: [], weekStart: "", roomId: "", roomName: "" };
+    let demoScheduleCache = null;
     let scheduleBusy = false;
 
     function setScheduleStatus(text, isError = false) {
@@ -97,7 +98,22 @@
     }
     async function loadRoomSchedule() {
       if (!liveMode || forceDemoPreview) {
-        scheduleState = demoScheduleState();
+        const weekInput = document.getElementById("schedule-week");
+        const wantedWeek = scheduleMondayOf((weekInput && weekInput.value) || todayLocalDate());
+        if (!demoScheduleCache) {
+          demoScheduleCache = demoScheduleState();
+        } else if (demoScheduleCache.weekStart !== wantedWeek) {
+          const deltaDays = Math.round((new Date(wantedWeek + "T00:00:00")
+            - new Date(demoScheduleCache.weekStart + "T00:00:00")) / 86400000);
+          demoScheduleCache.occurrences.forEach(o => {
+            const d = new Date(o.date + "T00:00:00");
+            d.setDate(d.getDate() + deltaDays);
+            const pad = n => String(n).padStart(2, "0");
+            o.date = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+          });
+          demoScheduleCache.weekStart = wantedWeek;
+        }
+        scheduleState = demoScheduleCache;
         setScheduleStatus("Demo · dữ liệu giả: lịch phòng mẫu để xem giao diện; xếp/xóa lịch trong Demo chỉ mô phỏng tại chỗ, không lưu lịch thật.", true);
         renderRoomSchedule();
         return;
@@ -220,7 +236,7 @@
       if (pr) pr.value = String(period);
       const cls = document.getElementById("schedule-class");
       if (cls) cls.focus();
-      setScheduleStatus(`Đã chọn thứ ${weekday}, tiết ${period} ${session === "afternoon" ? "chiều" : "sáng"}. Thầy nhập lớp rồi bấm Xếp lịch.`);
+      setScheduleStatus(`${(!liveMode || forceDemoPreview) ? "[Demo] " : ""}Đã chọn thứ ${weekday}, tiết ${period} ${session === "afternoon" ? "chiều" : "sáng"}. Thầy nhập lớp rồi bấm Xếp lịch.`);
     }
 
     async function createRoomSchedule() {

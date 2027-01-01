@@ -1,6 +1,6 @@
-# Phiếu thử kiểm tra lý thuyết + thực hành hỗn hợp + ngân hàng đề trên 1 máy cô lập (QLPM-AI v1.12.8)
+# Phiếu thử kiểm tra lý thuyết + thực hành hỗn hợp + ngân hàng đề trên 1 máy cô lập (QLPM-AI v1.12.9)
 
-Chuẩn bị: cập nhật máy giáo viên và 1 máy học sinh cô lập lên cùng bản v1.12.8 (giải nén thư mục mới, Chrome chặn thì Edge > Keep). Các phần ghi phiên bản cũ là mốc lịch sử của tính năng đó; khi thử bản hiện tại, tiêu đề phải hiện **QLPM-AI v1.12.8** và làm Phần P, Phần Q, Phần R, Phần S, Phần T sau các phần liên quan. Che mã
+Chuẩn bị: cập nhật máy giáo viên và 1 máy học sinh cô lập lên cùng bản v1.12.9 (giải nén thư mục mới, Chrome chặn thì Edge > Keep). Các phần ghi phiên bản cũ là mốc lịch sử của tính năng đó; khi thử bản hiện tại, tiêu đề phải hiện **QLPM-AI v1.12.9** và làm Phần P, Phần Q, Phần R, Phần S, Phần T sau các phần liên quan. Che mã
 phòng/mật khẩu khi chụp ảnh gửi lại.
 
 Đề mẫu đợt 2 nên có đủ: 1 câu `[MULTI]`, 1 câu `[MATCH]`, 1 nhóm
@@ -325,10 +325,10 @@ Che mã phòng/mật khẩu khi chụp màn hình.
 | S7 | (Nếu máy từng mở Demo bản cũ) Mở lại Demo sau khi nâng cấp | Thấy ngay 40 máy/4 dãy, không còn phòng mẫu cũ ít máy do bộ nhớ trình duyệt | ☐ |
 
 
-## Phần T — v1.12.8: rà từng panel Demo so với Live ở 1366×768
+## Phần T — v1.12.8–v1.12.9: rà từng panel Demo so với Live ở 1366×768
 
 Chuẩn bị: máy giáo viên mở cửa sổ/màn hình 1366×768, tiêu đề hiện
-**QLPM-AI v1.12.8**. Nếu đang Live và có dữ liệu thật, ghi nhớ một tên
+**QLPM-AI v1.12.9**. Nếu đang Live và có dữ liệu thật, ghi nhớ một tên
 đề/ca/học sinh/điểm thật để đối chiếu không bị hiện trong Demo; che mã
 phòng/mật khẩu khi chụp màn hình. Bấm huy hiệu để vào Demo, thử lần lượt
 từng mục, rồi quay lại Live kiểm tra dữ liệu/form thật còn nguyên.
@@ -344,3 +344,8 @@ từng mục, rồi quay lại Live kiểm tra dữ liệu/form thật còn nguy
 | T7 | Chuột phải một máy và cả phòng; thử WOL máy ngoại tuyến đã chọn, Gửi cả thư mục, Tắt/Khởi động lại/Dọn Desktop rồi Hủy | Menu/hộp xác nhận ghi rõ Demo; WOL chỉ bật máy ngoại tuyến đã chọn; Enter chỉ kích hoạt nút đang focus, Tab không thoát khỏi hộp thoại | ☐ |
 | T8 | Xem nhật ký lớp học trong Demo, làm vài lệnh mô phỏng, rồi quay lại Live | Nhật ký Demo ghi [Demo], tách riêng khỏi nhật ký thật; quay Live không thấy dòng Demo lẫn vào nhật ký thật và dữ liệu/form/ca thật còn nguyên | ☐ |
 | T9 | Để **Vừa cả phòng**, mở panel Kiểm tra/Điện thoại/Trình chiếu ở 1366×768 | Lưới 40 máy 4 dãy × 10 không cuộn dọc; panel không tràn ngang, nút/chữ không bị che | ☐ |
+| T10 | Đang Live có máy thật, tắt/ngắt Server LAN rồi chờ giao diện tự dò lại | Dữ liệu thật gần nhất bị ẩn, hiện phòng Demo 40 máy mẫu và nhật ký mất kết nối; không còn tên/trạng thái máy thật dưới nhãn Demo; mở lại server thì tự quay Live | ☐ |
+| T11 | Bật Trình chiếu hoặc Điện thoại LAN thật, vào Demo, rồi quay Live | Trong Demo có cảnh báo phiên thật vẫn chạy ở nền, quay Live để dừng/tắt; không tưởng phiên thật đã tắt | ☐ |
+| T12 | Gõ thử vào ô mã phòng/mật khẩu ở Live, vào Demo mở Hồ sơ phòng/Cài máy và drawer điện thoại | Ô nhạy cảm đã bị xóa và khóa; drawer chỉ hiện phòng mẫu, không hiện tên phòng thật | ☐ |
+| T13 | Trong Demo mở Điều khiển HD, bấm Khóa máy này/Mở khóa/Hạ tay/Làm mới ảnh/Gửi Esc, chọn máy mẫu bấm Khởi động lại | Mỗi nút có phản hồi mô phỏng tại chỗ; máy mẫu ngoại tuyến rồi tự trực tuyến lại sau khoảng 3 giây | ☐ |
+| T14 | Trong Demo sửa điểm danh, xếp/xóa lịch, chuyển tuần/làm mới panel | Điểm danh/lịch mẫu giữ thay đổi trong phiên xem Demo, vẫn ghi rõ không lưu thật | ☐ |

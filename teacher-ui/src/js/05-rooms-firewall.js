@@ -1,4 +1,60 @@
     // === LIVE SERVER BRIDGE (QLPM_AI_Server --serve) ===
+    let liveBackgroundBroadcast = false;
+    let liveBackgroundMobileLan = false;
+    function liveBackgroundWarning() {
+      const parts = [];
+      if (liveBackgroundBroadcast) parts.push("phiên Trình chiếu thật vẫn đang chạy ở nền");
+      if (liveBackgroundMobileLan) parts.push("Kết nối Điện thoại LAN thật vẫn đang bật ở nền");
+      return parts.length ? ` Cảnh báo: ${parts.join("; ")} — quay lại Live để dừng/tắt.` : "";
+    }
+    function clearSensitiveDemoInputs() {
+      ["room-name-input", "room-code-input", "room-code-confirm-input",
+        "teacher-password-input", "teacher-password-confirm-input"].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) { el.value = ""; if (id !== "room-name-input") el.type = "password"; }
+      });
+      ["room-code-show", "teacher-password-show"].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.checked = false;
+      });
+    }
+    function refreshPanelsForMode() {
+      if (typeof renderRooms === "function") renderRooms();
+      if (typeof loadRoomSchedule === "function") loadRoomSchedule();
+      if (typeof loadUpdateStatus === "function") loadUpdateStatus();
+      if ((!liveMode || forceDemoPreview) && typeof demoPairingGuard === "function") demoPairingGuard("panel Cài máy HS");
+      if (typeof refreshMobileLanStatus === "function") refreshMobileLanStatus();
+      if (typeof renderLogs === "function") renderLogs();
+      if (typeof updateCommunicationPanel === "function") updateCommunicationPanel();
+      if (typeof renderRulesPanel === "function") renderRulesPanel();
+      if (typeof renderAppsPanel === "function") renderAppsPanel();
+      if (typeof loadAttendancePanel === "function") loadAttendancePanel();
+      if (typeof syncMobileDrawerUI === "function") syncMobileDrawerUI();
+      if (typeof syncBroadcastScopeText === "function") syncBroadcastScopeText();
+      if (typeof populateBroadcastStudents === "function") populateBroadcastStudents();
+      if (typeof loadBroadcastMonitors === "function") loadBroadcastMonitors();
+    }
+    function enterDemoAfterDisconnect() {
+      const wasLive = liveMode && !forceDemoPreview;
+      liveMode = false;
+      serverInfo = null;
+      if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+      if (wasLive) {
+        // Mất server không được giữ lưới/panel thật dưới nhãn Demo:
+        // nạp phòng mẫu và reset mọi panel như khi chủ động vào Demo.
+        switchToDemoPreview();
+        forceDemoPreview = false;
+        updateConnectionBadge();
+        updateFirewallBadge(null, "", { neutral: true });
+        addLog("alert", "[Demo] Mất kết nối Server LAN: dữ liệu thật gần nhất đã được ẩn, đang hiện phòng mẫu 40 máy; giao diện tự kết nối lại mỗi 3 giây.");
+      } else {
+        if (typeof resetBroadcastStatusInactive === "function") resetBroadcastStatusInactive();
+        updateConnectionBadge();
+        syncRowControls();
+        renderGrid();
+      }
+      scheduleReconnect();
+    }
     function inferAppType(appName) {
       const low = String(appName || "").toLowerCase();
       if (low.includes("desktop") || low.includes("sạch")) return "clean_desktop";
@@ -25,14 +81,14 @@
         if (detail) detail.textContent = `${serverInfo.name} ${serverInfo.version} · Phòng ${room} · Cổng điều khiển TCP ${serverInfo.tcp_port} · Đã xác thực`;
       } else if (liveMode && forceDemoPreview && serverInfo) {
         badge.className = "pill-btn";
-        badge.innerHTML = '<span class="live-dot off"></span>Xem thử Demo · 40 máy mẫu';
+        badge.innerHTML = `<span class="live-dot off"></span>Xem thử Demo · ${stations.length} máy mẫu`;
         badge.title = "Demo dùng cùng giao diện thật, chỉ khác dữ liệu giả (40 máy mẫu, 4 dãy); lệnh chỉ mô phỏng, không gửi tới máy thật. Bấm để quay lại Live Server.";
         sub.textContent = "Phòng Tin học mẫu (Demo)";
         sub.title = "Demo: cùng giao diện thật, chỉ khác dữ liệu giả; lệnh chỉ mô phỏng";
-        if (detail) detail.textContent = "Demo · dữ liệu giả · Phòng Tin học mẫu · 40 máy mẫu (server thật đang chạy ở nền, lệnh Demo không gửi máy thật)";
+        if (detail) detail.textContent = `Demo · dữ liệu giả · Phòng Tin học mẫu · ${stations.length} máy mẫu (server thật đang chạy ở nền, lệnh Demo không gửi máy thật).${liveBackgroundWarning()}`;
       } else {
         badge.className = "pill-btn";
-        badge.innerHTML = '<span class="live-dot off"></span>Demo · 40 máy mẫu';
+        badge.innerHTML = `<span class="live-dot off"></span>Demo · ${stations.length} máy mẫu`;
         badge.title = "Chưa tìm thấy Server LAN, đang xem Demo 40 máy mẫu: cùng giao diện thật, chỉ khác dữ liệu giả, lệnh chỉ mô phỏng. Bấm để kết nối lại.";
         sub.textContent = "Phòng Tin học mẫu (Demo)";
         sub.title = "Chưa kết nối Server LAN — Demo dùng cùng giao diện thật, chỉ khác dữ liệu giả";
@@ -328,6 +384,7 @@
           });
           list.appendChild(chip);
         });
+        setRoomsStatus("Demo · dữ liệu giả: hai phòng mẫu, biểu mẫu bị khóa; không chuyển/tạo/sửa/xóa phòng thật.", true);
         return;
       }
       if (!roomsState.length) {
@@ -438,7 +495,8 @@
 "Mã phòng (đúng 4 ký tự chữ/số)";
       setBtnLabel(document.getElementById("btn-room-save"), "plus", "Tạo phòng");
       document.getElementById("btn-room-cancel-edit").classList.add("hidden");
-      setRoomsStatus("");
+      setRoomsStatus((!liveMode || forceDemoPreview)
+        ? "Demo · dữ liệu giả: biểu mẫu phòng mẫu bị khóa." : "");
     }
 
     async function saveRoomProfile() {
@@ -723,6 +781,8 @@
     async function probeServerConnection(manual = false) {
       if (manual && liveMode && forceDemoPreview) {
         forceDemoPreview = false;
+        liveBackgroundBroadcast = false;
+        liveBackgroundMobileLan = false;
         if (typeof restoreLiveExam === "function") restoreLiveExam();
         const collectBox = document.getElementById("collect-result");
         if (collectBox) collectBox.className = "collect-result";
@@ -736,6 +796,7 @@
         loadFilePaths();
         classLogEverLive = true;
         loadClassLog();
+        refreshPanelsForMode();
         addLog("info", "Đã chuyển về chế độ Live Server thật");
         if (serverInfo) updateFirewallBadge(serverInfo.firewall_state, serverInfo.firewall_message);
         return;
@@ -746,6 +807,8 @@
         const wasOffline = !liveMode;
         liveMode = true;
         forceDemoPreview = false;
+        liveBackgroundBroadcast = false;
+        liveBackgroundMobileLan = false;
         serverInfo = info;
         if (typeof restoreLiveExam === "function") restoreLiveExam();
         if (typeof updateMobileLanDot === "function") updateMobileLanDot(!!info.mobile_lan_enabled);
@@ -767,6 +830,7 @@
         loadFilePaths();
         classLogEverLive = true;
         loadClassLog();
+        refreshPanelsForMode();
         if (!pollTimer) {
           pollTimer = setInterval(() => {
             if (liveMode && !forceDemoPreview && !editLayoutMode) {
@@ -784,28 +848,22 @@
         if (IS_MOBILE_LAN && !currentApiToken) {
           return;
         }
-        liveMode = false;
-        serverInfo = null;
-        if (pollTimer) {
-          clearInterval(pollTimer);
-          pollTimer = null;
-        }
-        // Server unreachable: any "Đang chiếu" bar is stale state, not a
-        // live broadcast we can still stop from here. Reset to inactive;
-        // a successful reconnect re-reads the real broadcast status.
-        if (typeof resetBroadcastStatusInactive === "function") resetBroadcastStatusInactive();
-        updateConnectionBadge();
-        scheduleReconnect();
+        enterDemoAfterDisconnect();
         if (manual) {
-          addLog("alert", "Chưa tìm thấy QLPM_AI_Server đang chạy — Tiếp tục ở chế độ Demo, giao diện sẽ tự kết nối lại mỗi 3 giây");
+          addLog("alert", "[Demo] Chưa tìm thấy QLPM_AI_Server đang chạy — đang ở chế độ Demo, giao diện sẽ tự kết nối lại mỗi 3 giây");
         }
-        syncRowControls();
-        renderGrid();
       }
     }
 
     function switchToDemoPreview() {
+      if (liveMode && !forceDemoPreview) {
+        liveBackgroundBroadcast = !!((serverInfo && serverInfo.broadcast_active)
+          || (typeof broadcastStatus !== "undefined" && broadcastStatus.active));
+        liveBackgroundMobileLan = !!((serverInfo && serverInfo.mobile_lan_enabled)
+          || (typeof mobileLanStatusData !== "undefined" && mobileLanStatusData && mobileLanStatusData.enabled && !mobileLanStatusData.demo));
+      }
       forceDemoPreview = true;
+      clearSensitiveDemoInputs();
       // Mỗi lần mở Demo nạp đúng phòng mẫu 40 máy/4 dãy (layout Demo cũ
       // trong localStorage được di trú ở loadLayoutFromStorage,
       // layout thật theo phòng không bị chạm tới).
@@ -833,16 +891,9 @@
       if (typeof activateDemoExam === "function") activateDemoExam();
       const collectBox = document.getElementById("collect-result");
       if (collectBox) collectBox.className = "collect-result";
-      if (typeof renderRooms === "function") renderRooms();
-      if (typeof loadRoomSchedule === "function") loadRoomSchedule();
-      if (typeof loadUpdateStatus === "function") loadUpdateStatus();
-      if (typeof demoPairingGuard === "function") demoPairingGuard("panel Cài máy HS");
-      if (typeof refreshMobileLanStatus === "function") refreshMobileLanStatus();
-      if (typeof renderLogs === "function") renderLogs();
-      if (typeof updateCommunicationPanel === "function") updateCommunicationPanel();
-      if (typeof renderRulesPanel === "function") renderRulesPanel();
+      refreshPanelsForMode();
       renderGrid();
-      addLog("info", "[Demo] Xem thử Demo · 40 máy mẫu (4 dãy x 10): cùng giao diện thật, chỉ khác dữ liệu giả, lệnh chỉ mô phỏng không gửi máy thật. Ảnh màn hình/file/QR-PIN/tường lửa/ca thi thật không chạy trong Demo. Bấm huy hiệu Demo trên tiêu đề để quay lại Live Server.");
+      addLog("info", `[Demo] Xem thử Demo · 40 máy mẫu (4 dãy x 10): cùng giao diện thật, chỉ khác dữ liệu giả, lệnh chỉ mô phỏng không gửi máy thật. Ảnh màn hình/file/QR-PIN/tường lửa/ca thi thật không chạy trong Demo.${liveBackgroundWarning()} Bấm huy hiệu Demo trên tiêu đề để quay lại Live Server.`);
     }
 
     function mergeLiveStations(liveList) {
@@ -1179,12 +1230,7 @@
           // Server may have restarted (new token): drop to offline state and
           // keep probing; a page reload is still needed for the new token,
           // so tell the teacher instead of silently freezing the grid.
-          liveMode = false;
-          serverInfo = null;
-          if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
-          if (typeof resetBroadcastStatusInactive === "function") resetBroadcastStatusInactive();
-          updateConnectionBadge();
-          scheduleReconnect();
+          enterDemoAfterDisconnect();
           if (manual) {
             addLog("alert", ` Quét lại thất bại: không liên lạc được với máy chủ QLPM-AI (${err && err.message ? err.message : err}) — giao diện sẽ tự kết nối lại mỗi 3 giây, nếu vẫn không được hãy tải lại trang`);
           }

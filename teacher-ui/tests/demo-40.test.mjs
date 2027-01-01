@@ -166,6 +166,21 @@ assert.ok(onlineDemo.filter(s => s.rules.app_lock).length >= 32, "đa số máy 
 assert.ok(onlineDemo.filter(s => !s.rules.internet_lock).length >= 32, "đa số máy mẫu mở Internet mặc định");
 assert.ok(onlineDemo.filter(s => !s.usb_locked).length >= 32, "đa số máy mẫu mở USB mặc định");
 
+const roomsJs2 = read("teacher-ui/src/js/05-rooms-firewall.js");
+for (const needle of ["enterDemoAfterDisconnect", "dữ liệu thật gần nhất đã được ẩn",
+  "liveBackgroundWarning", "phiên Trình chiếu thật vẫn đang chạy ở nền",
+  "clearSensitiveDemoInputs", "refreshPanelsForMode"]) {
+  assert.ok(roomsJs2.includes(needle), `chuyển chế độ Demo chứa ${needle}`);
+}
+assert.ok(read("teacher-ui/src/js/10b-mobile.js").includes("Phòng Tin học mẫu (Demo)"),
+  "drawer điện thoại Demo chỉ hiện phòng mẫu");
+assert.ok(read("teacher-ui/src/js/10b-mobile.js").includes("Đã mô phỏng ${label}"),
+  "nút nhanh Điều khiển HD mô phỏng trong Demo");
+assert.ok(read("teacher-ui/src/js/08-actions-files.js").includes("máy mẫu tự trực tuyến lại"),
+  "khởi động lại Demo tự trực tuyến lại");
+assert.ok(read("teacher-ui/src/js/10d-schedule.js").includes("demoScheduleCache"),
+  "lịch Demo giữ sửa/xóa trong phiên xem");
+
 // --- Dist đồng bộ ---
 const dist = read("teacher-ui/dist/index.html");
 for (const needle of ["Xem thử Demo · 40 máy mẫu", "DEMO_MACHINE_COUNT = 40",

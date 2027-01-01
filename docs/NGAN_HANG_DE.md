@@ -1,4 +1,4 @@
-# Ngân hàng đề (QLPM-AI v1.12.8): nhãn, nhân bản, chia sẻ, lịch sử, sao lưu
+# Ngân hàng đề (QLPM-AI v1.12.9): nhãn, nhân bản, chia sẻ, lịch sử, sao lưu
 
 Mục **Ngân hàng đề** và **Lịch sử sử dụng** trong tab **Ra đề & Ngân hàng** của panel **Kiểm tra** (chỉ máy giáo viên; điện thoại LAN không truy cập được).
 Ngân hàng đề nằm phía máy giáo viên; đề cũ vẫn đọc, phát và chấm như cũ.

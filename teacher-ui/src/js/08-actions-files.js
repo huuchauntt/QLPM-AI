@@ -220,8 +220,8 @@
             addLog("alert", `Lỗi che màn hình: ${err.message}`);
           }
         } else {
-          targets.forEach(s => { s.blank = !s.blank; });
-          addLog("info", `[Demo] Đã bật/tắt Che màn hình trên ${scope}`);
+          targets.forEach(s => { s.blank = turningOn; });
+          addLog("info", `[Demo] Đã ${turningOn ? "che" : "bỏ che"} màn hình trên ${scope}`);
         }
       } else if (action === "collect") {
         if (isLive) {
@@ -319,9 +319,20 @@
             s.appName = restart ? "Đang khởi động lại" : "Ngoại tuyến";
             s.cpu = 0; s.ram = 0;
           });
+          const restartTargets = restart ? [...targets] : [];
           selectedUids.clear();
           selectAllExplicit = false;
-          addLog("alert", ` [Demo] Đã gửi lệnh ${verb} từ xa (${restart ? "shutdown /r /t 10" : "shutdown /s /t 10"}) tới ${scope}${restart ? "; máy thật sẽ tự kết nối lại sau khi khởi động xong" : ""}`);
+          addLog("alert", ` [Demo] Đã mô phỏng ${verb} từ xa tới ${scope}${restart ? "; máy mẫu tự trực tuyến lại sau khoảng 3 giây" : "; máy mẫu giữ ngoại tuyến tới khi khôi phục phòng mẫu/WOL"}`);
+          if (restart) setTimeout(() => {
+            if (liveMode && !forceDemoPreview) return;
+            restartTargets.forEach(s => {
+              if (!stations.includes(s) || s.status !== "offline") return;
+              s.status = "online"; s.appType = "word"; s.appName = "Word";
+              s.app = "Bài thực hành mẫu (vừa khởi động lại)"; s.cpu = 14; s.ram = 38;
+            });
+            renderGrid();
+            addLog("info", `[Demo] Máy mẫu đã khởi động lại và trực tuyến lại: ${scope}`);
+          }, 3000);
         }
       } else if (action === "checkin") {
         if (isLive) {
@@ -690,11 +701,15 @@
       const pill = document.getElementById("exam-pill");
       if (row) row.classList.toggle("on", examCollect);
       if (toggle && toggle.checked !== examCollect) toggle.checked = examCollect;
+      const demoFiles = !liveMode || forceDemoPreview;
       if (status) status.textContent = examCollect
-        ? "Đang BẬT — thu xong tự xóa bài trên máy HS."
+        ? `${demoFiles ? "[Demo] " : ""}Đang BẬT — thu xong tự xóa bài trên máy HS${demoFiles ? " (mô phỏng)" : ""}.`
         : "Đang tắt — bài vẫn còn trên máy HS.";
       if (label) label.textContent = examCollect ? "Thu bài kiểm tra (tự xóa sau thu)" : "Thu bài";
-      if (pill) pill.className = examCollect ? "" : "exam-off";
+      if (pill) {
+        pill.className = examCollect ? "" : "exam-off";
+        pill.textContent = demoFiles ? "DEMO · KIỂM TRA: thu xong tự xóa (mô phỏng)" : "KIỂM TRA: thu xong tự xóa";
+      }
       renderSendFileList();
       if (typeof applyExamGuardUI === "function") applyExamGuardUI();
     }

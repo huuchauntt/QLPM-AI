@@ -509,16 +509,21 @@
     }
 
     function syncMobileDrawerUI() {
+      const demo = !liveMode || forceDemoPreview;
       const scopeEl = document.getElementById("mobile-drawer-scope");
       if (scopeEl && typeof commandScopeText === "function") {
-        scopeEl.textContent = `Phạm vi: ${commandScopeText()}`;
+        scopeEl.textContent = `${demo ? "Demo · dữ liệu giả · " : ""}Phạm vi: ${commandScopeText()}`;
       }
       const roomsBox = document.getElementById("mobile-rooms-list");
-      if (roomsBox && Array.isArray(roomsState)) {
-        roomsBox.innerHTML = roomsState.length
-          ? roomsState.map(r => `<button type="button" class="mobile-chip${r.active ? " active" : ""}" data-mobile-room-id="${escapeHtml(r.id)}">${escapeHtml(r.name)}${r.active ? " ✓" : ""}</button>`).join("")
+      if (roomsBox) {
+        const drawerRooms = demo
+          ? [{ id: "demo-phong-tin", name: "Phòng Tin học mẫu (Demo)", active: true },
+             { id: "demo-phong-2", name: "Phòng Tin học 2 (mẫu)", active: false }]
+          : (Array.isArray(roomsState) ? roomsState : []);
+        roomsBox.innerHTML = drawerRooms.length
+          ? drawerRooms.map(r => `<button type="button" class="mobile-chip${r.active ? " active" : ""}" data-mobile-room-id="${escapeHtml(r.id)}" ${demo ? 'disabled title="Demo · dữ liệu giả: không chuyển phòng thật"' : ""}>${escapeHtml(r.name)}${r.active ? " ✓" : ""}</button>`).join("")
           : `<span class="text-xs text-[#64748b]">Chưa có hồ sơ phòng.</span>`;
-        roomsBox.querySelectorAll("[data-mobile-room-id]").forEach(btn => {
+        if (!demo) roomsBox.querySelectorAll("[data-mobile-room-id]").forEach(btn => {
           btn.onclick = () => {
             const room = roomsState.find(x => x.id === btn.dataset.mobileRoomId);
             if (room) {
@@ -545,7 +550,22 @@
 
     async function remoteQuickAction(action) {
       const s = stations.find(x => x.uid === inspectedUid);
-      if (!s || !s.machineId || !liveMode || forceDemoPreview) return;
+      if (!s || !s.machineId) {
+        addLog("alert", "Chưa chọn máy để thao tác nhanh trong Điều khiển HD.");
+        return;
+      }
+      if (!liveMode || forceDemoPreview) {
+        if (action === "lock") { s.locked = true; s.blank = false; }
+        else if (action === "unlock") { s.locked = false; s.blank = false; }
+        else if (action === "hand-clear") { s.hand = false; s.student_message = ""; }
+        const label = action === "lock" ? "Khóa máy này" : action === "unlock" ? "Mở khóa" : "Hạ tay";
+        addLog("info", `[Demo] Đã mô phỏng ${label} trên ${stationNumberLabel(s)} (dữ liệu giả, không gửi máy thật)`);
+        const status = document.getElementById("rm-control-status");
+        if (status) status.textContent = `[Demo] Đã mô phỏng ${label} trên máy mẫu — không gửi máy thật.`;
+        renderGrid();
+        refreshOpenRemoteModal();
+        return;
+      }
       const target = encodeURIComponent(s.machineId);
       try {
         if (action === "lock") await postApi(`/api/action/lock?targets=${target}`);

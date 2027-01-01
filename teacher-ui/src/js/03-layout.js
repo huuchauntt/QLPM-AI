@@ -428,10 +428,13 @@
     }
 
     function addNewStation() {
-      const num = stations.length + 1;
+      let num = stations.length + 1;
+      while (stations.some(s => s.machineId === `MAY${String(num).padStart(2, "0")}`
+          || s.machine_number === String(num).padStart(2, "0"))) num += 1;
       const targetRow = rows[rows.length - 1];
-      const newUid = "s_" + Date.now();
+      const newUid = "s_" + Date.now() + "_" + num;
       const machineId = `MAY${String(num).padStart(2, "0")}`;
+      const demoLayout = !liveMode || forceDemoPreview;
       stations.push({
         uid: newUid,
         machineId,
@@ -442,16 +445,16 @@
         hostname: liveMode && !forceDemoPreview ? "" : `PHONGTIN-${String(num).padStart(2, "0")}`,
         user_name: liveMode && !forceDemoPreview ? "" : `hocsinh${String(num).padStart(2, "0")}`,
         student: liveMode && !forceDemoPreview ? "(Chờ kết nối)" : `Học sinh mẫu #${num} (7A9)`,
-        mac: "",
-        peerAddr: "",
+        mac: demoLayout ? `02:00:00:00:${String(Math.floor(num / 256)).padStart(2, "0")}:${String(num % 256).padStart(2, "0")}` : "",
+        peerAddr: demoLayout ? `192.168.1.${100 + (num % 100)} (mẫu)` : "",
         appType: liveMode && !forceDemoPreview ? "offline" : ["word", "excel", "scratch", "ppt", "browser"][num % 5],
         appName: liveMode && !forceDemoPreview ? "Ngoại tuyến" : ["Word", "Excel", "Scratch 3", "PowerPoint", "Chrome"][num % 5],
         app: liveMode && !forceDemoPreview ? "Chờ máy trạm kết nối" : `Bài thực hành mẫu #${num}`,
         runningApps: liveMode && !forceDemoPreview ? [] : [["WINWORD.EXE"], ["EXCEL.EXE"], ["Scratch 3.exe"], ["POWERPNT.EXE"], ["chrome.exe (SGK Tin học 7)"]][num % 5],
-        rules: { internet_lock: true, app_lock: false, sensitive_keywords: true, coccoc_lock: false },
-        internet_lock: true, app_lock: false, sensitive_keywords: true, coccoc_lock: false,
-        usb_locked: liveMode && !forceDemoPreview ? null : true, usb_lock_error: "",
-        agent_version: "1.12.8", update_supported: true, update_state: "done",
+        rules: { internet_lock: false, app_lock: true, sensitive_keywords: true, coccoc_lock: true },
+        internet_lock: false, app_lock: true, sensitive_keywords: true, coccoc_lock: true,
+        usb_locked: liveMode && !forceDemoPreview ? null : false, usb_lock_error: "",
+        agent_version: "1.12.9", update_supported: true, update_state: "done",
         update_percent: 100, update_message: "",
         cpu: liveMode && !forceDemoPreview ? 0 : 16,
         ram: liveMode && !forceDemoPreview ? 0 : 41,
@@ -464,6 +467,7 @@
       });
       saveLayoutToStorage(false);
       renderGrid();
+      if (typeof updateConnectionBadge === "function") updateConnectionBadge();
       addLog("info", `Đã thêm máy mới vào ${targetRow}`);
     }
 

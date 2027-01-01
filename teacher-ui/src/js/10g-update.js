@@ -143,7 +143,7 @@
         renderUpdateExamBlocker(null);
         renderUpdatePackage({ demo: true, package_ready: true, active: false,
           package_source: "MayTram.exe mẫu trong Demo (không phải file thật)",
-          package_version: "1.12.8", teacher_version: "1.12.8",
+          package_version: "1.12.9", teacher_version: "1.12.9",
           package_size: 7340032, package_sha256: "demo00000000du-lieu-gia00000000",
           data_dir: "Demo (không có server_data thật)",
           package_message: "SHA-256/chữ ký thật chỉ kiểm tra ở Live Server." });

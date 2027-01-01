@@ -99,10 +99,11 @@
       const el = document.getElementById("bc-scope-text");
       if (!el) return;
       const scope = broadcastScopePayload();
+      const demoBc = !liveMode || forceDemoPreview;
       if (broadcastTab === "student") {
-        el.textContent = `Phạm vi nhận: ${scope.label} (tự động loại trừ máy học sinh nguồn đang chiếu).`;
+        el.textContent = `${demoBc ? "Demo · dữ liệu giả · " : ""}Phạm vi nhận: ${scope.label} (tự động loại trừ máy học sinh nguồn đang chiếu).`;
       } else {
-        el.textContent = `Phạm vi nhận: ${scope.label}.`;
+        el.textContent = `${demoBc ? "Demo · dữ liệu giả · " : ""}Phạm vi nhận: ${scope.label}.`;
       }
     }
 
@@ -117,7 +118,8 @@
       }
       sel.innerHTML = online.map(s => {
         const num = String(s.machine_number || "").trim();
-        const label = num ? `Máy ${num} · ${stationDisplayName(s)} (${s.machineId})` : `${s.id || s.machineId} · ${stationDisplayName(s)}`;
+        const demoSuffix = (!liveMode || forceDemoPreview) ? " · mẫu" : "";
+        const label = num ? `Máy ${num} · ${stationDisplayName(s)} (${s.machineId}${demoSuffix})` : `${s.id || s.machineId} · ${stationDisplayName(s)}${demoSuffix}`;
         return `<option value="${escapeHtml(s.machineId)}">${escapeHtml(label)}</option>`;
       }).join("");
       const inspected = stations.find(s => s.uid === inspectedUid && s.status !== "offline" && s.machineId);
@@ -175,7 +177,8 @@
         loadBroadcastMonitors();
       }
       syncBroadcastScopeText();
-      setBroadcastStatusText("");
+      setBroadcastStatusText((!liveMode || forceDemoPreview)
+        ? "Demo · dữ liệu giả: trạng thái chiếu mẫu, không chiếu thật tới máy học sinh." : "", (!liveMode || forceDemoPreview));
     }
 
     function openBroadcastModal(kind = "teacher") {

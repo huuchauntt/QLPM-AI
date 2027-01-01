@@ -417,9 +417,9 @@
             value="${escapeHtml(draftNumber)}" placeholder="VD: 07" autocomplete="off"
             data-field="machine-number" data-uid="${safeUid}"
             aria-label="Số máy do giáo viên đặt cho ${escapeHtml(userName)}" />
-          <button data-action="save-machine-number" data-uid="${safeUid}" title="Lưu số máy phía server theo phòng+máy; lần sau tự hiện lại">${icon("check", "ic-sm")}Lưu</button>
+          <button data-action="save-machine-number" data-uid="${safeUid}" title="${(!liveMode || forceDemoPreview) ? "Demo · dữ liệu giả: lưu số máy mẫu tại chỗ" : "Lưu số máy phía server theo phòng+máy; lần sau tự hiện lại"}">${icon("check", "ic-sm")}Lưu</button>
           <button data-action="cancel-machine-number" data-uid="${safeUid}" class="machine-number-cancel" title="Hủy sửa số máy">${icon("x", "ic-sm")}Hủy</button>
-          <span class="machine-number-hint">${assignedNumber ? `Số máy đã lưu: ${escapeHtml(assignedNumber)} — sửa rồi bấm Lưu` : "Chưa đặt số máy — số trong ô là số trên sơ đồ, bấm Lưu để đặt chính thức"}</span>
+          <span class="machine-number-hint">${assignedNumber ? `Số máy đã lưu${(!liveMode || forceDemoPreview) ? " (mẫu)" : ""}: ${escapeHtml(assignedNumber)} — sửa rồi bấm Lưu` : "Chưa đặt số máy — số trong ô là số trên sơ đồ, bấm Lưu để đặt chính thức"}</span>
         </div>`;
     }
 
@@ -490,7 +490,7 @@
         <div data-slot="num-editor">${numberEditor}</div>
         <div class="card-screen-wrap">
           <div data-slot="screen">${screenPreviewHTML(s, false)}</div>
-          <span data-slot="state-label">${cardStateLabelHtml(s)}</span>
+          <span data-slot="state-label">${cardStateLabelHtml(s)}${(!liveMode || forceDemoPreview) ? `<span class="card-state-label" title="Demo · dữ liệu giả">Demo</span>` : ""}</span>
           <span data-slot="app-overlay">${appOverlay}</span>
           <div data-slot="card-badges" class="station-badges card-overlay-badges">${badgesHtml}</div>
         </div>
@@ -517,7 +517,8 @@
         cardEl.classList.toggle(cls, !!stateLabelNow && stateLabelNow.cls === cls));
       const labelSlot = cardEl.querySelector('[data-slot="state-label"]');
       if (labelSlot) {
-        const nextLabel = cardStateLabelHtml(s);
+        const nextLabel = cardStateLabelHtml(s) + ((!liveMode || forceDemoPreview)
+          ? `<span class="card-state-label" title="Demo · dữ liệu giả">Demo</span>` : "");
         if (labelSlot.dataset.sig !== nextLabel) {
           labelSlot.innerHTML = nextLabel;
           labelSlot.dataset.sig = nextLabel;

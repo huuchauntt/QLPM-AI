@@ -350,7 +350,7 @@
             <td>${escapeHtml(st.app || "")}</td>
             <td>${apps.length ? apps.map(a => `<span class="app-chip">${escapeHtml(a)}</span>`).join(" ") : "—"}</td>
           </tr>`).join("")}</tbody></table>`
-          : `<div class="panel-note">Chưa có máy nào khớp bộ lọc hoặc chưa kết nối.</div>`;
+          : `<div class="panel-note">${(!liveMode || forceDemoPreview) ? "Demo · dữ liệu giả: " : ""}Chưa có máy nào khớp bộ lọc hoặc chưa kết nối.</div>`;
     }
 
     async function loadAttendancePanel() {
@@ -377,10 +377,21 @@
             <td><button class="panel-btn panel-btn-primary" data-action="attendance-save" data-id="${escapeHtml(e.id)}" title="Demo · dữ liệu giả: chỉ mô phỏng lưu tại chỗ">Lưu</button></td>
           </tr>`).join("")}</tbody></table>
           <div class="panel-note">Demo · dữ liệu giả: ${entries.length} máy mẫu đã điểm danh, ${stations.filter(s => s.checkin_pending).length} máy chờ điểm danh, ${stations.filter(s => s.status === "offline").length} máy mất kết nối. Không đọc/lưu điểm danh thật trong Demo.</div>`;
+        const sampleKinds = [["app-open", "Mở Word (dữ liệu giả)"], ["app-close", "Tắt Excel (dữ liệu giả)"],
+          ["tab-open", "Mở tab SGK Tin học 7 (dữ liệu giả)"], ["lock", "Khóa màn hình (dữ liệu giả)"],
+          ["unlock", "Mở khóa (dữ liệu giả)"], ["checkin", "Điểm danh (dữ liệu giả)"],
+          ["collect", "Thu bài (dữ liệu giả)"], ["connected", "Kết nối (dữ liệu giả)"],
+          ["internet-lock", "Khóa Internet (dữ liệu giả)"], ["usb-lock", "Khóa USB (dữ liệu giả)"],
+          ["rules", "Quy tắc khóa mặc định (dữ liệu giả)"]];
         activityLogEntries = [
           ...stations.filter(s => s.hand).map(s => ({ at: `${date}T07:20:00`, room: "Phòng mẫu", machine_number: s.machine_number, student_name: s.student, kind: "hand", detail: "Giơ tay (dữ liệu giả)" })),
           ...stations.filter(s => s.alert).map(s => ({ at: `${date}T07:22:00`, room: "Phòng mẫu", machine_number: s.machine_number, student_name: s.student, kind: "violation", detail: `Vi phạm ${s.violationsCount} lần (dữ liệu giả)` })),
-          ...stations.filter(s => s.status === "offline").map(s => ({ at: `${date}T07:10:00`, room: "Phòng mẫu", machine_number: s.machine_number, student_name: "", kind: "disconnected", detail: "Mất kết nối (dữ liệu giả)" }))
+          ...stations.filter(s => s.status === "offline").map(s => ({ at: `${date}T07:10:00`, room: "Phòng mẫu", machine_number: s.machine_number, student_name: "", kind: "disconnected", detail: "Mất kết nối (dữ liệu giả)" })),
+          ...sampleKinds.map(([kind, detail], i) => {
+            const s = stations[i % stations.length] || {};
+            return { at: `${date}T07:${String(25 + i).padStart(2, "0")}:00`, room: "Phòng mẫu",
+              machine_number: s.machine_number || "", student_name: s.student || "", kind, detail };
+          })
         ];
         renderActivityLog();
         setPanelStatus("attendance-status",
@@ -427,9 +438,18 @@
 
     async function saveAttendanceEntry(id) {
       if (!liveMode || forceDemoPreview) {
+        const nameInput = document.querySelector(`[data-att-field="student_name"][data-att-id="${CSS.escape(id)}"]`);
+        const classInput = document.querySelector(`[data-att-field="class_name"][data-att-id="${CSS.escape(id)}"]`);
+        const machineId = String(id).replace(/^demo-/, "");
+        const st = stations.find(s => s.machineId === machineId);
+        if (st && nameInput) {
+          const cls = classInput ? classInput.value.trim() : "7A9";
+          st.student = `${nameInput.value.trim()}${cls ? ` (${cls})` : ""}`;
+        }
         setPanelStatus("attendance-status",
           "Demo · dữ liệu giả: đã sửa trên bảng mẫu tại chỗ, không lưu điểm danh thật. Quay lại Live Server để lưu thật.", "error");
         addLog("info", "[Demo] Sửa điểm danh mẫu tại chỗ — không lưu điểm danh thật");
+        renderGrid();
         return;
       }
       const nameInput = document.querySelector(`[data-att-field="student_name"][data-att-id="${CSS.escape(id)}"]`);
