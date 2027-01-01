@@ -284,8 +284,11 @@ pub fn is_link_or_reparse(meta: &fs::Metadata) -> bool {
 /// (`ThiThucHanh_<Lớp>_<mã ca>`). So khớp tiền tố không phân biệt
 /// hoa/thường như hệ tệp Windows.
 pub fn is_practical_exam_folder_name(name: &str) -> bool {
-    name.len() >= "ThiThucHanh_".len()
-        && name[.."ThiThucHanh_".len()].eq_ignore_ascii_case("ThiThucHanh_")
+    // Không cắt `name` theo byte: tên tiếng Việt có ký tự nhiều byte,
+    // cắt giữa ký tự sẽ panic. So khớp trên lát byte an toàn.
+    name.as_bytes()
+        .get(.."ThiThucHanh_".len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"ThiThucHanh_"))
 }
 
 /// Safely clean a student Desktop directory:
@@ -2723,6 +2726,18 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("qlpm_test_{tag}_{nanos}"));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn practical_exam_folder_name_handles_vietnamese_names() {
+        // Tên tiếng Việt dài hơn tiền tố: cắt theo byte từng panic
+        // khi điểm cắt nằm giữa ký tự nhiều byte.
+        assert!(!is_practical_exam_folder_name("Đề thi học kì.docx"));
+        assert!(!is_practical_exam_folder_name("Bảng điểm lớp.xlsx"));
+        assert!(is_practical_exam_folder_name("ThiThucHanh_7A_x"));
+        assert!(is_practical_exam_folder_name("thithuchanh_7a"));
+        assert!(!is_practical_exam_folder_name("ThiThucHanh"));
+        assert!(!is_practical_exam_folder_name(""));
     }
 
     #[test]

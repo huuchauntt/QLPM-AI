@@ -81,7 +81,9 @@ pub fn normalize_pairing_code(raw: &str) -> Result<String, String> {
 
 /// Group a code for display: `123456` -> `123 456`.
 pub fn format_pairing_code(code: &str) -> String {
-    if code.len() == PAIRING_CODE_DIGITS {
+    // Chỉ cắt khi chắc chắn toàn bộ là chữ số ASCII; chuỗi tiếng Việt
+    // dài đúng 6 byte vẫn có thể bị cắt giữa ký tự nhiều byte.
+    if code.len() == PAIRING_CODE_DIGITS && code.bytes().all(|b| b.is_ascii_digit()) {
         format!("{} {}", &code[..3], &code[3..])
     } else {
         code.to_string()
@@ -333,6 +335,8 @@ mod tests {
             assert!(normalize_pairing_code(bad).is_err(), "{bad:?}");
         }
         assert_eq!(format_pairing_code("123456"), "123 456");
+        // Chuỗi tiếng Việt dài đúng 6 byte: không cắt giữa ký tự.
+        assert_eq!(format_pairing_code("Đề thi"), "Đề thi");
     }
 
     #[test]
