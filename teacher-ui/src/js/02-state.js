@@ -69,7 +69,7 @@
               sensitive_keywords: ![10, 24].includes(n),
               coccoc_lock: ![13, 28].includes(n)
             };
-        const agentVersion = n === 34 ? "1.11.0" : (n % 9 === 0 ? "1.12.8" : "1.12.9");
+        const agentVersion = n === 34 ? "1.11.0" : (n % 9 === 0 ? "1.12.8" : "1.12.10");
         return {
           uid: `s${n}`,
           machineId: `MAY${num}`,

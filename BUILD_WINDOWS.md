@@ -1,4 +1,4 @@
-# Build & Triển khai QLPM-AI v1.12.9 trên Windows 10/11
+# Build & Triển khai QLPM-AI v1.12.10 trên Windows 10/11
 
 ## Cách 1 — Tải bản build tự động (`.exe` + `.msi`, không cần cài gì)
 1. Vào kho → tab **Actions** → workflow **Windows build (.exe + .msi)**.
@@ -32,7 +32,7 @@ Gói phát hành gồm: `QLPM_AI_Server.exe`, `MayTram.exe`, `CaiDat_QLPM_AI.exe
 | `CaiDat_QLPM_AI.exe` | Máy học sinh | Bộ cài đặt thật: mật khẩu gỡ, Scheduled Task, Firewall, WOL (`--quiet`/`--dry-run`/`--params-file`) |
 | `MayTram.exe` | Máy học sinh | Agent chạy ngầm: GDI JPEG/HD, SafeGuard, khóa Win32, khóa Cốc Cốc |
 
-## Chuẩn bị trước khi cài (v1.12.9: mã phòng 4 ký tự)
+## Chuẩn bị trước khi cài (v1.12.10: mã phòng 4 ký tự)
 - **Tên phòng + mã phòng đúng 4 ký tự** do thầy tự đặt trên máy giáo viên (lần đầu mở chương trình giáo viên, hoặc **Hồ sơ phòng**). Không còn mã phòng mặc định công khai. Chuỗi secret dài >= 24 ký tự chỉ là đường cài cũ còn được nhận để tương thích, không dùng cho cài mới.
 - **Mật khẩu giáo viên**: giáo viên tự chọn, **ít nhất 10 ký tự**, đặt một lần tại máy giáo viên (nút **Cài máy HS**, cạnh **Cập nhật máy HS**), dùng để gỡ cài đặt/mở khóa khẩn cấp. Không gõ mật khẩu này tại máy học sinh khi cài bằng mã phòng; máy học sinh chỉ nhận bản băm đã niêm phong. Không có mật khẩu mặc định.
 - **Cách truyền khuyến nghị — file tham số** (bí mật không nằm trên dòng lệnh `msiexec`/bộ cài): script triển khai ghi file `params.txt` vào thư mục chỉ quản trị viên đọc được, bộ cài đọc rồi **xóa file ngay**:

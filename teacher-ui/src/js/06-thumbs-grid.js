@@ -425,18 +425,25 @@
 
     function cardBadgesHtml(s, safeUid, offline) {
       const collectInfo = collectSummaryInfo(s);
-      const badges = stationSignalBadges(s);
+      const items = [...stationSignalBadgeItems(s)];
+      if (collectInfo.files || collectInfo.dir) {
+        items.push(iconBadge("badge-bubble-on", "download",
+          `Đã thu ${collectInfo.files} tệp${collectInfo.bytes ? ` · ${formatBytes(collectInfo.bytes)}` : ""}${collectInfo.dir ? ` · Thư mục lưu: ${collectInfo.dir}` : ""}`,
+          collectInfo.files || ""));
+      }
+      // Mỗi ô tối đa 2 biểu tượng trạng thái nhìn thấy thường trực;
+      // phần còn lại (kèm nút hạ tay/trả lời) chỉ hiện khi rê chuột,
+      // đưa tiêu điểm vào ô hoặc chọn máy.
+      const primary = items.slice(0, 2).join("");
+      const extraBadges = items.slice(2).join("");
       const signalActions = hasStudentSignal(s) && !offline ? `
-        <div class="station-actions">
+        <span class="station-actions">
           <button data-action="hand-clear" data-uid="${safeUid}" title="Hạ tay và đánh dấu đã xử lý cho máy này" aria-label="Hạ tay và đánh dấu đã xử lý cho máy này">${icon("hand", "ic-sm")}</button>
           ${s.student_message ? `<button data-action="reply-student" data-uid="${safeUid}" title="Trả lời/gửi thông báo cho riêng máy này" aria-label="${s.chat_enabled ? "Trả lời tin nhắn của máy này" : "Gửi thông báo cho riêng máy này"}">${icon(s.chat_enabled ? "reply" : "message", "ic-sm")}</button>` : ""}
-        </div>` : "";
-      const collectBadge = collectInfo.files || collectInfo.dir
-        ? iconBadge("badge-bubble-on", "download",
-            `Đã thu ${collectInfo.files} tệp${collectInfo.bytes ? ` · ${formatBytes(collectInfo.bytes)}` : ""}${collectInfo.dir ? ` · Thư mục lưu: ${collectInfo.dir}` : ""}`,
-            collectInfo.files || "")
-        : "";
-      return `${signalActions}${badges}${collectBadge}`;
+        </span>` : "";
+      const extra = extraBadges || signalActions
+        ? `<span class="card-badges-extra">${extraBadges}${signalActions}</span>` : "";
+      return `<span class="card-badges-primary">${primary}</span>${extra}`;
     }
 
     function cardHTML(s) {
@@ -490,7 +497,7 @@
         <div data-slot="num-editor">${numberEditor}</div>
         <div class="card-screen-wrap">
           <div data-slot="screen">${screenPreviewHTML(s, false)}</div>
-          <span data-slot="state-label">${cardStateLabelHtml(s)}${(!liveMode || forceDemoPreview) ? `<span class="card-state-label" title="Demo · dữ liệu giả">Demo</span>` : ""}</span>
+          <span data-slot="state-label">${cardStateLabelHtml(s)}</span>
           <span data-slot="app-overlay">${appOverlay}</span>
           <div data-slot="card-badges" class="station-badges card-overlay-badges">${badgesHtml}</div>
         </div>
@@ -517,8 +524,7 @@
         cardEl.classList.toggle(cls, !!stateLabelNow && stateLabelNow.cls === cls));
       const labelSlot = cardEl.querySelector('[data-slot="state-label"]');
       if (labelSlot) {
-        const nextLabel = cardStateLabelHtml(s) + ((!liveMode || forceDemoPreview)
-          ? `<span class="card-state-label" title="Demo · dữ liệu giả">Demo</span>` : "");
+        const nextLabel = cardStateLabelHtml(s);
         if (labelSlot.dataset.sig !== nextLabel) {
           labelSlot.innerHTML = nextLabel;
           labelSlot.dataset.sig = nextLabel;

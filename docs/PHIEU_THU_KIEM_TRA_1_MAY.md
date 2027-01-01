@@ -1,6 +1,6 @@
-# Phiếu thử kiểm tra lý thuyết + thực hành hỗn hợp + ngân hàng đề trên 1 máy cô lập (QLPM-AI v1.12.9)
+# Phiếu thử kiểm tra lý thuyết + thực hành hỗn hợp + ngân hàng đề trên 1 máy cô lập (QLPM-AI v1.12.10)
 
-Chuẩn bị: cập nhật máy giáo viên và 1 máy học sinh cô lập lên cùng bản v1.12.9 (giải nén thư mục mới, Chrome chặn thì Edge > Keep). Các phần ghi phiên bản cũ là mốc lịch sử của tính năng đó; khi thử bản hiện tại, tiêu đề phải hiện **QLPM-AI v1.12.9** và làm Phần P, Phần Q, Phần R, Phần S, Phần T sau các phần liên quan. Che mã
+Chuẩn bị: cập nhật máy giáo viên và 1 máy học sinh cô lập lên cùng bản v1.12.10 (giải nén thư mục mới, Chrome chặn thì Edge > Keep). Các phần ghi phiên bản cũ là mốc lịch sử của tính năng đó; khi thử bản hiện tại, tiêu đề phải hiện **QLPM-AI v1.12.10** và làm Phần P, Phần Q, Phần R, Phần S, Phần T, Phần U sau các phần liên quan. Che mã
 phòng/mật khẩu khi chụp ảnh gửi lại.
 
 Đề mẫu đợt 2 nên có đủ: 1 câu `[MULTI]`, 1 câu `[MATCH]`, 1 nhóm
@@ -328,7 +328,7 @@ Che mã phòng/mật khẩu khi chụp màn hình.
 ## Phần T — v1.12.8–v1.12.9: rà từng panel Demo so với Live ở 1366×768
 
 Chuẩn bị: máy giáo viên mở cửa sổ/màn hình 1366×768, tiêu đề hiện
-**QLPM-AI v1.12.9**. Nếu đang Live và có dữ liệu thật, ghi nhớ một tên
+**QLPM-AI v1.12.10**. Nếu đang Live và có dữ liệu thật, ghi nhớ một tên
 đề/ca/học sinh/điểm thật để đối chiếu không bị hiện trong Demo; che mã
 phòng/mật khẩu khi chụp màn hình. Bấm huy hiệu để vào Demo, thử lần lượt
 từng mục, rồi quay lại Live kiểm tra dữ liệu/form thật còn nguyên.
@@ -344,8 +344,22 @@ từng mục, rồi quay lại Live kiểm tra dữ liệu/form thật còn nguy
 | T7 | Chuột phải một máy và cả phòng; thử WOL máy ngoại tuyến đã chọn, Gửi cả thư mục, Tắt/Khởi động lại/Dọn Desktop rồi Hủy | Menu/hộp xác nhận ghi rõ Demo; WOL chỉ bật máy ngoại tuyến đã chọn; Enter chỉ kích hoạt nút đang focus, Tab không thoát khỏi hộp thoại | ☐ |
 | T8 | Xem nhật ký lớp học trong Demo, làm vài lệnh mô phỏng, rồi quay lại Live | Nhật ký Demo ghi [Demo], tách riêng khỏi nhật ký thật; quay Live không thấy dòng Demo lẫn vào nhật ký thật và dữ liệu/form/ca thật còn nguyên | ☐ |
 | T9 | Để **Vừa cả phòng**, mở panel Kiểm tra/Điện thoại/Trình chiếu ở 1366×768 | Lưới 40 máy 4 dãy × 10 không cuộn dọc; panel không tràn ngang, nút/chữ không bị che | ☐ |
-| T10 | Đang Live có máy thật, tắt/ngắt Server LAN rồi chờ giao diện tự dò lại | Dữ liệu thật gần nhất bị ẩn, hiện phòng Demo 40 máy mẫu và nhật ký mất kết nối; không còn tên/trạng thái máy thật dưới nhãn Demo; mở lại server thì tự quay Live | ☐ |
+| T10 | Đang Live có máy thật, tắt/ngắt Server LAN rồi chờ giao diện tự dò lại | **Từ v1.12.10:** giữ nguyên lưới máy thật gần nhất, làm mờ, băng đỏ “Mất kết nối, dữ liệu lúc HH:MM”, nút lệnh bị khóa, không tự sang Demo; mở lại server thì tự nối lại và mở khóa nút lệnh (xem Phần U) | ☐ |
 | T11 | Bật Trình chiếu hoặc Điện thoại LAN thật, vào Demo, rồi quay Live | Trong Demo có cảnh báo phiên thật vẫn chạy ở nền, quay Live để dừng/tắt; không tưởng phiên thật đã tắt | ☐ |
 | T12 | Gõ thử vào ô mã phòng/mật khẩu ở Live, vào Demo mở Hồ sơ phòng/Cài máy và drawer điện thoại | Ô nhạy cảm đã bị xóa và khóa; drawer chỉ hiện phòng mẫu, không hiện tên phòng thật | ☐ |
 | T13 | Trong Demo mở Điều khiển HD, bấm Khóa máy này/Mở khóa/Hạ tay/Làm mới ảnh/Gửi Esc, chọn máy mẫu bấm Khởi động lại | Mỗi nút có phản hồi mô phỏng tại chỗ; máy mẫu ngoại tuyến rồi tự trực tuyến lại sau khoảng 3 giây | ☐ |
 | T14 | Trong Demo sửa điểm danh, xếp/xóa lịch, chuyển tuần/làm mới panel | Điểm danh/lịch mẫu giữ thay đổi trong phiên xem Demo, vẫn ghi rõ không lưu thật | ☐ |
+
+
+## Phần U — v1.12.10: tên tiếng Việt, mất kết nối Live và ô máy gọn
+
+Chuẩn bị: cập nhật máy giáo viên và 1 máy học sinh cô lập lên v1.12.10,
+tiêu đề hiện **QLPM-AI v1.12.10**. Che mã phòng/mật khẩu khi chụp màn hình.
+
+| # | Việc làm | Kết quả đạt | ☐ |
+|---|---|---|---|
+| U1 | Trên Desktop máy học sinh tạo tệp `Đề thi học kì.docx`, `Bảng điểm lớp.xlsx`, thư mục `ThiThucHanh_7A_x` và `thithuchanh_7a`, rồi chạy **Dọn Desktop** | Chương trình máy học sinh không sập/đứng; hai thư mục ThiThucHanh_ ở lại nguyên chỗ, tệp tiếng Việt được dọn/lưu tạm như tệp thường | ☐ |
+| U2 | Đang Live có máy thật, tắt/ngắt Server LAN rồi chờ | Không tự sang Demo; giữ lưới máy thật gần nhất làm mờ, băng đỏ “Mất kết nối, dữ liệu lúc HH:MM”, nút lệnh bị khóa; chỉ nút Kết nối lại ngay/Xem thử Demo bấm được | ☐ |
+| U3 | Mở lại Server LAN, chờ tự kết nối; sau đó ngắt lại và tự bấm **Xem thử Demo** trên băng đỏ | Tự nối lại, băng đỏ mất, nút lệnh mở lại; Demo chỉ mở sau cú bấm tự chọn, quay Live khôi phục lưới thật | ☐ |
+| U4 | Mở Demo, nhìn từng ô máy; rê chuột và chọn một máy nhiều trạng thái | Không còn nhãn Demo trên từng ô (chỉ ở đầu trang); thường trực tối đa 2 biểu tượng trạng thái, rê chuột/chọn máy mới hiện phần còn lại; chữ trạng thái không chồng nhau | ☐ |
+| U5 | Phòng/sơ đồ 32 máy, màn hình 1366×768, bấm **Vừa cả phòng** | Lưới xếp 8 cột × 4 hàng, hiện trọn không cuộn dọc | ☐ |

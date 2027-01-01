@@ -64,6 +64,8 @@ assert.equal(computeFitColsFor([6, 6], 1338, 622, true, false), 6, "12 máy 2 d�
 assert.equal(computeFitColsFor([8, 8, 8, 8], 1338, 622, true, false), 8, "32 máy 4 dãy = 8 cột");
 assert.equal(computeFitColsFor([10, 10, 10, 10], 1338, 622, true, false), 10, "40 máy 4 dãy = 10 cột");
 assert.equal(computeFitColsFor([32], 1338, 622, false, false), 8, "32 máy liền mạch = 8 cột");
+assert.equal(Math.ceil(32 / computeFitColsFor([8, 8, 8, 8], 1338, 622, true, false)), 4,
+  "phòng 32 máy Vừa cả phòng xếp 8 x 4");
 assert.equal(computeFitColsFor([40], 1338, 622, false, false), 8, "40 máy liền mạch = 8 cột");
 assert.ok(computeFitColsFor([8, 8, 8, 8], 1338, 622, true, true) >= 8,
   "chữ lớn không giảm cột gây tràn dọc");
@@ -76,6 +78,18 @@ assert.match(gridJs, /function cardStateLabel\(s\)/);
 assert.match(css, /\.card-state-label\.state-alert \{ background: #dc2626/);
 assert.match(css, /\.pc-card\.state-hand/);
 assert.ok(body.includes("status-legend"), "chú thích màu ở thanh dưới");
+
+// Ô máy gọn: không nhãn Demo từng ô, tối đa 2 biểu tượng thường trực.
+assert.ok(!gridJs.includes('title="Demo · dữ liệu giả">Demo</span>'),
+  "không còn nhãn Demo trên từng ô máy");
+assert.match(gridJs, /items\.slice\(0, 2\)/, "chỉ 2 biểu tượng trạng thái thường trực");
+assert.match(gridJs, /card-badges-extra/, "biểu tượng còn lại ở vùng phụ");
+assert.match(css, /\.pc-card:hover \.card-badges-extra/);
+assert.match(css, /\.pc-card\.pc-selected \.card-badges-extra/);
+assert.match(css, /\.card-state-label \{[^}]*max-width: calc\(100% - 6px\)/,
+  "chữ trạng thái không tràn/chồng ô");
+assert.match(css, /\.card-overlay-app \{[^}]*max-width: calc\(100% - 52px\)/,
+  "nhãn ứng dụng không chồng biểu tượng trạng thái");
 
 // Số lượng rõ + lọc có trạng thái/Bỏ lọc.
 assert.match(gridJs, /Đang hiện \$\{filtered\.length\}\/\$\{stations\.length\} máy/);

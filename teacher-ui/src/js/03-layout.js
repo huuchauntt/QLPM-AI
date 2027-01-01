@@ -454,7 +454,7 @@
         rules: { internet_lock: false, app_lock: true, sensitive_keywords: true, coccoc_lock: true },
         internet_lock: false, app_lock: true, sensitive_keywords: true, coccoc_lock: true,
         usb_locked: liveMode && !forceDemoPreview ? null : false, usb_lock_error: "",
-        agent_version: "1.12.9", update_supported: true, update_state: "done",
+        agent_version: "1.12.10", update_supported: true, update_state: "done",
         update_percent: 100, update_message: "",
         cpu: liveMode && !forceDemoPreview ? 0 : 16,
         ram: liveMode && !forceDemoPreview ? 0 : 41,

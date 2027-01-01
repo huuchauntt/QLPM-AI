@@ -100,7 +100,19 @@
     .card-overlay-badges .station-badge.icon-only { width: 18px; height: 16px; min-width: 16px; box-shadow: 0 1px 3px rgba(0,0,0,.3); }
     .card-overlay-badges .station-badge.icon-only.has-count { width: auto; min-width: 18px; }
     .card-overlay-badges .station-actions button { width: 18px; height: 16px; box-shadow: 0 1px 3px rgba(0,0,0,.3); }
-    .card-overlay-app { position: absolute; left: 3px; bottom: 3px; z-index: 2; max-width: 55%; padding: 0 5px; height: 16px; display: inline-flex; align-items: center; border-radius: 9999px; background: rgba(15,23,42,.72); color: #ffffff; font-size: 9.5px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    /* Ô máy: tối đa 2 biểu tượng thường trực; phần còn lại hiện khi
+       rê chuột, đưa tiêu điểm vào ô hoặc chọn máy. */
+    .card-badges-primary, .card-badges-extra, .card-overlay-badges .station-actions {
+      display: inline-flex; gap: 2px; align-items: center;
+    }
+    .card-badges-extra { display: none; }
+    .pc-card:hover .card-badges-extra,
+    .pc-card:focus-within .card-badges-extra,
+    .pc-card.pc-selected .card-badges-extra { display: inline-flex; }
+    .pc-card:hover .card-overlay-badges,
+    .pc-card:focus-within .card-overlay-badges,
+    .pc-card.pc-selected .card-overlay-badges { overflow: visible; flex-wrap: wrap; justify-content: flex-end; }
+    .card-overlay-app { position: absolute; left: 3px; bottom: 3px; z-index: 2; max-width: calc(100% - 52px); padding: 0 5px; height: 16px; display: inline-flex; align-items: center; border-radius: 9999px; background: rgba(15,23,42,.72); color: #ffffff; font-size: 9.5px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     /* Pencil / magnifier only appear when hovering the card */
     .card-head { position: relative; }
     .card-head .icon-btn { opacity: 0; transition: opacity .12s; position: absolute; right: 0; top: 50%; transform: translateY(-50%); background: #ffffff; box-shadow: 0 1px 4px rgba(15,76,92,.25); z-index: 3; }
@@ -503,7 +515,7 @@
     .lg-ok { background: #22c55e; } .lg-warn { background: #f59e0b; }
     .lg-alert { background: #dc2626; } .lg-off { background: #94a3b8; }
     @media (max-width: 1500px) { .status-legend { display: none; } }
-    .card-state-label { position: absolute; top: 3px; left: 3px; z-index: 3; padding: 1px 6px; border-radius: 999px; font-size: 10px; font-weight: 800; line-height: 1.35; color: #ffffff; white-space: nowrap; box-shadow: 0 1px 3px rgba(0,0,0,.3); pointer-events: none; }
+    .card-state-label { position: absolute; top: 3px; left: 3px; z-index: 3; max-width: calc(100% - 6px); overflow: hidden; text-overflow: ellipsis; padding: 1px 6px; border-radius: 999px; font-size: 10px; font-weight: 800; line-height: 1.35; color: #ffffff; white-space: nowrap; box-shadow: 0 1px 3px rgba(0,0,0,.3); pointer-events: none; }
     .card-state-label.state-alert { background: #dc2626; }
     .card-state-label.state-hand, .card-state-label.state-locked { background: #d97706; }
     .card-state-label.state-offline { background: #64748b; }

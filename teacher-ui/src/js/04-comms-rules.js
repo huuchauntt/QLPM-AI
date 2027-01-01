@@ -198,23 +198,26 @@
         ? `<span class="badge-count" aria-hidden="true">${escapeHtml(count)}</span>` : "";
       return `<span class="station-badge icon-only${countHtml ? " has-count" : ""} ${cls}" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}" role="img">${icon(iconName, "ic-sm")}${countHtml}</span>`;
     }
-    function stationSignalBadges(s) {
+    function stationSignalBadgeItems(s) {
       ensureStationSignals(s);
       const badges = [];
-      if (s.hand) badges.push(iconBadge("badge-hand", "hand", "Học sinh đang giơ tay"));
+      // Thứ tự ưu tiên cho ô máy (chỉ hiện tối đa 2 biểu tượng):
+      // vi phạm, giơ tay, khóa/che màn, chờ điểm danh, tin nhắn,
+      // lỗi USB, đã nộp, rồi các khóa phụ.
       if (s.alert) badges.push(iconBadge("badge-alert", "alert",
         s.violationsCount ? `Cảnh báo vi phạm: ${s.violationsCount} lần` : "Máy có cảnh báo",
         s.violationsCount || ""));
-      if (s.submitted) badges.push(iconBadge("badge-online", "check", "Đã nộp bài"));
+      if (s.hand) badges.push(iconBadge("badge-hand", "hand", "Học sinh đang giơ tay"));
       if (s.blank) badges.push(iconBadge("badge-locked", "eye-off", "Màn hình đang che để chú ý nghe giảng"));
       else if (s.locked) badges.push(iconBadge("badge-locked", "lock", "Máy đang khóa (khóa phím và chuột)"));
       if (s.checkin_pending) badges.push(iconBadge("badge-checkin", "clipboard-check", "Chờ điểm danh"));
       if (s.student_message) badges.push(iconBadge("badge-message", "message", `Tin nhắn mới từ học sinh: ${s.student_message}`));
+      if (s.usb_lock_error) badges.push(iconBadge("badge-alert", "alert", `Lỗi khóa/mở USB: ${s.usb_lock_error}`));
+      if (s.submitted) badges.push(iconBadge("badge-online", "check", "Đã nộp bài"));
       if (s.status !== "offline" && s.chat_enabled) {
         badges.push(iconBadge("badge-chat-open", "message", "Giao tiếp đang mở: học sinh có thể nhắn tin cho giáo viên"));
       }
       if (!machineNumberOf(s)) badges.push(iconBadge("badge-chat-closed", "hash", "Chưa đặt số máy: bấm nút bút chì trên thẻ để đặt số máy"));
-      if (s.usb_lock_error) badges.push(iconBadge("badge-alert", "alert", `Lỗi khóa/mở USB: ${s.usb_lock_error}`));
       if (s.usb_locked === true) badges.push(iconBadge("badge-rule", "plug", "Cổng USB lưu trữ đang khóa"));
       const ruleIcons = { internet_lock: "globe", app_lock: "shield", sensitive_keywords: "eye-off", coccoc_lock: "ban" };
       CLASS_RULE_KEYS.forEach(key => {
@@ -223,7 +226,10 @@
             `Đang khóa: ${CLASS_RULE_LABELS[key]} (mở ở nhóm Khóa phần mềm & nội dung)`));
         }
       });
-      return badges.join("");
+      return badges;
+    }
+    function stationSignalBadges(s) {
+      return stationSignalBadgeItems(s).join("");
     }
 
     // Card wording: no status words on the card at all. A crossed-out

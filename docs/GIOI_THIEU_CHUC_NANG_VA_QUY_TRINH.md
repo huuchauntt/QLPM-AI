@@ -1,6 +1,6 @@
-# Giới thiệu Chức năng, Nguyên tắc Hoạt động & Quy trình Sử dụng **QLPM-AI v1.12.9**
+# Giới thiệu Chức năng, Nguyên tắc Hoạt động & Quy trình Sử dụng **QLPM-AI v1.12.10**
 
-Tài liệu mô tả từng mục trong giao diện **QLPM-AI v1.12.9**, kiến trúc Windows thật (JPEG/HD, điều khiển chuột/phím từ xa, Watchdog, khóa Win32, khóa USB, khóa Cốc Cốc 4 lớp, cửa sổ WebView2, 100% offline) và quy trình chuẩn cho phòng **30–50 máy**.
+Tài liệu mô tả từng mục trong giao diện **QLPM-AI v1.12.10**, kiến trúc Windows thật (JPEG/HD, điều khiển chuột/phím từ xa, Watchdog, khóa Win32, khóa USB, khóa Cốc Cốc 4 lớp, cửa sổ WebView2, 100% offline) và quy trình chuẩn cho phòng **30–50 máy**.
 
 ---
 
@@ -10,10 +10,10 @@ Giao diện giáo viên thiết kế theo phong cách **NetSupport School (Monit
 
 ### 1.1. Thanh Tiêu đề & Chỉ số nhanh (Header)
 
-| Thành phần | Chức năng | Trạng thái v1.12.9 |
+| Thành phần | Chức năng | Trạng thái v1.12.10 |
 |---|---|---|
-| Logo & tên **QLPM-AI `v1.12.9`** | Nhận diện phiên bản; dải trạng thái ca thi hiện lớp/trạng thái/thời gian còn lại/đã nộp khi còn ca chưa thu đủ | Live |
-| Huy hiệu **Live / Xem thử Demo · 40 máy mẫu** | Trạng thái kết nối tới `QLPM_AI_Server.exe`; Demo là phòng mẫu 40 máy (4 dãy × 10) dùng chung giao diện/code thật, chỉ khác dữ liệu giả, lệnh chỉ mô phỏng; từng panel có dữ liệu mẫu tương ứng (Kiểm tra đủ 5 tab, Gửi/Thu file mẫu, Điện thoại QR/PIN mẫu, Trình chiếu đang chiếu mẫu) và không hiện dữ liệu thật khi chuyển Live→Demo; bấm huy hiệu để quay lại Live/dò lại server | Live |
+| Logo & tên **QLPM-AI `v1.12.10`** | Nhận diện phiên bản; dải trạng thái ca thi hiện lớp/trạng thái/thời gian còn lại/đã nộp khi còn ca chưa thu đủ | Live |
+| Huy hiệu **Live / Xem thử Demo · 40 máy mẫu** | Trạng thái kết nối tới `QLPM_AI_Server.exe`; Demo là phòng mẫu 40 máy (4 dãy × 10) dùng chung giao diện/code thật, chỉ khác dữ liệu giả, lệnh chỉ mô phỏng; từng panel có dữ liệu mẫu tương ứng (Kiểm tra đủ 5 tab, Gửi/Thu file mẫu, Điện thoại QR/PIN mẫu, Trình chiếu đang chiếu mẫu) và không hiện dữ liệu thật khi chuyển Live→Demo; bấm huy hiệu để quay lại Live/dò lại server; đang Live mất kết nối thì giữ lưới thật làm mờ + băng đỏ “Mất kết nối, dữ liệu lúc HH:MM”, khóa nút lệnh, không tự sang Demo | Live |
 | **Máy > Hồ sơ phòng** | Tạo/sửa/xóa/chuyển nhiều phòng học ngay trong ứng dụng không cần khởi động lại | Live |
 | **Sửa tường lửa** | Kiểm tra & sửa tự động tường lửa Windows cho TCP `45450` / UDP `45451` | Live |
 | Thẻ **Online** (`X/Y`) | Số máy học sinh đang kết nối / tổng máy trong sơ đồ | Live |
@@ -26,7 +26,7 @@ Giao diện giáo viên thiết kế theo phong cách **NetSupport School (Monit
 
 ### 1.2. Thanh Công cụ Hành động (Sticky Action Ribbon / Menu xổ xuống)
 
-| Nút lệnh | Tác dụng | Trạng thái v1.12.9 |
+| Nút lệnh | Tác dụng | Trạng thái v1.12.10 |
 |---|---|---|
 | **Khóa màn hình / Mở khóa màn hình** | Khóa/mở màn hình Win32 topmost + hook `WH_KEYBOARD_LL` (không khóa Task Manager, scale DPI) | Live |
 | **`🌐 Khóa/Mở Internet`** | Khóa cứng 4 lớp Cốc Cốc / trình duyệt (nằm trong menu **Khóa**) | Live |
@@ -53,7 +53,7 @@ Giao diện giáo viên thiết kế theo phong cách **NetSupport School (Monit
 
 ---
 
-## 2. Nguyên tắc Hoạt động (Kiến trúc Kỹ thuật v1.12.9)
+## 2. Nguyên tắc Hoạt động (Kiến trúc Kỹ thuật v1.12.10)
 
 - **Ngôn ngữ & phụ thuộc:** `qlpm-common`, `qlpm-agent`, `qlpm-installer` viết bằng **Rust thuần (0 crate ngoài)**; riêng `qlpm-teacher` trên Windows nhúng **WebView2** qua crate `wry` (`0.53`) để mở cửa sổ chương trình độc lập (không mở trình duyệt).
 - **Mã hóa LAN TCP:** **RFC 8439 ChaCha20-Poly1305 AEAD** + xác thực hai chiều challenge-response + nonce đếm đơn điệu chống phát lại trong phiên + capability negotiation tương thích ngược.
@@ -68,7 +68,7 @@ Giao diện giáo viên thiết kế theo phong cách **NetSupport School (Monit
 
 ```mermaid
 flowchart LR
-    UI["Cửa sổ QLPM-AI (WebView2)<br/>index.html 100% offline, 0 CDN"] <-->|"HTTP/1.1 127.0.0.1:8787<br/>X-QLPM-Token 32B"| SRV["QLPM_AI_Server.exe<br/>(Teacher Core v1.12.9)"]
+    UI["Cửa sổ QLPM-AI (WebView2)<br/>index.html 100% offline, 0 CDN"] <-->|"HTTP/1.1 127.0.0.1:8787<br/>X-QLPM-Token 32B"| SRV["QLPM_AI_Server.exe<br/>(Teacher Core v1.12.10)"]
     SRV -.->|"UDP 45451 Beacon"| A1["MayTram.exe --watchdog<br/>→ --worker (Máy HS)"]
     SRV -.->|"UDP 9/7 WOL 102B"| A2["Máy HS đang tắt"]
     A1 <-->|"TCP 45450 ChaCha20-Poly1305<br/>JPEG 320x180 / HD 1280x720"| SRV
@@ -95,7 +95,7 @@ flowchart TD
     B1 --> B2 --> B3 --> B4 --> B5 --> B6
 ```
 
-### Chức năng hiện có ở v1.12.9
+### Chức năng hiện có ở v1.12.10
 - Trình chiếu màn hình giáo viên & chiếu bài bạn (toàn màn hình khóa hoặc cửa sổ thu phóng; Slide/Video JPEG/H.264 24–30 fps với JPEG dự phòng từng máy), bỏ khung tĩnh, máy chậm tự bỏ khung không kéo cả lớp. Âm thanh kèm hình chiếu tùy chọn (mặc định tắt, chỉ nguồn màn hình GV): thu tiếng đầu ra máy giáo viên, phát đồng bộ tới máy học sinh, máy chậm tự bỏ gói tiếng không kéo chậm hình, lỗi thiết bị tiếng không làm hỏng chiếu hình.
 - Kết nối điều khiển phòng máy từ điện thoại qua Wi-Fi LAN (bật thủ công, mã QR + PIN 6 số chỉ hiện trên máy giáo viên).
 - Lịch phòng máy thứ 2–thứ 7, sáng/chiều 5 tiết, lọc theo phòng, lặp theo học kỳ, chặn trùng lịch, xóa một buổi trong chuỗi lặp.
