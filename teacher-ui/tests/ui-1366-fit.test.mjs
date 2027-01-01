@@ -109,3 +109,5 @@ for (const needle of ["btn-fit-room", "selection-bar", "filter-status",
   assert.ok(dist.includes(needle), `dist chứa ${needle}`);
 }
 console.log("ui-1366-fit: OK");
+
+// Chạy lại build Windows v1.12.6 (lần đầu lỗi bước kiểm thử trên máy build).
