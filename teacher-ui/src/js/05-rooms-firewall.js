@@ -2,6 +2,7 @@
     function inferAppType(appName) {
       const low = String(appName || "").toLowerCase();
       if (low.includes("desktop") || low.includes("sạch")) return "clean_desktop";
+      if (low.includes("chrome") || low.includes("edge") || low.includes("cốc cốc") || low.includes("coccoc") || low.includes("firefox")) return "browser";
       if (low.includes("python") || low.includes("idle") || low.includes("code")) return "python";
       if (low.includes("word") || low.includes("notepad") || low.includes("paint")) return "word";
       if (low.includes("excel")) return "excel";
@@ -24,18 +25,18 @@
         if (detail) detail.textContent = `${serverInfo.name} ${serverInfo.version} · Phòng ${room} · Cổng điều khiển TCP ${serverInfo.tcp_port} · Đã xác thực`;
       } else if (liveMode && forceDemoPreview && serverInfo) {
         badge.className = "pill-btn";
-        badge.innerHTML = '<span class="live-dot off"></span>Xem thử Demo';
-        badge.title = "Đang xem giao diện mẫu. Bấm để quay lại Live Server.";
-        sub.textContent = "Giao diện mẫu";
-        sub.title = "Giao diện mẫu";
-        if (detail) detail.textContent = `${serverInfo.name} ${serverInfo.version} · Server đang chạy ở nền, đang xem giao diện mẫu`;
+        badge.innerHTML = '<span class="live-dot off"></span>Xem thử Demo · 40 máy mẫu';
+        badge.title = "Demo dùng cùng giao diện thật, chỉ khác dữ liệu giả (40 máy mẫu, 4 dãy); lệnh chỉ mô phỏng, không gửi tới máy thật. Bấm để quay lại Live Server.";
+        sub.textContent = "Dữ liệu giả · cùng giao diện thật";
+        sub.title = "Demo: cùng giao diện thật, chỉ khác dữ liệu giả; lệnh chỉ mô phỏng";
+        if (detail) detail.textContent = `${serverInfo.name} ${serverInfo.version} · Server đang chạy ở nền, đang xem Demo 40 máy mẫu (dữ liệu giả, lệnh không gửi máy thật)`;
       } else {
         badge.className = "pill-btn";
-        badge.innerHTML = '<span class="live-dot off"></span>Demo · Kết nối lại';
-        badge.title = "Chưa tìm thấy Server LAN. Bấm để kết nối lại.";
-        sub.textContent = "Chưa kết nối";
-        sub.title = "Chưa kết nối Server LAN";
-        if (detail) detail.textContent = "Mở QLPM_AI_Server trên máy giáo viên để giám sát trực tiếp.";
+        badge.innerHTML = '<span class="live-dot off"></span>Demo · 40 máy mẫu';
+        badge.title = "Chưa tìm thấy Server LAN, đang xem Demo 40 máy mẫu: cùng giao diện thật, chỉ khác dữ liệu giả, lệnh chỉ mô phỏng. Bấm để kết nối lại.";
+        sub.textContent = "Chưa kết nối · dữ liệu giả";
+        sub.title = "Chưa kết nối Server LAN — Demo dùng cùng giao diện thật, chỉ khác dữ liệu giả";
+        if (detail) detail.textContent = "Mở QLPM_AI_Server trên máy giáo viên để giám sát trực tiếp. Demo hiện 40 máy mẫu (dữ liệu giả), lệnh chỉ mô phỏng.";
         // No live server: firewall state is unknown again (neutral chip,
         // no warning log) and a later non-ok state should warn afresh.
         updateFirewallBadge(null, "", { neutral: true });
@@ -267,7 +268,8 @@
 
     async function loadRooms() {
       if (!liveMode || forceDemoPreview) {
-        setRoomsStatus("Chưa kết nối Live Server nên chưa xem được hồ sơ phòng. Thầy mở QLPM_AI_Server trên máy giáo viên rồi bấm lại.", true);
+        setRoomsStatus("Demo · dữ liệu giả: hồ sơ phòng mẫu bên dưới chỉ để xem giao diện, không chuyển/sửa/xóa phòng thật. Quay lại Live Server để thao tác phòng thật.", true);
+        renderRooms();
         return;
       }
       try {
@@ -281,6 +283,36 @@
       const list = document.getElementById("rooms-list");
       if (!list) return;
       list.textContent = "";
+      if (!liveMode || forceDemoPreview) {
+        // Cùng panel/nút như thật nhưng dữ liệu phòng là mẫu và mọi nút
+        // đều khóa: không lộ tên phòng thật, không chạm phòng thật.
+        [["Phòng Tin học mẫu (Demo)", true], ["Phòng Tin học 2 mẫu (Demo)", false]].forEach(([name, active]) => {
+          const chip = document.createElement("span");
+          chip.className = "room-chip" + (active ? " room-active" : "");
+          const selectBtn = document.createElement("button");
+          selectBtn.className = "room-select";
+          selectBtn.textContent = name;
+          selectBtn.disabled = true;
+          selectBtn.title = "Demo · dữ liệu giả: không chuyển phòng thật trong Demo";
+          chip.appendChild(selectBtn);
+          if (active) {
+            const badge = document.createElement("span");
+            badge.className = "room-badge";
+            badge.textContent = "Đang xem mẫu";
+            chip.appendChild(badge);
+          }
+          ["Sửa", "Xóa"].forEach(label => {
+            const btn = document.createElement("button");
+            btn.className = "room-tool" + (label === "Xóa" ? " room-delete" : "");
+            btn.textContent = label;
+            btn.disabled = true;
+            btn.title = "Demo · dữ liệu giả: không sửa/xóa phòng thật trong Demo";
+            chip.appendChild(btn);
+          });
+          list.appendChild(chip);
+        });
+        return;
+      }
       if (!roomsState.length) {
         const span = document.createElement("span");
         span.textContent = "Chưa có hồ sơ phòng nào.";
@@ -321,6 +353,10 @@
     }
 
     async function selectRoomProfile(room) {
+      if (!liveMode || forceDemoPreview) {
+        setRoomsStatus("Demo · dữ liệu giả: không chuyển phòng thật trong Demo. Thầy quay lại Live Server rồi chuyển phòng.", true);
+        return;
+      }
       if (roomsBusy || room.active) return;
       const current = roomsState.find(r => r.active);
       const switchNote = `Máy học sinh của phòng hiện tại${current ? ` "${current.name}"` : ""} sẽ ngắt kết nối. `
@@ -360,6 +396,10 @@
     }
 
     function startRoomEdit(room) {
+      if (!liveMode || forceDemoPreview) {
+        setRoomsStatus("Demo · dữ liệu giả: không sửa hồ sơ phòng thật trong Demo.", true);
+        return;
+      }
       editingRoomId = room.id;
       document.getElementById("room-name-input").value = room.name;
       document.getElementById("room-code-input").value = "";
@@ -387,7 +427,7 @@
     async function saveRoomProfile() {
       if (roomsBusy) return;
       if (!liveMode || forceDemoPreview) {
-        setRoomsStatus("Chưa kết nối Live Server nên chưa lưu được hồ sơ phòng.", true);
+        setRoomsStatus("Demo · dữ liệu giả: không lưu hồ sơ phòng thật trong Demo. Thầy quay lại Live Server rồi lưu.", true);
         return;
       }
       const name = document.getElementById("room-name-input").value.trim();
@@ -457,6 +497,10 @@
     }
 
     async function deleteRoomProfile(room) {
+      if (!liveMode || forceDemoPreview) {
+        setRoomsStatus("Demo · dữ liệu giả: không xóa hồ sơ phòng thật trong Demo.", true);
+        return;
+      }
       if (roomsBusy) return;
       // Xóa phòng đang dùng = rời phòng này sang phòng còn lại: nhắc
       // khóa trước như chuyển phòng (lựa chọn trong hộp nhắc đã gồm
@@ -538,7 +582,9 @@
         if (chip) {
           chip.className = "fw-chip fw-unchecked pill-btn";
           chip.innerHTML = icon("shield") + "Tường lửa: chưa kiểm tra";
-          chip.title = "Trạng thái tường lửa / cổng điều khiển sẽ hiện sau khi kết nối Live Server";
+          chip.title = (!liveMode || forceDemoPreview)
+            ? "Demo · dữ liệu giả: không kiểm tra/sửa tường lửa thật trong Demo; quay lại Live Server để kiểm tra và sửa thật"
+            : "Trạng thái tường lửa / cổng điều khiển sẽ hiện sau khi kết nối Live Server";
         }
         if (repairBtn) repairBtn.classList.remove("fw-repair-attention");
         return;
@@ -736,9 +782,16 @@
 
     function switchToDemoPreview() {
       forceDemoPreview = true;
+      // Mỗi lần mở Demo nạp đúng phòng mẫu 40 máy/4 dãy (layout Demo cũ
+      // trong localStorage được di trú ở loadLayoutFromStorage,
+      // layout thật theo phòng không bị chạm tới).
       rows = [...DEFAULT_ROWS];
       stations = JSON.parse(JSON.stringify(DEFAULT_STATIONS));
       loadLayoutFromStorage();
+      if (stations.length !== DEMO_MACHINE_COUNT || rows.length !== DEFAULT_ROWS.length) {
+        rows = [...DEFAULT_ROWS];
+        stations = JSON.parse(JSON.stringify(DEFAULT_STATIONS));
+      }
       selectedUids.clear();
       selectAllExplicit = false;
       lastClickedUid = "";
@@ -750,9 +803,10 @@
       if (typeof resetBroadcastStatusInactive === "function") resetBroadcastStatusInactive();
       syncRowControls();
       updateConnectionBadge();
+      updateFirewallBadge(null, "", { neutral: true });
       updateFilesPanel();
       renderGrid();
-      addLog("info", "Đang xem giao diện mẫu (12 máy) — Bấm huy hiệu trên tiêu đề để quay lại Live Server");
+      addLog("info", "[Demo] Xem thử Demo · 40 máy mẫu (4 dãy x 10): cùng giao diện thật, chỉ khác dữ liệu giả, lệnh chỉ mô phỏng không gửi máy thật. Ảnh màn hình/file/QR-PIN/tường lửa/ca thi thật không chạy trong Demo. Bấm huy hiệu Demo trên tiêu đề để quay lại Live Server.");
     }
 
     function mergeLiveStations(liveList) {

@@ -66,7 +66,7 @@
 
     function examRequireLive() {
       if (!liveMode || forceDemoPreview) {
-        examSetStatus("Chưa kết nối máy giáo viên thật nên chưa dùng được kiểm tra. Thầy mở QLPM_AI_Server rồi bấm lại (nhập file đề/danh sách lớp vẫn đọc được tại đây).", true);
+        examSetStatus("Demo · dữ liệu giả: panel Kiểm tra hiện cùng giao diện/nút như thật, nhưng đề/ca thi/bài làm thật không chạy trong Demo và lệnh không gửi máy thật. Thầy quay lại Live Server để tạo/mở ca thật (nhập file đề/danh sách lớp vẫn đọc được tại đây).", true);
         return false;
       }
       return true;
@@ -139,6 +139,10 @@
     function renderExamSessionBanner() {
       const banner = document.getElementById("exam-session-banner");
       if (!banner) return;
+      if (!liveMode || forceDemoPreview) {
+        banner.textContent = "Demo · dữ liệu giả: chưa chọn ca mẫu; đề/ca thi/bài làm thật không hiện và không chạy trong Demo.";
+        return;
+      }
       const session = examState.session;
       if (!session) {
         banner.textContent = "Chưa chọn ca kiểm tra. Bắt đầu ở tab Ra đề & Ngân hàng, rồi tạo ca ở tab Ca thi.";
@@ -512,6 +516,11 @@
       const dist = document.getElementById("exam-summary-distribution");
       const table = document.getElementById("exam-summary-table");
       if (!dist || !table) return;
+      if (!liveMode || forceDemoPreview) {
+        dist.innerHTML = `<div class="panel-note">Demo · dữ liệu giả: không hiện phổ điểm/bảng điểm thật trong Demo.</div>`;
+        table.innerHTML = "";
+        return;
+      }
       const session = examState.session;
       if (!session) {
         dist.innerHTML = `<div class="panel-note">Chưa chọn ca kiểm tra. Thầy chọn ca ở tab Ca thi rồi quay lại tab này.</div>`;
@@ -592,7 +601,15 @@
       panel.classList.remove("hidden");
       examSwitchTab(examState.activeTab || "questions");
       renderExamRoster();
-      if (!examRequireLive()) return;
+      if (!examRequireLive()) {
+        // Không để danh sách đề/ca thật còn lưu hiện trong Demo.
+        const examSel = document.getElementById("exam-select");
+        if (examSel) examSel.innerHTML = `<option value="">Bộ đề mẫu (Demo · dữ liệu giả)</option>`;
+        const sessionSel = document.getElementById("exam-session-select");
+        if (sessionSel) sessionSel.innerHTML = `<option value="">Ca mẫu (Demo · dữ liệu giả)</option>`;
+        renderExamSession();
+        return;
+      }
       await loadExamList();
       await examBankRefreshFilters();
       await loadExamStatus(); await loadExamSessions();
@@ -2079,6 +2096,20 @@
     function renderExamSession() {
       const summaryEl = document.getElementById("exam-session-summary");
       const box = document.getElementById("exam-students");
+      if (!liveMode || forceDemoPreview) {
+        if (summaryEl) summaryEl.textContent = "Demo · dữ liệu giả: không hiện ca thi thật; quay lại Live Server để mở ca thật.";
+        if (box) box.innerHTML = "";
+        const lobbySummary = document.getElementById("exam-lobby-summary");
+        if (lobbySummary) lobbySummary.textContent = "Demo · dữ liệu giả: phòng chờ thật không chạy trong Demo.";
+        const identityLog = document.getElementById("exam-identity-log");
+        if (identityLog) identityLog.innerHTML = "";
+        renderExamSessionBanner(); renderExamSummary();
+        ["exam-lobby-open", "exam-lobby-start", "exam-lobby-close"].forEach(id => {
+          const btn = document.getElementById(id);
+          if (btn) btn.disabled = true;
+        });
+        return;
+      }
       const session = examState.session;
       if (!session) {
         if (summaryEl) summaryEl.textContent = "Chưa có ca kiểm tra nào.";

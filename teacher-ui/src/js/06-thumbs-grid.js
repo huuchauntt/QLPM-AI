@@ -79,6 +79,18 @@
           </div>
         </div>`;
       }
+      if (s.appType === "browser") {
+        return `<div class="${hCls} rounded-lg overflow-hidden border border-[#cde3e9] bg-white flex flex-col">
+          <div class="bg-[#136c82] px-2 py-1 flex items-center justify-between gap-1 text-xs text-white">
+            <span class="truncate font-semibold">${icon("globe", "ic-sm")} ${safeApp}</span>
+            <span class="shrink-0 w-2 h-2 rounded-full bg-white"></span>
+          </div>
+          <div class="p-2 flex-1 overflow-hidden text-xs">
+            <div class="font-bold text-[#157a94] truncate">Trang học tập</div>
+            <div class="text-[#475569] mt-0.5 truncate">${safeApp}</div>
+          </div>
+        </div>`;
+      }
       if (s.appType === "clean_desktop") {
         return `<div class="${hCls} rounded-lg overflow-hidden border border-[#a6d9e5] bg-gradient-to-br from-[#e6f5f9] to-[#ffffff] flex flex-col justify-between p-2 text-xs">
           <div class="flex items-center justify-between">
@@ -710,7 +722,7 @@
           <div class="pt-1 flex justify-center gap-2">
             <button data-action="poll-live" title="Quét lại kết nối máy học sinh trong cả phòng ngay" class="ribbon-btn px-3 py-1.5 rounded-lg bg-[#157a94] text-[#ffffff] font-bold cursor-pointer">${icon("refresh")}Quét lại ngay</button>
             <button data-action="firewall-repair" title="Mở cổng điều khiển trên tường lửa Windows của máy giáo viên (bấm Yes nếu Windows hỏi UAC)" class="ribbon-btn px-3 py-1.5 rounded-lg bg-[#fdb666] text-[#1e293b] font-bold cursor-pointer">${icon("shield")}Sửa tường lửa</button>
-            <button data-action="demo-preview" title="Xem giao diện với 12 máy mẫu (không phải máy thật trong phòng)" class="ribbon-btn px-3 py-1.5 rounded-lg bg-[#ffd467] text-[#1e293b] font-bold cursor-pointer">${icon("apps")}Xem thử 12 máy mẫu</button>
+            <button data-action="demo-preview" title="Xem thử Demo · 40 máy mẫu (4 dãy x 10): cùng giao diện thật, chỉ khác dữ liệu giả, lệnh chỉ mô phỏng" class="ribbon-btn px-3 py-1.5 rounded-lg bg-[#ffd467] text-[#1e293b] font-bold cursor-pointer">${icon("apps")}Xem thử Demo · 40 máy mẫu</button>
           </div>
         </div>`;
         if (emptyHtml !== lastGridHtml || !root.querySelector('[data-action="poll-live"]')) {

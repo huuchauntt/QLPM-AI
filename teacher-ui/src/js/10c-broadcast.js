@@ -133,7 +133,7 @@
       const sel = document.getElementById("bc-monitor-select");
       if (!sel) return;
       if (!liveMode || forceDemoPreview) {
-        sel.innerHTML = `<option value="0">Màn hình 1 (Chính) · Xem thử Demo</option>`;
+        sel.innerHTML = `<option value="0">Màn hình 1 (Chính) · Demo · dữ liệu giả</option>`;
         return;
       }
       try {
@@ -185,6 +185,9 @@
       switchBroadcastTab(kind);
       syncBroadcastProfile();
       applyBroadcastStatus(broadcastStatus);
+      if (!liveMode || forceDemoPreview) {
+        setBroadcastStatusText("Demo · dữ liệu giả: panel Trình chiếu hiện cùng giao diện/nút như thật, nhưng không chiếu thật tới máy học sinh.", true);
+      }
       if (liveMode && !forceDemoPreview) {
         refreshBroadcastStatus();
       }
@@ -370,7 +373,7 @@
     async function startBroadcast() {
       if (broadcastBusy) return;
       if (!liveMode || forceDemoPreview) {
-        setBroadcastStatusText("Chế độ xem thử Demo: kết nối QLPM_AI_Server để chiếu thật tới máy học sinh.", true);
+        setBroadcastStatusText("Demo · dữ liệu giả: không chiếu thật tới máy học sinh trong Demo; quay lại Live Server để chiếu thật.", true);
         return;
       }
       const modeInput = document.querySelector('input[name="bc-mode"]:checked');
@@ -436,6 +439,11 @@
 
     async function stopBroadcast() {
       if (broadcastBusy) return;
+      if (forceDemoPreview) {
+        setBroadcastStatusText("Demo · dữ liệu giả: nút Dừng chiếu trong Demo không dừng phiên chiếu thật ở nền; thầy quay lại Live Server để dừng thật.", true);
+        addLog("alert", "[Demo] Không dừng chiếu thật từ Demo — quay lại Live Server rồi bấm Dừng chiếu");
+        return;
+      }
       if (!liveMode) {
         // No server behind this UI (pure Demo/offline): just clear the
         // local display. But with liveMode on — even while previewing

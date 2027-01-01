@@ -112,7 +112,27 @@
       pairingCountdownTimer = setInterval(renderPairingCountdown, 1000);
     }
 
+    function demoPairingGuard(actionText) {
+      if (liveMode && !forceDemoPreview) return false;
+      stopPairingPoll();
+      pairingExpiresAtMs = 0;
+      pairingServerActive = false;
+      pairingCodeKnown = false;
+      renderPairingCountdown();
+      const state = document.getElementById("teacher-password-state");
+      if (state) {
+        state.textContent = "Demo · dữ liệu giả";
+        state.classList.remove("pairing-state-ok");
+        state.classList.add("pairing-state-warn");
+      }
+      const countdown = document.getElementById("pairing-code-countdown");
+      if (countdown) countdown.textContent =
+        "Demo · dữ liệu giả: không tạo mã ghép nối thật, không hiện mã phòng/mật khẩu thật. Cài máy thật: quay lại Live Server, máy học sinh chọn đúng tên phòng và nhập mã phòng 4 ký tự.";
+      setPairingStatus(`Demo · dữ liệu giả: ${actionText} chỉ xem giao diện, không chạy thật và không gửi tới máy thật. Thầy quay lại Live Server để thao tác thật.`, true);
+      return true;
+    }
     async function loadTeacherPasswordStatus(options = {}) {
+      if (demoPairingGuard("panel Cài máy HS")) return null;
       const fromPoll = !!options.fromPoll;
       try {
         const data = await pairingRequest("/api/settings/teacher-password");
@@ -200,7 +220,7 @@
       panel.classList.toggle("hidden", !willOpen);
       if (willOpen) {
         loadTeacherPasswordStatus();
-        startPairingPoll();
+        if (liveMode && !forceDemoPreview) startPairingPoll();
       } else {
         stopPairingPoll();
       }
@@ -213,6 +233,7 @@
     }
 
     async function setTeacherPassword() {
+      if (demoPairingGuard("đặt mật khẩu giáo viên")) return;
       if (pairingBusy) return;
       const password = document.getElementById("teacher-password-input").value;
       const confirmPassword = document.getElementById("teacher-password-confirm-input").value;
@@ -262,6 +283,7 @@
     }
 
     async function generatePairingCode(options = {}) {
+      if (demoPairingGuard("tạo mã ghép nối")) return false;
       if (pairingBusy) return false;
       const afterUsed = !!options.afterUsed;
       pairingBusy = true;
@@ -297,6 +319,7 @@
     }
 
     async function cancelPairingCode() {
+      if (demoPairingGuard("hủy mã ghép nối")) return;
       if (pairingBusy) return;
       pairingBusy = true;
       pairingSuppressUsed = true;

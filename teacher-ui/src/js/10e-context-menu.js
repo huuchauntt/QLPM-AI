@@ -434,12 +434,20 @@
       const s = stations.find(st => st.uid === uid);
       if (!s || !s.machineId) { await showNoticeModal({ title: "Xóa máy khỏi phòng", message: "Chưa xác định được máy cần xóa." }); return; }
       const label = stationNumberLabel(s);
+      const demo = !liveMode || forceDemoPreview;
       const ok = await showConfirmModal({
-        title: `Xóa ${label} khỏi phòng?`,
-        message: "Máy sẽ bị ngắt ngay, khóa thiết bị cũ bị chặn kể cả đổi tên/IP. Muốn vào lại phải cài lại chương trình máy học sinh và nhập đúng mã phòng 4 ký tự. Thao tác này không gỡ cài đặt trên máy học sinh.",
-        confirmText: "Xóa và thu hồi", danger: true,
+        title: demo ? `[Demo] Xóa ${label} mẫu khỏi phòng mẫu?` : `Xóa ${label} khỏi phòng?`,
+        message: demo
+          ? "Demo · dữ liệu giả: chỉ xóa thẻ máy mẫu khỏi lưới Demo tại chỗ, không thu hồi khóa thiết bị và không chạm máy thật. Mở lại Demo sẽ nạp đủ 40 máy mẫu."
+          : "Máy sẽ bị ngắt ngay, khóa thiết bị cũ bị chặn kể cả đổi tên/IP. Muốn vào lại phải cài lại chương trình máy học sinh và nhập đúng mã phòng 4 ký tự. Thao tác này không gỡ cài đặt trên máy học sinh.",
+        confirmText: demo ? "Xóa máy mẫu" : "Xóa và thu hồi", danger: true,
       });
       if (!ok) return;
+      if (demo) {
+        if (typeof removeStation === "function") removeStation(uid);
+        addLog("info", `[Demo] Đã xóa ${label} mẫu khỏi lưới Demo (dữ liệu giả, không thu hồi máy thật)`);
+        return;
+      }
       try {
         const res = await fetch(`${API_BASE}/api/stations/revoke`, {
           method: "POST", cache: "no-store",

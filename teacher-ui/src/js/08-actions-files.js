@@ -599,7 +599,7 @@
       if (key === sendFilesRenderKey) return;
       sendFilesRenderKey = key;
       if (!live) {
-        box.innerHTML = `<div class="files-note">Kết nối Live Server để xem file. Gửi file từ máy GV vẫn dùng được ở Demo.</div>`;
+        box.innerHTML = `<div class="files-note">Demo · dữ liệu giả: không đọc thư mục/file thật trên máy giáo viên. Gửi file chọn từ máy GV trong Demo chỉ mô phỏng trên 40 máy mẫu, không gửi tới máy thật.</div>`;
         return;
       }
       if (sendFilesState === "loading") {
@@ -632,7 +632,7 @@
       const live = liveMode && !forceDemoPreview;
       syncSendOpenUI();
       const scope = document.getElementById("files-scope");
-      if (scope) scope.textContent = `Phạm vi: ${commandScopeText()} · ${sendOpenLabel()}`;
+      if (scope) scope.textContent = `${live ? "" : "Demo · dữ liệu giả · "}Phạm vi: ${commandScopeText()} · ${sendOpenLabel()}`;
       const sendFolderBtn = document.getElementById("btn-send-folder");
       if (sendFolderBtn) {
         sendFolderBtn.disabled = pathsBusy || !live;
@@ -647,8 +647,9 @@
       }
       const sendInput = document.getElementById("send-dir-input");
       const collectInput = document.getElementById("collect-dir-input");
-      if (sendInput && document.activeElement !== sendInput) sendInput.value = filePaths.send_dir || "";
-      if (collectInput && document.activeElement !== collectInput) collectInput.value = filePaths.collect_dir || "";
+      // Demo không hiện đường dẫn thật đã nhớ; quay Live sẽ nạp lại.
+      if (sendInput && document.activeElement !== sendInput) sendInput.value = live ? (filePaths.send_dir || "") : "";
+      if (collectInput && document.activeElement !== collectInput) collectInput.value = live ? (filePaths.collect_dir || "") : "";
       const pathBtnTitles = {
         "btn-pick-send-dir": "Mở hộp thoại chọn thư mục gửi bài trên máy giáo viên và lưu lại",
         "btn-pick-collect-dir": "Mở hộp thoại chọn thư mục lưu bài đã thu trên máy giáo viên và lưu lại",

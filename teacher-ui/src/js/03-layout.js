@@ -115,11 +115,32 @@
       } catch (e) {}
     }
 
+    // Layout Demo cũ (2 dãy, đúng mẫu cũ s1..s12/MAY01..MAY12 của
+    // bản trước) đã lưu trong localStorage phải di trú sang phòng mẫu
+    // 40 máy, nếu không mở Demo vẫn thấy mẫu cũ. Chỉ nhận diện đúng
+    // mẫu cũ đó; layout thật nằm ở khóa riêng theo phòng (liveMeta)
+    // nên không bị chạm tới, layout Demo tự chỉnh khác mẫu cũ giữ nguyên.
+    function isLegacyDemoLayout(parsed) {
+      if (!parsed || !Array.isArray(parsed.rows) || !Array.isArray(parsed.stations)) return false;
+      if (parsed.demoLayoutVersion >= DEMO_LAYOUT_VERSION) return false;
+      if (parsed.rows.length !== 2 || parsed.stations.length !== 12) return false;
+      return parsed.stations.every((st, i) => st
+        && st.uid === `s${i + 1}`
+        && st.machineId === `MAY${String(i + 1).padStart(2, "0")}`
+        && st.id === `MÁY ${String(i + 1).padStart(2, "0")}`);
+    }
     function loadLayoutFromStorage() {
       try {
         const raw = localStorage.getItem(STORAGE_KEY);
         if (!raw) return;
         const parsed = JSON.parse(raw);
+        if (isLegacyDemoLayout(parsed)) {
+          rows = [...DEFAULT_ROWS];
+          stations = JSON.parse(JSON.stringify(DEFAULT_STATIONS));
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(
+            { rows, stations, demo: true, demoLayoutVersion: DEMO_LAYOUT_VERSION }));
+          return;
+        }
         if (Array.isArray(parsed.rows) && parsed.rows.length) rows = parsed.rows;
         if (Array.isArray(parsed.stations) && parsed.stations.length) stations = parsed.stations;
       } catch (e) {}
@@ -131,7 +152,7 @@
           saveLiveMeta(true);
           if (notify) saveServerLayout(true);
         } else {
-          localStorage.setItem(STORAGE_KEY, JSON.stringify({ rows, stations }));
+          localStorage.setItem(STORAGE_KEY, JSON.stringify({ rows, stations, demo: true, demoLayoutVersion: DEMO_LAYOUT_VERSION }));
         }
         if (notify) addLog("info", `Đã lưu sơ đồ phòng máy (${rows.length} dãy, ${stations.length} máy)`);
       } catch (e) {}
@@ -164,7 +185,7 @@
       localStorage.removeItem(STORAGE_KEY);
       syncRowControls();
       renderGrid();
-      addLog("info", "Đã khôi phục sơ đồ phòng máy mặc định (2 dãy, 12 máy)");
+      addLog("info", "[Demo] Đã khôi phục phòng mẫu mặc định (4 dãy, 40 máy mẫu, dữ liệu giả)");
     }
 
     loadLayoutFromStorage();
@@ -418,12 +439,20 @@
         chat_enabled: false, bubble_enabled: false, bubble_locked: false,
         id: `MÁY ${String(num).padStart(2, "0")}`,
         row: targetRow,
-        student: liveMode && !forceDemoPreview ? "(Chờ kết nối)" : `Học sinh #${num}`,
+        hostname: liveMode && !forceDemoPreview ? "" : `PHONGTIN-${String(num).padStart(2, "0")}`,
+        user_name: liveMode && !forceDemoPreview ? "" : `hocsinh${String(num).padStart(2, "0")}`,
+        student: liveMode && !forceDemoPreview ? "(Chờ kết nối)" : `Học sinh mẫu #${num} (7A9)`,
         mac: "",
-        appType: liveMode && !forceDemoPreview ? "offline" : ["python", "word", "excel", "scratch", "ppt"][num % 5],
-        appName: liveMode && !forceDemoPreview ? "Ngoại tuyến" : ["Python IDLE", "Word", "Excel", "Scratch 3", "PowerPoint"][num % 5],
-        app: liveMode && !forceDemoPreview ? "Chờ máy trạm kết nối" : `Bài thực hành #${num}`,
-        runningApps: liveMode && !forceDemoPreview ? [] : ["WINWORD.EXE"],
+        peerAddr: "",
+        appType: liveMode && !forceDemoPreview ? "offline" : ["word", "excel", "scratch", "ppt", "browser"][num % 5],
+        appName: liveMode && !forceDemoPreview ? "Ngoại tuyến" : ["Word", "Excel", "Scratch 3", "PowerPoint", "Chrome"][num % 5],
+        app: liveMode && !forceDemoPreview ? "Chờ máy trạm kết nối" : `Bài thực hành mẫu #${num}`,
+        runningApps: liveMode && !forceDemoPreview ? [] : [["WINWORD.EXE"], ["EXCEL.EXE"], ["Scratch 3.exe"], ["POWERPNT.EXE"], ["chrome.exe (SGK Tin học 7)"]][num % 5],
+        rules: { internet_lock: true, app_lock: false, sensitive_keywords: true, coccoc_lock: false },
+        internet_lock: true, app_lock: false, sensitive_keywords: true, coccoc_lock: false,
+        usb_locked: liveMode && !forceDemoPreview ? null : true, usb_lock_error: "",
+        agent_version: "1.12.7", update_supported: true, update_state: "done",
+        update_percent: 100, update_message: "",
         cpu: liveMode && !forceDemoPreview ? 0 : 16,
         ram: liveMode && !forceDemoPreview ? 0 : 41,
         status: liveMode && !forceDemoPreview ? "offline" : "online",

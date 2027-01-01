@@ -1,4 +1,4 @@
-# Kiểm tra lý thuyết & chấm bài tự động (QLPM-AI v1.12.6)
+# Kiểm tra lý thuyết & chấm bài tự động (QLPM-AI v1.12.7)
 
 Chức năng **Kiểm tra** trên thanh công cụ máy giáo viên (nhóm **Giám sát · Khóa/Chặn · Gửi/Thu · Kiểm tra · Máy**, tách riêng **Điều khiển HD**). Khi ca chưa thu đủ bài, dải trạng thái ca luôn hiện dưới thanh công cụ kèm nút **Mở đúng ca**, lệnh cấm tới máy thuộc ca bị làm mờ/khóa và cập nhật máy HS bị chặn kèm nút mở đúng ca: ngân hàng đề,
 phát đề đảo riêng từng học sinh, trình làm bài toàn màn hình trên máy
@@ -151,7 +151,7 @@ không lặng lẽ mất ảnh. File Word đánh số tự động có thể m�
 ## Giới hạn
 
 - Thi thực hành hỗn hợp xem [Thi thực hành hỗn hợp](KIEM_TRA_THUC_HANH_HON_HOP.md).
-- Máy giáo viên và máy học sinh nên cùng v1.12.6; máy cũ chỉ làm được đề dùng tính năng tương thích và hiện rõ lí do khi đề dùng tính năng mới.
+- Máy giáo viên và máy học sinh nên cùng v1.12.7; máy cũ chỉ làm được đề dùng tính năng tương thích và hiện rõ lí do khi đề dùng tính năng mới.
 - Không cập nhật phần mềm ngay trước/trong giờ kiểm tra.
 - Nhật ký vi phạm là bằng chứng hỗ trợ giáo viên xử lí, không phải
   chống gian lận tuyệt đối.

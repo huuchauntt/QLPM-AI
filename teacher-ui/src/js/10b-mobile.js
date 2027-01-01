@@ -162,7 +162,7 @@
       const statusEl = document.getElementById("mobile-lan-status");
       if (!liveMode || forceDemoPreview) {
         renderMobileLanModal({ enabled: false });
-        if (statusEl) statusEl.textContent = "Cần kết nối Live Server trên máy giáo viên trước khi bật Điện thoại LAN.";
+        if (statusEl) statusEl.textContent = "Demo · dữ liệu giả: không tạo QR/PIN thật, không mở cổng Điện thoại LAN trong Demo. Quay lại Live Server để bật thật.";
         return;
       }
       try {
@@ -191,8 +191,8 @@
     async function enableMobileLan() {
       if (!liveMode || forceDemoPreview) {
         await showNoticeModal({
-          title: "Chưa kết nối Live Server",
-          message: "Thầy hãy chờ kết nối Live Server trên máy giáo viên trước khi bật Kết nối Điện thoại LAN.",
+          title: "Demo · dữ liệu giả",
+          message: "Demo không tạo QR/PIN thật và không mở cổng Điện thoại LAN. Thầy quay lại Live Server trên máy giáo viên rồi bật Kết nối Điện thoại LAN thật.",
         });
         return;
       }

@@ -1,6 +1,6 @@
-# Phiếu thử kiểm tra lý thuyết + thực hành hỗn hợp + ngân hàng đề trên 1 máy cô lập (QLPM-AI v1.12.6)
+# Phiếu thử kiểm tra lý thuyết + thực hành hỗn hợp + ngân hàng đề trên 1 máy cô lập (QLPM-AI v1.12.7)
 
-Chuẩn bị: cập nhật máy giáo viên và 1 máy học sinh cô lập lên cùng bản v1.12.6 (giải nén thư mục mới, Chrome chặn thì Edge > Keep). Các phần ghi phiên bản cũ là mốc lịch sử của tính năng đó; khi thử bản hiện tại, tiêu đề phải hiện **QLPM-AI v1.12.5** và làm Phần P, Phần Q sau các phần liên quan. Che mã
+Chuẩn bị: cập nhật máy giáo viên và 1 máy học sinh cô lập lên cùng bản v1.12.7 (giải nén thư mục mới, Chrome chặn thì Edge > Keep). Các phần ghi phiên bản cũ là mốc lịch sử của tính năng đó; khi thử bản hiện tại, tiêu đề phải hiện **QLPM-AI v1.12.7** và làm Phần P, Phần Q, Phần R, Phần S sau các phần liên quan. Che mã
 phòng/mật khẩu khi chụp ảnh gửi lại.
 
 Đề mẫu đợt 2 nên có đủ: 1 câu `[MULTI]`, 1 câu `[MATCH]`, 1 nhóm
@@ -305,3 +305,21 @@ Chuẩn bị: máy giáo viên mở cửa sổ 1366×768 (hoặc màn hình 1366
 | R8 | Nhấp 1 máy, kéo khoanh chọn vài máy, nhấn Ctrl+A, bấm Bỏ chọn | Thanh lệnh hiện "Đang chọn n máy" kèm Khóa/Trình chiếu/Gửi-Thu/Kiểm tra/Bỏ chọn; Ctrl+A chọn máy đang hiện; Bỏ chọn về cả phòng | ☐ |
 | R9 | **Cài đặt > Chế độ đơn giản**, rồi **Hiện đầy đủ** | Đơn giản chỉ còn Khóa/Chặn, Gửi/Thu, Kiểm tra, Trình chiếu; Hiện đầy đủ quay lại đủ nhóm | ☐ |
 | R10 | **Cài đặt > Cỡ chữ lớn**, rồi **Cỡ chữ thường** | Chữ/nút/số máy to rõ cho máy chiếu, lưới tự giảm cột không tràn ngang; quay lại cỡ thường như cũ | ☐ |
+
+## Phần S — v1.12.7: Demo 40 máy giống giao diện thật ở 1366×768
+
+Chuẩn bị: máy giáo viên mở cửa sổ/màn hình 1366×768, tiêu đề hiện
+**QLPM-AI v1.12.7**. Nếu chưa có máy học sinh kết nối, bấm
+**Xem thử Demo · 40 máy mẫu**; nếu đang Live, vào Demo theo huy hiệu
+trên tiêu đề rồi bấm huy hiệu lần nữa để quay lại Live sau khi thử.
+Che mã phòng/mật khẩu khi chụp màn hình.
+
+| # | Việc làm | Kết quả đạt | ☐ |
+|---|---|---|---|
+| S1 | Nhìn huy hiệu trên tiêu đề và nhật ký đầu tiên | Huy hiệu ghi **Xem thử Demo · 40 máy mẫu**, dòng phụ/nhật ký nêu cùng giao diện thật, chỉ khác dữ liệu giả, lệnh chỉ mô phỏng | ☐ |
+| S2 | Đếm lưới máy, để **Vừa cả phòng** | Đủ 40 máy, 4 dãy × 10, hiện trọn một khung hình 1366×768 không cuộn dọc; thanh dưới ghi Đang hiện 40/40 máy | ☐ |
+| S3 | Nhìn các thẻ bất thường | Thấy đủ Giơ tay, Vi phạm, Đang khóa, Đang che màn, Mất kết nối, Chờ điểm danh, đã nộp/chưa nộp; ứng dụng mẫu là Word/Excel/PowerPoint/Scratch/LibreOffice/trình duyệt học tập, không có Python | ☐ |
+| S4 | Bấm lọc Giơ tay/Cảnh báo, chọn vài máy, mở Khóa/Chặn | Lọc/thanh lệnh/bảng trạng thái khóa chạy như thật trên dữ liệu mẫu (khóa Internet/USB/phần mềm hiện số máy mẫu) | ☐ |
+| S5 | Mở lần lượt Kiểm tra, Lịch phòng, Cập nhật máy HS, Cài máy HS, Kết nối Điện thoại, Trình chiếu, Gửi/Thu, Điểm danh/App đang mở | Cùng panel/nút như thật; chỗ không chạy thật ghi rõ **Demo · dữ liệu giả** (ca thi, QR/PIN, mã ghép nối, tường lửa, file/ảnh màn hình thật), không báo thành công giả như thật | ☐ |
+| S6 | Bấm huy hiệu Demo để quay lại Live | Quay đúng phòng/máy thật, layout thật theo phòng giữ nguyên, không còn 40 máy mẫu trong lưới Live | ☐ |
+| S7 | (Nếu máy từng mở Demo bản cũ) Mở lại Demo sau khi nâng cấp | Thấy ngay 40 máy/4 dãy, không còn phòng mẫu cũ ít máy do bộ nhớ trình duyệt | ☐ |

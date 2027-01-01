@@ -260,7 +260,9 @@
       }
       addLog("info", savedToServer
         ? `Đã lưu tên điểm danh "${name}" cho ${stationNumberLabel(st)}`
-        : `Đã sửa tên hiển thị "${name}" cho ${stationNumberLabel(st)} (chưa có bản ghi điểm danh hôm nay trên server)`);
+        : (!liveMode || forceDemoPreview)
+          ? `[Demo] Đã sửa tên hiển thị mẫu "${name}" cho ${stationNumberLabel(st)} (dữ liệu giả, không lưu điểm danh thật)`
+          : `Đã sửa tên hiển thị "${name}" cho ${stationNumberLabel(st)} (chưa có bản ghi điểm danh hôm nay trên server)`);
       renderGrid();
     }
 
@@ -337,7 +339,7 @@
           return { st, apps };
         })
         .filter(({st, apps}) => !q || `${st.machine_number||""} ${st.id||""} ${st.student||""} ${st.user_name||""} ${st.appName||""} ${st.app||""} ${apps.join(" ")}`.toLowerCase().includes(q));
-      if (status) status.textContent = `${(!liveMode || forceDemoPreview) ? "Xem thử Demo: " : ""}${rows.length} máy đang kết nối. Cột Đang dùng là cửa sổ phía trước; cột Đang mở liệt kê ứng dụng có cửa sổ trên máy.`;
+      if (status) status.textContent = `${(!liveMode || forceDemoPreview) ? "Demo · dữ liệu giả: " : ""}${rows.length} máy đang kết nối. Cột Đang dùng là cửa sổ phía trước; cột Đang mở liệt kê ứng dụng có cửa sổ trên máy.`;
       box.innerHTML = rows.length ? `<table class="att-table"><thead><tr>
           <th>Máy</th><th>Học sinh / User</th><th>Đang dùng</th><th>Tiêu đề cửa sổ</th><th>Ứng dụng đang mở</th>
           </tr></thead><tbody>${rows.map(({st, apps}) => `<tr>
@@ -352,6 +354,38 @@
 
     async function loadAttendancePanel() {
       const date = attendanceDateValue();
+      if (!liveMode || forceDemoPreview) {
+        const attBox = document.getElementById("attendance-table");
+        const logBox = document.getElementById("activity-log-table");
+        const checked = stations.filter(s => s.status !== "offline" && !s.checkin_pending);
+        const entries = checked.map(s => ({
+          id: `demo-${s.machineId}`, room: "Phòng Tin học mẫu (Demo)", period: "Tiết 1 (sáng)",
+          machine_number: s.machine_number, machine_id: s.machineId,
+          student_name: String(s.student || "").replace(/ \(7A9\)$/, ""),
+          class_name: "7A9", user_name: s.user_name,
+          checked_at: `${date}T07:05:00`
+        }));
+        if (attBox) attBox.innerHTML = `<table class="att-table"><thead><tr>
+          <th>Phòng</th><th>Tiết</th><th>Máy</th><th>Họ tên học sinh</th><th>Lớp</th><th>User máy</th><th>Giờ điểm danh</th><th></th>
+          </tr></thead><tbody>${entries.map(e => `<tr>
+            <td>${escapeHtml(e.room)}</td><td>${escapeHtml(e.period)}</td>
+            <td>${escapeHtml(e.machine_number)}</td>
+            <td><input type="text" data-att-field="student_name" data-att-id="${escapeHtml(e.id)}" value="${escapeHtml(e.student_name)}" title="Demo · dữ liệu giả: sửa tại chỗ, không lưu điểm danh thật" /></td>
+            <td><input type="text" data-att-field="class_name" data-att-id="${escapeHtml(e.id)}" value="${escapeHtml(e.class_name)}" title="Demo · dữ liệu giả" style="min-width:56px" /></td>
+            <td>${escapeHtml(e.user_name)}</td><td>${escapeHtml(formatAttTime(e.checked_at))}</td>
+            <td><button class="panel-btn panel-btn-primary" data-action="attendance-save" data-id="${escapeHtml(e.id)}" title="Demo · dữ liệu giả: chỉ mô phỏng lưu tại chỗ">Lưu</button></td>
+          </tr>`).join("")}</tbody></table>
+          <div class="panel-note">Demo · dữ liệu giả: ${entries.length} máy mẫu đã điểm danh, ${stations.filter(s => s.checkin_pending).length} máy chờ điểm danh, ${stations.filter(s => s.status === "offline").length} máy mất kết nối. Không đọc/lưu điểm danh thật trong Demo.</div>`;
+        activityLogEntries = [
+          ...stations.filter(s => s.hand).map(s => ({ at: `${date}T07:20:00`, room: "Phòng mẫu", machine_number: s.machine_number, student_name: s.student, kind: "hand", detail: "Giơ tay (dữ liệu giả)" })),
+          ...stations.filter(s => s.alert).map(s => ({ at: `${date}T07:22:00`, room: "Phòng mẫu", machine_number: s.machine_number, student_name: s.student, kind: "violation", detail: `Vi phạm ${s.violationsCount} lần (dữ liệu giả)` })),
+          ...stations.filter(s => s.status === "offline").map(s => ({ at: `${date}T07:10:00`, room: "Phòng mẫu", machine_number: s.machine_number, student_name: "", kind: "disconnected", detail: "Mất kết nối (dữ liệu giả)" }))
+        ];
+        renderActivityLog();
+        setPanelStatus("attendance-status",
+          `Demo · dữ liệu giả · Ngày ${date}: ${entries.length} bản ghi điểm danh mẫu, ${activityLogEntries.length} dòng nhật ký mẫu. Quay lại Live Server để xem/lưu thật.`, "error");
+        return;
+      }
       const roomFilter = attendanceRoomFilterValue();
       const attBox = document.getElementById("attendance-table");
       const logBox = document.getElementById("activity-log-table");
@@ -391,6 +425,12 @@
     }
 
     async function saveAttendanceEntry(id) {
+      if (!liveMode || forceDemoPreview) {
+        setPanelStatus("attendance-status",
+          "Demo · dữ liệu giả: đã sửa trên bảng mẫu tại chỗ, không lưu điểm danh thật. Quay lại Live Server để lưu thật.", "error");
+        addLog("info", "[Demo] Sửa điểm danh mẫu tại chỗ — không lưu điểm danh thật");
+        return;
+      }
       const nameInput = document.querySelector(`[data-att-field="student_name"][data-att-id="${CSS.escape(id)}"]`);
       const classInput = document.querySelector(`[data-att-field="class_name"][data-att-id="${CSS.escape(id)}"]`);
       if (!nameInput || !classInput) return;
@@ -406,6 +446,11 @@
     }
 
     async function exportAttendanceCsv(kind) {
+      if (!liveMode || forceDemoPreview) {
+        setPanelStatus("attendance-status",
+          "Demo · dữ liệu giả: không xuất CSV điểm danh/nhật ký thật trong Demo. Quay lại Live Server rồi xuất.", "error");
+        return;
+      }
       const date = attendanceDateValue();
       const roomFilter = attendanceRoomFilterValue();
       const isAtt = kind === "attendance";

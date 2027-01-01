@@ -1,18 +1,137 @@
-    const DEFAULT_ROWS = ["Dãy 1", "Dãy 2"];
-    const DEFAULT_STATIONS = [
-      { uid: "s1", machineId: "MAY01", machine_number: "01", chat_enabled: false, bubble_enabled: false, bubble_locked: false, id: "MÁY 01", row: "Dãy 1", student: "Nguyễn Minh Anh", mac: "AA:BB:CC:DD:EE:01", appType: "python", appName: "Python IDLE", app: "Python IDLE — bai1.py", runningApps: ["pythonw.exe (bai1.py)", "explorer.exe"], cpu: 18, ram: 42, status: "online", hand: false, alert: false, locked: false, blank: false, submitted: true, hasThumb: false, violationsCount: 0, collectedFiles: [], mode: "normal", examSet: "Đề Lẻ" },
-      { uid: "s2", machineId: "MAY02", machine_number: "02", chat_enabled: false, bubble_enabled: false, bubble_locked: false, id: "MÁY 02", row: "Dãy 1", student: "Trần Quốc Bảo", mac: "AA:BB:CC:DD:EE:02", appType: "word", appName: "Word", app: "Word — BaoCao.docx", runningApps: ["WINWORD.EXE (BaoCao.docx)", "UnikeyNT.exe"], cpu: 24, ram: 51, status: "online", hand: false, alert: false, locked: false, blank: false, submitted: true, hasThumb: false, violationsCount: 0, collectedFiles: [], mode: "normal", examSet: "Đề Chẵn" },
-      { uid: "s3", machineId: "MAY03", machine_number: "03", chat_enabled: false, bubble_enabled: false, bubble_locked: false, id: "MÁY 03", row: "Dãy 1", student: "Lê Ngọc Diệp", mac: "AA:BB:CC:DD:EE:03", appType: "scratch", appName: "Scratch 3", app: "Scratch 3 — ThuatToan.sb3", runningApps: ["Scratch 3.exe (ThuatToan.sb3)", "notepad.exe"], cpu: 31, ram: 56, status: "hand", hand: true, alert: false, locked: false, blank: false, submitted: false, hasThumb: false, violationsCount: 0, collectedFiles: [], mode: "normal", examSet: "Đề Lẻ" },
-      { uid: "s4", machineId: "MAY04", machine_number: "04", chat_enabled: false, bubble_enabled: false, bubble_locked: false, id: "MÁY 04", row: "Dãy 1", student: "Phạm Gia Huy", mac: "AA:BB:CC:DD:EE:04", appType: "excel", appName: "Excel", app: "Excel — BangDiem.xlsx", runningApps: ["EXCEL.EXE (BangDiem.xlsx)", "UnikeyNT.exe"], cpu: 15, ram: 39, status: "online", hand: false, alert: false, locked: false, blank: false, submitted: true, hasThumb: false, violationsCount: 0, collectedFiles: [], mode: "normal", examSet: "Đề Chẵn" },
-      { uid: "s5", machineId: "MAY05", machine_number: "05", chat_enabled: false, bubble_enabled: false, bubble_locked: false, id: "MÁY 05", row: "Dãy 1", student: "Võ Tuấn Kiệt", mac: "AA:BB:CC:DD:EE:05", appType: "chrome_blocked", appName: "Chrome", app: "Chrome — [Chặn YouTube]", runningApps: ["chrome.exe (youtube.com — CHẶN)", "WINWORD.EXE"], cpu: 46, ram: 68, status: "alert", hand: false, alert: true, locked: false, blank: false, submitted: false, hasThumb: false, violationsCount: 1, collectedFiles: [], mode: "normal", examSet: "Đề Lẻ" },
-      { uid: "s6", machineId: "MAY06", machine_number: "06", chat_enabled: false, bubble_enabled: false, bubble_locked: false, id: "MÁY 06", row: "Dãy 1", student: "Đặng Thu Hà", mac: "AA:BB:CC:DD:EE:06", appType: "ppt", appName: "PowerPoint", app: "PowerPoint — AnToanMang.pptx", runningApps: ["POWERPNT.EXE (AnToanMang.pptx)"], cpu: 22, ram: 48, status: "online", hand: false, alert: false, locked: false, blank: false, submitted: true, hasThumb: false, violationsCount: 0, collectedFiles: [], mode: "normal", examSet: "Đề Chẵn" },
-      { uid: "s7", machineId: "MAY07", machine_number: "07", chat_enabled: false, bubble_enabled: false, bubble_locked: false, id: "MÁY 07", row: "Dãy 2", student: "Bùi Đức Long", mac: "AA:BB:CC:DD:EE:07", appType: "word", appName: "Đang khóa", app: "Đã khóa màn hình bởi GV", runningApps: ["MayTram.exe (Đang khóa)"], cpu: 9, ram: 33, status: "locked", hand: false, alert: false, locked: true, blank: false, submitted: true, hasThumb: false, violationsCount: 0, collectedFiles: [], mode: "normal", examSet: "Đề Lẻ" },
-      { uid: "s8", machineId: "MAY08", machine_number: "08", chat_enabled: false, bubble_enabled: false, bubble_locked: false, id: "MÁY 08", row: "Dãy 2", student: "Hoàng Thảo My", mac: "AA:BB:CC:DD:EE:08", appType: "python", appName: "Python IDLE", app: "Python IDLE — vonglap.py", runningApps: ["pythonw.exe (vonglap.py)", "chrome.exe (SGK)"], cpu: 19, ram: 44, status: "online", hand: false, alert: false, locked: false, blank: false, submitted: true, hasThumb: false, violationsCount: 0, collectedFiles: [], mode: "normal", examSet: "Đề Chẵn" },
-      { uid: "s9", machineId: "MAY09", machine_number: "09", chat_enabled: false, bubble_enabled: false, bubble_locked: false, id: "MÁY 09", row: "Dãy 2", student: "Ngô Khánh Nam", mac: "AA:BB:CC:DD:EE:09", appType: "word", appName: "Word", app: "Word — ThucHanh8.docx", runningApps: ["WINWORD.EXE (ThucHanh8.docx)"], cpu: 27, ram: 49, status: "hand", hand: true, alert: false, locked: false, blank: false, submitted: false, hasThumb: false, violationsCount: 0, collectedFiles: [], mode: "normal", examSet: "Đề Lẻ" },
-      { uid: "s10", machineId: "MAY10", machine_number: "10", chat_enabled: false, bubble_enabled: false, bubble_locked: false, id: "MÁY 10", row: "Dãy 2", student: "Đỗ Phương Nhi", mac: "AA:BB:CC:DD:EE:10", appType: "excel", appName: "Excel", app: "Excel — HamIF.xlsx", runningApps: ["EXCEL.EXE (HamIF.xlsx)"], cpu: 14, ram: 37, status: "online", hand: false, alert: false, locked: false, blank: false, submitted: true, hasThumb: false, violationsCount: 0, collectedFiles: [], mode: "normal", examSet: "Đề Chẵn" },
-      { uid: "s11", machineId: "MAY11", machine_number: "11", chat_enabled: false, bubble_enabled: false, bubble_locked: false, id: "MÁY 11", row: "Dãy 2", student: "Phan Anh Quân", mac: "AA:BB:CC:DD:EE:11", appType: "scratch", appName: "Scratch 3", app: "Scratch 3 — GameTin7.sb3", runningApps: ["Scratch 3.exe (GameTin7.sb3)"], cpu: 35, ram: 58, status: "online", hand: false, alert: false, locked: false, blank: false, submitted: true, hasThumb: false, violationsCount: 0, collectedFiles: [], mode: "normal", examSet: "Đề Lẻ" },
-      { uid: "s12", machineId: "MAY12", machine_number: "12", chat_enabled: false, bubble_enabled: false, bubble_locked: false, id: "MÁY 12", row: "Dãy 2", student: "(Chưa đăng nhập)", mac: "AA:BB:CC:DD:EE:12", appType: "offline", appName: "Ngoại tuyến", app: "Ngoại tuyến", runningApps: [], cpu: 0, ram: 0, status: "offline", hand: false, alert: false, locked: false, blank: false, submitted: false, hasThumb: false, violationsCount: 0, collectedFiles: [], mode: "normal", examSet: "Đề Chẵn" }
+    // Demo và thật dùng CHUNG một giao diện/code: Demo chỉ thay dữ liệu
+    // thật bằng phòng mẫu 40 máy (4 dãy x 10) có đủ trường như máy thật
+    // do mergeLiveStations() tạo (user_name/student/hostname/mac/
+    // peerAddr/runningApps/cpu/ram/rules/usb/checkin/collected/update)
+    // để lưới, menu, lọc, thanh lệnh, bảng khóa, App đang mở, điểm danh
+    // và nhật ký chạy cùng đường code với Live. Ảnh màn hình, file, QR/
+    // PIN, tường lửa và ca thi thật không giả lập được: các panel đó ghi
+    // rõ "Demo · dữ liệu giả" và lệnh chỉ mô phỏng tại chỗ.
+    const DEMO_MACHINE_COUNT = 40;
+    const DEMO_LAYOUT_VERSION = 2;
+    const DEFAULT_ROWS = ["Dãy 1", "Dãy 2", "Dãy 3", "Dãy 4"];
+    const DEMO_STUDENT_NAMES = [
+      "Nguyễn Minh Anh", "Trần Quốc Bảo", "Lê Ngọc Diệp", "Phạm Gia Huy",
+      "Võ Tuấn Kiệt", "Đặng Thu Hà", "Bùi Đức Long", "Hoàng Thảo My",
+      "Ngô Khánh Nam", "Đỗ Phương Nhi", "Phan Anh Quân", "Vũ Thanh Sơn",
+      "Trịnh Mai Trang", "Lý Văn Tùng", "Hồ Ngọc Uyên", "Dương Khánh Vy",
+      "Tạ Đức Anh", "Chu Thanh Bình", "Đinh Ngọc Châu", "Lương Văn Dũng",
+      "Mai Thanh Hằng", "Nguyễn Đức Hiệp", "Phạm Ngọc Khánh", "Trần Văn Lâm",
+      "Lê Thanh Mai", "Hoàng Đức Minh", "Võ Ngọc Ngân", "Đặng Văn Phúc",
+      "Bùi Thanh Quyên", "Ngô Đức Sang", "Đỗ Ngọc Thảo", "Phan Văn Tiến",
+      "Vũ Ngọc Trâm", "Trịnh Đức Tuấn", "Lý Thanh Uyên", "Hồ Văn Vinh",
+      "Dương Ngọc Xuân", "Tạ Thanh Yên", "Chu Đức Zũng", "Đinh Ngọc Ánh"
     ];
+    // Ứng dụng thật của phòng Tin (không có Python): Office, Scratch,
+    // LibreOffice, trình duyệt học tập.
+    const DEMO_APP_PROFILES = [
+      { appType: "word", appName: "Word", app: "Word — BaiThucHanh.docx", runningApps: ["WINWORD.EXE (BaiThucHanh.docx)", "UnikeyNT.exe"] },
+      { appType: "excel", appName: "Excel", app: "Excel — BangDiem.xlsx", runningApps: ["EXCEL.EXE (BangDiem.xlsx)", "UnikeyNT.exe"] },
+      { appType: "ppt", appName: "PowerPoint", app: "PowerPoint — AnToanMang.pptx", runningApps: ["POWERPNT.EXE (AnToanMang.pptx)"] },
+      { appType: "scratch", appName: "Scratch 3", app: "Scratch 3 — ThuatToan.sb3", runningApps: ["Scratch 3.exe (ThuatToan.sb3)"] },
+      { appType: "word", appName: "LibreOffice Writer", app: "LibreOffice Writer — BaoCao.odt", runningApps: ["soffice.bin (BaoCao.odt)"] },
+      { appType: "excel", appName: "LibreOffice Calc", app: "LibreOffice Calc — HamIF.ods", runningApps: ["soffice.bin (HamIF.ods)"] },
+      { appType: "browser", appName: "Chrome", app: "Chrome — SGK Tin học 7 (trang học tập)", runningApps: ["chrome.exe (SGK Tin học 7)", "WINWORD.EXE"] },
+      { appType: "browser", appName: "Microsoft Edge", app: "Microsoft Edge — Bài học trực tuyến của trường", runningApps: ["msedge.exe (Bài học trực tuyến)"] },
+      { appType: "ppt", appName: "LibreOffice Impress", app: "LibreOffice Impress — Nhom2.odp", runningApps: ["soffice.bin (Nhom2.odp)"] },
+      { appType: "word", appName: "Word", app: "Word — ThucHanh8.docx", runningApps: ["WINWORD.EXE (ThucHanh8.docx)", "explorer.exe"] }
+    ];
+    function buildDemoStations() {
+      const handAt = new Set([3, 9, 18]);
+      const alertAt = new Map([[5, 2], [14, 1], [27, 3]]);
+      const lockedAt = new Set([7, 22]);
+      const blankAt = new Set([16]);
+      const offlineAt = new Set([12, 29, 38]);
+      const checkinAt = new Set([11, 24, 33]);
+      const messageAt = new Map([[9, "Thầy ơi, máy em không lưu được bài ạ"],
+        [31, "Em đã làm xong câu 2 rồi ạ"]]);
+      const chatAt = new Set([9, 15, 21, 31, 36]);
+      return Array.from({ length: DEMO_MACHINE_COUNT }, (_, i) => {
+        const n = i + 1;
+        const num = String(n).padStart(2, "0");
+        const offline = offlineAt.has(n);
+        const locked = lockedAt.has(n);
+        const blank = blankAt.has(n);
+        const alert = alertAt.has(n);
+        const hand = handAt.has(n);
+        const checkin = checkinAt.has(n);
+        const profile = DEMO_APP_PROFILES[i % DEMO_APP_PROFILES.length];
+        const submitted = !offline && !checkin && (n % 5 !== 0) && !alert;
+        const collectedFiles = submitted
+          ? [{ name: `BaiLam_May${num}.docx`, size_bytes: 18432 + n * 731 }]
+          : [];
+        const rules = offline
+          ? { internet_lock: null, app_lock: null, sensitive_keywords: null, coccoc_lock: null }
+          : {
+              internet_lock: ![6, 17, 26, 35].includes(n),
+              app_lock: n % 4 === 0,
+              sensitive_keywords: n % 6 !== 0,
+              coccoc_lock: n % 3 === 0
+            };
+        const agentVersion = n === 34 ? "1.11.0" : (n % 9 === 0 ? "1.12.6" : "1.12.7");
+        return {
+          uid: `s${n}`,
+          machineId: `MAY${num}`,
+          id: `MÁY ${num}`,
+          row: DEFAULT_ROWS[Math.floor(i / 10)],
+          hostname: `PHONGTIN-${num}`,
+          user_name: `hocsinh${num}`,
+          student: offline ? "" : (checkin ? `hocsinh${num}` : `${DEMO_STUDENT_NAMES[i]} (7A9)`),
+          mac: `02:51:4C:50:4D:${n.toString(16).toUpperCase().padStart(2, "0")}`,
+          peerAddr: offline ? "" : `192.168.1.${100 + n}`,
+          appType: offline ? "offline" : (n === 40 ? "clean_desktop" : profile.appType),
+          appName: offline ? "Ngoại tuyến" : (locked ? "Đang khóa" : (n === 40 ? "Desktop sạch" : profile.appName)),
+          app: offline ? "Ngoại tuyến (sẵn sàng Wake-on-LAN)"
+            : locked ? "Đã khóa màn hình bởi GV"
+            : blank ? "Màn hình đang che để chú ý nghe giảng"
+            : alert ? `${profile.appName} — nội dung bị chặn, đã tự đóng và ghi nhật ký`
+            : (n === 40 ? "Desktop sạch — sẵn sàng nhận lệnh mở ứng dụng" : profile.app),
+          runningApps: offline ? [] : (locked || blank ? ["MayTram.exe"] : [...profile.runningApps]),
+          cpu: offline ? 0 : (locked || blank ? 6 + (n % 5) : 12 + ((n * 7) % 38)),
+          ram: offline ? 0 : 34 + ((n * 5) % 34),
+          status: offline ? "offline" : alert ? "alert" : locked ? "locked" : hand ? "hand" : "online",
+          machine_number: num,
+          chat_enabled: !offline && chatAt.has(n),
+          bubble_enabled: !offline && n % 8 !== 0,
+          bubble_locked: !offline && n % 8 !== 0 && n % 3 === 0,
+          rules,
+          internet_lock: rules.internet_lock,
+          app_lock: rules.app_lock,
+          sensitive_keywords: rules.sensitive_keywords,
+          coccoc_lock: rules.coccoc_lock,
+          hand: !offline && hand,
+          student_message: offline ? "" : (messageAt.get(n) || ""),
+          checkin_pending: !offline && checkin,
+          usb_locked: offline ? null : ![6, 17, 20, 26, 35].includes(n),
+          usb_lock_error: n === 20 ? "Demo: chưa khóa được USB (dữ liệu giả)" : "",
+          agent_version: agentVersion,
+          update_supported: n !== 34,
+          update_state: offline ? "" : (n === 34 ? "failed" : n % 11 === 0 ? "paused" : n % 7 === 0 ? "queued" : "done"),
+          update_percent: offline ? 0 : (n % 7 === 0 ? 45 : 100),
+          update_message: n === 34 ? "Demo: máy mẫu bản cũ, chưa có bộ tự cập nhật"
+            : (n % 11 === 0 ? "Demo: đang tạm dừng cập nhật mẫu" : ""),
+          collected_dir: submitted ? "Demo\\BaiDaThu (dữ liệu giả)" : "",
+          last_collect_summary: submitted
+            ? { file_count: collectedFiles.length, total_bytes: collectedFiles[0].size_bytes, collected_dir: "Demo\\BaiDaThu (dữ liệu giả)" }
+            : null,
+          alert: !offline && alert,
+          locked: !offline && locked,
+          blank: !offline && blank,
+          submitted,
+          collectedFiles,
+          hasThumb: false,
+          thumbSize: 0,
+          thumbFormat: "jpeg",
+          thumbSeq: 0,
+          thumbMissingSince: 0,
+          thumbSeqSince: 0,
+          violationsCount: alert ? alertAt.get(n) : 0,
+          lastAck: null,
+          mode: "normal",
+          examSet: n % 2 === 1 ? "Đề Lẻ" : "Đề Chẵn"
+        };
+      });
+    }
+    const DEFAULT_STATIONS = buildDemoStations();
 
     let liveMode = false;
     let forceDemoPreview = false;

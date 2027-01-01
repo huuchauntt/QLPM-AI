@@ -73,9 +73,32 @@
       return data;
     }
 
+    function demoScheduleState() {
+      const weekInput = document.getElementById("schedule-week");
+      const weekStart = scheduleMondayOf((weekInput && weekInput.value) || todayLocalDate());
+      const mk = (id, weekday, session, period, className, subject) => {
+        const d = new Date(weekStart + "T00:00:00");
+        d.setDate(d.getDate() + (weekday - 2));
+        const pad = n => String(n).padStart(2, "0");
+        return { entry_id: id, weekday, session, period, class_name: className,
+          subject, teacher: "Giáo viên mẫu", room_name: "Phòng Tin học mẫu (Demo)",
+          note: "Lịch mẫu · dữ liệu giả",
+          date: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` };
+      };
+      const occurrences = [
+        mk("demo-lich-1", 2, "morning", 1, "7A9", "Tin học"),
+        mk("demo-lich-2", 3, "morning", 2, "8A12", "Tin học"),
+        mk("demo-lich-3", 4, "afternoon", 1, "6A5", "Tin học"),
+        mk("demo-lich-4", 6, "morning", 3, "9A10", "Tin học")
+      ];
+      return { rooms: [{ id: "demo-phong-tin", name: "Phòng Tin học mẫu (Demo)", active: true }],
+        entries: occurrences.map(o => ({ id: o.entry_id })), occurrences,
+        weekStart, roomId: "demo-phong-tin", roomName: "Phòng Tin học mẫu (Demo)" };
+    }
     async function loadRoomSchedule() {
       if (!liveMode || forceDemoPreview) {
-        setScheduleStatus("Chưa kết nối Live Server nên chưa xem được lịch phòng. Thầy mở QLPM_AI_Server trên máy giáo viên rồi bấm lại.", true);
+        scheduleState = demoScheduleState();
+        setScheduleStatus("Demo · dữ liệu giả: lịch phòng mẫu để xem giao diện; xếp/xóa lịch trong Demo chỉ mô phỏng tại chỗ, không lưu lịch thật.", true);
         renderRoomSchedule();
         return;
       }
@@ -219,6 +242,25 @@
         setScheduleStatus("Thầy nhập lớp học cho buổi này giúp em, ví dụ: 7A9.", true);
         return;
       }
+      if (!liveMode || forceDemoPreview) {
+        const weekStart = scheduleState.weekStart || scheduleMondayOf(todayLocalDate());
+        const d = new Date(weekStart + "T00:00:00");
+        d.setDate(d.getDate() + (body.weekday - 2));
+        const pad = n => String(n).padStart(2, "0");
+        const occ = { entry_id: `demo-lich-${Date.now()}`, weekday: body.weekday,
+          session: body.session, period: body.period, class_name: body.class_name,
+          subject: body.subject, teacher: body.teacher, note: body.note || "Lịch mẫu · dữ liệu giả",
+          room_name: "Phòng Tin học mẫu (Demo)",
+          date: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` };
+        scheduleState.occurrences = scheduleState.occurrences.filter(o =>
+          !(o.weekday === occ.weekday && o.session === occ.session && o.period === occ.period));
+        scheduleState.occurrences.push(occ);
+        scheduleState.entries.push({ id: occ.entry_id });
+        renderRoomSchedule();
+        setScheduleStatus(`[Demo] Đã xếp lịch mẫu lớp ${body.class_name} (dữ liệu giả, không lưu lịch thật).`);
+        addLog("info", `[Demo] Xếp lịch mẫu lớp ${body.class_name} — chỉ mô phỏng, không lưu lịch thật`);
+        return;
+      }
       scheduleBusy = true;
       try {
         const data = await scheduleRequest("/api/room-schedule", body);
@@ -235,6 +277,13 @@
     }
 
     async function deleteScheduleOccurrence(entryId, date, className) {
+      if (!liveMode || forceDemoPreview) {
+        scheduleState.occurrences = scheduleState.occurrences.filter(o => o.entry_id !== entryId);
+        scheduleState.entries = scheduleState.entries.filter(e => e.id !== entryId);
+        renderRoomSchedule();
+        setScheduleStatus(`[Demo] Đã xóa buổi lịch mẫu lớp ${className} (dữ liệu giả, không xóa lịch thật).`);
+        return;
+      }
       if (IS_MOBILE_LAN) {
         setScheduleStatus("Điện thoại chỉ xem lịch. Thầy xóa lịch trên máy giáo viên giúp em.", true);
         return;
@@ -256,6 +305,13 @@
     }
 
     async function deleteScheduleSeries(entryId, className) {
+      if (!liveMode || forceDemoPreview) {
+        scheduleState.occurrences = scheduleState.occurrences.filter(o => o.entry_id !== entryId);
+        scheduleState.entries = scheduleState.entries.filter(e => e.id !== entryId);
+        renderRoomSchedule();
+        setScheduleStatus(`[Demo] Đã xóa chuỗi lịch mẫu lớp ${className} (dữ liệu giả, không xóa lịch thật).`);
+        return;
+      }
       if (IS_MOBILE_LAN) {
         setScheduleStatus("Điện thoại chỉ xem lịch. Thầy xóa lịch trên máy giáo viên giúp em.", true);
         return;

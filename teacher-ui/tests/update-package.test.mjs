@@ -22,5 +22,5 @@ assert.ok(js.includes("/api/update/package/pick"));
 assert.ok(js.includes("/api/update/package/adjacent"));
 assert.ok(js.includes("package_ready"));
 assert.ok(js.includes("package_sha256"));
-assert.ok(js.includes("startBtn.disabled = !ready || active || !!updateExamBlocker"));
+assert.ok(js.includes("startBtn.disabled = demo || !ready || active || !!updateExamBlocker"));
 console.log("update-package.test.mjs OK");

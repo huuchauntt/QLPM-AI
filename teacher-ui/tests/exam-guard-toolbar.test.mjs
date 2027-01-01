@@ -280,7 +280,7 @@ const activeSession = { id: "ca1", state: "running", lobby_open: false,
   assert.ok(box.classList.contains("hidden"));
   assert.equal(retryBtn.disabled, false);
 }
-assert.match(updateJs, /startBtn\.disabled = !ready \|\| active \|\| !!updateExamBlocker/);
+assert.match(updateJs, /startBtn\.disabled = demo \|\| !ready \|\| active \|\| !!updateExamBlocker/);
 assert.match(updateJs, /err\.examBlocker/);
 
 // postApi giữ exam_blocker + báo máy bị bỏ qua.

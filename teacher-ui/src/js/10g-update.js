@@ -73,9 +73,10 @@
       const adjacentBtn = document.getElementById("update-adjacent-package");
       const ready = !!(data && data.package_ready);
       const active = !!(data && data.active);
-      if (startBtn) startBtn.disabled = !ready || active || !!updateExamBlocker;
-      if (pickBtn) pickBtn.disabled = active;
-      if (adjacentBtn) adjacentBtn.disabled = active;
+      const demo = !liveMode || forceDemoPreview;
+      if (startBtn) startBtn.disabled = demo || !ready || active || !!updateExamBlocker;
+      if (pickBtn) pickBtn.disabled = demo || active;
+      if (adjacentBtn) adjacentBtn.disabled = demo || active;
       if (!card) return;
       if (!data) {
         card.className = "update-package-card is-error";
@@ -86,7 +87,7 @@
       const sha = String(data.package_sha256 || "");
       const shaShort = sha ? `${sha.slice(0, 12)}…${sha.slice(-8)}` : "chưa có";
       card.innerHTML =
-        `<strong>${ready ? "Gói cập nhật sẵn sàng" : "Gói cập nhật chưa dùng được"}</strong>` +
+        `<strong>${data.demo ? "Gói cập nhật mẫu · dữ liệu giả (không phát thật)" : ready ? "Gói cập nhật sẵn sàng" : "Gói cập nhật chưa dùng được"}</strong>` +
         `<br>Nguồn: <code>${escapeHtml(data.package_source || data.package_path || "chưa chọn")}</code>` +
         `<br>Phiên bản gói: <strong>${escapeHtml(data.package_version || "chưa nhận diện")}</strong> · Máy giáo viên: ${escapeHtml(data.teacher_version || "")}` +
         (data.package_size ? ` · Dung lượng MayTram.exe: ${escapeHtml(formatBytes(data.package_size))}` : "") +
@@ -96,7 +97,7 @@
     }
 
     async function pickUpdatePackage() {
-      if (!liveMode || forceDemoPreview) { addLog("alert", " Chọn file cập nhật chỉ chạy ở chế độ thật."); return; }
+      if (!liveMode || forceDemoPreview) { addLog("alert", " Demo · dữ liệu giả: chọn file cập nhật không chạy thật trong Demo; quay lại Live Server để chọn file thật."); return; }
       try {
         const res = await postApi("/api/update/package/pick");
         if (res.cancelled) {
@@ -113,7 +114,7 @@
     }
 
     async function useAdjacentUpdatePackage() {
-      if (!liveMode || forceDemoPreview) { addLog("alert", " Đổi nguồn gói cập nhật chỉ chạy ở chế độ thật."); return; }
+      if (!liveMode || forceDemoPreview) { addLog("alert", " Demo · dữ liệu giả: đổi nguồn gói cập nhật không chạy thật trong Demo; quay lại Live Server để đổi nguồn thật."); return; }
       try {
         await postApi("/api/update/package/adjacent");
         addLog("info", " Đã chuyển sang MayTram.exe cạnh máy giáo viên.");
@@ -131,9 +132,25 @@
       const scopeEl = document.getElementById("update-scope");
       if (scopeEl) scopeEl.textContent = `Phạm vi hiện tại: ${commandScopeText()} (chưa chọn máy = cả phòng)`;
       if (!liveMode || forceDemoPreview) {
-        if (statusEl) statusEl.textContent = "Chế độ xem thử: cập nhật chỉ chạy khi kết nối máy giáo viên thật.";
+        if (statusEl) statusEl.textContent = "Demo · dữ liệu giả: danh sách 40 máy mẫu bên dưới chỉ để xem giao diện; không chọn file, không phát cập nhật tới máy thật.";
         renderUpdateExamBlocker(null);
-        renderUpdatePackage(null);
+        renderUpdatePackage({ demo: true, package_ready: true, active: false,
+          package_source: "MayTram.exe mẫu trong Demo (không phải file thật)",
+          package_version: "1.12.7", teacher_version: "1.12.7",
+          package_size: 0, package_sha256: "",
+          data_dir: "Demo (không có server_data thật)",
+          package_message: "SHA-256/chữ ký thật chỉ kiểm tra ở Live Server." });
+        if (listEl) {
+          listEl.innerHTML = stations.map(s => {
+            const state = s.status === "offline" ? "Mất kết nối"
+              : (s.update_state ? (UPDATE_STATE_LABELS[s.update_state] || s.update_state) : "—");
+            const supported = s.update_supported ? "" : " · chưa có bộ tự cập nhật";
+            return `<div class="update-row"><strong>${escapeHtml(s.machine_number || s.machineId || "")}</strong>` +
+              `<span>${escapeHtml(s.agent_version || "bản cũ")}${supported}</span>` +
+              `<span>${escapeHtml(state)}${s.update_percent ? ` ${s.update_percent}%` : ""}</span>` +
+              `<span class="update-row-msg">${escapeHtml(s.update_message || "Máy mẫu · dữ liệu giả")}</span></div>`;
+          }).join("");
+        }
         return;
       }
       try {
@@ -170,7 +187,7 @@
     }
 
     async function startStudentUpdate() {
-      if (!liveMode || forceDemoPreview) { addLog("alert", " Cập nhật máy HS chỉ chạy ở chế độ thật."); return; }
+      if (!liveMode || forceDemoPreview) { addLog("alert", " Demo · dữ liệu giả: không phát cập nhật tới máy thật trong Demo; quay lại Live Server để cập nhật thật."); return; }
       if (updateExamBlocker) {
         renderUpdateExamBlocker(updateExamBlocker);
         addLog("alert", ` Chưa cập nhật được: ca kiểm tra lớp ${updateExamBlocker.class_name || ""} ${updateExamBlocker.state_label || ""}. Thầy bấm Mở đúng ca trong bảng Cập nhật để thu/kết thúc ca trước.`);
@@ -207,6 +224,10 @@
     }
 
     async function studentUpdateAction(action, label) {
+      if (!liveMode || forceDemoPreview) {
+        addLog("alert", ` Demo · dữ liệu giả: ${label} cập nhật không chạy thật trong Demo.`);
+        return;
+      }
       try {
         await postApi(`/api/update/${action}`);
         addLog("info", ` ${label} cập nhật máy HS`);

@@ -23,7 +23,9 @@
       }
       if (viewport) viewport.classList.toggle("remote-controlling", remoteControlActive);
       if (status) {
-        status.textContent = remoteControlActive
+        status.textContent = (!liveMode || forceDemoPreview)
+          ? "Demo · dữ liệu giả: khung hình mẫu, chuột/phím chỉ mô phỏng tại chỗ, không gửi tới máy thật."
+          : remoteControlActive
           ? "ĐANG ĐIỀU KHIỂN — chuột và bàn phím gửi tới máy học sinh. Bấm Chỉ xem để dừng điều khiển."
           : examProtected
             ? "Máy đang thuộc ca kiểm tra chưa thu đủ bài — chỉ xem màn hình, nút Điều khiển tạm khóa tới khi thu/kết thúc ca."
@@ -131,7 +133,9 @@
       if (!s || s.status === "offline") return;
       ensureStationSignals(s);
       document.getElementById("rm-id").textContent = stationNumberLabel(s);
-      document.getElementById("rm-title").textContent = `${stationDisplayName(s)} (${s.row}) — Màn hình trực tiếp`;
+      document.getElementById("rm-title").textContent = (!liveMode || forceDemoPreview)
+        ? `${stationDisplayName(s)} (${s.row}) — Demo · dữ liệu giả (không phải ảnh màn hình thật)`
+        : `${stationDisplayName(s)} (${s.row}) — Màn hình trực tiếp`;
       const signals = [
         s.locked ? "Đang khóa" : "",
         s.hand ? "Giơ tay" : "",
@@ -302,7 +306,7 @@
       } else {
         addLog("alert", liveMode && !forceDemoPreview
           ? "Chưa chụp được ảnh: máy học sinh chưa gửi ảnh màn hình về."
-          : "Chưa chụp được ảnh ở chế độ Demo — kết nối Live Server rồi chụp lại.");
+          : "Demo · dữ liệu giả: không có ảnh màn hình thật để chụp lưu; quay lại Live Server rồi chụp.");
       }
       // Keep the HD modal open; capturing is not an exit action.
     }
