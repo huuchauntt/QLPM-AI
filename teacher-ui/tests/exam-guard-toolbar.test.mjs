@@ -29,21 +29,25 @@ for (const label of order) {
 }
 assert.match(cmd, /qbtn-hd/, "Điều khiển HD tách riêng, viền đậm");
 assert.match(cmd, /cmd-sep-strong/, "vạch ngăn mạnh quanh Điều khiển HD");
-// Bỏ trùng Khóa: mỗi lệnh khóa chỉ một vị trí trong thanh công cụ desktop.
+// Bỏ trùng Khóa: mỗi lệnh khóa chỉ một vị trí trong các menu thanh
+// công cụ. Thanh lệnh chọn máy (ngữ cảnh, chỉ hiện khi đã chọn máy)
+// có nút Khóa riêng theo phạm vi đã chọn nên loại khỏi phép đếm này.
+const cmdMenus = cmd.slice(0, cmd.indexOf('<div id="selection-bar"'));
+assert.ok(cmd.includes('id="selection-bar"'), "thanh lệnh chọn máy tồn tại");
 for (const action of ["applyAction('lock')", "setClassroomRule('internet_lock', true)",
   "setUsbLock(true)", "focusRulesPanel()"]) {
-  assert.equal(cmd.split(action).length - 1, 1, `${action} chỉ một vị trí`);
+  assert.equal(cmdMenus.split(action).length - 1, 1, `${action} chỉ một vị trí trong menu`);
 }
 for (const gone of ['id="menu-control"', 'id="menu-rules"', 'id="menu-send"',
   'id="menu-attendance"', 'id="menu-power"', "Khóa PM & nội dung"]) {
   assert.ok(!body.includes(gone), `không còn ${gone}`);
 }
-// Cập nhật máy HS ngay cạnh Cài máy HS, không trùng trong Cài đặt.
+// Cập nhật máy HS ngay sau Cài máy HS trong menu Máy, không trùng trong Cài đặt.
 const installI = body.indexOf('id="btn-install-student"');
 const updateI = body.indexOf('id="btn-student-update"');
 const roomsI = body.indexOf('id="btn-rooms"');
 assert.ok(installI > 0 && updateI > installI && roomsI > updateI,
-  "Cập nhật máy HS nằm ngay sau Cài máy HS");
+  "Cập nhật máy HS nằm ngay sau Cài máy HS trong menu Máy");
 const settings = body.slice(body.indexOf('id="settings-menu"'),
   body.indexOf('id="broadcast-live-bar"'));
 assert.ok(!settings.includes("openUpdatePanel"), "Cài đặt không trùng Cập nhật máy HS");
@@ -297,7 +301,7 @@ for (const [name, doc] of [["hướng dẫn", huongDan], ["README", readme],
     `${name}: không còn MSI phiên bản cũ ở hướng dẫn hiện tại`);
 }
 assert.doesNotMatch(readme, /ít nhất 8 ký tự/);
-assert.match(huongDan, /Cập nhật máy HS.*ngay cạnh \*\*Cài máy HS\*\*/s);
+assert.match(huongDan, /Máy > Cài máy HS.*Cập nhật máy HS.*ngay dưới trong cùng menu Máy/s);
 assert.match(huongDan, /Giám sát · Khóa\/Chặn · Gửi\/Thu · Kiểm tra · Máy/);
 assert.match(huongDan, /dải trạng thái ca/);
 assert.match(huongDan, /Mở đúng ca lớp/);

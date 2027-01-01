@@ -310,7 +310,8 @@
       }
       const stateLabel = s.locked ? "Máy đang khóa (khóa phím và chuột)"
         : (s.alert ? (s.violationsCount ? `Cảnh báo vi phạm: ${s.violationsCount} lần` : "Máy có cảnh báo") : "");
-      const stateBadge = s.locked
+      const stateBadge = !large ? ""
+        : s.locked
         ? `<span class="screen-state-badge" title="${escapeHtml(stateLabel)}" aria-label="${escapeHtml(stateLabel)}" role="img">${icon("lock", "ic-sm")}</span>`
         : (s.alert
           ? `<span class="screen-state-badge" title="${escapeHtml(stateLabel)}" aria-label="${escapeHtml(stateLabel)}" role="img">${icon("alert", "ic-sm")}${s.violationsCount ? `<span aria-hidden="true">${escapeHtml(s.violationsCount)}</span>` : ""}</span>`
@@ -359,6 +360,24 @@
         </div>`;
       }
       return liveDesktopThumbnail(s, large);
+    }
+
+    // Nhãn trạng thái bất thường bằng chữ trên thẻ (máy bình thường
+    // không thêm chữ để lưới 40 máy không rối). Cam = giơ tay/khóa,
+    // đỏ = vi phạm, xám = mất kết nối.
+    function cardStateLabel(s) {
+      if (s.alert) return { text: s.violationsCount ? `Vi phạm · ${s.violationsCount}` : "Vi phạm", cls: "state-alert" };
+      if (s.hand) return { text: "Giơ tay", cls: "state-hand" };
+      if (s.locked) return { text: "Đang khóa", cls: "state-locked" };
+      if (s.blank) return { text: "Đang che màn", cls: "state-locked" };
+      if (s.status === "offline") return { text: "Mất kết nối", cls: "state-offline" };
+      return null;
+    }
+    function cardStateLabelHtml(s) {
+      const label = cardStateLabel(s);
+      return label
+        ? `<span class="card-state-label ${label.cls}" role="img" aria-label="${escapeHtml(label.text)}">${escapeHtml(label.text)}</span>`
+        : "";
     }
 
     function cardStateBadgeHtml(s) {
@@ -445,7 +464,7 @@
         draggable="${editLayoutMode}"
         data-card-uid="${safeUid}"
         aria-selected="${isSel ? "true" : "false"}"
-        class="pc-card ${editLayoutMode ? "cursor-grab border-dashed border-[#157a94]" : "cursor-pointer border-[#d9ebf0]"} rounded-lg border ${isSel ? "pc-selected" : ""} bg-[#ffffff]">
+        class="pc-card ${editLayoutMode ? "cursor-grab border-dashed border-[#157a94]" : "cursor-pointer border-[#d9ebf0]"} rounded-lg border ${isSel ? "pc-selected" : ""} ${cardStateLabel(s) ? cardStateLabel(s).cls : ""} bg-[#ffffff]">
         <div class="card-head">
           <input data-slot="checkbox" type="checkbox" ${isSel ? "checked" : ""} data-action="toggle-check" data-uid="${safeUid}" aria-label="Chọn ${escapeHtml(stationNumberLabel(s))} ${escapeHtml(userName)}" class="accent-[#157a94] cursor-pointer shrink-0" />
           <div data-slot="number" class="machine-number-big${assignedNumber ? "" : " unset"}" title="${assignedNumber ? `Số máy đã lưu: ${escapeHtml(assignedNumber)}` : "Chưa đặt số máy; số mờ là số trong tên sơ đồ"}">${escapeHtml(shownNumber)}</div>
@@ -459,6 +478,7 @@
         <div data-slot="num-editor">${numberEditor}</div>
         <div class="card-screen-wrap">
           <div data-slot="screen">${screenPreviewHTML(s, false)}</div>
+          <span data-slot="state-label">${cardStateLabelHtml(s)}</span>
           <span data-slot="app-overlay">${appOverlay}</span>
           <div data-slot="card-badges" class="station-badges card-overlay-badges">${badgesHtml}</div>
         </div>
@@ -480,6 +500,17 @@
       const dotCls = offline ? "off" : (s.locked || s.blank ? "lock" : (s.hand || s.alert ? "warn" : ""));
 
       cardEl.classList.toggle("pc-selected", isSel);
+      const stateLabelNow = cardStateLabel(s);
+      ["state-alert", "state-hand", "state-locked", "state-offline"].forEach(cls =>
+        cardEl.classList.toggle(cls, !!stateLabelNow && stateLabelNow.cls === cls));
+      const labelSlot = cardEl.querySelector('[data-slot="state-label"]');
+      if (labelSlot) {
+        const nextLabel = cardStateLabelHtml(s);
+        if (labelSlot.dataset.sig !== nextLabel) {
+          labelSlot.innerHTML = nextLabel;
+          labelSlot.dataset.sig = nextLabel;
+        }
+      }
       cardEl.setAttribute("aria-selected", isSel ? "true" : "false");
 
       const cb = cardEl.querySelector('[data-slot="checkbox"]');
@@ -582,18 +613,72 @@
       const gap = cols >= 9 ? 3 : Math.max(4, 12 - cols);
       return `grid-template-columns:repeat(${cols},minmax(0,1fr));gap:${gap}px`;
     }
-    function syncGridColsUI() {
+    // Ước lượng chiều cao lưới cho một số cột: thẻ = đầu thẻ + khung
+    // hình 16:9; mỗi dãy cộng thêm hàng tiêu đề dãy. Chọn số cột NHỎ
+    // NHẤT (thẻ to nhất) mà tổng chiều cao vẫn vừa vùng lưới.
+    function computeFitColsFor(rowCounts, width, height, grouped, large) {
+      const counts = (rowCounts || []).filter(n => n > 0);
+      if (!counts.length || !(width > 0) || !(height > 0)) return gridCols;
+      const overhead = large ? 38 : 28;
+      const rowHead = grouped ? 28 : 0;
+      for (let cols = GRID_COLS_MIN; cols <= GRID_COLS_MAX; cols++) {
+        const gap = cols >= 9 ? 3 : Math.max(4, 12 - cols);
+        const colW = (width - (cols - 1) * gap) / cols;
+        const cardH = overhead + Math.max(0, colW - 8) * 9 / 16;
+        let total = 0;
+        counts.forEach((n, i) => {
+          const cardRows = Math.ceil(n / cols);
+          total += rowHead + cardRows * cardH + (cardRows - 1) * gap;
+          if (i > 0) total += 5;
+        });
+        if (total <= height) return cols;
+      }
+      return GRID_COLS_MAX;
+    }
+    function computeFitCols(filtered) {
+      const list = Array.isArray(filtered) && filtered.length ? filtered : stations;
+      const ms = document.querySelector(".main-scroll");
+      const width = ms ? ms.clientWidth - 14 : window.innerWidth - 26;
+      const height = ms ? ms.clientHeight - 10 : window.innerHeight - 150;
+      const grouped = viewMode === "grouped";
+      const rowCounts = grouped
+        ? rows.map(r => list.filter(s => s.row === r).length)
+        : [list.length];
+      return computeFitColsFor(rowCounts, width, height, grouped,
+        typeof largeText !== "undefined" && largeText);
+    }
+    function syncGridColsUI(effectiveCols) {
+      const shown = gridAutoFit && effectiveCols ? effectiveCols : gridCols;
       const range = document.getElementById("col-count-range");
       const number = document.getElementById("col-count");
-      if (range) range.value = String(gridCols);
-      if (number) number.value = String(gridCols);
+      if (range) range.value = String(shown);
+      if (number && document.activeElement !== number) number.value = String(shown);
+      const fitBtn = document.getElementById("btn-fit-room");
+      if (fitBtn) {
+        fitBtn.classList.toggle("active", gridAutoFit);
+        fitBtn.setAttribute("aria-pressed", gridAutoFit ? "true" : "false");
+        fitBtn.title = gridAutoFit
+          ? `Đang vừa cả phòng tự động (${shown} cột) — kéo thanh trượt số cột để chỉnh tay`
+          : "Vừa cả phòng: tự chọn số cột theo số máy và chiều cao màn hình để 32–40 máy hiện trọn không cuộn ở 1366×768";
+      }
     }
     function setGridCols(value) {
       if (value === "" || value === null || value === undefined) { syncGridColsUI(); return; }
       gridCols = clampGridCols(value);
-      try { localStorage.setItem(GRID_COLS_KEY, String(gridCols)); } catch (e) {}
+      gridAutoFit = false;
+      try {
+        localStorage.setItem(GRID_COLS_KEY, String(gridCols));
+        localStorage.setItem(GRID_FIT_KEY, "manual");
+      } catch (e) {}
       syncGridColsUI();
       renderGrid();
+    }
+    function fitWholeRoom() {
+      gridAutoFit = true;
+      try { localStorage.setItem(GRID_FIT_KEY, "auto"); } catch (e) {}
+      renderGrid();
+      const ms = document.querySelector(".main-scroll");
+      if (ms) ms.scrollTop = 0;
     }
     function fitFortyMachines() {
       setViewMode("grouped");
@@ -609,12 +694,11 @@
     function renderGrid() {
       const checked = Array.from(document.querySelectorAll(".status-filter:checked")).map(i => i.value);
       const rowVal = document.getElementById("row-select").value || "all";
-      const cols = typeof effectiveGridCols === "function" ? effectiveGridCols() : gridCols;
       const root = document.getElementById("pc-grid-root");
-      if (root) root.dataset.cols = String(cols);
 
       if (liveMode && !forceDemoPreview && stations.length === 0) {
-        document.getElementById("grid-count").textContent = "0 máy đang kết nối";
+        document.getElementById("grid-count").textContent = "Đang hiện 0/0 máy";
+        updateFilterUI(0, checked, rowVal);
         const roomName = (serverInfo && serverInfo.room_name) || "";
         const firewallHint = currentFirewallState && currentFirewallState !== "ok"
           ? `<p class="text-[#9a4a00] font-semibold max-w-xl mx-auto">${icon("alert", "ic-sm")} ${escapeHtml(currentFirewallMessage)} Bấm <strong>Cài đặt &gt; Sửa tường lửa</strong> (Yes nếu Windows hỏi UAC), rồi thử lại trên máy học sinh.</p>`
@@ -655,7 +739,15 @@
         );
       });
 
-      document.getElementById("grid-count").textContent = `${filtered.length}/${stations.length} máy`;
+      const cols = typeof effectiveGridCols === "function" ? effectiveGridCols(filtered) : gridCols;
+      if (root) root.dataset.cols = String(cols);
+      syncGridColsUI(cols);
+      const filterName = checked.includes("alert") ? "Cảnh báo"
+        : checked.includes("hand") ? "Giơ tay" : "";
+      document.getElementById("grid-count").textContent = filterName
+        ? `${filterName}: đang hiện ${filtered.length}/${stations.length} máy`
+        : `Đang hiện ${filtered.length}/${stations.length} máy`;
+      updateFilterUI(filtered.length, checked, rowVal);
       const visibleRows = viewMode === "grouped" ? (rowVal === "all" ? rows : rows.filter(r => r === rowVal)) : [];
       const structureKey = JSON.stringify({
         viewMode,
@@ -743,7 +835,7 @@
       const locked = online.filter(s => s.locked || s.blank);
       const submitted = online.filter(s => s.submitted);
 
-      document.getElementById("kpi-online").textContent = `${online.length}/${stations.length}`;
+      document.getElementById("kpi-online").textContent = `${online.length}/${stations.length} máy`;
       document.getElementById("kpi-hand").textContent = hands.length;
       document.getElementById("kpi-alert").textContent = alerts.length;
       document.getElementById("kpi-locked").textContent = locked.length;
@@ -770,6 +862,31 @@
         ].join("·");
       }
       updateSelectionUI();
+    }
+
+    const FILTER_LABELS = { online: "Bình thường", hand: "Giơ tay", alert: "Cảnh báo",
+      locked: "Đang khóa", chat: "Giao tiếp mở", bubble: "Bong bóng",
+      checkin: "Chờ điểm danh", message: "Có tin nhắn" };
+    function updateFilterUI(shownCount, checked, rowVal) {
+      const handBtn = document.getElementById("btn-filter-hand");
+      const alertBtn = document.getElementById("btn-filter-alert");
+      if (handBtn) {
+        handBtn.classList.toggle("filter-on", checked.includes("hand"));
+        handBtn.setAttribute("aria-pressed", checked.includes("hand") ? "true" : "false");
+      }
+      if (alertBtn) {
+        alertBtn.classList.toggle("filter-on", checked.includes("alert"));
+        alertBtn.setAttribute("aria-pressed", checked.includes("alert") ? "true" : "false");
+      }
+      const box = document.getElementById("filter-status");
+      const text = document.getElementById("filter-status-text");
+      if (!box || !text) return;
+      const names = checked.map(k => FILTER_LABELS[k] || k);
+      if (rowVal && rowVal !== "all") names.push(rowVal);
+      box.classList.toggle("hidden", names.length === 0);
+      if (names.length) {
+        text.textContent = `Đang lọc ${names.join(", ")}: hiện ${shownCount}/${stations.length} máy`;
+      }
     }
 
     function quickFilter(statusKey) {

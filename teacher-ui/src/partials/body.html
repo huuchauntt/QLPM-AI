@@ -12,21 +12,21 @@
       </div>
       <button id="conn-badge" onclick="probeServerConnection(true)" class="pill-btn" title="Bấm để kiểm tra / kết nối lại Server LAN"><span class="live-dot off"></span>Đang kết nối...</button>
       <span id="firewall-badge" role="status" class="fw-chip fw-unchecked pill-btn" title="Trạng thái tường lửa / cổng điều khiển sẽ hiện sau khi kết nối Live Server"><svg class="ic " aria-hidden="true"><use href="#i-shield"></use></svg>Tường lửa: chưa kiểm tra</span>
-      <div class="kpi-chip" title="Máy trực tuyến / tổng số máy trong sơ đồ"><svg class="ic " aria-hidden="true"><use href="#i-monitor"></use></svg>Kết nối <strong id="kpi-online">0/0</strong></div>
-      <button onclick="quickFilter('hand')" class="kpi-chip" title="Lọc các máy đang giơ tay"><svg class="ic " aria-hidden="true"><use href="#i-hand"></use></svg>Giơ tay <span id="kpi-hand" class="kpi-num">0</span></button>
-      <button onclick="quickFilter('alert')" class="kpi-chip" title="Lọc các máy có cảnh báo"><svg class="ic " aria-hidden="true"><use href="#i-alert"></use></svg>Cảnh báo <span id="kpi-alert" class="kpi-num alert">0</span></button>
+      <div class="kpi-chip info-chip" title="Số máy đang kết nối / tổng số máy trong sơ đồ (thông tin, không bấm được)"><svg class="ic " aria-hidden="true"><use href="#i-monitor"></use></svg>Kết nối <strong id="kpi-online">0/0 máy</strong></div>
+      <button id="btn-filter-hand" onclick="quickFilter('hand')" class="kpi-chip cmd-chip" aria-pressed="false" title="Lọc các máy đang giơ tay"><svg class="ic " aria-hidden="true"><use href="#i-hand"></use></svg>Giơ tay <span id="kpi-hand" class="kpi-num">0</span></button>
+      <button id="btn-filter-alert" onclick="quickFilter('alert')" class="kpi-chip cmd-chip" aria-pressed="false" title="Lọc các máy có cảnh báo"><svg class="ic " aria-hidden="true"><use href="#i-alert"></use></svg>Cảnh báo <span id="kpi-alert" class="kpi-num alert">0</span></button>
       <span style="flex:1"></span>
       <button id="btn-mobile-cols" type="button" onclick="toggleMobileGridCols()" title="Đổi số cột lưới màn hình trên điện thoại (2 cột / 1 cột)">2 cột</button>
-      <button id="btn-mobile-lan" type="button" onclick="openMobileLanModal()" class="pill-btn" title="Bật/tắt điều khiển phòng máy từ Điện thoại cùng mạng Wi-Fi/LAN bằng QR + mã PIN"><span id="mobile-lan-dot"></span><svg class="ic " aria-hidden="true"><use href="#i-smartphone"></use></svg>Kết nối Điện thoại</button>
-      <button id="btn-install-student" type="button" onclick="togglePairingPanel()" class="pill-btn" title="Cài máy học sinh: chọn tên phòng, nhập mã phòng 4 ký tự là tự vào; mã ghép nối 6 số chỉ là dự phòng"><svg class="ic " aria-hidden="true"><use href="#i-plus"></use></svg>Cài máy HS</button>
-      <button id="btn-student-update" type="button" onclick="toggleUpdatePanel()" class="pill-btn" title="Cập nhật chương trình máy học sinh từ máy giáo viên, không đi từng máy; đang có ca kiểm tra chưa thu đủ thì cập nhật bị chặn và bảng này hiện nút mở đúng ca"><svg class="ic " aria-hidden="true"><use href="#i-refresh"></use></svg>Cập nhật máy HS</button>
-      <button id="btn-rooms" onclick="toggleRoomsPanel()" class="pill-btn" title="Hồ sơ nhiều phòng: bấm tên phòng để chuyển phòng không cần khởi động lại"><svg class="ic " aria-hidden="true"><use href="#i-building"></use></svg>Hồ sơ phòng</button>
       <div class="menu-wrap">
         <button id="btn-settings" data-menu-btn="settings-menu" aria-haspopup="true" aria-expanded="false" class="pill-btn" title="Cài đặt phòng và hiển thị"><svg class="ic " aria-hidden="true"><use href="#i-sliders"></use></svg>Cài đặt<svg class="ic ic-sm" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
         <div id="settings-menu" class="menu-panel menu-right hidden" role="menu" aria-label="Cài đặt">
           <button id="btn-room-secret" onclick="copyRoomSecret()" class="menu-item" title="Tên phòng và mã phòng do thầy tự chọn"><svg class="ic " aria-hidden="true"><use href="#i-key"></use></svg>Mã phòng</button>
           <button id="btn-firewall-repair" onclick="repairFirewall()" class="menu-item" title="Mở cổng điều khiển trên tường lửa Windows của máy giáo viên (có thể hiện hộp thoại quyền UAC, hãy bấm Yes)"><svg class="ic " aria-hidden="true"><use href="#i-shield"></use></svg>Sửa tường lửa</button>
+          <button id="btn-mobile-lan" type="button" onclick="openMobileLanModal()" class="menu-item" title="Bật/tắt điều khiển phòng máy từ Điện thoại cùng mạng Wi-Fi/LAN bằng QR + mã PIN"><span id="mobile-lan-dot"></span><svg class="ic " aria-hidden="true"><use href="#i-smartphone"></use></svg>Kết nối Điện thoại</button>
           <div class="menu-sep"></div>
+<button id="btn-simple-mode" onclick="toggleSimpleMode()" class="menu-item" aria-pressed="false" title="Chế độ đơn giản cho giáo viên mới: chỉ hiện Khóa/Chặn, Gửi/Thu, Kiểm tra và Trình chiếu; bấm lại hoặc Cài đặt để hiện đầy đủ"><svg class="ic " aria-hidden="true"><use href="#i-eye"></use></svg>Chế độ đơn giản</button>
+<button id="btn-large-text" onclick="toggleLargeText()" class="menu-item" aria-pressed="false" title="Cỡ chữ lớn cho máy chiếu: chữ, nút và số máy to hơn, lưới tự giảm cột để không tràn"><svg class="ic " aria-hidden="true"><use href="#i-hash"></use></svg>Cỡ chữ lớn</button>
+<div class="menu-sep"></div>
           <button id="btn-focus" onclick="toggleFocusMode()" class="menu-item" title="Ẩn các bảng phụ để mở rộng tối đa lưới giám sát"><svg class="ic " aria-hidden="true"><use href="#i-eye"></use></svg>Tập trung giám sát</button>
           <button id="btn-toggle-right" onclick="toggleRightDrawer()" class="menu-item" title="Mở/Đóng bảng chi tiết máy đang chọn (thông tin, sửa số máy, sửa tên điểm danh)"><svg class="ic " aria-hidden="true"><use href="#i-panel"></use></svg>Chi tiết máy &amp; nhật ký</button>
           <div class="menu-sep"></div>
@@ -619,7 +619,7 @@
          Giám sát | Khóa/Chặn | Gửi/Thu | Kiểm tra | Máy || Điều khiển HD | Trình chiếu.
          Scope: click card = 1 machine, checkbox/Ctrl = many, no selection = whole room. -->
     <div class="commandbar card-shadow" aria-label="Nhóm lệnh điều khiển phòng máy">
-      <div class="menu-wrap">
+      <div class="menu-wrap" data-simple-hide="1">
         <button class="menu-btn" data-menu-btn="menu-monitor" aria-haspopup="true" aria-expanded="false" title="Nhóm lệnh Giám sát"><svg class="ic " aria-hidden="true"><use href="#i-monitor"></use></svg>Giám sát<svg class="ic ic-sm" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
         <div id="menu-monitor" class="menu-panel hidden" role="menu" aria-label="Giám sát">
           <button class="menu-item primary" data-action="poll-live" title="Quét lại trạng thái và ảnh màn hình của cả phòng ngay"><svg class="ic " aria-hidden="true"><use href="#i-refresh"></use></svg>Quét lại ngay</button>
@@ -749,9 +749,13 @@
         </div>
       </div>
       <button id="btn-exam-panel" type="button" onclick="toggleExamPanel(event)" class="qbtn qbtn-exam" title="Kiểm tra trên phòng máy: nhập đề Word/text, gán danh sách lớp vào máy, phát đề, thu bài, chấm tự luận và xuất điểm"><svg class="ic" aria-hidden="true"><use href="#i-clipboard-check"></use></svg>Kiểm tra</button>
-      <div class="menu-wrap">
+      <div class="menu-wrap" data-simple-hide="1">
         <button class="menu-btn" data-menu-btn="menu-machine" aria-haspopup="true" aria-expanded="false" title="Máy: mở/tắt ứng dụng, dọn Desktop, điểm danh, thông báo/giao tiếp, bật/tắt máy"><svg class="ic " aria-hidden="true"><use href="#i-monitor"></use></svg>Máy<svg class="ic ic-sm" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
         <div id="menu-machine" class="menu-panel menu-right hidden" role="menu" aria-label="Lệnh máy học sinh">
+          <button id="btn-install-student" type="button" onclick="togglePairingPanel()" class="menu-item" title="Cài máy học sinh: chọn tên phòng, nhập mã phòng 4 ký tự là tự vào; mã ghép nối 6 số chỉ là dự phòng"><svg class="ic " aria-hidden="true"><use href="#i-plus"></use></svg>Cài máy HS</button>
+          <button id="btn-student-update" type="button" onclick="toggleUpdatePanel()" class="menu-item" title="Cập nhật chương trình máy học sinh từ máy giáo viên, không đi từng máy; đang có ca kiểm tra chưa thu đủ thì cập nhật bị chặn và bảng này hiện nút mở đúng ca"><svg class="ic " aria-hidden="true"><use href="#i-refresh"></use></svg>Cập nhật máy HS</button>
+          <button id="btn-rooms" onclick="toggleRoomsPanel()" class="menu-item" title="Hồ sơ nhiều phòng: bấm tên phòng để chuyển phòng không cần khởi động lại"><svg class="ic " aria-hidden="true"><use href="#i-building"></use></svg>Hồ sơ phòng</button>
+          <div class="menu-sep"></div>
           <button data-exam-guard="1" onclick="openLaunchFleetModal()" class="menu-item" title="Mở đồng loạt 1 ứng dụng trên máy đã chọn (chưa chọn: cả phòng)"><svg class="ic " aria-hidden="true"><use href="#i-apps"></use></svg>Mở 1 ứng dụng...</button>
           <button data-exam-guard="1" onclick="closeAllAppsFleet()" class="menu-item danger" title="Tắt toàn bộ ứng dụng học sinh đang mở trên máy đã chọn (chưa chọn: cả phòng), giữ nguyên Windows &amp; MayTram"><svg class="ic " aria-hidden="true"><use href="#i-ban"></use></svg>Tắt hết App</button>
           <button data-exam-guard="1" onclick="applyAction('clear_desktop')" class="menu-item" title="Dọn Desktop an toàn trên máy đã chọn (chưa chọn: cả phòng), giữ nguyên shortcut dạy học và thư mục ThiThucHanh_"><svg class="ic " aria-hidden="true"><use href="#i-monitor-off"></use></svg>Clear Desktop</button>
@@ -770,8 +774,8 @@
           <div id="power-selection-hint" class="menu-note" role="status">Chọn ít nhất 1 máy trên lưới (hoặc Chọn tất cả) trước khi tắt/khởi động lại — lệnh nguồn không áp dụng mặc định cho cả phòng.</div>
         </div>
       </div>
-      <span class="cmd-sep cmd-sep-strong"></span>
-      <button id="btn-remote-hd" data-exam-guard="1" type="button" disabled aria-disabled="true" onclick="openRemoteForSelected(true)" class="qbtn qbtn-hd qbtn-dimmed" title="Chọn đúng 1 máy đang trực tuyến trên lưới trước, rồi bấm Điều khiển HD"><svg class="ic " aria-hidden="true"><use href="#i-cursor"></use></svg>Điều khiển HD</button>
+      <span class="cmd-sep cmd-sep-strong" data-simple-hide="1"></span>
+      <button id="btn-remote-hd" data-simple-hide="1" data-exam-guard="1" type="button" disabled aria-disabled="true" onclick="openRemoteForSelected(true)" class="qbtn qbtn-hd qbtn-dimmed" title="Chọn đúng 1 máy đang trực tuyến trên lưới trước, rồi bấm Điều khiển HD"><svg class="ic " aria-hidden="true"><use href="#i-cursor"></use></svg>Điều khiển HD</button>
       <span class="cmd-sep cmd-sep-strong"></span>
       <div class="menu-wrap">
         <button id="btn-broadcast-menu" type="button" class="menu-btn qbtn-broadcast" data-menu-btn="menu-broadcast" aria-haspopup="true" aria-expanded="false" title="Trình chiếu: chiếu màn hình giáo viên hoặc chiếu bài của một học sinh cho cả lớp xem"><svg class="ic " aria-hidden="true"><use href="#i-cast"></use></svg><span id="btn-broadcast-menu-label">Trình chiếu</span><svg class="ic ic-sm" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
@@ -782,6 +786,16 @@
         </div>
       </div>
       <span id="selection-status" class="selection-chip" role="status" aria-live="polite" title="Nhấp thẻ: chọn 1 máy · Tích ô/Ctrl+nhấp: chọn nhiều · Shift+nhấp: chọn một khoảng · Bỏ chọn: áp dụng cả phòng"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-user"></use></svg><span id="selection-status-text">Cả phòng</span></span>
+    </div>
+
+    <div id="selection-bar" class="selection-bar hidden" role="status" aria-live="polite" aria-label="Thanh lệnh cho máy đã chọn">
+      <strong id="selection-bar-text">Đang chọn 0 máy</strong>
+      <button type="button" class="selbar-btn" data-exam-guard="1" onclick="applyAction('lock')" title="Khóa màn hình các máy đang chọn"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-lock"></use></svg>Khóa</button>
+      <button type="button" class="selbar-btn" data-exam-guard="1" onclick="openBroadcastModal('teacher')" title="Trình chiếu màn hình giáo viên tới các máy đang chọn"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-cast"></use></svg>Trình chiếu</button>
+      <button type="button" class="selbar-btn" onclick="toggleMenu('menu-files')" title="Mở Gửi/Thu bài cho các máy đang chọn"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-folder"></use></svg>Gửi/Thu</button>
+      <button type="button" class="selbar-btn" onclick="toggleExamPanel(event)" title="Mở Kiểm tra trên phòng máy"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-clipboard-check"></use></svg>Kiểm tra</button>
+      <span style="flex:1"></span>
+      <button type="button" class="selbar-btn" onclick="clearSelection()" title="Bỏ chọn mọi máy; lệnh tiếp theo áp dụng cho cả phòng"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-x"></use></svg>Bỏ chọn</button>
     </div>
 
     <div id="exam-guard-strip" class="exam-guard-strip hidden" role="status" aria-live="polite" aria-label="Trạng thái ca kiểm tra"></div>
@@ -1089,17 +1103,20 @@
       <div id="status-toast" title="Thông báo mới nhất của lớp học (chi tiết đầy đủ ở Chi tiết máy &amp; nhật ký)">Sẵn sàng giám sát</div>
       <div class="grid-controls" aria-label="Điều khiển lưới màn hình trực tiếp">
         <span class="grid-controls-label" title="Lưới màn hình trực tiếp của cả phòng"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-monitor"></use></svg>Lưới trực tiếp</span>
-        <span id="grid-count" title="Số máy đang hiện trên lưới / tổng số máy trong sơ đồ">12 máy</span>
+        <span id="grid-count" title="Số máy đang hiện trên lưới / tổng số máy trong sơ đồ">Đang hiện 12/12 máy</span>
+        <span id="filter-status" class="filter-status hidden"><span id="filter-status-text"></span><button type="button" onclick="clearFilters()" title="Bỏ lọc, hiện lại cả phòng">Bỏ lọc</button></span>
+        <span class="status-legend" title="Chú thích trạng thái thẻ máy"><span class="lg-dot lg-ok"></span>Bình thường <span class="lg-dot lg-warn"></span>Giơ tay/Khóa <span class="lg-dot lg-alert"></span>Vi phạm <span class="lg-dot lg-off"></span>Mất kết nối</span>
         <span class="grid-hint" title="Kéo chuột từ vùng trống trên lưới để khoanh chọn nhiều máy; giữ Ctrl khi kéo/bấm để cộng thêm vào lựa chọn">Kéo chọn nhiều · Ctrl+kéo cộng thêm</span>
         <div class="grid-mode-group" role="group" aria-label="Cách xếp lưới máy">
           <button id="mode-grouped" onclick="setViewMode('grouped')" aria-pressed="true" title="Hiện lưới máy theo từng dãy, có nút Chọn dãy để chọn cả dãy" class="grid-mode-btn active">Theo dãy</button>
           <button id="mode-flat" onclick="setViewMode('flat')" aria-pressed="false" title="Hiện toàn bộ máy thành một lưới liền mạch, không chia dãy" class="grid-mode-btn">Liền mạch</button>
         </div>
-        <div class="grid-cols-control" title="Số cột thẻ máy trên lưới (3–10 cột): ít cột thì màn hình học sinh to và rõ hơn, nhiều cột thì xem được nhiều máy cùng lúc. Kéo thanh trượt hoặc nhập số; lựa chọn được ghi nhớ.">
+        <div class="grid-cols-control" title="Số cột thẻ máy trên lưới (3–10 cột). Kéo thanh trượt hoặc nhập số để chỉnh tay; bấm Vừa cả phòng để chương trình tự chọn số cột vừa màn hình.">
           <span>Số cột:</span>
           <input id="col-count-range" type="range" min="3" max="10" step="1" value="4" oninput="setGridCols(this.value)" aria-label="Số cột thẻ máy trên lưới, kéo để chỉnh từ 3 đến 10 cột" title="Kéo để chỉnh số cột thẻ máy (3–10 cột)" />
           <input id="col-count" type="number" min="3" max="10" step="1" value="4" inputmode="numeric" oninput="syncGridColsInput(this.value)" onchange="setGridCols(this.value)" aria-label="Số cột thẻ máy trên lưới, nhập số từ 3 đến 10" title="Nhập số cột thẻ máy (3–10) rồi nhấn Enter hoặc bấm ra ngoài" />
           <span class="grid-cols-unit">cột</span>
+          <button id="btn-fit-room" onclick="fitWholeRoom()" title="Vừa cả phòng: tự chọn số cột theo số máy và chiều cao màn hình để 32–40 máy hiện trọn không cuộn ở 1366×768" class="grid-mode-btn" style="border:1px solid #cde3e9;border-radius:7px">Vừa cả phòng</button>
           <button onclick="fitFortyMachines()" title="Xếp 10 cột theo từng dãy để giám sát cùng lúc 4 dãy, mỗi dãy 10 máy (40 máy) trên một khung hình" class="grid-mode-btn" style="border:1px solid #cde3e9;border-radius:7px">40 máy (4×10)</button>
         </div>
       </div>

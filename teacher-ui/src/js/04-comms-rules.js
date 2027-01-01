@@ -22,6 +22,15 @@
         return saved === null ? 4 : clampGridCols(saved);
       } catch (e) { return 4; }
     })();
+    // "Vừa cả phòng" (mặc định): tự chọn số cột theo số máy + chiều cao
+    // màn hình để 32-40 máy hiện trọn không cuộn ở 1366x768. Kéo thanh
+    // trượt / nhập số cột / bấm 40 máy = chỉnh tay; bấm Vừa cả phòng
+    // để quay lại tự động. Lựa chọn được ghi nhớ.
+    const GRID_FIT_KEY = "qlpm_ai_grid_fit_v1";
+    let gridAutoFit = (() => {
+      try { return localStorage.getItem(GRID_FIT_KEY) !== "manual"; }
+      catch (e) { return true; }
+    })();
     let focusMode = false;
     // Exam collect: when on, collect sends exam=1 and the server deletes
     // the collected work on the student PC after saving + verifying it.
@@ -358,8 +367,19 @@
           : `Chưa chọn máy nào — lệnh sẽ áp dụng cho cả phòng (${online.length} máy trực tuyến)`;
       if (status) {
         status.textContent = selectedUids.size > 0 && !selectAllExplicit
-          ? `Đã chọn ${selectedOnline}/${online.length} máy`
-          : `Cả phòng · ${online.length} máy`;
+          ? `Đang chọn ${selectedOnline} máy`
+          : `Cả phòng · ${online.length} máy trực tuyến`;
+      }
+      const selBar = document.getElementById("selection-bar");
+      if (selBar) {
+        const showBar = selectedUids.size > 0;
+        selBar.classList.toggle("hidden", !showBar);
+        const barText = document.getElementById("selection-bar-text");
+        if (barText && showBar) {
+          barText.textContent = selectAllExplicit
+            ? `Đang chọn cả phòng — ${online.length} máy trực tuyến`
+            : `Đang chọn ${selectedOnline} máy`;
+        }
       }
       if (chip) chip.title = full + ". Nhấp thẻ: chọn 1 máy · Kéo chuột trên lưới: khoanh chọn nhiều máy · Ctrl+A: chọn tất cả máy đang hiện · Ctrl+kéo/Ctrl+nhấp: cộng thêm · Shift+nhấp: chọn một khoảng · Bỏ chọn: áp dụng cả phòng";
       const scope = document.getElementById("message-scope");

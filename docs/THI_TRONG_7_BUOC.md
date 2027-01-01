@@ -1,4 +1,4 @@
-# Thi trong 7 bước (QLPM-AI v1.12.5 trở lên)
+# Thi trong 7 bước (QLPM-AI v1.12.6 trở lên)
 
 Trang này là luồng ngắn để tổ chức một ca kiểm tra trên phòng máy. Chi
 tiết từng dạng câu, thi thực hành hỗn hợp và ngân hàng đề xem
@@ -10,7 +10,7 @@ không lấy điểm/điểm thấp theo
 [PHIEU_THU_KIEM_TRA_1_MAY.md](PHIEU_THU_KIEM_TRA_1_MAY.md). Che mã
 phòng/mật khẩu khi chụp màn hình.
 
-Chuẩn bị chung: mở đúng **Hồ sơ phòng**, máy học sinh đã hiện trong
+Chuẩn bị chung: mở đúng phòng ở **Máy > Hồ sơ phòng**, máy học sinh đã hiện trong
 lưới và cùng bản với máy giáo viên; không cập nhật máy học sinh ngay
 trước/trong ca thi.
 

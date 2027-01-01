@@ -215,6 +215,44 @@
       }
     }
 
+    // Chế độ đơn giản (giáo viên mới) + cỡ chữ lớn (máy chiếu), ghi nhớ.
+    const SIMPLE_MODE_KEY = "qlpm_ai_simple_mode_v1";
+    const LARGE_TEXT_KEY = "qlpm_ai_large_text_v1";
+    let simpleMode = (() => {
+      try { return localStorage.getItem(SIMPLE_MODE_KEY) === "1"; } catch (e) { return false; }
+    })();
+    let largeText = (() => {
+      try { return localStorage.getItem(LARGE_TEXT_KEY) === "1"; } catch (e) { return false; }
+    })();
+    function applyDisplayModes(rerender = true) {
+      document.body.classList.toggle("simple-mode", simpleMode);
+      document.body.classList.toggle("large-text", largeText);
+      const sb = document.getElementById("btn-simple-mode");
+      if (sb) {
+        sb.setAttribute("aria-pressed", simpleMode ? "true" : "false");
+        setBtnLabel(sb, "eye", simpleMode ? "Hiện đầy đủ" : "Chế độ đơn giản");
+      }
+      const lb = document.getElementById("btn-large-text");
+      if (lb) {
+        lb.setAttribute("aria-pressed", largeText ? "true" : "false");
+        setBtnLabel(lb, "hash", largeText ? "Cỡ chữ thường" : "Cỡ chữ lớn");
+      }
+      if (rerender && typeof renderGrid === "function") renderGrid();
+    }
+    function toggleSimpleMode() {
+      simpleMode = !simpleMode;
+      try { localStorage.setItem(SIMPLE_MODE_KEY, simpleMode ? "1" : "0"); } catch (e) {}
+      applyDisplayModes(false);
+      addLog("info", simpleMode
+        ? "Chế độ đơn giản: chỉ hiện Khóa/Chặn, Gửi/Thu, Kiểm tra, Trình chiếu (Cài đặt > Hiện đầy đủ để quay lại)"
+        : "Đã hiện đầy đủ các nhóm lệnh");
+    }
+    function toggleLargeText() {
+      largeText = !largeText;
+      try { localStorage.setItem(LARGE_TEXT_KEY, largeText ? "1" : "0"); } catch (e) {}
+      applyDisplayModes(true);
+    }
+
     function setViewMode(mode) {
       viewMode = mode;
       const grouped = document.getElementById("mode-grouped");

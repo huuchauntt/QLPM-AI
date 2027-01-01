@@ -1,6 +1,6 @@
-# Phiếu thử kiểm tra lý thuyết + thực hành hỗn hợp + ngân hàng đề trên 1 máy cô lập (QLPM-AI v1.12.5)
+# Phiếu thử kiểm tra lý thuyết + thực hành hỗn hợp + ngân hàng đề trên 1 máy cô lập (QLPM-AI v1.12.6)
 
-Chuẩn bị: cập nhật máy giáo viên và 1 máy học sinh cô lập lên cùng bản v1.12.5 (giải nén thư mục mới, Chrome chặn thì Edge > Keep). Các phần ghi phiên bản cũ là mốc lịch sử của tính năng đó; khi thử bản hiện tại, tiêu đề phải hiện **QLPM-AI v1.12.5** và làm Phần P, Phần Q sau các phần liên quan. Che mã
+Chuẩn bị: cập nhật máy giáo viên và 1 máy học sinh cô lập lên cùng bản v1.12.6 (giải nén thư mục mới, Chrome chặn thì Edge > Keep). Các phần ghi phiên bản cũ là mốc lịch sử của tính năng đó; khi thử bản hiện tại, tiêu đề phải hiện **QLPM-AI v1.12.5** và làm Phần P, Phần Q sau các phần liên quan. Che mã
 phòng/mật khẩu khi chụp ảnh gửi lại.
 
 Đề mẫu đợt 2 nên có đủ: 1 câu `[MULTI]`, 1 câu `[MATCH]`, 1 nhóm
@@ -198,7 +198,7 @@ Dùng đề mẫu không chứa đáp án thật của kì thi sắp tới khi t
 | Bước | Thao tác | Dấu hiệu đạt | Kết quả |
 |---|---|---|---|
 | L1 | Sao lưu server_data, mở bản giáo viên v1.12.0 ở thư mục mới chưa chép server_data/cấu hình phòng | Tiêu đề v1.12.0; phòng/cấu hình cũ còn nguyên; panel Cập nhật hiện đúng server_data cũ đang dùng | ☐ |
-| L2 | Cập nhật máy HS (cạnh Cài máy HS) > Chọn file cập nhật, chọn gói ZIP v1.12.0 ở thư mục khác | Hiện nguồn ZIP, phiên bản 1.12.0, dung lượng, SHA-256; nút Bắt đầu mở được | ☐ |
+| L2 | Máy > Cập nhật máy HS (ngay dưới Cài máy HS) > Chọn file cập nhật, chọn gói ZIP v1.12.0 ở thư mục khác | Hiện nguồn ZIP, phiên bản 1.12.0, dung lượng, SHA-256; nút Bắt đầu mở được | ☐ |
 | L3 | Đóng/mở lại chương trình giáo viên, mở lại panel Cập nhật | Nguồn gói ZIP đã chọn còn được nhớ, không phải chọn lại | ☐ |
 | L4 | Chọn MayTram.exe/ZIP bản cũ hoặc file chương trình giáo viên | Bị chặn nêu rõ sai phiên bản/sai file; nguồn gói đúng trước đó không bị ghi đè | ☐ |
 | L5 | Bấm Dùng file cạnh máy giáo viên | Nguồn chuyển về MayTram.exe cạnh chương trình giáo viên, phiên bản/dung lượng/SHA cập nhật đúng | ☐ |
@@ -236,7 +236,7 @@ Dùng đề mẫu không chứa đáp án thật của kì thi sắp tới khi t
 3. Gửi lệnh cả phòng: máy đang thi tự bị bỏ qua và báo số máy bị bỏ qua, máy ngoài ca vẫn nhận lệnh.
 4. Ca hết giờ chưa kết thúc: bấm Cập nhật máy HS phải thấy lớp/trạng thái/số chưa thu và nút mở đúng ca.
 5. Đặt file giả tên công cụ hệ thống cạnh chương trình giáo viên trong thư mục thử cô lập, bấm sửa tường lửa/mở thư mục: chương trình chỉ dùng công cụ thật trong System32.
-6. Kiểm tra thanh công cụ 5 nhóm, không trùng Khóa, Cập nhật máy HS cạnh Cài máy HS.
+6. Kiểm tra thanh công cụ 5 nhóm, không trùng Khóa, Cập nhật máy HS trong menu Máy, ngay dưới Cài máy HS.
 7. Thu một file thực hành tên chứa dấu nháy đơn, khoảng trắng và tiếng Việt (ví dụ `Bài làm của O'Brien.docx`), bấm **Tải / xem file này**: tải đúng file đó, không báo lỗi cú pháp và không tải nhầm file khác.
 
 
@@ -288,3 +288,20 @@ Không dùng bài thi thật cho phần này.
 **Không đạt** nếu bất kỳ thư mục `ThiThucHanh_*` nào bị dời/xóa khỏi
 Desktop sau Clear Desktop. Ghi phiên bản đang thử và ảnh Desktop
 trước/sau (che mã phòng/mật khẩu) khi báo lỗi.
+
+## Phần R — v1.12.6: giao diện 1366×768, vừa cả phòng, chế độ đơn giản
+
+Chuẩn bị: máy giáo viên mở cửa sổ 1366×768 (hoặc màn hình 1366×768 thật), phòng/Demo có 32–40 máy nếu được.
+
+| # | Việc làm | Kết quả đạt | ☐ |
+|---|---|---|---|
+| R1 | Nhìn hàng trên cùng | Tên **QLPM-AI** hiện trọn, không bị che thành "QLP"; hàng trên chỉ còn phòng, kết nối, tường lửa, Kết nối/Giơ tay/Cảnh báo, Cài đặt | ☐ |
+| R2 | Bấm **Máy** | Thấy **Cài máy HS**, **Cập nhật máy HS**, **Hồ sơ phòng** ở đầu menu; bấm từng mục mở đúng bảng cũ | ☐ |
+| R3 | Bấm **Cài đặt** | Thấy **Kết nối Điện thoại**, **Chế độ đơn giản**, **Cỡ chữ lớn** | ☐ |
+| R4 | Để **Vừa cả phòng** (mặc định), xem lưới 32 rồi 40 máy | Cả phòng hiện trọn một khung hình, không phải cuộn dọc; thanh dưới hiện "Đang hiện 32/32 máy" / "40/40 máy" và nút Vừa cả phòng đang sáng | ☐ |
+| R5 | Kéo thanh trượt số cột rồi bấm **Vừa cả phòng** | Kéo = chỉnh tay đúng số cột; bấm Vừa cả phòng = tự tính lại vừa màn hình | ☐ |
+| R6 | Nhìn thẻ máy giơ tay/vi phạm/đang khóa/mất kết nối | Có nhãn chữ **Giơ tay** (cam), **Vi phạm** (đỏ), **Đang khóa** (cam), **Mất kết nối** (xám) kèm viền màu; máy bình thường không có nhãn | ☐ |
+| R7 | Bấm **Cảnh báo** rồi **Giơ tay** ở hàng trên | Chỉ hiện máy tương ứng, nút sáng màu, thanh dưới hiện "Đang lọc …: hiện x/y máy" và nút **Bỏ lọc**; bấm Bỏ lọc hiện lại cả phòng | ☐ |
+| R8 | Nhấp 1 máy, kéo khoanh chọn vài máy, nhấn Ctrl+A, bấm Bỏ chọn | Thanh lệnh hiện "Đang chọn n máy" kèm Khóa/Trình chiếu/Gửi-Thu/Kiểm tra/Bỏ chọn; Ctrl+A chọn máy đang hiện; Bỏ chọn về cả phòng | ☐ |
+| R9 | **Cài đặt > Chế độ đơn giản**, rồi **Hiện đầy đủ** | Đơn giản chỉ còn Khóa/Chặn, Gửi/Thu, Kiểm tra, Trình chiếu; Hiện đầy đủ quay lại đủ nhóm | ☐ |
+| R10 | **Cài đặt > Cỡ chữ lớn**, rồi **Cỡ chữ thường** | Chữ/nút/số máy to rõ cho máy chiếu, lưới tự giảm cột không tràn ngang; quay lại cỡ thường như cũ | ☐ |

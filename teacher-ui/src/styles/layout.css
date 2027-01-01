@@ -420,8 +420,8 @@
        Forbidden commands: dimmed with a caution title for whole-room
        scope (server skips exam machines), really disabled when the
        explicit selection includes a machine of the session. */
-    .qbtn-exam { background: #ffd467; color: #1e293b; border-color: #f5c342; }
-    .qbtn-exam:hover { background: #f5c342; }
+    .qbtn-exam { background: #0f4c5c; color: #ffffff; border-color: #0f4c5c; }
+    .qbtn-exam:hover { background: #136c82; }
     .qbtn-hd { border: 2px solid #0f4c5c; box-shadow: 0 1px 4px rgba(15,76,92,.35); }
     .cmd-sep-strong { width: 2px; height: 26px; background: #a6d9e5; }
     #exam-guard-strip.hidden { display: none !important; }
@@ -451,3 +451,54 @@
       display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
     }
     .update-exam-blocker .exam-guard-open { margin-left: auto; }
+
+    /* === Giao diện 1366x768: hàng trên gọn, một màu xanh chủ đạo ===
+       Thông tin = nền xanh nhạt không viền nút; lệnh thường = trắng
+       viền xanh; lệnh chính = xanh đậm chữ trắng. Cam chỉ giơ tay/
+       khóa/cảnh báo, đỏ chỉ vi phạm/đang chiếu/lệnh nguy hiểm. */
+    .brand { flex: 0 0 auto; }
+    .brand h1 { flex: 0 0 auto; }
+    .info-chip { background: rgba(255,255,255,.82); border: 1px solid transparent; cursor: default; }
+    .cmd-chip { border: 1.5px solid #ffffff; }
+    .cmd-chip:hover { background: #e9f2f6; }
+    .cmd-chip.filter-on { background: #f59e0b; border-color: #b45309; color: #ffffff; }
+    .cmd-chip.filter-on .kpi-num { background: #ffffff; }
+    #btn-filter-alert.filter-on { background: #dc2626; border-color: #991b1b; }
+    .selection-chip { max-width: 260px; }
+    .selection-bar { display: flex; align-items: center; gap: 5px; flex-wrap: nowrap; overflow-x: auto; padding: 3px 8px; border-radius: 9px; background: #e9f2f6; border: 1.5px solid #157a94; color: #0f4c5c; font-size: 12.5px; flex: 0 0 auto; }
+    .selection-bar.hidden { display: none !important; }
+    .selection-bar strong { white-space: nowrap; }
+    .selbar-btn { display: inline-flex; align-items: center; gap: 4px; padding: 3px 9px; min-height: 30px; border-radius: 8px; background: #ffffff; border: 1px solid #157a94; color: #136c82; font-size: 12.5px; font-weight: 700; white-space: nowrap; cursor: pointer; }
+    .selbar-btn:hover { background: #157a94; color: #ffffff; }
+    .filter-status { display: inline-flex; align-items: center; gap: 5px; padding: 1px 4px 1px 8px; border-radius: 999px; background: #fff7ed; border: 1px solid #f59e0b; color: #9a3412; font-weight: 700; white-space: nowrap; }
+    .filter-status.hidden { display: none !important; }
+    .filter-status button { padding: 1px 7px; min-height: 24px; border-radius: 999px; background: #b45309; color: #ffffff; font-weight: 800; font-size: 11.5px; cursor: pointer; }
+    .status-legend { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; color: #475569; font-size: 11px; }
+    .lg-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-left: 5px; }
+    .lg-dot:first-child { margin-left: 0; }
+    .lg-ok { background: #22c55e; } .lg-warn { background: #f59e0b; }
+    .lg-alert { background: #dc2626; } .lg-off { background: #94a3b8; }
+    @media (max-width: 1500px) { .status-legend { display: none; } }
+    .card-state-label { position: absolute; top: 3px; left: 3px; z-index: 3; padding: 1px 6px; border-radius: 999px; font-size: 10px; font-weight: 800; line-height: 1.35; color: #ffffff; white-space: nowrap; box-shadow: 0 1px 3px rgba(0,0,0,.3); pointer-events: none; }
+    .card-state-label.state-alert { background: #dc2626; }
+    .card-state-label.state-hand, .card-state-label.state-locked { background: #d97706; }
+    .card-state-label.state-offline { background: #64748b; }
+    .pc-card.state-alert { border-color: #dc2626 !important; box-shadow: inset 0 0 0 1px #dc2626; }
+    .pc-card.state-hand, .pc-card.state-locked { border-color: #f59e0b !important; box-shadow: inset 0 0 0 1px #f59e0b; }
+    .pc-card.state-offline { border-color: #cbd5e1 !important; }
+    .pc-card.pc-selected { box-shadow: inset 0 0 0 2px #157a94; }
+    /* Chế độ đơn giản: chỉ Khóa/Chặn, Gửi/Thu, Kiểm tra, Trình chiếu */
+    body.simple-mode [data-simple-hide] { display: none !important; }
+    /* Cỡ chữ lớn cho máy chiếu */
+    body.large-text .topbar, body.large-text .commandbar { font-size: 15px; }
+    body.large-text .brand h1 { font-size: 19px; }
+    body.large-text .room-name { font-size: 15px; }
+    body.large-text .pill-btn, body.large-text .kpi-chip,
+    body.large-text .qbtn, body.large-text .menu-btn,
+    body.large-text .menu-item, body.large-text .selbar-btn { font-size: 15px; min-height: 38px; }
+    body.large-text .statusbar { font-size: 14.5px; }
+    body.large-text .card-head { height: 25px; }
+    body.large-text .card-user-name { font-size: 14.5px; }
+    body.large-text .machine-number-big { font-size: 1.1rem; min-width: 2rem; }
+    body.large-text .card-state-label { font-size: 12.5px; }
+    body.large-text .card-overlay-app { font-size: 12px; height: 20px; }

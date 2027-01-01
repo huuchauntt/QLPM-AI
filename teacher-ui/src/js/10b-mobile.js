@@ -19,8 +19,12 @@
       return mobileMediaQuery ? mobileMediaQuery.matches : window.innerWidth <= 768;
     }
 
-    function effectiveGridCols() {
-      return isMobileViewport() ? mobileGridCols : gridCols;
+    function effectiveGridCols(filtered) {
+      if (isMobileViewport()) return mobileGridCols;
+      if (gridAutoFit && typeof computeFitCols === "function") {
+        return computeFitCols(filtered);
+      }
+      return gridCols;
     }
 
     function syncMobileColsButton() {

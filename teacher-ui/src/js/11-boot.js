@@ -201,8 +201,16 @@
     updateCommunicationPanel();
     renderRulesPanel();
     renderLogs();
-    syncGridColsUI(); // restore remembered column count (3-10)
+    if (typeof applyDisplayModes === "function") applyDisplayModes(false);
+    syncGridColsUI(); // Vừa cả phòng tự động hoặc số cột chỉnh tay đã nhớ
     renderGrid();
+    // Đổi kích thước cửa sổ: lưới vừa cả phòng tự tính lại số cột.
+    let fitResizeTimer = null;
+    window.addEventListener("resize", () => {
+      if (!gridAutoFit || (typeof isMobileViewport === "function" && isMobileViewport())) return;
+      if (fitResizeTimer) clearTimeout(fitResizeTimer);
+      fitResizeTimer = setTimeout(() => renderGrid(), 160);
+    });
     updateSelectionUI();
     if (IS_MOBILE_LAN && !currentApiToken) {
       if (typeof showMobilePinOverlay === "function") showMobilePinOverlay();

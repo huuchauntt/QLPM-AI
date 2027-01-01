@@ -1,8 +1,8 @@
-# Thi thực hành hỗn hợp lý thuyết + thực hành (QLPM-AI v1.12.5)
+# Thi thực hành hỗn hợp lý thuyết + thực hành (QLPM-AI v1.12.6)
 
 ## 1. Chuẩn bị
 
-1. Cập nhật cả máy giáo viên và máy học sinh lên v1.12.5. Tiêu đề máy giáo viên hiện **QLPM-AI v1.12.5**.
+1. Cập nhật cả máy giáo viên và máy học sinh lên v1.12.6. Tiêu đề máy giáo viên hiện **QLPM-AI v1.12.6**.
 2. Soạn/lưu bộ đề lý thuyết như trước.
 3. Trong panel **Kiểm tra**, tab **Ca thi**, mục **Thi thực hành hỗn hợp**, bật phần thực hành.
 4. Nhập điểm lý thuyết quy đổi và điểm thực hành. Ví dụ 5 + 5.
